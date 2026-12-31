@@ -872,6 +872,32 @@ fn arm_scene(more: str, actors: str, rest: str) -> bm.eval.Prepared {
 
 fn keys_in(bytes: Vec<u8>) -> u64 { (bm.pivot.read(bytes) ?? bm.pivot.Document.new(1, 1)).keys.len() }
 
+test "turnaround exports keep view offsets in Pivot and report the lost rig in every format" {
+    let p = scene("""
+        {'canvas':{'width':640,'height':480},'duration':3,'layers':[{'id':'l'}],
+         'actors':[{'id':'a','rig':'r','layer':'l','keys':[{'t':0,'turn':0},{'t':2,'turn':90}]}],
+         'rigs':[{'id':'r','bones':[{'id':'hip','length':0},{'id':'arm','parent':'hip','length':10}],
+          'slots':[{'id':'s','bone':'arm','shape':{'type':'capsule','width':6,'color':'#222222'}}],
+          'turnaround':{'views':[{'id':'front','at':0},{'id':'side','at':90}],'rest':{'side':{'arm':{'x':20}}}}}]}
+        """)
+    assert p.model.actors.len() == 1
+    let piv = bm.lower.piv(p)
+    let q = play(piv.bytes)?
+    for t in [0.0f64, 1.0, 2.0] {
+        let f = at(q, t)
+        let end = bm.num.vec2(10.0 + t * 10.0, 0.0)
+        let rig = q.model.rigs[q.model.actors[0].rig.to_u64()]
+        let reached = false
+        for i in 0..rig.bones.len() {
+            if bm.eval.corner(rig, f.actors[0], i.to_i32()).dist(end) < 0.001 { reached = true }
+        }
+        assert reached
+    }
+    for out in [piv, bm.lower.stk(p), bm.lower_nodes.nodes(p), bm.lower_nodes.stknds(p)] {
+        assert lost(out, "/rigs/0/turnaround")
+    }
+}
+
 test "two keys stay two keys, and every joint moves as before" {
     for ease in ["linear", "pivot"] {
         let p = arm_scene("", """
