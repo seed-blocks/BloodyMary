@@ -654,6 +654,8 @@ fn Stage.goes_on(s: Stage, a: bm.spec.Action, b: bm.spec.Action) -> bool {
     let .Move { origin, to: on, face, path, .. } = b else { return false }
     let since = from ?? s.now.x
     let same = if face is .Some(f) { (f is .Left) == (on < to) } else { true }
+    // One that waits at its place for a stated time is no part of a trip.
+    if bm.num.abs(to - since) < 0.02 * s.unit() && bm.act.Common.of(a).duration.is_some() { return false }
     origin.is_none() && path.is_empty() && (on - to) * (to - since) > 0.0 && same
 }
 
@@ -681,18 +683,34 @@ fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64,
         }
         s.turn_to(to, face)
         let wanted: Vec<Wanted> = []
+        // How many stretches of the trip each move is through with. One that is there already adds none.
+        let parts: Vec<u64> = []
+        let at = s.now.x
         for k in moves {
             if list[k] is .Move { to: x, duration, style, speed, lean, energy, lead, .. } {
+                if moves.len() > 1 && duration.is_none() && bm.num.abs(x - at) < 0.02 * s.unit() {
+                    parts.push(wanted.len())
+                    continue
+                }
+                parts.push(wanted.len() + 1)
+                at = x
                 let ticks: Option<f64> = if duration is .Some(d) { .Some(d.to_f64()) } else { .None }
                 wanted.push(Wanted { to: x, ticks, speed, gait: s.gait(style, lead), energy, lean })
             }
         }
-        if bm.num.abs(to - s.now.x) < 0.02 * s.unit() {
+        if wanted.is_empty() || bm.num.abs(wanted[wanted.len() - 1].to - s.now.x) < 0.02 * s.unit() {
             // It is there already.
-            return .Score(s.plain(t, 1.0, .Some(1), .Idle, 1.0, [(0.0, s.still()), (1.0, s.still())], [], s.posture))
+            let long: i64 = bm.act.Common.of(a).duration ?? 1
+            return .Score(s.plain(t, 1.0, .Some(long), .Idle, 1.0, [(0.0, s.still()), (1.0, s.still())], [], s.posture))
         }
         let feet: Vec<Begin> = [Begin { x: s.feet[i].x, home: s.home(i), hind: s.body.legs[i].hind } for i in 0..s.feet.len()]
-        return .Trip(plan(t, s.now.x, s.face, wanted, stop, feet, s.unit(), s.fps))
+        let trip = plan(t, s.now.x, s.face, wanted, stop, feet, s.unit(), s.fps)
+        for k in 0..moves.len() {
+            let end = trip.start
+            for i in 0..std.num.min(parts[k], trip.legs.len()) { end += trip.legs[i].ramp + trip.legs[i].cruise }
+            trip.moves.push(if k + 1 == moves.len() { trip.end } else { bm.num.min(end, trip.end) })
+        }
+        return .Trip(trip)
     }
     if a is .Fly { to, height, glide, face, duration, intensity, .. } {
         s.turn_to(to, face)
