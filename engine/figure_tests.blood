@@ -282,6 +282,25 @@ fn length_of(s: bm.spec.Scene, bone: str) -> f64 {
     0.0
 }
 
+test "each layer owns a nonempty group of known bones not claimed elsewhere" {
+    let p = drawn([(150.0, 60.0, 150.0, 400.0, 30.0)])
+    let j = std.json.decode<bm.figure.Joints>(r#"{"joints":{"a":[150,400],"b":[150,160],"c":[150,60]},
+      "bones":[{"id":"trunk","from":"a","to":"b"},{"id":"head","parent":"trunk","from":"b","to":"c"}],
+      "groups":[{"slot":"face","bones":["missing"]}],"layers":{"face":"face.png"}}"#)?
+    let bad = bm.figure.make(j, [p.clone()], [], [("face", p.clone())])
+    assert bad.scene.is_none() && bad.notes.any({ x => x.path == "/groups/0/bones/0" && x.code is .UnknownRef })
+    j.groups[0].bones = ["head"]
+    j.groups.push(bm.figure.Group { slot: "hat", bones: ["head"] })
+    let overlap = bm.figure.make(j, [p.clone()], [], [("face", p.clone()), ("hat", p.clone())])
+    assert overlap.scene.is_none() && overlap.notes.any({ x => x.path == "/groups/1/bones/0" && x.code is .DuplicateId })
+    let human = std.json.decode<bm.figure.Joints>(JOINTS)?
+    human.groups.push(bm.figure.Group { slot: "tail", bones: [] })
+    let pics: Vec<bm.figure.Picture> = [p.clone()]
+    let layers: Vec<(str, bm.figure.Picture)> = [("tail", p.clone())]
+    let empty = bm.figure.fitted(human, p, mut pics, [], mut layers)
+    assert empty.notes.any({ x => x.path == "/groups/0/bones" && x.level is .Error })
+}
+
 test "an arm across the trunk is whole when it has a picture of its own, and so is the trunk" {
     let trunk = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 50.0)])
     let arm = drawn([(150.0, 160.0, 150.0, 340.0, 18.0)])
@@ -326,6 +345,19 @@ test "an elbow over the trunk stays where it is, because the width there is not 
     assert made.scene.is_some() && !made.notes.any({ x => x.path == "/joints" })
 }
 
+test "the 64 bone budget includes a person's seventeen bones and more" {
+    let j = std.json.decode<bm.figure.Joints>(JOINTS)?
+    j.points = 100
+    let p = person(bm.num.vec2(42.0, 270.0), 0)
+    for i in 0..48u64 { j.more.push(bm.figure.Line { id: "hair_$i", parent: .Some("head"), start: "crown", end: "neck" }) }
+    let excess = bm.figure.make(j, [p.clone()], [])
+    assert excess.scene.is_none() && excess.notes.any({ x => x.path == "/more" && x.code is .OutOfRange })
+    let _ = j.more.pop()?
+    let ok = bm.figure.make(j, [p], [])
+    let .Some(scene) = ok.scene else { assert false; return }
+    assert scene.rigs[0].bones.len() == 64
+}
+
 test "a tail that hangs on a person gets its own slot, spring and place in the order" {
     let extra = r#"],"tip":[20,60]},"more":[{"id":"tail","parent":"head","from":"crown","to":"tip"}],"groups":[{"slot":"tail","bones":["tail"],"behind":true}],
       "springs":[{"id":"tail","bones":["tail"]}],"order":["tail","arm_r","leg_r","leg_l","body","arm_l"]}"#
@@ -337,6 +369,23 @@ test "a tail that hangs on a person gets its own slot, spring and place in the o
     let .Some(s) = made.scene else { assert false; return }
     assert [x.id.clone() for x in s.rigs[0].slots] == ["tail", "arm_r", "leg_r", "leg_l", "body", "arm_l"]
     assert s.rigs[0].springs.len() == 1 && s.rigs[0].bones.any({ b => b.id == "tail" && b.parent == Option<str>.Some("head") })
+}
+
+test "whole charges all candidate colour comparisons before matching a picture" {
+    let j = std.json.decode<bm.figure.Joints>(r#"{"whole":"whole.png","joints":{"a":[5,5],"b":[1195,1195]},
+      "bones":[{"id":"bar","from":"a","to":"b"}]}"#)?
+    let whole = bm.figure.Picture { file: "whole.png", width: 1200, height: 1200, pixels: Vec.filled(1200 * 1200 * 4, 255) }
+    let pictures: Vec<bm.figure.Picture> = [whole.clone()]
+    let layers: Vec<(str, bm.figure.Picture)> = []
+    let made = bm.figure.fitted(j, whole, mut pictures, [], mut layers)
+    assert made.notes.any({ x => x.path == "/whole" && x.code is .OutOfRange && x.message.contains("comparisons") })
+    assert pictures[0].pixels == whole.pixels
+    // At 200 square the search has no refinement, but three broad layers together exceed the same allowance.
+    let seen = bm.fit.Seen { a: bm.num.vec2(100.0, 15.0), b: bm.num.vec2(100.0, 185.0), half: 51.0 }
+    let work: u64 = 0
+    assert bm.fit.prepare(200, 200, [seen], mut work).is_some()
+    assert bm.fit.prepare(200, 200, [seen], mut work).is_some()
+    assert bm.fit.prepare(200, 200, [seen], mut work).is_none()
 }
 
 test "a layer that came back larger and out of place is put back on the whole figure" {

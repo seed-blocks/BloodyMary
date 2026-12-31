@@ -21,6 +21,9 @@ const MOST: i64 = 90
 /// How far off the part may be, as a part of the picture's larger side, and how much larger or smaller.
 const FAR: f64 = 0.14
 const SCALES: i64 = 8
+const PASSES: u64 = 64
+/// A single allowance for the whole set of pictures, including the search for visible samples.
+pub const MAX_WORK: u64 = 2500000000
 
 /// The four channels with the colour as strong as the pixel is opaque, and clear outside the picture.
 @inline
@@ -36,13 +39,72 @@ priv fn gap(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
 
 priv struct Look { places: Vec<(i64, i64)>, colours: Vec<(i64, i64, i64, i64)> }
 
+/// The coarse grid is chosen before any search. The fine grids halve the step down to one pixel.
+pub struct Search { w: i64, h: i64, seen: Vec<Seen>, step: i64, grid: i64, reach: i64 }
+
+/// An upper bound on the grid points inside the union of the bone capsules. Each capsule fits in
+/// its bounding rectangle. Count both endpoints when a side is an exact multiple of the grid.
+priv fn samples(w: i64, h: i64, seen: Vec<Seen>, grid: i64) -> u64 {
+    let page = ((w / grid) * (h / grid)).to_u64()
+    let count: u64 = 0
+    for s in seen {
+        let columns = ((bm.num.abs(s.a.x - s.b.x) + 2.0 * s.half) / grid.to_f64()).ceil().to_u64() + 1
+        let rows = ((bm.num.abs(s.a.y - s.b.y) + 2.0 * s.half) / grid.to_f64()).ceil().to_u64() + 1
+        count += std.num.min(columns, (w / grid).to_u64()) * std.num.min(rows, (h / grid).to_u64())
+        if count >= page { return page }
+    }
+    count
+}
+
+priv fn visible(x: i64, y: i64, seen: Vec<Seen>) -> bool {
+    let p = bm.num.vec2(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    seen.any({ s => p.dist(on(p, s.a, s.b)) <= s.half })
+}
+
+/// A small part such as a scarf needs a closer look. Stop counting as soon as the grid is dense enough.
+priv fn enough(w: i64, h: i64, seen: Vec<Seen>, grid: i64) -> bool {
+    let count: u64 = 0
+    for y in 0..h / grid {
+        for x in 0..w / grid {
+            if visible(x * grid, y * grid, seen) { count += 1; if count >= 150 { return true } }
+        }
+    }
+    false
+}
+
+/// Reserve every candidate, including all possible refinement passes, against one shared allowance.
+/// No colours are compared and no sample arrays allocated until every picture fits.
+pub fn prepare(w: u64, h: u64, move seen: Vec<Seen>, mut work: u64) -> Option<Search> {
+    let (iw, ih) = (w.to_i64(), h.to_i64())
+    let side = std.num.max(iw, ih)
+    let step = std.num.max(side / 120, 1)
+    let reach = (side.to_f64() * FAR / step.to_f64()).to_i64()
+    let grid = std.num.max(step * 3 / 2, 1)
+    let fine = step
+    while fine > 1 {
+        fine = std.num.max(fine / 2, 1)
+        work += ((iw / fine) * (ih / fine)).to_u64() * seen.len()
+        work += samples(iw, ih, seen, fine) * (1 + 27 * PASSES)
+        if work > MAX_WORK { return .None }
+    }
+    while grid > 1 && !seen.is_empty() {
+        work += ((iw / grid) * (ih / grid)).to_u64() * seen.len()
+        if work > MAX_WORK { return .None }
+        if enough(iw, ih, seen, grid) { break }
+        grid = grid / 2
+    }
+    work += ((iw / grid) * (ih / grid)).to_u64() * seen.len()
+    work += samples(iw, ih, seen, grid) * ((2 * SCALES + 1) * (2 * reach + 1) * (2 * reach + 1)).to_u64()
+    if work > MAX_WORK { return .None }
+    .Some(Search { w: iw, h: ih, seen, step, grid, reach })
+}
+
 /// The places of the whole that are looked at, `step` pixels apart.
 priv fn look(whole: Vec<u8>, w: i64, h: i64, seen: Vec<Seen>, step: i64) -> Look {
     let out = Look { places: [], colours: [] }
     for y in 0..h / step {
         for x in 0..w / step {
-            let p = bm.num.vec2((x * step).to_f64() + 0.5, (y * step).to_f64() + 0.5)
-            if !seen.any({ s => p.dist(on(p, s.a, s.b)) <= s.half }) { continue }
+            if !visible(x * step, y * step, seen) { continue }
             out.places.push((x * step, y * step))
             out.colours.push(at(whole, w, h, x * step, y * step))
         }
@@ -67,27 +129,26 @@ priv fn off(l: Look, part: Vec<u8>, w: i64, h: i64, f: Fit) -> f64 {
     sum.to_f64() / l.places.len().to_f64()
 }
 
-/// Finds the size and place of `part` on `whole`, both `w` by `h` pixels in RGBA. `None` when nothing is to be seen.
+/// Fit a single picture with its own work allowance.
 pub fn place(whole: Vec<u8>, part: Vec<u8>, w: u64, h: u64, seen: Vec<Seen>) -> Option<Fit> {
-    let (iw, ih) = (w.to_i64(), h.to_i64())
+    let work: u64 = 0
+    let search = prepare(w, h, seen.clone(), mut work) ?? return .None
+    search.find(whole, part)
+}
+
+/// Finds the size and place of `part` on `whole`, both in RGBA. `None` when nothing is to be seen.
+pub fn Search.find(search: Search, whole: Vec<u8>, part: Vec<u8>) -> Option<Fit> {
+    let (iw, ih, step, reach) = (search.w, search.h, search.step, search.reach)
+    if search.seen.is_empty() { return .None }
     let (x0, y0, x1, y1) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
-    for s in seen {
+    for s in search.seen {
         x0 = bm.num.min(x0, bm.num.min(s.a.x, s.b.x)); x1 = bm.num.max(x1, bm.num.max(s.a.x, s.b.x))
         y0 = bm.num.min(y0, bm.num.min(s.a.y, s.b.y)); y1 = bm.num.max(y1, bm.num.max(s.a.y, s.b.y))
     }
-    let side = std.num.max(iw, ih)
-    let step = std.num.max(side / 120, 1)
-    let grid = std.num.max(step * 3 / 2, 1)
-    let l = look(whole, iw, ih, seen, grid)
-    // A small part, such as a scarf, is looked at more closely.
-    while l.places.len() < 150 && grid > 1 {
-        grid = grid / 2
-        l = look(whole, iw, ih, seen, grid)
-    }
+    let l = look(whole, iw, ih, search.seen, search.grid)
     if l.places.len() < 24 { return .None }
     let middle = bm.num.vec2((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     let best = Fit { scale: 1.0, shift: bm.num.vec2(0.0, 0.0), middle, error: 1.0e9 }
-    let reach = (side.to_f64() * FAR / step.to_f64()).to_i64()
     for k in 0..SCALES * 2 + 1 {
         let scale = 1.0 + (k - SCALES).to_f64() * 0.02
         for y in 0..reach * 2 + 1 {
@@ -101,9 +162,10 @@ pub fn place(whole: Vec<u8>, part: Vec<u8>, w: u64, h: u64, seen: Vec<Seen>) -> 
     let (fine, grow) = (step, 0.01f64)
     while fine > 1 {
         fine = std.num.max(fine / 2, 1)
-        let m = look(whole, iw, ih, seen, fine)
+        let m = look(whole, iw, ih, search.seen, fine)
+        if m.places.is_empty() { continue }
         best.error = off(m, part, iw, ih, best)
-        for _ in 0..64 {
+        for _ in 0..PASSES {
             let from = best
             for c in 0..27i64 {
                 let f = Fit {
