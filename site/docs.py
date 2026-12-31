@@ -1,0 +1,776 @@
+"""Writes the documentation at /docs/ from the skill, `bm` and docs/evidence.md, and proves the built pages.
+
+    docs.py [BM]              the pages (src/content/docs/), their Markdown twins, the example scenes and index.json (public/docs)
+    docs.py pictures [BM]     draws the clips and stills whose scene has changed; ffmpeg and cwebp are needed
+    docs.py prove FOLDER BM   fails when an example does not pass `bm check`, a link or an anchor of the built pages is dead,
+                              or a command, flag, field, action, code or tool of the engine has no place in the docs
+
+What a page says stands in skills/bloodymary/references. Three comments in there belong to the pages:
+
+    <!-- try SCENE -->               the scene that the next block or table stands in, with `@` in its place; `,@}` takes the fields of an object
+    <!-- shown: WHY -->              the next block cannot be checked
+    <!-- clip [FILE]: WORDS -->      a clip of FILE, or of the next block, and what one sees in it
+    <!-- stills {"of", "frame", "alt"} SCENE -->   one still for each word of `of`, which takes the place of `@`
+"""
+
+import concurrent.futures
+import hashlib
+import html
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+sys.dont_write_bytecode = True
+import ranges  # noqa: E402
+
+URL = "https://bloodymary.dev"
+SKILL = ROOT / "skills/bloodymary"
+REFS = SKILL / "references"
+PAGES = ROOT / "site/src/content/docs/docs"
+PUBLIC = ROOT / "site/public/docs"
+MEDIA = PUBLIC / "media"
+
+# The order of the pages and their names in the sidebar. A chapter of the skill that is missing here stops the build.
+SECTIONS = [
+    ("Start here", {"start": "From nothing to a film", "setup": "Install, commands, outputs", "licence": "Licence", "limits": "Limits, and when not to use it"}),
+    ("Guides", {"guide-character": "A character film", "guide-explainer": "An explainer", "guide-chart": "A chart", "guide-logo": "A logo or title", "guide-fight": "A fight",
+                "guide-puppet": "A picture to a puppet", "guide-voice": "Voice, sound, music", "guide-vertical": "A vertical clip", "guide-import": "Files of other programs"}),
+    ("Chapters", {"studio": "Look, cast, place, words", "basics": "Scene, time, keys", "characters": "People", "animals": "Animals", "actions": "Actions and moments", "camera": "Camera and depth",
+                  "graphics": "Type, charts, shapes", "effects": "Effects and liquids", "sound": "Voice, sound, mouths", "rigs": "Rigs and the library", "sprites": "Figures from pictures",
+                  "prompts": "Briefs for picture models", "prompt-originals": "Prompts that worked", "prompt-models": "Picture models"}),
+    ("Recipes", {"recipes": "All recipes"}),
+    ("Reference", {"features": "Every feature, one line each", "fields": "Every field", "codes": "Notes and errors", "notes": "Check and critique", "commands": "Commands", "tools": "MCP tools"}),
+    ("About", {"evidence": "What was measured", "changelog": "Changelog"}),
+]
+WHEN = {  # the pages that are not a chapter of the skill
+    "commands": "Read it when you need a flag: every command with its arguments and options, as `--help` prints them.",
+    "tools": "Read it when `bm` runs as an MCP server: every tool with its input.",
+    "codes": "Read it when `bm` answered with a code: what it means and what to do, one entry for each.",
+    "evidence": "Read it when you want to know how the claims about `bm` were measured, and where it lost.",
+    "changelog": "Read it after an update: what is new and what changed.",
+}
+
+
+def slug(title):
+    """The anchor that GitHub and Astro give to a heading."""
+    return re.sub(r"[^\w\- ]", "", re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", title).lower()).replace(" ", "-")
+
+
+def run(*args):
+    return subprocess.run(args, capture_output=True, text=True, check=True).stdout
+
+
+# ---- the blocks of a chapter
+
+LABELS = [
+    (r"", "Fields of the scene"), (r"/actors/\d+", "Fields of an actor"), (r"/actors", "One of the `actors`"), (r"/actors/\d+/keys", "Keys of an actor"), (r"/actors/\d+/keys/\d+", "One key of an actor"),
+    (r"/rigs/\d+", "Fields of a rig"), (r"/effects", "One of the `effects`"), (r".*/shape", "The `shape` of a slot"), (r".*/parts", "One of the `parts` of a skin"),
+]
+
+
+def put(scene, snippet):
+    """`scene` with the snippet in it. Its braces go when it gives fields to an object that is there."""
+    if ",@}" in scene and snippet.startswith("{"):
+        snippet = snippet[1:-1]
+    return scene.replace("@", snippet, 1)
+
+
+def place(scene):
+    """The JSON pointer at which `scene` takes a snippet."""
+    mark = '"@@@":0' if ",@}" in scene else '"@@@"'
+    found = []
+
+    def walk(value, path):
+        if isinstance(value, dict):
+            if "@@@" in value:
+                found.append(path)
+            for k, v in value.items():
+                walk(v, f"{path}/{k}") if v != "@@@" else found.append(f"{path}/{k}")
+        elif isinstance(value, list):
+            for i, v in enumerate(value):
+                walk(v, f"{path}/{i}") if v != "@@@" else found.append(path)
+
+    walk(json.loads(scene.replace("@", mark, 1)), "")
+    return found[0]
+
+
+def paint(code, lang):
+    """HTML of a piece of code, with classes for its colours."""
+    if lang == "json":
+        pattern = r'(?P<k>"(?:\\.|[^"\\])*"(?=\s*:))|(?P<s>"(?:\\.|[^"\\])*")|(?P<n>-?\b\d[\d.eE+-]*|\b(?:true|false|null)\b)'
+    elif lang == "sh":
+        pattern = r'(?P<c>(?:(?<=\s)|^)#.*$)|(?P<s>"[^"]*")|(?P<k>^\s*(?:bm|npx|ffmpeg|python3)\b(?: (?!-)[a-z]+\b(?![./]))?)|(?P<n>(?<=\s)--?[a-z][\w-]*)'
+    else:
+        return html.escape(code, quote=False)
+    out, at = [], 0
+    for m in re.finditer(pattern, code, re.M):
+        out += [html.escape(code[at:m.start()], quote=False), f'<span class="{m.lastgroup}">', html.escape(m[0], quote=False), "</span>"]
+        at = m.end()
+    return "".join(out) + html.escape(code[at:], quote=False)
+
+
+def inline(text):
+    """HTML of the Markdown inside a line: code, bold and links."""
+    parts = re.split(r"(`[^`]+`)", text)
+    done = []
+    for p in parts:
+        if p.startswith("`") and len(p) > 2:
+            done.append(f"<code>{html.escape(p[1:-1], quote=False)}</code>")
+        else:
+            done.append(re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", html.escape(p, quote=False)))
+    return re.sub(r"\[((?:[^][]|\[\])*)\]\(([^)]+)\)", r'<a href="\2">\1</a>', "".join(done))
+
+
+def block(code, lang, caption="", scene=""):
+    """A piece of code as HTML. It holds no empty line, because that would end it in Markdown."""
+    body = "\n".join(line or "<span></span>" for line in paint(code, lang).split("\n"))
+    foot = "".join([f"<span>{inline(caption)}</span>" if caption else "", f'<a href="{scene}">The whole scene around it</a>' if scene else ""])
+    return f'<figure class="code" data-lang="{lang}"><pre tabindex="0"><code>{body}</code></pre>' + (f"<figcaption>{foot}</figcaption>" if foot else "") + "</figure>"
+
+
+def links(text, form):
+    """The links between chapters, as addresses of the site: `/docs/NAME/` for the pages, the Markdown twin for machines.
+    A page calls another one by its name in the sidebar, not by its file."""
+    def one(m):
+        name, anchor, words = m[2], m[3] or "", m[1]
+        if form == HTML and words in (f"{name}.md", name):
+            words = LABEL[anchor[1:]] if anchor[1:] in LABEL else LABEL[name]
+        if name == "recipes" and anchor and anchor[1:] in RECIPES:
+            name, anchor = f"recipes/{anchor[1:]}", ""
+        return f"[{words}]({form.format(name)}{anchor})"
+    return re.sub(r"\[((?:[^][]|\[\])*)\]\((?:\.\./)?([\w-]+)\.md(#[^)]*)?\)", one, text)
+
+
+HTML, TWIN = "/docs/{}/", URL + "/docs/{}.md"
+RECIPES = sorted(p.stem for p in (SKILL / "recipes").glob("*.json"))
+LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} | {name: f"the recipe {name}" for name in RECIPES}
+
+
+class Chapter:
+    """One text of the skill, as a page and as clean Markdown. Collects its scenes, pictures and the lines of the index."""
+
+    def __init__(self, name, text, base):
+        self.name, self.scenes, self.pictures, self.checks = name, {}, {}, []
+        lines = text.rstrip("\n").split("\n")
+        self.title = lines[0].lstrip("# ").strip()
+        self.when = next(l for l in lines[1:] if l.strip())
+        assert self.when.startswith("Read it"), f"{name}: the first line under the title says when to read it"
+        page, twin = [], []
+        attempt = why = clip = None
+        i = 1
+        while i < len(lines):
+            line = lines[i]
+            i += 1
+            if line == self.when or line.startswith("Contents: "):
+                continue
+            if line.startswith("<!-- try "):
+                attempt = line[9:-4]
+            elif line.startswith("<!-- shown: "):
+                why = line[12:-4]
+            elif line.startswith("<!-- clip"):
+                file, words = re.fullmatch(r"<!-- clip ?(\S*?): (.*) -->", line).groups()
+                if not file:
+                    clip = words
+                    continue
+                source = json.loads((base / file).read_text() if (base / file).exists() else (ROOT / file).read_text())
+                self.picture(pathlib.Path(file).stem, source, words, page, twin, (base / file if (base / file).exists() else ROOT / file).parent)
+            elif line.startswith("<!-- stills "):
+                asked, end = json.JSONDecoder().raw_decode(line[12:])
+                self.stills(asked, line[12 + end:-4].strip(), page, twin)
+            elif line.startswith("```"):
+                lang = line[3:] or "text"
+                end = lines.index("```", i)
+                code = "\n".join(lines[i:end])
+                i = end + 1
+                caption = scene = ""
+                if lang == "json":
+                    json.loads(code)  # valid as it stands
+                    whole = put(attempt, code) if attempt else code
+                    if why:
+                        caption = why[0].upper() + why[1:] + "."
+                    else:
+                        self.checks.append((f"{name}.md:{end}", whole))
+                        if attempt:
+                            at = place(attempt)
+                            caption = next((label for form, label in LABELS if re.fullmatch(form, at)), "")
+                            scene = self.scene(str(len(self.scenes) + 1), whole)
+                        else:
+                            caption = "A whole scene. Save it as `scene.json`."
+                page.append(block(code, lang, caption, scene))
+                twin += [f"```{lang}", code, "```"] + ([f"({caption or 'Part of a scene.'} The whole scene around it: {URL}{scene})"] if scene else [])
+                if clip:
+                    page.append("")
+                    twin.append("")
+                    self.picture(f"{name}-{sum(k.startswith(name) for k in self.pictures) + 1}", json.loads(whole), clip, page, twin, ROOT)
+                attempt = why = clip = None
+            elif line.startswith("|") and i < len(lines) and re.match(r"\|[-| ]+\|$", lines[i]):
+                rows = [line]
+                while i < len(lines) and lines[i].startswith("|"):
+                    rows.append(lines[i])
+                    i += 1
+                page.append(self.table(rows, attempt))
+                twin += rows
+                attempt = None
+            else:
+                if line.startswith("#"):
+                    attempt = None
+                page.append(links(line, HTML))
+                twin.append(line)
+        self.body = "\n".join(page).strip()
+        self.twin = links(re.sub(r"\n{3,}", "\n\n", "\n".join(twin)).strip(), TWIN)
+
+    def scene(self, key, whole):
+        """The address of a scene that can be fetched, or none when it needs a file that is not on the site."""
+        if '"examples/' in whole:
+            return ""
+        address = f"/docs/examples/{self.name}-{key}.json"
+        self.scenes[address] = json.dumps(json.loads(whole), indent=1, ensure_ascii=False) + "\n"
+        return address
+
+    def picture(self, key, scene, words, page, twin, folder):
+        self.pictures[key] = ("clip", scene, folder, None)
+        canvas = scene["canvas"]
+        wide, high = shown(canvas)
+        page.append(f'<figure class="clip"><video src="/docs/media/{key}.mp4" poster="/docs/media/{key}.webp" width="{wide}" height="{high}" muted loop playsinline controls preload="none" aria-label="{html.escape(words)}"></video><figcaption>{inline(words)}</figcaption></figure>')
+        page.append("")
+        twin.append(f"![{words}]({URL}/docs/media/{key}.webp) ([clip]({URL}/docs/media/{key}.mp4))\n")
+
+    def stills(self, asked, scene, page, twin):
+        cells = []
+        for word in asked["of"]:
+            key = f"{self.name}-{word}"
+            made = json.loads(scene.replace("@", word))
+            self.checks.append((f"{self.name}.md: stills of {word}", json.dumps(made)))
+            self.pictures[key] = ("still", made, ROOT, asked["frame"])
+            wide, high = shown(made["canvas"], 320)
+            cells.append(f'<li><img src="/docs/media/{key}.webp" width="{wide}" height="{high}" loading="lazy" decoding="async" alt=""><code>{word}</code></li>')
+        page += [f'<figure class="stills"><ul>{"".join(cells)}</ul><figcaption>{inline(asked["alt"])}</figcaption></figure>', ""]
+        twin.append(f"(Pictures: {asked['alt']} {URL}/docs/media/{self.name}-NAME.webp, with NAME one of {', '.join(asked['of'])})\n")
+
+    def table(self, rows, attempt):
+        cells = [[c.strip() for c in re.split(r"(?<!\\)\|", r.strip().strip("|"))] if attempt is None else [c.strip() for c in r.strip()[1:].removesuffix("|").split(" | ")] for r in rows]
+        head, body = cells[0], cells[2:]
+        out = ["<div class=\"table\" tabindex=\"0\"><table><thead><tr>" + "".join(f'<th scope="col">{inline(links(c, HTML))}</th>' for c in head) + "</tr></thead><tbody>"]
+        for row in body:
+            key = ""
+            if attempt is not None:
+                snippet = row[1].strip("`")
+                key = f' id="{feature_id(row[0])}"'
+                whole = put(attempt, snippet)
+                self.checks.append((f"{self.name}.md: {row[0]}", whole))
+                self.scene(feature_id(row[0]), whole)
+            row = row + [""] * (len(head) - len(row))
+            shown_cells = [inline(links(c.replace("\\|", "|"), HTML)) for c in row]
+            if self.name == "features" and len(row) > 2:
+                shown_cells[2] = ", ".join(f'<a href="/docs/{w}/">{w}</a>' if (REFS / f"{w}.md").exists() else w for w in row[2].replace("`", "").replace(".md", "").split(", "))
+            out.append(f"<tr{key}>" + "".join(f"<td>{c}</td>" for c in shown_cells) + "</tr>")
+        return "".join(out) + "</tbody></table></div>"
+
+
+def feature_id(words):
+    """The anchor of a line of the map: its first words."""
+    return "f-" + "-".join(re.findall(r"[a-z0-9_]+", re.split(r"[:;(]", words.lower())[0])[:7])
+
+
+def shown(canvas, limit=720):
+    """The size of a picture: as wide as the text, and a tall one no higher than that is wide."""
+    by = min(limit / max(canvas["width"], canvas["height"]), 1)
+    return tuple(round(canvas[k] * by / 2) * 2 for k in ("width", "height"))
+
+
+# ---- the pages that are not in the skill
+
+def fields_page(text):
+    """Every field with an anchor of its own, `Part.field`, and each part as a small file for machines."""
+    out, parts, entries, part = [], {}, [], None
+    for line in text.rstrip("\n").split("\n")[1:]:
+        if line.startswith("## "):
+            if part:
+                out.append("</dl>" if parts[part][-1:] and any(l.startswith("- ") for l in parts[part]) else "")
+            part = line[3:]
+            parts[part] = []
+            out += ["", line, ""]
+            opened = False
+            continue
+        if part is None:
+            if line.startswith("Read it") or line.startswith("Written by"):
+                continue
+            if line.startswith("Parts: "):
+                names = re.findall(r"`([^`]+)`", line)
+                out.append('<ul class="parts">' + "".join(f'<li><a href="#{slug(n)}"><code>{n}</code></a></li>' for n in names) + "</ul>")
+            else:
+                out.append(line)
+            continue
+        parts[part].append(line)
+        m = re.match(r"- \*\*(.+?)\*\*(!?) (.*)$", line)
+        if not m:
+            if line and any(l.startswith("- ") for l in parts[part][:-1]):
+                raise SystemExit(f"fields.md: a text after the fields of {part}")
+            out.append(line)
+            continue
+        if not any(l.startswith("- ") for l in parts[part][:-1]):
+            out.append('<dl class="fields">')
+        name, must, rest = m.groups()
+        kind, _, about = rest.partition(": ") if ": " in re.sub(r"\{name: [^}]*\}", lambda x: x[0].replace(": ", ":~"), rest) else (rest, "", "")
+        if rest.startswith("{name: "):
+            close = rest.index("}") + 1
+            kind, _, about = rest[close:].partition(": ")
+            kind = rest[:close] + kind
+        key = f"{part}.{name}"
+        out.append(f'<div id="{key}"><dt><a href="#{key}"><code>{name}</code></a>{" <em>required</em>" if must else ""}</dt><dd><span class="type">{inline(kind)}</span>{" " + inline(about) if about else ""}</dd></div>')
+        entries.append((key, about or kind, kind, line))
+    out.append("</dl>")
+    return "\n".join(out), parts, entries
+
+
+def tables(text):
+    """Every table of a text: its heading, its head and its rows."""
+    lines, heading, i = text.split("\n"), "", 0
+    while i < len(lines):
+        if lines[i].startswith("#"):
+            heading = lines[i].lstrip("# ")
+        if lines[i].startswith("| ") and i + 1 < len(lines) and lines[i + 1].startswith("|-"):
+            cut = lambda l: [c.strip() for c in l.strip().strip("|").split(" | ")]
+            head, rows, i = cut(lines[i]), [], i + 2
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append(cut(lines[i]))
+                i += 1
+            yield heading, head, rows
+        i += 1
+
+
+def codes_page(text):
+    """One entry for each code of `check`, of `critique` and of a failed command, from the tables of notes.md."""
+    repair, groups = {}, {}
+    text = text.replace("](#", "](notes.md#")
+    exits = ""
+    for heading, head, rows in tables(text):
+        for row in rows:
+            names = re.findall(r"`([a-z_]+)`", row[0])
+            if head[0] == "Finding":
+                for n in names:
+                    repair[n] = (row[1], row[2])
+            elif head[0] in ("Code", "`error`"):
+                group = {"Notes from `bm check`": "Notes of `bm check`", "When a command fails": "Errors of a command"}.get(heading, "Findings of `bm critique`")
+                for n in names:
+                    groups.setdefault(group, {})[n] = (names, row)
+        if head[0] == "Exit code":
+            exits = "\n".join(["| " + " | ".join(r) + " |" for r in [head, ["---"] * len(head), *rows]])
+    out = ["Every code has an anchor of its own, such as [`#foot_slide`](#foot_slide). How to read the reports as a whole stands in [notes.md](notes.md).", ""]
+    entries = []
+    for group in ("Notes of `bm check`", "Findings of `bm critique`", "Errors of a command"):
+        out += [f"## {group}", ""]
+        if group.startswith("Errors"):
+            out += ["With `--json` a failed command prints one object with `exit`, `error`, `message` and `notes`. An `error` can also be a code of `bm check` from above, such as `out_of_range`.", ""]
+        for n, (names, row) in groups[group].items():
+            meaning, cure = (row[2], row[3]) if group.startswith("Errors") else (row[1], row[2])
+            out += [f"### {n}", ""]
+            if len(names) > 1:
+                others = ", ".join(f"[`{o}`](#{o})" for o in names if o != n)
+                out += [f"Explained together with {others}.", ""]
+            out += [(f"Exit code {row[1]}: " if group.startswith("Errors") else "") + meaning[0].upper() + meaning[1:] + ".", "", "**What to do:** " + cure + ".", ""]
+            if n in repair:
+                out += [f"**It usually means** {repair[n][0]}. First repair: {repair[n][1]}.", ""]
+            entries.append((n, meaning, cure, group))
+    out += ["## Exit codes", "", exits]
+    return "\n".join(out), entries
+
+
+def commands(bm):
+    """Every command: its words, its one line, its usage and the rows of its arguments and options."""
+    found = []
+
+    def below(words):
+        text = run(bm, *words, "--help")
+        if not words:
+            text = text[text.index("Usage:"):]
+        sections, part = {}, "about"
+        for line in text.split("\n"):
+            m = re.match(r"(Commands|Options|Arguments|Usage):(.*)$", line)
+            if m:
+                part = m[1]
+                sections[part] = [m[2].strip()] if m[2].strip() else []
+            elif line.strip():
+                sections.setdefault(part, []).append(line)
+        def rows(name):
+            out = []
+            for line in sections.get(name, []):
+                m = re.match(r" {2,6}(\S.*?)(?: {2,}(\S.*))?$", line)
+                if m and (m[1].startswith(("-", "<", "[")) or name == "Commands") and not line.startswith(" " * 8):
+                    out.append([m[1], m[2] or ""])
+                else:
+                    out[-1][1] = f"{out[-1][1]} {line.strip()}".strip()
+            return out
+        if words:
+            found.append((words, " ".join(sections.get("about", [])), sections["Usage"][0], rows("Arguments"), [r for r in rows("Options") if "--help" not in r[0]]))
+        for name, _ in rows("Commands"):
+            if name != "help":
+                below([*words, name])
+
+    below([])
+    return found
+
+
+def commands_page(bm, features):
+    out = ["Each entry is what `bm COMMAND --help` prints, with the line of the [map](features.md#commands). `bm --help` alone lists the commands. Exit codes: [codes.md](codes.md#exit-codes).", ""]
+    entries = []
+    said = {tuple(re.match(r"`bm ((?:[a-z]+ ?)+)", row[0])[1].split()): row for _, head, rows in tables(features) if head[0] == "Command" for row in rows if re.match(r"`bm [a-z]", row[0])}
+    cell = lambda s: s.replace("|", "\\|")
+    for words, about, usage, arguments, options in commands(bm):
+        name = "bm " + " ".join(words)
+        row = said.get(tuple(words))
+        out += [f"## {name}", "", about + ".", "", "```sh", usage, "```", ""]
+        if row:
+            out += ["**In use:** " + row[0] + ": " + row[1] + ".", ""]
+        if arguments:
+            out += ["| Argument | |", "|---|---|", *(f"| `{cell(a)}` | {cell(b)} |" for a, b in arguments), ""]
+        if options:
+            out += ["| Option | |", "|---|---|", *(f"| `{cell(a)}` | {cell(b)} |" for a, b in options), ""]
+        entries.append((name, about, row[0].strip("`") if row else usage, slug(name)))
+    return "\n".join(out), entries
+
+
+def ask_tools(bm):
+    asked = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "docs", "version": "1"}}},
+             {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    with tempfile.TemporaryDirectory() as folder:
+        said = subprocess.run([bm, "mcp", "--root", folder], input="".join(json.dumps(a) + "\n" for a in asked), capture_output=True, text=True, timeout=60).stdout
+    return next(m["result"]["tools"] for m in map(json.loads, said.splitlines()) if m.get("id") == 2)
+
+
+def tools_page(bm):
+    out = ["`bm mcp --root DIR` serves these tools over standard input and output by the Model Context Protocol. How to set it up: [setup.md](setup.md#as-tools-of-an-agent). Paths count from the root, and nothing outside of it is read or written.", ""]
+    entries = []
+    for tool in ask_tools(bm):
+        shape = tool["inputSchema"]
+        must = shape.get("required", [])
+        out += [f"## {tool['name']}", "", tool["description"], ""]
+        if shape.get("properties"):
+            out += ["| Input | Type | |", "|---|---|---|"]
+            for name, p in shape["properties"].items():
+                kinds = p.get("type", "any")
+                kind = " or ".join(k for k in (kinds if isinstance(kinds, list) else [kinds]) if k != "null")
+                about = p.get("description", "") + (f" Default: `{json.dumps(p['default'])}`." if p.get("default") is not None else "")
+                out.append(f"| `{name}`{' (required)' if name in must else ''} | {kind} | {about.strip()} |".replace("||", "| |"))
+            out.append("")
+        example = {n: {"scene": "scene.json", "out": "film.mp4", "file": "walk.piv", "kind": "humanoid"}.get(n, "...") for n in must}
+        entries.append((tool["name"], tool["description"], json.dumps({"name": tool["name"], "arguments": example})))
+    return "\n".join(out), entries
+
+
+def recipe_text(name, section):
+    source = (SKILL / f"recipes/{name}.json").read_text().rstrip("\n")
+    return f"# Recipe: {name}\n\nRead it when the film should be like this one: change the scene below rather than begin with nothing.\n\n{section.strip()}\n\nThe file: [{name}.json]({URL}/skill/recipes/{name}.json), in the skill `recipes/{name}.json`.\n\n## The scene\n\n```json\n{source}\n```\n"
+
+
+# ---- all of it
+
+def build(bm):
+    """Every page: name to (chapter, text for machines or none), and the lines of the index."""
+    chapters, index = {}, []
+    listed = [n for _, names in SECTIONS for n in names]
+    unlisted = {p.stem for p in REFS.glob("*.md")} - set(listed)
+    assert not unlisted, f"site/docs.py: give these chapters a place in SECTIONS: {unlisted}"
+    features = (REFS / "features.md").read_text()
+    notes = (REFS / "notes.md").read_text()
+
+    def add(kind, feature, words, page, anchor="", example=""):
+        index.append({"kind": kind, "feature": feature, "words": " ".join(re.sub(r"[`*]", "", words).split()), "page": f"/docs/{page}/" if page else "/docs/", "anchor": anchor, "example": example})
+
+    for name in listed:
+        if (REFS / f"{name}.md").exists():
+            chapters[name] = Chapter(name, (REFS / f"{name}.md").read_text(), SKILL)
+    for name, text in (("evidence", (ROOT / "docs/evidence.md").read_text()), ("changelog", (ROOT / "CHANGELOG.md").read_text())):
+        title, rest = text.split("\n", 1)
+        chapters[name] = Chapter(name, f"{title}\n\n{WHEN[name]}\n{rest}", ROOT)
+    codes, code_entries = codes_page(notes)
+    chapters["codes"] = Chapter("codes", f"# Notes and errors, one by one\n\n{WHEN['codes']}\n\n{codes}", SKILL)
+    help_text, command_entries = commands_page(bm, features)
+    chapters["commands"] = Chapter("commands", f"# Commands\n\n{WHEN['commands']}\n\n{help_text}", SKILL)
+    tool_text, tool_entries = tools_page(bm)
+    chapters["tools"] = Chapter("tools", f"# MCP tools\n\n{WHEN['tools']}\n\n{tool_text}", SKILL)
+    body, parts, field_entries = fields_page((REFS / "fields.md").read_text())
+    chapters["fields"].body = body
+    sections = dict(re.findall(r"(?ms)^## (\w+)\n(.*?)(?=^## |\Z)", (REFS / "recipes.md").read_text()))
+    assert sorted(sections) == RECIPES, f"recipes.md tells of {sorted(sections)}, and the skill has {RECIPES}"
+    for name in RECIPES:
+        chapters[f"recipes/{name}"] = Chapter(f"recipes/{name}", recipe_text(name, sections[name]), SKILL)
+
+    for name, c in chapters.items():
+        add("page", c.title, c.when, name)
+        for level, title in re.findall(r"(?m)^(##+) (.+)$", re.sub(r"(?ms)^```.*?^```$", "", c.twin)):
+            if name not in ("codes", "commands", "tools", "fields", "evidence", "changelog") and not name.startswith("recipes"):
+                add("section", re.sub(r"[`*]", "", title), c.title, name, slug(title))
+    for heading, head, rows in tables(features):
+        if head[0] == "Feature":
+            for row in rows:
+                add("feature", re.sub(r"`", "", row[0]), f"{heading}. {row[0]}", "features", feature_id(row[0]), row[1].strip("`"))
+    for name in RECIPES:
+        add("recipe", name, sections[name].split("-->", 1)[1].strip().split("\n")[0], f"recipes/{name}", "", f"{URL}/skill/recipes/{name}.json")
+    examples = field_examples(bm)
+    for key, about, kind, _ in field_entries:
+        part, field = key.rsplit(".", 1)
+        add("field", key, f"{about} ({re.sub(r'`', '', kind)})" if about != kind else kind, "fields", key, examples.get((part, field), ""))
+    for name, meaning, cure, group in code_entries:
+        add("code", name, f"{meaning}. What to do: {cure}", "codes", name)
+    for name, about, example, anchor in command_entries:
+        add("command", name, about, "commands", anchor, example)
+    for name, about, example in tool_entries:
+        add("tool", name, about, "tools", name, example)
+    return chapters, index, parts
+
+
+def field_examples(bm):
+    """The shortest value of each field in the scenes of the skill and the examples: (part, field) to `"field": value`."""
+    schema, found = ranges.Schema(bm), {}
+    scenes = [*(SKILL / "recipes").glob("*.json"), *(ROOT / "examples").glob("*.json"), ROOT / "tools/probe.json"]
+    for path in scenes:
+        if path.stat().st_size > 400_000:
+            continue
+        scene = json.loads(path.read_text())
+        for name, _, at in schema.places(scene, {"$ref": "#/$defs/Scene"}, "Scene"):
+            here = follow(scene, at)
+            for field, v in here.items() if isinstance(here, dict) else ():
+                said = f"{json.dumps(field)}: {json.dumps(v, ensure_ascii=False)}"
+                if len(said) <= 160 and (name, field) not in found:
+                    found[name, field] = said
+    return found
+
+
+def follow(value, path):
+    for step in path:
+        value = value[step]
+    return value
+
+
+def write(bm):
+    chapters, index, parts = build(bm)
+    shutil.rmtree(PAGES, ignore_errors=True)
+    for old in PUBLIC.glob("*"):
+        if old != MEDIA:
+            shutil.rmtree(old) if old.is_dir() else old.unlink()
+    (PUBLIC.parent / "docs.md").unlink(missing_ok=True)
+
+    def save(path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    for name, c in chapters.items():
+        front = {"title": c.title.replace("`", ""), "description": re.sub(r"[`*]", "", re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", c.when))}
+        save(PAGES / f"{name}.md", "---\n" + "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in front.items()) + f"\n---\n\n<p class=\"when\">{inline(c.when)}</p>\n\n{c.body}\n")
+        head = f"# {c.title}\n\n{c.when}\n\nPage: {URL}/docs/{name}/ · all pages: {URL}/docs.md · search: {URL}/docs/index.json\n\n"
+        twin = c.twin
+        if name == "fields":
+            intro, rest = twin.split("\n## ", 1)
+            intro = intro.split("\nParts: ")[0]
+            twin = intro + f"\n\nEach part is also a small file of its own: `{URL}/docs/fields/NAME.md`, such as {URL}/docs/fields/Key.md. The names:\n\n" + " ".join(f"`{n}`" for n in parts) + "\n\n## " + rest
+        save(PUBLIC / f"{name}.md", head + twin + "\n")
+        for address, scene in c.scenes.items():
+            save(ROOT / f"site/public{address}", scene)
+    for part, lines in parts.items():
+        save(PUBLIC / f"fields/{part}.md", f"# {part}\n\nPart of {URL}/docs/fields.md, where the signs are explained. Anchors: {URL}/docs/fields/#{part}.FIELD\n\n" + "\n".join(lines).strip() + "\n")
+
+    front = ["# Documentation of BloodyMary (`bm`)", "", "Read it first to find the page you need: every page of the documentation, with one line on when to read it.", "",
+             "`bm` turns one JSON scene into a film. There is no public download yet; [start.md](start.md) says what to do then. New here? Begin with [start.md](start.md).", ""]
+    for title, names in SECTIONS:
+        front += [f"## {title}", ""] + [f"- [{label}]({n}.md): {brief(chapters[n].when)}" for n, label in names.items()]
+        front += [f"  - [{r}](recipes.md#{r}): {brief_recipe(index, r)}" for r in RECIPES] if title == "Recipes" else []
+        front.append("")
+    front += ["## For machines", "", f"- Every page is also Markdown: the same address with `.md` instead of the last `/`, or ask for `Accept: text/markdown`.",
+              f"- [index.json]({URL}/docs/index.json): {len(index)} entries, one for each page, feature, field, code, command, tool and recipe, with `feature`, `words`, `page`, `anchor` and `example`.",
+              f"- [One file for each part of a scene]({URL}/docs/fields.md), such as [Key]({URL}/docs/fields/Key.md).",
+              f"- [llms.txt]({URL}/llms.txt), [everything in one file]({URL}/llms-full.txt), [JSON Schema]({URL}/schema.json).", ""]
+    home = Chapter("index", "\n".join(front), SKILL)
+    save(PAGES / "index.md", f"---\ntitle: Documentation\ndescription: \"How to make a film with bm: every page, with one line on when to read it.\"\n---\n\n{home.body}\n")
+    save(PUBLIC.parent / "docs.md", f"# {home.title}\n\nPage: {URL}/docs/\n\n{home.twin}\n")
+    save(PUBLIC / "index.json", json.dumps({"about": "Everything the documentation of BloodyMary (bm) has a place for. `page` + '#' + `anchor` is the address; the page as Markdown is `page` without its last '/', and '.md'.", "url": URL, "entries": index}, ensure_ascii=False, separators=(",", ":")) + "\n")
+    bar = [{"label": title, "items": [{"label": label, "link": f"/docs/{n}/"} for n, label in names.items()] + ([{"label": r, "link": f"/docs/recipes/{r}/"} for r in RECIPES] if title == "Recipes" else [])} for title, names in SECTIONS]
+    save(ROOT / "site/src/data/sidebar.json", json.dumps(bar, indent=1, ensure_ascii=False) + "\n")
+    stale = [k for k, p in pictures(chapters).items() if state().get(k) != mark(p) or not (MEDIA / f"{k}.webp").exists()]
+    if stale:
+        sys.exit(f"site/docs.py: these pictures are older than their scenes, run site/make.sh pictures: {' '.join(stale)}")
+    print(f"docs: {len(chapters) + 1} pages, {len(index)} entries, {sum(len(c.scenes) for c in chapters.values())} scenes, {len(pictures(chapters))} pictures")
+
+
+def brief(when):
+    """The line of a page without its `Read it when`, for lists."""
+    said = re.sub(r"^Read it (when |for |before |after |first )?", lambda m: {"before ": "before ", "after ": "after ", "for ": "", "first ": "first "}.get(m[1] or "", ""), when)
+    return said[0].lower() + said[1:]
+
+
+def brief_recipe(index, name):
+    return next(e["words"] for e in index if e["kind"] == "recipe" and e["feature"] == name)
+
+
+# ---- pictures
+
+def pictures(chapters):
+    found = {}
+    for c in chapters.values():
+        for key, picture in c.pictures.items():
+            assert key not in found or found[key][1] == picture[1], f"two pictures are named {key}"
+            found[key] = picture
+    return found
+
+
+def mark(picture):
+    return hashlib.sha256(json.dumps([picture[0], picture[1], picture[3]], sort_keys=True).encode()).hexdigest()[:16]
+
+
+def state():
+    path = MEDIA / "made.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def draw(bm):
+    chapters, _, _ = build(bm)
+    asked, made = pictures(chapters), state()
+    MEDIA.mkdir(parents=True, exist_ok=True)
+
+    def one(item):
+        key, picture = item
+        kind, scene, folder, frame = picture
+        scene = json.loads(json.dumps(scene))
+        if "background" not in scene["canvas"] and "place" not in scene:
+            scene["canvas"]["background"] = {"type": "solid", "color": "#8fa9a0"}
+        wide, high = shown(scene["canvas"], 720 if kind == "clip" else 320)
+        source = folder / f".docs_{key}.json"
+        source.write_text(json.dumps(scene))
+        with tempfile.TemporaryDirectory() as work:
+            try:
+                if kind == "still":
+                    run(bm, "render", str(source), "-o", f"{work}/a.png", "--frame", str(frame))
+                else:
+                    run(bm, "render", str(source), "-o", f"{work}/a.mp4", "--quality", "14")
+                    run("ffmpeg", "-v", "error", "-y", "-i", f"{work}/a.mp4", "-vf", f"scale={wide}:{high}:flags=lanczos", "-c:v", "libx264", "-preset", "slower", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart", str(MEDIA / f"{key}.mp4"))
+                    long = float(run("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f"{work}/a.mp4"))
+                    run("ffmpeg", "-v", "error", "-y", "-ss", f"{long * .72:.2f}", "-i", f"{work}/a.mp4", "-frames:v", "1", f"{work}/a.png")
+                run("cwebp", "-quiet", "-q", "62", "-m", "6", "-resize", str(wide), str(high), f"{work}/a.png", "-o", str(MEDIA / f"{key}.webp"))
+            except subprocess.CalledProcessError as e:
+                return key, f"{' '.join(map(str, e.cmd))[:200]}\n{e.stdout}{e.stderr}"
+            finally:
+                source.unlink()
+        return key, None
+
+    todo = [(k, p) for k, p in asked.items() if made.get(k) != mark(p) or not (MEDIA / f"{k}.webp").exists()]
+    wrong = []
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for key, failed in pool.map(one, todo):
+            print(key, failed or "")
+            wrong += [key] if failed else []
+            made[key] = mark(asked[key])
+    made = {k: v for k, v in sorted(made.items()) if k in asked and k not in wrong}
+    for path in MEDIA.iterdir():
+        if path.stem not in made and path.name != "made.json":
+            path.unlink()
+    (MEDIA / "made.json").write_text(json.dumps(made, indent=1) + "\n")
+    if wrong:
+        sys.exit(1)
+
+
+# ---- the proof
+
+def prove(folder, bm):
+    chapters, index, parts = build(bm)
+    wrong = []
+
+    def check(item):
+        name, scene = item
+        path = ROOT / f".try_docs_{abs(hash(name + scene))}.json"
+        path.write_text(scene)
+        try:
+            done = subprocess.run([bm, "check", str(path), "--json"], capture_output=True, text=True)
+        finally:
+            path.unlink()
+        if done.returncode == 0:
+            return None
+        said = json.loads(done.stdout)
+        return f"{name}: " + "; ".join(f"{n['path']} {n['message']}" for n in said.get("notes", []) if n["level"] == "error") + (said.get("message") or "")
+
+    asked = [c for chapter in chapters.values() for c in chapter.checks]
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        wrong += [w for w in pool.map(check, asked) if w]
+
+    # every link and anchor of the built pages and of the Markdown twins
+    sites = {}
+    for p in folder.rglob("*.html"):
+        text = p.read_text()
+        address = "/" + p.relative_to(folder).as_posix().removesuffix("index.html")
+        sites[address] = (set(re.findall(r'\sid="?([^"\s>]+)', text)), [html.unescape(a) for a in re.findall(r'<(?:a|link|img|video|script|source)\b[^>]*?\s(?:href|src|poster)="([^"]+)"', text)])
+        sites[address][1].extend(re.findall(r'poster="([^"]+)"', text))
+    count = 0
+
+    def target(where, link):
+        nonlocal count
+        link = link.removeprefix(URL) if link.startswith(URL) else link
+        if re.match(r"[a-z]+:", link) or link == "":
+            return
+        count += 1
+        path, _, anchor = link.partition("#")
+        path = path.split("?")[0] or where
+        real = folder / path.lstrip("/")
+        there = path in sites or (path + "/") in sites or real.is_file()
+        if not there:
+            wrong.append(f"{where}: dead link {link}")
+        elif anchor:
+            page = path if path in sites else path + "/" if path + "/" in sites else re.sub(r"\.md$", "/", path)
+            if page in sites and anchor not in sites[page][0]:
+                wrong.append(f"{where}: dead anchor {link}")
+
+    others = ("/capabilities",)  # pages that a branch of its own brings
+    for address, (_, found) in sites.items():
+        if address.startswith("/docs/"):
+            for link in found:
+                if not (link.rstrip("/") in others and link.rstrip("/") + "/" not in sites):
+                    target(address, link)
+    for p in [folder / "docs.md", folder / "llms.txt", *(folder / "docs").rglob("*.md")]:
+        for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?ms)^```.*?^```$|`[^`\n]*`", "", p.read_text())):
+            target("/" + p.relative_to(folder).as_posix(), link)
+
+    # everything of the engine has a place, and every entry of the index leads there
+    for e in index:
+        if e["page"] not in sites or e["anchor"] and e["anchor"] not in sites[e["page"]][0]:
+            wrong.append(f"index.json: {e['kind']} {e['feature']} has no place at {e['page']}#{e['anchor']}")
+    have = {(e["kind"], e["feature"]) for e in index}
+    need = lambda kind, names: wrong.extend(f"the docs do not have the {kind} {n}" for n in sorted(names) if (kind, n) not in have)
+    schema = ranges.Schema(bm)
+    whole = {"Paint", "Attachment", "Action", "EffectKind", "Filter", "Form"}  # their variants are listed one by one
+    shared = {"id", "start", "duration", "intensity"}
+    need("field", {f"{n}.{f}" for n in schema.names if n not in whole for f, s in schema.parts[n].get("properties", {}).items()
+                   if not (f == "type" and "const" in s) and not (n.startswith("Action.") and n != "Action.move" and f in shared)})
+    page = lambda n: "/docs/" + n + "/"
+    ids = sites[page("fields")][0]
+    wrong += [f"the docs do not have the part {n}" for n in schema.names if n not in whole and slug(n) not in ids]
+    need("command", {"bm " + " ".join(c[0]) for c in commands(bm)})
+    need("tool", {t["name"] for t in ask_tools(bm)})
+    snake = lambda s: re.sub(r"(?<!^)(?=[A-Z])", "_", s).lower()
+    words = lambda f: {snake(w) for w in re.findall(r"\b[A-Z]\w+", re.sub(r"//.*", "", re.search(r"pub enum Code \{(.*?)\}", (ROOT / f).read_text(), re.S)[1]))}
+    known = words("engine/check.blood") | words("engine/critique.blood")
+    sources = [p.read_text() for p in (ROOT / "cli").glob("*.blood") if not p.stem.endswith("_tests") and p.stem != "book"]
+    failures = {w for t in sources for w in re.findall(r'(?:failure\(\s*[\w.]+,\s*|exit: [\w.]+, error: )"([a-z_]+)"', t)}
+    need("code", known | failures)
+    notes = (REFS / "notes.md").read_text()
+    wrong += [f"notes.md does not say what {w} means" for w in sorted(words("engine/codec.blood")) if f"`{w}`" not in notes]
+    exits = set(re.findall(r"pub const [A-Z]+: u8 = (\d)", (ROOT / "cli/main.blood").read_text()))
+    wrong += [f"notes.md has no exit code {n}" for n in exits if f"| `{n}` |" not in notes]
+    if wrong:
+        sys.exit("the docs do not hold:\n  " + "\n  ".join(wrong))
+    kinds = {k: sum(e["kind"] == k for e in index) for k in dict.fromkeys(e["kind"] for e in index)}
+    print(f"docs hold: {len(asked)} scenes pass bm check, {count} links and anchors live, " + ", ".join(f"{n} {k}s" for k, n in kinds.items()))
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    default = str(ROOT / "out/bm")
+    if args[:1] == ["prove"]:
+        prove(pathlib.Path(args[1]).resolve(), args[2] if len(args) > 2 else default)
+    elif args[:1] == ["pictures"]:
+        draw(args[1] if len(args) > 1 else default)
+    else:
+        write(args[0] if args else default)
