@@ -155,10 +155,34 @@ priv fn Tree.remove(mut t: Tree, pointer: str) -> u32 fails { Refused } {
     }
 }
 
+/// A number as its sign, its digits without zeros around them, and the power of ten of the last digit.
+/// `.None` when the power itself is beyond counting.
+priv fn decimal(text: str) -> Option<(bool, str, i64)> {
+    let at = text.find("e") ?? (text.find("E") ?? text.len())
+    let power: i64 = 0
+    if at < text.len() { power = (try std.num.parse_i64(text[at + 1..].clone().replace("+", ""))).ok()? }
+    if power > 1000000000000 || power < -1000000000000 { return .None }
+    let digits = ""
+    let broken = false
+    let minus = false
+    for i in 0..at {
+        let c = text.byte(i)
+        if c == '-' { minus = true; continue }
+        if c == '.' { broken = true; continue }
+        if broken { power -= 1 }
+        if c != '0' || !digits.is_empty() { digits.push(text[i..i + 1]) }
+    }
+    let end = digits.len()
+    while end > 0 && digits.byte(end - 1) == '0' { end -= 1; power += 1 }
+    // Zero has no sign and no size.
+    if end == 0 { return .Some((false, "", 0)) }
+    .Some((minus, digits[..end].clone(), power))
+}
+
 /// Equal as RFC 6902 has it: the order of members and the way a number is written do not count.
 priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
     match (a, b) {
-        (.Number { .. }, .Number { .. }) => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
+        (.Number { .. }, .Number { .. }) => a == b || (decimal(a.encode()) is .Some(x) && decimal(b.encode()) == .Some(x)),
         (.List { items: x }, .List { items: y }) => {
             if x.len() != y.len() { return false }
             for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
