@@ -5,8 +5,9 @@ namespace bm.studio
 pub const BLOWS: [str; 5] = ["punch", "kick", "slash", "thrust", "slam"]
 pub const ANSWERS: [str; 6] = ["hit", "block", "dodge", "stagger", "shatter", "down"]
 
-/// Somebody in a fight: where it stands when all that was said so far is done.
-priv struct Fighter { who: Who, x: f64, acts: Vec<str>, keys: Vec<str> }
+/// Somebody in a fight: where it stands when all that was said so far is done, and the blow that each of its actions and
+/// keys belongs to.
+priv struct Fighter { who: Who, x: f64, acts: Vec<str>, keys: Vec<str>, acts_of: Vec<str> = [], keys_of: Vec<str> = [] }
 
 /// How far a blow reaches as a share of the height, and the ticks to its contact.
 priv fn reach_of(blow: str) -> (f64, i64) { match blow { "kick" => (0.47, 10), "slash" => (0.6, 18), "thrust" => (0.72, 14), "slam" => (0.5, 31), _ => (0.43, 10) } }
@@ -118,6 +119,7 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
         }
         t = land + (if big { 40.0 } else if answer == "block" { 18.0 } else if answer == "dodge" { 12.0 } else if answer == "shatter" { 14.0 } else { 11.0 })
         s.stamp(here)
+        for f in mut two { reach(mut f.acts_of, f.acts.len(), here); reach(mut f.keys_of, f.keys.len(), here) }
         // The stop that the shot asks for is held by the blow itself.
         for x in mut two[me].acts { if x.contains("'id':${quoted(id)}") { x = x.replace("'intensity':", "'stop':${s.ticks(3.0 + 3.0 * force)},'stops':[${quoted(ids[you])}],'intensity':") } }
     }
@@ -132,10 +134,28 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
             if first > 1.0 {
                 if acts.is_empty() { for x in w.acts { first = bm.num.min(first, num_of(json(x), "start", 0.0)) } }
                 acts.insert(0, json("{'type':'idle','start':0,'duration':${std.num.max(1i64, first.to_i64() - 1)}}")) ?? ()
+                s.acts[i].insert(0, Mark { at: at.clone() }) ?? ()
             }
-            for x in w.acts { acts.push(json(x)) }
+            // What the scene has for after the fight stays after it.
+            let to = acts.len()
+            if !w.acts.is_empty() {
+                let start = num_of(json(w.acts[0]), "start", 0.0)
+                to = acts.find_index { x => num_of(x, "start", -1.0) > start } ?? acts.len()
+            }
+            for k in 0..w.acts.len() {
+                acts.insert(to + k, json(w.acts[k])) ?? ()
+                s.acts[i].insert(to + k, Mark { at: w.acts_of[k].clone() }) ?? ()
+            }
             let keys = list_of(a, "keys")
-            for x in w.keys { keys.push(json(x)); s.marks[i].push(Mark { at: at.clone() }) }
+            // A face that the scene gives its actor is not made up again.
+            let (faced, lives) = (keys.any({ k => !field(k, "face").is_null() || !field(k, "expression").is_null() }), keys.any({ k => !field(k, "alive").is_null() }))
+            for k in 0..w.keys.len() {
+                let x = json(w.keys[k])
+                if faced { x = without(x, "face") }
+                if lives { x = without(x, "alive") }
+                keys.push(x)
+                s.marks[i].push(Mark { at: w.keys_of[k].clone() })
+            }
             if !keys.is_empty() && field(keys[0], "pose").is_null() { let k = with(keys[0], "pose", .Str("@guard")); keys[0] = k }
             // Those on beats are put in their order when the beats are known.
             if keys.all({ k => field(k, "t").is_number() }) {
@@ -143,7 +163,7 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
                 keys = [keys[k].clone() for k in to]
                 s.marks[i] = [s.marks[i][k].clone() for k in to]
             }
-            a = with(with(with(a, "actions", list_from(acts)), "keys", list_from(keys)), "guard", .Bool(true))
+            a = with(with(with(a, "actions", list_from(acts)), "keys", list_from(keys)), "guard", if field(a, "guard").is_null() { .Bool(true) } else { field(a, "guard") })
             actors[i] = a
         }
     }
