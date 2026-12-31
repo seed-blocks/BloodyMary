@@ -252,3 +252,23 @@ test "tracks and notes that are heard for too long together are refused" {
     let d = compiled("{\"music\":{\"notes\":[${std.text.join(notes, ",")}]}}", "", 24000)?
     assert d.model is .None && d.notes[0].path == "/audio/music/notes"
 }
+
+test "a blow that lands with a hit-stop is heard as it lands, not after the stop" {
+    let s = bm.preset.humanoid()
+    s.duration = 120
+    s.actors[0].id = "foe"
+    s.actors[0].play = []
+    let hero = s.actors[0].clone()
+    hero.id = "hero"
+    hero.actions = [.Slash { id: .Some("cut"), start: .Some(30), stop: 6, stops: ["foe"] }]
+    s.audio = .Some(bm.spec.Audio { auto: true })
+    s.actors.push(hero)
+    let text = bm.spec.write(s).replace("\"id\":\"foe\",", "\"id\":\"foe\",\"actions\":[{\"type\":\"hit\",\"start\":\"cut.contact\"}],").replace("\"duration\":120", "\"duration\":120,\"beats\":{\"lands\":\"cut.contact\"}")
+    let got = bm.beats.read(text)?
+    let .Some(scene) = move got.scene else { assert got.notes[0].message == ""; return }
+    let lands = (scene.beats.lookup("lands") ?? 0).to_f64()
+    let c = bm.check.compile(scene, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert c.notes[0].message == ""; return }
+    let ticks = [x.tick for x in bm.cues.find(bm.eval.prepare(move m)) if x.why is .Impact]
+    assert lands > 30.0 && ticks == [lands]
+}
