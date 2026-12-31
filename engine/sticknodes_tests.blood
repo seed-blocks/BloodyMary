@@ -576,8 +576,9 @@ test "bytes after a compressed figure are refused" {
 
 test "all kinds of assets share one limit" {
     let p = bm.sticknodes.Project {}
-    for i in 0..8192 { p.sounds.push("$i") }
-    p.sprites = Vec.filled(8192, bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] })
+    let half = bm.sticknodes.MAX_ASSETS / 2
+    for i in 0..half { p.sounds.push("$i") }
+    p.sprites = Vec.filled(half, bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] })
     assert (try bm.sticknodes.read_project(bm.sticknodes.write_project(p))).is_ok()
     p.clips = [bm.sticknodes.Clip {}]
     let over = bm.sticknodes.write_project(p)
@@ -585,7 +586,7 @@ test "all kinds of assets share one limit" {
     // A movie clip file holds its clip as well.
     let movie = bm.sticknodes.write_movie(p)
     assert (try bm.sticknodes.read_movie(movie)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
-    p.sounds.truncate(8191)
+    p.sounds.truncate(half - 1)
     assert (try bm.sticknodes.read_movie(bm.sticknodes.write_movie(p))).is_ok()
 }
 
@@ -992,17 +993,18 @@ test "colours and widths are written as they are drawn" {
 
 test "a scene larger than a project is cut where the format ends" {
     // One rig more than there is room for, and an actor on the first and on the last.
+    let room = bm.sticknodes.MAX_ASSETS
     let rigs = ""
-    for i in 0..16385 {
+    for i in 0..room + 1 {
         if i > 0 { rigs.push(",") }
         rigs.push("{\"id\":\"r$i\",\"bones\":[{\"id\":\"b\"}],$BARE}")
     }
-    let actors = "{\"id\":\"a\",\"rig\":\"r0\",\"layer\":\"l\"},{\"id\":\"z\",\"rig\":\"r16384\",\"layer\":\"l\"}"
+    let actors = "{\"id\":\"a\",\"rig\":\"r0\",\"layer\":\"l\"},{\"id\":\"z\",\"rig\":\"r$room\",\"layer\":\"l\"}"
     let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rigs],\"actors\":[$actors]}")?
     let low = bm.lower_nodes.stknds(p)
-    assert low.losses.len() == 1 && low.losses[0].message.contains("from 16384 on")
+    assert low.losses.len() == 1 && low.losses[0].message.contains("from $room on")
     let back = bm.sticknodes.read_project(std.compress.gzip.decompress(low.bytes, 100000000)?)?
-    assert back.figures.len() == 16384 && back.frames[0].items.len() == 1
+    assert back.figures.len() == room && back.frames[0].items.len() == 1
 }
 
 test "a project stays within the bytes it is given" {
