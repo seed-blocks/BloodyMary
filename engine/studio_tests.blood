@@ -32,6 +32,34 @@ test "every place passes the check at every hour" {
     for p in bm.studio.PLACES { for t in bm.studio.TIMES { assert compiled(scene("\"place\":{\"name\":\"$p\",\"time\":\"$t\"},\"look\":\"soft3d\""))?.model.is_some() } }
 }
 
+test "a named close shot uses the drawn rest height of small, tall and scaled rigs" {
+    for (high, scale, size, expected) in [(100i64, 1.0f64, "", 100.0f64), (400, 1.0, "", 400.0), (100, 2.0, "", 200.0),
+        (400, 1.0, ",\"size\":100", 100.0), (400, 1.0, ",\"size\":300", 300.0)] {
+        let text = scene("\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":${high - 10},\"angle\":-90}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":10,\"color\":\"#123456\"}}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\"$size,\"keys\":[{\"t\":0,\"x\":150,\"y\":160,\"scale\":$scale}]}],\"shots\":[{\"type\":\"close\",\"on\":\"a\"}]")
+        let c = compiled(text)?
+        let .Some(m) = move c.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        let frame = bm.eval.Frame.new()
+        bm.eval.frame(p, 0.0, mut frame)
+        let box = frame.actors[0].bounds
+        assert bm.num.abs(box.y1 - box.y0 - expected) < 0.01
+        assert bm.num.abs(frame.calm.span - (0.36 * expected) / 180.0) < 0.001
+        assert frame.calm.y > box.y0 && frame.calm.y < box.y0 + 0.2 * expected
+    }
+}
+
+test "custom medium and wide shots sample scale at the cut and keep an explicit zoom" {
+    let text = scene(r##""layers":[{"id":"l"}],"rigs":[{"id":"r","bones":[{"id":"b","length":390,"angle":-90}],"slots":[{"id":"s","bone":"b","shape":{"type":"capsule","width":10,"color":"#123456"}}]}],"actors":[{"id":"a","rig":"r","layer":"l","keys":[{"t":0,"x":150,"y":160,"scale":0.5},{"t":10,"scale":1.5}]}],"shots":[{"type":"medium","on":"a","start":5},{"type":"wide","on":"a","start":10},{"type":"close","on":"a","start":15,"zoom":2}]"##)
+    let c = compiled(text)?
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    for (tick, span) in [(5.0f64, 0.62f64 * 400.0 / 180.0), (10.0, 1.32 * 600.0 / 180.0), (15.0, 0.5)] {
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(p, tick, mut f)
+        assert bm.num.abs(f.calm.span - span) < 0.001
+    }
+}
+
 test "every shot passes the check" {
     for k in bm.studio.SHOTS {
         let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"actions\":[{\"type\":\"punch\",\"id\":\"go\"}]},{\"id\":\"b\",\"cast\":\"woman\"}],\"shots\":[{\"type\":\"$k\",\"on\":\"a\",\"with\":\"b\",\"start\":20,\"of\":\"go\"}]"))?

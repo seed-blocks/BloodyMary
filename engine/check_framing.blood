@@ -1,0 +1,108 @@
+/// Named shots cannot know the size of a rig until packs, images, meshes and skin defaults are resolved.
+namespace bm.check
+
+/// Charge a single pass over each requested rig, never one per actor, shot or frame.
+priv fn measure_frames(mut n: Notes, s: bm.spec.Scene, mut scope: Scope, rigs: Vec<bm.model.Rig>, images: Vec<bm.model.Image>) {
+    let wanted: Set<str> = Set.new()
+    if s.camera is .Some(c) {
+        for q in c.shots {
+            if q.track is .Some(t) && t.framing.is_some() {
+                let _ = wanted.insert(t.actor.clone())
+                if t.other is .Some(id) { let _ = wanted.insert(id.clone()) }
+            }
+        }
+    }
+    let work = 0.0f64
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        if a.size.is_none() && !wanted.contains(a.id) || scope.boxes.contains(a.rig) { continue }
+        let g = scope.rigs.index.lookup(a.rig) ?? continue
+        let r = rigs[g.to_u64()]
+        work += (r.bones.len() + r.slots.len()).to_f64()
+        for p in r.parts {
+            match p.attachment {
+                .Capsule { .. } => work += 129.0,
+                .Shape { parts, .. } => for shape in parts { work += shape.path.cmds.len().to_f64() },
+                .Brush { strokes } => for stroke in strokes { work += stroke.points.len().to_f64() },
+                .Mesh { mesh, .. } => work += r.meshes[mesh.to_u64()].vertices.len().to_f64(),
+                .Solid { solid } => work += solid.body.points.len().to_f64(),
+                .Polygon { bones, .. } => work += bones.len().to_f64(),
+                _ => work += 1.0,
+            }
+        }
+        if work > bm.cost.MAX_EXTRA {
+            n.err(.OutOfRange, "/actors/$i/rig", "measuring the artwork for sizes and shots takes over ${bm.cost.MAX_EXTRA} steps", "simplify the artwork")
+            return
+        }
+        let box = bm.eval.rest_box(r, images)
+        if !box.valid || box.y1 - box.y0 < 0.000001 {
+            n.err(.OutOfRange, if a.size.is_some() { "/actors/$i/size" } else { "/actors/$i/rig" }, "the rig has no drawn height at rest", "give it a visible attachment")
+            return
+        }
+        scope.boxes.insert(a.rig.clone(), box)
+    }
+}
+
+/// The scale in force at the cut, not the first key in the file.
+priv fn cut_scale(a: bm.model.Actor, r: bm.model.Rig, start: f64, mut left: f64) -> f64 {
+    left -= (a.channels.len() + a.freezes.len() + a.plays.len()).to_f64()
+    if left < 0.0 { return 1.0 }
+    let t = a.time(start)
+    for c in a.channels { if c.prop is .Scale && bm.channel.sample(c, t) is .Some(v) { return v } }
+    let scale = 1.0f64
+    for p in a.plays {
+        let clip = r.clips[p.clip.to_u64()]
+        let .Some((at, w)) = bm.eval.play_at(p, clip.duration, t) else { continue }
+        left -= clip.channels.len().to_f64()
+        if left < 0.0 { return 1.0 }
+        for c in clip.channels {
+            if c.prop is .Scale && bm.channel.sample(c, at) is .Some(v) { scale += (v - scale) * w }
+        }
+    }
+    scale
+}
+
+priv fn frame_shot(mut n: Notes, canvas: bm.spec.Canvas, scope: Scope, rigs: Vec<bm.model.Rig>, actors: Vec<bm.model.Actor>, mut q: bm.spec.Shot, at: str, mut left: f64) {
+    let .Some(track) = q.track else { return }
+    let .Some(f) = track.framing else { return }
+    let index = scope.actors.index.lookup(track.actor) ?? return
+    let a = actors[index.to_u64()]
+    let r = rigs[a.rig.to_u64()]
+    let box = scope.boxes.lookup(r.id) ?? return
+    let k = track.clone()
+    let (w, h) = (canvas.width.to_f64(), canvas.height.to_f64())
+    let scale = cut_scale(a, r, q.start.to_f64(), mut left)
+    let tall = bm.num.max(1.0, (box.y1 - box.y0) * scale)
+    let limit = n.range(f.limit, 0.01, 12.0, "$at/track/framing", "limit")
+    let zoom = q.zoom
+    if f.kind is .Two {
+        let .Some(other) = k.other else { n.err(.UnknownRef, "$at/track/with", "a shot for two needs another actor"); return }
+        let who = scope.actors.index.lookup(other) ?? return
+        let b = actors[who.to_u64()]
+        let second = rigs[b.rig.to_u64()]
+        let bounds = scope.boxes.lookup(second.id) ?? return
+        let high = (bounds.y1 - bounds.y0) * cut_scale(b, second, q.start.to_f64(), mut left)
+        let known = n.range(f.cast_height, 0.0, 100000000.0, "$at/track/framing", "cast_height")
+        if f.auto_zoom { zoom = bm.num.clamp(0.76 * h / bm.num.max(known, bm.num.max(tall, high)), 0.01, 3.0) }
+        k.y = -bm.num.div_or((if h > w { 0.26 } else { 0.35 }) * h, zoom, 0.0)
+    } else {
+        let share = if f.kind is .Close { 0.36f64 } else if f.kind is .Medium { 0.62f64 } else { 1.32f64 }
+        if f.auto_zoom { zoom = bm.num.clamp(bm.num.min(h, w * 0.9) / (share * tall), 0.01, limit) }
+        if !(f.kind is .Wide) && r.roles is .Some(roles) {
+            k.bone = .Some(r.bone_names[roles.head.to_u64()].clone())
+            k.y += (if f.kind is .Close { 0.04 } else { 0.17 }) * tall
+        } else {
+            k.x += (box.x0 + box.x1) * 0.5 * scale
+            k.y += box.y0 * scale + (if f.kind is .Wide { 0.5 } else { 0.4 * share }) * tall
+        }
+    }
+    if f.auto_zoom {
+        let into = k.settle > 0.0 && q.x.is_none()
+        if q.to is .Some(end) && end.zoom is .Some(z) {
+            let last = if into { zoom } else if k.release > 0.0 { z } else { zoom * bm.num.div_or(z, q.zoom, 1.0) }
+            q.to = .Some(bm.spec.ShotEnd { zoom: .Some(last), ..end })
+        }
+        q.zoom = if into { bm.num.max(1.0, 0.62 * zoom) } else { zoom }
+    }
+    q.track = .Some(k)
+}

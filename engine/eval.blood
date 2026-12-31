@@ -789,7 +789,7 @@ priv fn evaluate(
         visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
         expression: face, bones: frames, slots, iks: s.iks, order, marks, bounds: bm.camera.Box.empty(),
     }
-    out.bounds = bounds(rig, data, out, p.model.images)
+    out.bounds = slot_bounds(rig, p.rigs.get_view(a.rig.to_u64()), out, p.model.images, 0, rig.slots.len())
     out
 }
 
@@ -1048,9 +1048,22 @@ priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, 
     a.cmp(b)
 }
 
-/// The box around everything the actor shows, in canvas space before the camera.
-priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>) -> bm.camera.Box {
-    slot_bounds(rig, data, a, images, 0, rig.slots.len())
+/// The default artwork of a rig in its own space, before animation or actor scaling.
+/// At rest the mesh vertices are already in this space, so no skinning tables are needed.
+pub fn rest_box(rig: bm.model.Rig, images: Vec<bm.model.Image>) -> bm.camera.Box {
+    let a = blank()
+    let values: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(b) for b in rig.bones]
+    let free = bm.pose.Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1), hangs: [] }
+    bm.pose.forward(rig, free, values, svg.tf_identity(), mut a.bones)
+    for i in 0..rig.slots.len() {
+        let q = rig.slots[i]
+        let b = q.bone.to_u64()
+        let (name, faced) = choose(bm.model.NAME_AUTO, q, i.to_u32(), .None, values[b].yaw)
+        let part = lookup(rig, rig.skin_sets.len().to_u32(), i.to_u32(), name)
+        if q.opacity == 0.0 || (!(q.facing is .Both) && (a.bones[b].m.z.z >= 0.0) != (q.facing is .Front)) { part = -1 }
+        a.slots.push(Slot { part, faced, z: q.z, opacity: q.opacity, tint: q.tint, width: 1.0 })
+    }
+    slot_bounds(rig, .None, a, images, 0, rig.slots.len())
 }
 
 /// The box around the four corners of `b` as `tf` moves them.
@@ -1089,7 +1102,7 @@ pub fn reach(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
 /// The same for one copy of the actor, with the copies of its slots.
 priv fn reach_once(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
-    let data = p.rigs[p.model.actors[index].rig.to_u64()]
+    let data = p.rigs.get_view(p.model.actors[index].rig.to_u64())
     let out = bm.camera.Box.empty()
     let past: Vec<Actor> = []
     for i in 0..rig.slots.len() {
@@ -1113,7 +1126,7 @@ priv fn reach_once(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
 
 /// The box around what the slots from `from` up to `to` show.
 priv fn slot_bounds(
-    rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>, from: u64, to: u64,
+    rig: bm.model.Rig, data: Option<view RigData>, a: Actor, images: Vec<bm.model.Image>, from: u64, to: u64,
 ) -> bm.camera.Box {
     let out = bm.camera.Box.empty()
     for i in from..to {
@@ -1124,7 +1137,7 @@ priv fn slot_bounds(
         match rig.parts[n].attachment {
             .Clip { .. } | .Point { .. } => continue,
             .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } => {
-                let b = data.boxes[n]
+                let b = if data is .Some(d) { d.boxes[n] } else { part_box(rig.parts[n].attachment) }
                 if !b.valid { continue }
                 let tf = svg.tf_mul(a.world, a.marked(i, part_plane(rig, f, i, n, a.slots[i].faced)))
                 for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
@@ -1165,9 +1178,13 @@ priv fn slot_bounds(
                 continue
             }
             .Mesh { mesh, .. } => {
-                let points: Vec<bm.num.Vec2> = Vec.with_capacity(rig.meshes[mesh.to_u64()].vertices.len())
-                mesh_points(rig, data, a, mesh.to_u64(), mut points)
-                for q in points { out = out.add(q.x, q.y, 0.0) }
+                if data is .Some(d) {
+                    let points: Vec<bm.num.Vec2> = Vec.with_capacity(rig.meshes[mesh.to_u64()].vertices.len())
+                    mesh_points(rig, d, a, mesh.to_u64(), mut points)
+                    for q in points { out = out.add(q.x, q.y, 0.0) }
+                } else {
+                    for q in rig.meshes[mesh.to_u64()].vertices { out = out.add(q.x, q.y, 0.0) }
+                }
                 continue
             }
             .Polygon { bones, .. } => {
