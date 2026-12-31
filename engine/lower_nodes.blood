@@ -31,7 +31,7 @@ priv struct Plan {
 }
 
 /// Where a rig's joints are on the canvas.
-priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, scale: f64 }
+priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, depth: Vec<f64>, scale: f64 }
 
 /// Each kind of loss once.
 priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
@@ -46,22 +46,6 @@ priv fn Losses.drop(mut l: Losses, path: str, message: str) {
 
 priv fn plain(c: bm.model.Color, palette: Vec<u32>) -> u32 {
     if c.name >= 0 && c.name.to_u64() < palette.len() { palette[c.name.to_u64()] } else { c.rgba }
-}
-
-/// `base` moved toward `tint` by the tint's alpha.
-priv fn tinted(base: u32, tint: u32) -> u32 {
-    let k = (tint & 255).to_f64() / 255.0
-    if k == 0.0 { return base }
-    let out = base & 255
-    for s in [8u32, 16, 24] {
-        let v = bm.num.lerp(((base >> s) & 255).to_f64(), ((tint >> s) & 255).to_f64(), k)
-        out = out | (v.round().to_u32() << s)
-    }
-    out
-}
-
-priv fn faded(c: u32, k: f64) -> u32 {
-    (c & 0xffffff00) | ((c & 255).to_f64() * bm.num.unit(k)).round().to_u32()
 }
 
 priv fn first_color(f: bm.model.Paint, palette: Vec<u32>) -> u32 {
@@ -264,9 +248,11 @@ priv fn Plan.define(mut p: Plan, rig: bm.model.Rig, rest: Vec<bm.sticknodes.Pose
 
 priv fn body(rig: bm.model.Rig, bones: Vec<bm.pose.Frame>, world: svg.Transform, scale: f64, dx: f64, dy: f64) -> Body {
     let out = Body {
-        origin: bm.num.vec2(world.e + dx, world.f + dy), starts: [], tips: [], scale: if scale > 0.000001 { scale } else { 1.0 },
+        origin: bm.num.vec2(world.e + dx, world.f + dy), starts: [], tips: [], depth: [],
+        scale: if scale > 0.000001 { scale } else { 1.0 },
     }
     for f in bones {
+        out.depth.push(bm.pose.depth_scale(rig, f.start.z))
         let a = bm.pose.project(rig, f.start)
         let b = bm.pose.project(rig, f.tip)
         let p = world.apply(a.x, a.y)
@@ -320,6 +306,7 @@ priv fn poses(
             let k = slots[s.slot.to_u64()]
             // A node whose part is not on now is there, but clear.
             let on: f64 = if k.part == s.part { k.opacity } else { 0.0 }
+            let tone = bm.draw.Tone { slot: k.tint, actor: tint, opacity: on }
             let width: f64 = 0.0
             match rig.parts[s.part.to_u64()].attachment {
                 .Capsule { width: w, color, .. } => {
@@ -333,15 +320,17 @@ priv fn poses(
                 }
                 .Polygon { fill, .. } => {
                     q.use_fill = true
-                    q.fill = faded(tinted(tinted(first_color(fill, palette), k.tint), tint), on)
+                    q.fill = tone.apply(first_color(fill, palette))
                 }
                 _ => {}
             }
-            q.thickness = bm.num.min(width, 1000000.0).round().to_i32()
+            // Bones nearer than the actor are drawn wider.
+            if s.bone >= 0 { width *= b.depth[s.bone.to_u64()] }
+            q.thickness = width.round().to_i32()
             if on > 0.0 && bm.num.abs(q.thickness.to_f64() - width) > 0.001 {
                 lost.drop(at, "widths become whole numbers")
             }
-            q.color = faded(tinted(tinted(q.color, k.tint), tint), on)
+            q.color = tone.apply(q.color)
         }
         out.push(q)
     }
