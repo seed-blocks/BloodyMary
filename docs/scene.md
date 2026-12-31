@@ -12,6 +12,8 @@ bm render scene.json -o out.mp4
 
 Work in that order: **check, pose, sheet, render**. `bm schema` prints the full JSON Schema.
 
+`bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
+
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
 ## The smallest scene

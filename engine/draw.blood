@@ -331,9 +331,14 @@ pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
 
 priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start && t < e.start + e.duration }
 
-/// `inside` lists the layers whose opacity already covers all of this.
+/// One thing that a frame shows: a slot of an actor, or an effect. The fields that do not apply are -1.
+@derive(Copy, std.Eq, std.Show)
+pub struct Drawn { layer: u32, actor: i32 = -1, slot: i32 = -1, effect: i32 = -1 }
+
+/// `inside` lists the layers whose opacity already covers all of this. The first is the one being drawn.
 priv fn draw_actor(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
+    mut seen: Vec<Drawn>,
 ) {
     let a = frame.actors[index]
     if !a.visible || !(a.opacity > 0.0) { return }
@@ -360,7 +365,7 @@ priv fn draw_actor(
             if p.model.actors[c].attach is .Some(j) {
                 if j.actor.to_u64() == index && j.under == i.to_i32() {
                     if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
-                    draw_tucked(p, frame, c, inside, screen, mut out)
+                    draw_tucked(p, frame, c, inside, screen, mut out, mut seen)
                 }
             }
         }
@@ -378,6 +383,7 @@ priv fn draw_actor(
                 }
             } else if s.opacity > 0.0 {
                 if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
+                let before = out.len()
                 let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
                 let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend }
                 // Overlapping pieces fade and blend as one.
@@ -388,6 +394,7 @@ priv fn draw_actor(
                     part(p, a, w, mut out)
                     out.push(.Pop)
                 } else { part(p, a, w, mut out) }
+                if out.len() > before { seen.push(Drawn { layer: inside[0].to_u32(), actor: index.to_i32(), slot: i.to_i32() }) }
             }
         }
         done[i] = true
@@ -413,6 +420,7 @@ priv fn clipped(clips: Vec<Clip>) -> Group { Group { opacity: 1.0, blend: .Norma
 /// Draws an actor inside its parent. Its own layer can still hide or fade it.
 priv fn draw_tucked(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
+    mut seen: Vec<Drawn>,
 ) {
     let own = p.model.actors[index].layer.to_u64()
     let l = p.model.layers[own]
@@ -423,7 +431,7 @@ priv fn draw_tucked(
     if share < 1.0 { out.push(.Push(move group)) }
     let deeper = inside.clone()
     deeper.push(own)
-    draw_actor(p, frame, index, deeper, screen, mut out)
+    draw_actor(p, frame, index, deeper, screen, mut out, mut seen)
     if share < 1.0 { out.push(.Pop) }
 }
 
@@ -436,6 +444,18 @@ priv fn tucked(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> bool {
 
 /// The drawing steps of a frame. `out` is cleared first.
 pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
+    let seen: Vec<Drawn> = []
+    walk(p, frame, mut out, mut seen)
+}
+
+/// What a frame shows, from back to front, as the walk that draws it meets it.
+pub fn order(p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<Drawn> {
+    let (out, seen): (Vec<Item>, Vec<Drawn>) = ([], [])
+    walk(p, frame, mut out, mut seen)
+    seen
+}
+
+priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
     out.clear()
     let m = p.model
     if m.background is .Some(b) {
@@ -445,9 +465,9 @@ pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
     }
     let roots: Vec<u32> = []
     for i in 0..m.actors.len() { if !tucked(p, frame, i) { roots.push(i.to_u32()) } }
-    let seen = frame.actors
+    let cast = frame.actors
     roots.sort_by { a, b =>
-        let (x, y) = (seen[a.to_u64()].z, seen[b.to_u64()].z)
+        let (x, y) = (cast[a.to_u64()].z, cast[b.to_u64()].z)
         if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
     }
     for k in 0..m.layers.len() {
@@ -465,17 +485,25 @@ pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
         let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
         if grouped { out.push(.Push(move group)) }
         for e in 0..m.effects.len() {
-            if m.effects[e].layer.to_u64() == k && m.effects[e].behind { bm.fx.draw(p, frame.tick, e, here, mut out) }
+            if m.effects[e].layer.to_u64() == k && m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
         }
         for r in roots {
             if m.actors[r.to_u64()].layer.to_u64() != k { continue }
             let root = bm.eval.root_layer(m, r)
             let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
-            draw_actor(p, frame, r.to_u64(), [k], screen, mut out)
+            draw_actor(p, frame, r.to_u64(), [k], screen, mut out, mut seen)
         }
         for e in 0..m.effects.len() {
-            if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { bm.fx.draw(p, frame.tick, e, here, mut out) }
+            if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
         }
         if grouped { out.push(.Pop) }
     }
+}
+
+priv fn draw_effect(
+    p: bm.eval.Prepared, tick: f64, index: u64, tf: svg.Transform, mut out: Vec<Item>, mut seen: Vec<Drawn>,
+) {
+    let before = out.len()
+    bm.fx.draw(p, tick, index, tf, mut out)
+    if out.len() > before { seen.push(Drawn { layer: p.model.effects[index].layer, effect: index.to_i32() }) }
 }
