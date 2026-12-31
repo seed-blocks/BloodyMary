@@ -2,54 +2,85 @@
 /// place follows from its number, so any frame can be drawn alone.
 namespace bm.fx
 
+/// The most particles that one emitter, and all effects running together, should keep alive.
 const MAX_LIVE: f64 = 65536.0
+const MAX_ALL: f64 = 200000.0
+/// The most numbers that one emitter may try in a frame.
 const MAX_TRIED: f64 = 262144.0
 
-/// The scene at earlier ticks, worked out once each. Particles start where their source was.
-priv struct Past { ticks: Map<u64, u64>, actors: Vec<Vec<bm.eval.Actor>> }
+/// One actor at the last few whole ticks asked for. Births are asked for in order, so few are enough.
+priv struct Past { ticks: Vec<(u64, u64)>, actors: Vec<Vec<bm.eval.Actor>>, next: u64 }
 
-priv fn Past.at(mut s: Past, p: bm.eval.Prepared, tick: f64) -> u64 {
-    let t = bm.num.max(tick, 0.0).floor()
-    if s.ticks.lookup(t.to_u64()) is .Some(i) { return i }
-    let out: Vec<bm.eval.Actor> = []
-    bm.eval.actors(p, t, mut out)
-    s.actors.push(move out)
-    s.ticks.insert(t.to_u64(), s.actors.len() - 1)
-    s.actors.len() - 1
+const KEPT: u64 = 4
+
+priv fn Past.new() -> Past { Past { ticks: [], actors: [], next: 0 } }
+
+/// The index in `actors` of the scene in which `actor` stands at `tick`.
+priv fn Past.at(mut s: Past, p: bm.eval.Prepared, actor: u64, tick: u64) -> u64 {
+    for i in 0..s.ticks.len() { if s.ticks[i] == (actor, tick) { return i } }
+    let i = s.next
+    s.next = (i + 1) % KEPT
+    if i == s.ticks.len() {
+        s.ticks.push((actor, tick))
+        s.actors.push([])
+    }
+    s.ticks[i] = (actor, tick)
+    bm.eval.one(p, actor, tick.to_f64(), mut s.actors[i])
+    i
 }
 
-/// Where a target is, before the camera.
+/// Where a target is at any time, before the camera. Between whole ticks it is on the straight line.
 priv fn locate(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: f64) -> bm.num.Vec2 {
     if t.actor < 0 { return bm.num.vec2(t.x, t.y) }
-    let i = past.at(p, tick)
+    let whole = bm.num.max(tick, 0.0).floor()
+    let a = spot(p, mut past, t, whole.to_u64())
+    let u = bm.num.max(tick, 0.0) - whole
+    if u == 0.0 { a } else { a.lerp(spot(p, mut past, t, whole.to_u64() + 1), u) }
+}
+
+priv fn spot(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: u64) -> bm.num.Vec2 {
     let a = t.actor.to_u64()
+    let i = past.at(p, a, tick)
     let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
     let at = bm.eval.place_of(rig, past.actors[i][a], t.bone, t.slot, t.name)
     bm.num.vec2(at.e + t.x, at.f + t.y)
 }
 
-/// A place along one of the actor's bones, longer bones first in line.
+/// A place along one of the actor's bones, where longer bones are picked more often.
 priv fn on_bones(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: f64, pick: f64, along: f64) -> bm.num.Vec2 {
     if t.actor < 0 { return bm.num.vec2(t.x, t.y) }
-    let i = past.at(p, tick)
+    let whole = bm.num.max(tick, 0.0).floor()
+    let rig = p.model.rigs[p.model.actors[t.actor.to_u64()].rig.to_u64()]
+    // The bone is picked by rest lengths, so it is the same one at both ticks.
+    let total: f64 = 0.0
+    for b in rig.bones { total += b.length }
+    let left = pick * total
+    let bone: i32 = -1
+    for i in 0..rig.bones.len() {
+        if rig.bones[i].length <= 0.0 { continue }
+        bone = i.to_i32()
+        if left <= rig.bones[i].length { break }
+        left -= rig.bones[i].length
+    }
+    let a = bone_spot(p, mut past, t, whole.to_u64(), bone, along)
+    let u = bm.num.max(tick, 0.0) - whole
+    if u == 0.0 { a } else { a.lerp(bone_spot(p, mut past, t, whole.to_u64() + 1, bone, along), u) }
+}
+
+priv fn bone_spot(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: u64, bone: i32, along: f64) -> bm.num.Vec2 {
+    let i = past.at(p, t.actor.to_u64(), tick)
     let a = past.actors[i][t.actor.to_u64()]
     let rig = p.model.rigs[p.model.actors[t.actor.to_u64()].rig.to_u64()]
-    let total: f64 = 0.0
-    for b in a.bones { total += b.length }
-    let left = pick * total
-    for b in a.bones {
-        if b.length <= 0.0 { continue }
-        if left <= b.length {
-            let s = bm.pose.project(rig, b.start)
-            let e = bm.pose.project(rig, b.tip)
-            let q = s.lerp(e, along)
-            let c = a.world.apply(q.x, q.y)
-            return bm.num.vec2(c.x + t.x, c.y + t.y)
-        }
-        left -= b.length
-    }
-    bm.num.vec2(a.world.e + t.x, a.world.f + t.y)
+    if bone < 0 { return bm.num.vec2(a.world.e + t.x, a.world.f + t.y) }
+    let f = a.bones[bone.to_u64()]
+    let q = bm.pose.project(rig, f.start).lerp(bm.pose.project(rig, f.tip), along)
+    let c = a.world.apply(q.x, q.y)
+    bm.num.vec2(c.x + t.x, c.y + t.y)
 }
+
+/// A seed for use `k` of item `n`. Wraps, so that long scenes cannot overflow it.
+@overflow(wrap)
+priv fn mix_seed(seed: u32, n: u32, k: u32) -> u32 { seed + n * k }
 
 @overflow(wrap)
 priv fn layer_seed(seed: u32, effect: u64, layer: u64) -> u32 {
@@ -134,8 +165,8 @@ priv fn particle(
     let y = at.y + travel(vy, e.gravity, e.drag, age)
     if e.turbulence != 0.0 {
         let sway = e.turbulence * bm.num.min(age, 20.0) * 0.6
-        x += sway * bm.camera.noise(age * 0.08, seed + n * 2)
-        y += sway * bm.camera.noise(age * 0.08, seed + n * 2 + 1)
+        x += sway * bm.camera.noise(age * 0.08, mix_seed(seed, n, 2))
+        y += sway * bm.camera.noise(age * 0.08, mix_seed(seed ^ 0x5bd1e995, n, 2))
     }
     let size = bm.num.lerp(e.size0, e.size1, u)
     if !(size > 0.0) { return }
@@ -189,7 +220,7 @@ priv fn particle(
         .Bolt => {
             let end = bm.num.vec2(x + size * std.f64.cos(way), y + size * std.f64.sin(way))
             // A new shape every second tick makes it flicker.
-            let shape = seed + (age / 2.0).floor().to_u32() * 7919
+            let shape = mix_seed(seed, (age / 2.0).floor().to_u32(), 7919)
             let path = line(zigzag(bm.num.vec2(x, y), end, 0.35, n, shape))
             out.push(.Stroke {
                 path: path.clone(), tf, style: pen(bm.num.max(2.0, size * 0.08)),
@@ -231,15 +262,21 @@ priv fn emit(
         last = bm.num.min(last, ((t - start) * e.rate).floor() + 1.0)
     }
     if last <= first { return }
-    let stride = bm.num.max(1.0, ((last - first) / MAX_TRIED).ceil())
-    let keep = MAX_LIVE / bm.num.max(MAX_LIVE, (last - first) / stride)
+    // Thinning looks only at what the scene file says, never at the tick, so a particle that lives
+    // at one tick is not thinned away at the next.
+    let usual = crowd(e, count)
+    let stride = bm.num.max(1.0, (usual / MAX_TRIED).ceil())
+    let share = bm.num.min(1.0, MAX_ALL / bm.num.max(1.0, crowds(p, fx)))
+    let keep = share * bm.num.min(1.0, MAX_LIVE * stride / bm.num.max(1.0, usual))
     let i = (first / stride).ceil() * stride
     while i < last {
-        let n = i.to_u32()
+        let order = i
+        // Only the hash wraps. The birth time needs the number itself.
+        let n = order.to_u64().to_u32()
         i += stride
         if keep < 1.0 && bm.brush.rand(n, 9, seed) >= keep { continue }
         let birth = start
-        if steady { birth += (n.to_f64() + bm.brush.rand(n, 0, seed)) / e.rate }
+        if steady { birth += (order + bm.brush.rand(n, 0, seed)) / e.rate }
         let life = bm.num.lerp(e.life0, e.life1, bm.brush.rand(n, 1, seed))
         let age = t - birth
         if age < 0.0 || age >= life { continue }
@@ -250,6 +287,28 @@ priv fn emit(
             else { locate(p, mut past, fx.target, from) }
         particle(e, at, n, seed, age, life, tf, mut out)
     }
+}
+
+/// How many particles of an emitter can be alive together.
+priv fn crowd(e: bm.model.Emitter, count: f64) -> f64 {
+    if e.rate > 0.0 { bm.num.min(count, e.rate * bm.num.max(e.life0, e.life1) + 1.0) } else { count }
+}
+
+/// The tick by which the last particle of an effect is gone.
+priv fn ends(e: bm.model.Effect) -> f64 {
+    let tail: f64 = 0.0
+    for m in e.emitters { tail = bm.num.max(tail, m.delay + bm.num.max(m.life0, m.life1)) }
+    e.start + e.duration + tail
+}
+
+/// The same for every effect whose time overlaps that of `fx`.
+priv fn crowds(p: bm.eval.Prepared, fx: bm.model.Effect) -> f64 {
+    let sum: f64 = 0.0
+    for o in p.model.effects {
+        if o.start >= ends(fx) || fx.start >= ends(o) { continue }
+        for e in o.emitters { sum += bm.num.min(MAX_LIVE, crowd(e, if e.rate > 0.0 { e.rate * e.duration } else { e.burst })) }
+    }
+    sum
 }
 
 priv fn toward_white(c: u32, k: f64) -> u32 { bm.channel.mix_color(c, 0xffffffff, k) }
@@ -284,7 +343,7 @@ priv fn beam(
     if b.style is .Lightning {
         let paths: Vec<svg.PathBuf> = []
         for k in 0..3u32 {
-            let shape = fx.seed + (t / 2.0).floor().to_u32() * 7919
+            let shape = mix_seed(fx.seed, (t / 2.0).floor().to_u32(), 7919)
             paths.push(line(zigzag(from, to, 0.12 * bm.num.max(0.2, b.wobble), k, shape)))
         }
         out.push(.Push(move halo))
@@ -320,7 +379,7 @@ priv fn beam(
 pub fn draw(p: bm.eval.Prepared, t: f64, index: u64, tf: svg.Transform, mut out: Vec<bm.draw.Item>) {
     let fx = p.model.effects[index]
     if t < fx.start { return }
-    let past = Past { ticks: Map.new(), actors: [] }
+    let past = Past.new()
     if fx.beam is .Some(b) { beam(p, mut past, fx, b, t, tf, mut out) }
     for k in 0..fx.emitters.len() { emit(p, mut past, index, k, t, tf, mut out) }
 }

@@ -11,6 +11,20 @@ const CLEAR: Px = Px { r: 0, g: 0, b: 0, a: 0 }
 /// A picture at one size. Level 0 is the image; each next level is half as large.
 priv struct Level { w: u64, h: u64, px: Vec<u8> }
 
+/// A region of an image.
+@derive(Copy, std.Eq, std.Hash)
+priv struct Cut { image: u32, x: u32, y: u32, w: u32, h: u32 }
+
+priv fn cut_out(img: bm.model.Image, c: Cut) -> Level {
+    let (w, h) = (c.w.to_u64(), c.h.to_u64())
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        let at = ((c.y.to_u64() + y) * img.width.to_u64() + c.x.to_u64()) * 4
+        px.push_bytes(img.pixels.view_of()[at..at + w * 4])
+    }
+    Level { w, h, px }
+}
+
 /// A canvas in the group stack, and the part of it that has been drawn on.
 priv struct Sheet { canvas: svg.Canvas, dirty: bm.filter.Region, group: bm.draw.Group }
 
@@ -25,8 +39,9 @@ pub struct Renderer {
     scratch: svg.RasterScratch
     strokes: svg.StrokeScratch
     outline: svg.PathBuf
-    /// Smaller copies of each image, made when first needed.
-    levels: Map<u32, Vec<Level>>
+    /// Smaller copies of each image region, made when first needed. A region is reduced by itself,
+    /// so its neighbours in a sheet cannot bleed in.
+    levels: Map<Cut, Vec<Level>>
 }
 
 /// A renderer for `w` by `h` output, stretched to fit. Sizes are limited by `svg` to 256 MiB.
@@ -270,7 +285,8 @@ priv fn Renderer.shape(
 // ---- images ----
 
 priv fn halve(l: Level) -> Level {
-    let (w, h) = (std.num.max(l.w / 2, 1), std.num.max(l.h / 2, 1))
+    // An odd edge keeps its own half-size column or row, so nothing at the border is lost.
+    let (w, h) = ((l.w + 1) / 2, (l.h + 1) / 2)
     let px: Vec<u8> = Vec.with_capacity(w * h * 4)
     for y in 0..h {
         let (y0, y1) = (std.num.min(2 * y, l.h - 1), std.num.min(2 * y + 1, l.h - 1))
@@ -287,19 +303,17 @@ priv fn halve(l: Level) -> Level {
 }
 
 /// The level to read for `texels` image pixels per output pixel, made with those before it.
-priv fn Renderer.level(mut r: Renderer, img: bm.model.Image, id: u32, texels: f64) -> u64 {
+priv fn Renderer.level(mut r: Renderer, img: bm.model.Image, c: Cut, texels: f64) -> u64 {
     let want: u64 = 0
     let size = texels
     while size >= 1.9 && want < 12 { size /= 2.0; want += 1 }
     if want == 0 { return 0 }
-    let have = r.levels.remove(id) ?? []
+    let have = r.levels.remove(c) ?? []
     while have.len() < want {
-        let next = if have.is_empty() {
-            halve(Level { w: img.width.to_u64(), h: img.height.to_u64(), px: img.pixels.clone() })
-        } else { halve(have[have.len() - 1]) }
+        let next = if have.is_empty() { halve(cut_out(img, c)) } else { halve(have[have.len() - 1]) }
         have.push(move next)
     }
-    r.levels.insert(id, move have)
+    r.levels.insert(c, move have)
     want
 }
 
@@ -358,30 +372,32 @@ priv fn Renderer.image(
     let at = r.reach(quad, tf)
     if at.is_empty() { return }
     r.mark(at)
-    let level = if nearest { 0 } else { r.level(img, id, bm.num.hypot(inv.a, inv.b)) }
-    let k = 1.0 / (1u64 << level.to_u32()).to_f64()
+    let cut = Cut { image: id, x, y, w, h }
+    let level = if nearest { 0 } else { r.level(img, cut, bm.num.max(bm.num.hypot(inv.a, inv.b), bm.num.hypot(inv.c, inv.d))) }
     r.cover(quad, tf, .NonZero)
     let top = r.sheets.len() - 1
-    let (lw, lh) = if level == 0 { (img.width.to_u64(), img.height.to_u64()) } else {
-        let l = r.levels.get_view(id) ?? { return }
-        (l[level - 1].w, l[level - 1].h)
+    let source: Vec<Level> = r.levels.remove(cut) ?? []
+    // Level 0 is read from the image at an offset. The others hold only the region.
+    let k = 1.0 / (1u64 << level.to_u32()).to_f64()
+    let (ox, oy) = if level == 0 { (x.to_f64(), y.to_f64()) } else { (0.0f64, 0.0f64) }
+    let c = if level == 0 { window(ox, oy, w.to_f64(), h.to_f64(), img.width.to_u64(), img.height.to_u64()) } else {
+        let (lw, lh) = (source[level - 1].w, source[level - 1].h)
+        window(0.0, 0.0, lw.to_f64(), lh.to_f64(), lw, lh)
     }
-    let c = window(x.to_f64() * k, y.to_f64() * k, w.to_f64() * k, h.to_f64() * k, lw, lh)
-    let source: Vec<Level> = r.levels.remove(id) ?? []
     for py in at.y0..at.y1 {
         for px in at.x0..at.x1 {
             let i = (py * r.w + px) * 4
             let share = r.mask.pixels[i + 3].to_u32()
             if share == 0 { continue }
             let q = inv.apply(px.to_f64() + 0.5, py.to_f64() + 0.5)
-            let (u, v) = ((q.x + x.to_f64()) * k, (q.y + y.to_f64()) * k)
-            let s = if level == 0 { sample(img.pixels, lw, c, u, v, nearest) } else {
-                sample(source[level - 1].px, lw, c, u, v, false)
+            let (u, v) = (q.x * k + ox, q.y * k + oy)
+            let s = if level == 0 { sample(img.pixels, img.width.to_u64(), c, u, v, nearest) } else {
+                sample(source[level - 1].px, source[level - 1].w, c, u, v, false)
             }
             put(mut r.sheets[top].canvas.pixels, i, toned(s, tone).times(share), blend)
         }
     }
-    if !source.is_empty() { r.levels.insert(id, move source) }
+    if !source.is_empty() { r.levels.insert(cut, move source) }
     wipe(mut r.mask, at)
 }
 
@@ -415,14 +431,32 @@ priv fn Renderer.mesh(
         let c = r.fit.apply(q.x, q.y)
         v.push(bm.num.vec2(c.x, c.y))
     }
-    // Coverage comes from the outline alone, so shared edges leave no seams.
+    // Coverage comes from the outline alone, so shared edges leave no seams. A fold turns part of the
+    // mesh over and its outline would cancel, so then every triangle is filled, all turned one way.
     let edge = svg.path_buf_new(points.len())
-    for run in mesh.outline {
-        for i in 0..run.len() {
-            let c = v[run[i].to_u64()]
-            if i == 0 { edge.move_to(c.x, c.y) } else { edge.line_to(c.x, c.y) }
+    let (up, down) = (false, false)
+    for t in mesh.triangles {
+        let area = side(v[t.a.to_u64()], v[t.b.to_u64()], v[t.c.to_u64()].x, v[t.c.to_u64()].y)
+        up = up || area > 0.0
+        down = down || area < 0.0
+    }
+    if up && down {
+        for t in mesh.triangles {
+            let (a, b, c) = (v[t.a.to_u64()], v[t.b.to_u64()], v[t.c.to_u64()])
+            if side(a, b, c.x, c.y) < 0.0 { std.mem.swap(mut b, mut c) }
+            edge.move_to(a.x, a.y)
+            edge.line_to(b.x, b.y)
+            edge.line_to(c.x, c.y)
+            edge.close()
         }
-        edge.close()
+    } else {
+        for run in mesh.outline {
+            for i in 0..run.len() {
+                let c = v[run[i].to_u64()]
+                if i == 0 { edge.move_to(c.x, c.y) } else { edge.line_to(c.x, c.y) }
+            }
+            edge.close()
+        }
     }
     let at = r.reach(edge, svg.tf_identity())
     if at.is_empty() { return }
@@ -582,25 +616,26 @@ priv fn Renderer.pop(mut r: Renderer) {
     }
     if !at.is_empty() {
         r.mark(at)
-        let clipped = false
-        let mask = at
-        if sheet.group.clip is .Some(c) {
+        for c in sheet.group.clips {
             let tf = svg.tf_mul(r.fit, c.tf)
-            clipped = true
-            mask = r.reach(c.path, tf)
+            let mask = r.reach(c.path, tf)
             if !mask.is_empty() { r.cover(c.path, tf, .NonZero) }
+            for y in at.y0..at.y1 {
+                for x in at.x0..at.x1 {
+                    let i = (y * r.w + x) * 4
+                    let k = r.mask.pixels[i + 3].to_u32()
+                    if k < 255 { for n in 0..4u64 { sheet.canvas.pixels[i + n] = mul(sheet.canvas.pixels[i + n].to_u32(), k).to_u8() } }
+                }
+            }
+            wipe(mut r.mask, mask)
         }
         let share = (bm.num.unit(sheet.group.opacity) * 255.0 + 0.5).to_u32()
         let top = r.sheets.len() - 1
         for y in at.y0..at.y1 {
             for x in at.x0..at.x1 {
-                let i = (y * r.w + x) * 4
-                let k = if clipped { mul(share, r.mask.pixels[i + 3].to_u32()) } else { share }
-                if k == 0 { continue }
-                put(mut r.sheets[top].canvas.pixels, i, texel(sheet.canvas.pixels, r.w, x, y).times(k), sheet.group.blend)
+                put(mut r.sheets[top].canvas.pixels, (y * r.w + x) * 4, texel(sheet.canvas.pixels, r.w, x, y).times(share), sheet.group.blend)
             }
         }
-        if clipped { wipe(mut r.mask, mask) }
         wipe(mut sheet.canvas, at)
     }
     r.spare.push(move sheet.canvas)

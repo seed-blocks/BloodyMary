@@ -158,7 +158,7 @@ test "drag slows a particle to the same place at any step" {
 test "the svg file draws what the rasteriser draws" {
     let p = scene([square(0, -10, 20, 20, "{\"type\":\"linear\",\"x1\":0,\"y1\":0,\"x2\":20,\"y2\":0,\"stops\":[{\"at\":0,\"color\":\"#ff0000\"},{\"at\":1,\"color\":\"#0000ff\"}]}"),
         "{\"type\":\"capsule\",\"width\":5,\"color\":\"#00aa00\"}"], ",\"opacity\":0.6,\"rotation\":20$END")?
-    let file = bm.svgout.write(p, items(p))?
+    let file = bm.svgout.write(p, items(p), 40, 40)?
     assert !file.to_str()?.contains("<image")
     let a = pixels(p)?
     let b = svg.render(file, 40, 40)?
@@ -178,4 +178,96 @@ test "a part becomes a picture that maps back to its bone" {
     assert near(q.x, 2.0, 0.000001) && near(q.y, -3.0, 0.000001)
     let back = image.decode(img.png, image.Caps.default())?
     assert back.pixels[(5 * 14 + 5) * 4] == 255 && back.pixels[3] == 0
+}
+
+// ---- faults that a review found ----
+
+test "clips that cross both cut to their own ends" {
+    let left = "{\"type\":\"clip\",\"d\":\"M0 -20h10v40h-10z\",\"until\":\"s2\"}"
+    let top = "{\"type\":\"clip\",\"d\":\"M0 -20h20v20h-20z\",\"until\":\"s3\"}"
+    let p = scene([left, top, square(0, -10, 10, 20, solid("#ff0000")), square(10, -10, 10, 20, solid("#0000ff"))], END)?
+    let px = pixels(p)?
+    // Slot 2 is cut by both, slot 3 only by the second.
+    assert at(px, 15, 15) == 0xff0000ff && at(px, 15, 25) == 0
+    assert at(px, 25, 15) == 0x0000ffff && at(px, 25, 25) == 0
+}
+
+test "a clip whose end is already drawn cuts nothing" {
+    let p = scene(["{\"type\":\"clip\",\"d\":\"M0 0h1v1h-1z\",\"until\":\"s1\"}", square(0, -10, 5, 5, solid("#ff0000")), square(10, -10, 10, 20, solid("#0000ff"))], END)?
+    p.model.rigs[0].slots[1].z = bm.num.Coord(-1.0)
+    assert at(pixels(p)?, 25, 15) == 0x0000ffff
+}
+
+test "a folded mesh keeps the side that turned over" {
+    let mesh = "{\"type\":\"mesh\",\"fill\":{\"type\":\"solid\",\"color\":\"#336699\"},\"vertices\":[[0,-10],[20,-10],[20,10],[0,10]],\"triangles\":[[0,1,2],[0,2,3]]}"
+    let p = scene([mesh], END)?
+    let list = items(p)
+    let r = bm.raster.Renderer.new(p, 40, 40)?
+    let folded: Vec<bm.draw.Item> = []
+    for i in list {
+        if i is .Mesh { rig, part, points, paint, tone, blend } {
+            let q = points.clone()
+            q[3] = q[1]
+            folded.push(.Mesh { rig, part, points: q, paint: paint.clone(), tone, blend })
+        }
+    }
+    let out: Vec<u8> = []
+    r.render(p, folded, mut out)
+    assert at(out, 25, 14) == 0x336699ff && at(out, 12, 28) == 0
+}
+
+/// Draws a `w` by `h` picture, or the region `x..x + cw` of it, squeezed into 2 by 2 pixels.
+fn squeezed(px: Vec<u8>, w: u32, h: u32, x: u32, cw: u32) -> u32 fails { std.json.Bad, svg.Error } {
+    let p = scene([square(0, 0, 1, 1, solid("#000000"))], END)?
+    p.model.images.push(bm.model.Image { id: "i", width: w, height: h, pixels: px.clone(), file: [] })
+    let tf = svg.Transform { a: 2.0 / cw.to_f64(), b: 0.0, c: 0.0, d: 2.0 / h.to_f64(), e: 10.0, f: 10.0 }
+    let tone = bm.draw.Tone { slot: 0, actor: 0, opacity: 1.0 }
+    let list: Vec<bm.draw.Item> = [.Image { image: 0, x, y: 0, w: cw, h, tf, nearest: false, tone, blend: .Normal }]
+    let r = bm.raster.Renderer.new(p, 40, 40)?
+    let out: Vec<u8> = []
+    r.render(p, list, mut out)
+    at(out, 11, 10)
+}
+
+test "a reduced region takes nothing from its neighbours, and odd edges stay" {
+    let sheet: Vec<u8> = []
+    for _ in 0..8u64 { for x in 0..16u64 { sheet.push_bytes(if x < 8 { b"\xff\x00\x00\xff" } else { b"\x00\x00\xff\xff" }) } }
+    assert squeezed(sheet, 16, 8, 0, 8)? == 0xff0000ff
+    let edge: Vec<u8> = []
+    for _ in 0..9u64 { for x in 0..9u64 { edge.push_bytes(if x == 8 { b"\x00\xff\x00\xff" } else { b"\x00\x00\x00\x00" }) } }
+    assert squeezed(edge, 9, 9, 0, 9)? & 255 > 20
+}
+
+test "svg keeps small shapes under large scales, and its size" {
+    let p = scene(["{\"type\":\"shape\",\"scale_x\":1000,\"scale_y\":1000,\"parts\":[{\"d\":\"M0 0h0.00001v0.00001h-0.00001z\",\"fill\":{\"type\":\"solid\",\"color\":\"#ff0000\"}}]}"], ",\"scale\":1000$END")?
+    let file = bm.svgout.write(p, items(p), 80, 20)?
+    let text = file.to_str()?
+    assert text.contains("width=\"80\" height=\"20\" viewBox=\"0 0 40 40\"")
+    let b = svg.render(file, 40, 40)?
+    assert b.pixels[(25 * 40 + 15) * 4 + 3] == 255
+}
+
+fn storm(emitter: str, duration: u64, seed: u64, t: f64) -> u64 fails { std.json.Bad } {
+    let text = "{\"canvas\":{\"width\":40,\"height\":40},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"effects\":[{\"id\":\"e\",\"duration\":$duration,\"seed\":$seed,\"layer\":\"l\",\"target\":{\"x\":5},\"kind\":$emitter}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return 0 }
+    let p = bm.eval.prepare(move m)
+    let out: Vec<bm.draw.Item> = []
+    bm.fx.draw(p, t, 0, svg.tf_identity(), mut out)
+    out.len()
+}
+
+test "effects run on through long scenes and large seeds" {
+    let e = "{\"type\":\"emitter\",\"emitters\":[{\"rate\":4096,\"life\":[1,1],\"turbulence\":1}]}"
+    assert storm(e, 600000, 1, 590000.5)? > 3000
+    let fast = "{\"type\":\"emitter\",\"emitters\":[{\"rate\":65536,\"life\":[1,1],\"size\":[1,1]}]}"
+    assert storm(fast, 70000, 1, 66000.5)? > 60000
+    let bolt = "{\"type\":\"beam\",\"style\":\"lightning\",\"aim\":{\"x\":30,\"y\":9}}"
+    assert storm(bolt, 600001, 2147483647, 600000.0)? > 0
+}
+
+test "particle budgets hold over all effects" {
+    let burst = "{\"burst\":65536,\"life\":[9,9],\"size\":[1,1]}"
+    let n = storm("{\"type\":\"emitter\",\"emitters\":[$burst,$burst,$burst,$burst]}", 9, 1, 1.0)?
+    assert n > 190000 && n < 210000
 }

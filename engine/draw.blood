@@ -19,7 +19,8 @@ pub struct Tone { slot: u32, actor: u32, opacity: f64 }
 pub struct Clip { path: svg.PathBuf, tf: svg.Transform }
 
 /// A filter with its sizes in pixels.
-pub struct Group { opacity: f64, blend: bm.spec.Blend, clip: Option<Clip>, filters: Vec<bm.model.Filter> }
+/// Everything in the group is cut by all of its `clips`.
+pub struct Group { opacity: f64, blend: bm.spec.Blend, clips: Vec<Clip>, filters: Vec<bm.model.Filter> }
 
 pub enum Item {
     Fill { path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, paint: Paint, blend: bm.spec.Blend }
@@ -302,7 +303,7 @@ priv fn overlaps(a: bm.model.Attachment) -> bool {
 
 // ---- actors and layers ----
 
-pub fn plain_group() -> Group { Group { opacity: 1.0, blend: .Normal, clip: .None, filters: [] } }
+pub fn plain_group() -> Group { Group { opacity: 1.0, blend: .Normal, clips: [], filters: [] } }
 
 priv fn len(x: f64, k: f64) -> bm.num.Len { bm.num.Len.check(bm.num.clamp(x * k, 0.0, 1000.0)) ?? 0.0 }
 priv fn off(x: f64, k: f64) -> bm.num.Coord { bm.num.Coord.check(bm.num.clamp(x * k, -10000.0, 10000.0)) ?? 0.0 }
@@ -338,31 +339,36 @@ priv fn draw_actor(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, screen
     }
     let grouped = group.opacity < 1.0 || !group.filters.is_empty()
     if grouped { out.push(.Push(move group)) }
-    // The slots at which open clips end, innermost last.
-    let open: Vec<u32> = []
+    // The clips in force and the slots they end at. Clips may cross, so they cut one group together.
+    let ends: Vec<u32> = []
+    let clips: Vec<Clip> = []
+    let done: Vec<bool> = Vec.filled(a.slots.len(), false)
     for o in a.order {
         let i = o.to_u64()
         for c in 0..p.model.actors.len() {
             if p.model.actors[c].attach is .Some(j) {
-                if j.actor.to_u64() == index && j.under == i.to_i32() { draw_actor(p, frame, c, screen, mut out) }
+                if j.actor.to_u64() == index && j.under == i.to_i32() { draw_tucked(p, frame, c, screen, mut out) }
             }
         }
         let s = a.slots[i]
         if s.part >= 0 {
             let n = s.part.to_u64()
             if rig.parts[n].attachment is .Clip { path, until } {
-                let f = a.bones[rig.slots[i].bone.to_u64()]
-                let tf = svg.tf_mul(screen, svg.tf_mul(a.world, bm.eval.part_plane(rig, f, i, n, s.faced)))
-                let g = plain_group()
-                g.clip = .Some(Clip { path: path.clone(), tf })
-                out.push(.Push(move g))
-                open.push(until)
+                // One whose end was already drawn has nothing left to cut.
+                if !done[until.to_u64()] {
+                    let f = a.bones[rig.slots[i].bone.to_u64()]
+                    let tf = svg.tf_mul(screen, svg.tf_mul(a.world, bm.eval.part_plane(rig, f, i, n, s.faced)))
+                    if !clips.is_empty() { out.push(.Pop) }
+                    clips.push(Clip { path: path.clone(), tf })
+                    ends.push(until)
+                    out.push(.Push(clipped(clips)))
+                }
             } else if s.opacity > 0.0 {
                 let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
                 let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend }
                 // Overlapping pieces fade and blend as one.
                 if overlaps(rig.parts[n].attachment) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
-                    out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clip: .None, filters: [] }))
+                    out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clips: [], filters: [] }))
                     w.tone.opacity = 1.0
                     w.blend = .Normal
                     part(p, a, w, mut out)
@@ -370,14 +376,37 @@ priv fn draw_actor(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, screen
                 } else { part(p, a, w, mut out) }
             }
         }
-        // Closing a clip closes the ones that opened inside it.
-        while open.contains(o) {
-            open.truncate(open.len() - 1)
+        done[i] = true
+        if ends.contains(o) {
             out.push(.Pop)
+            let (left_ends, left_clips): (Vec<u32>, Vec<Clip>) = ([], [])
+            for k in 0..ends.len() {
+                if ends[k] != o {
+                    left_ends.push(ends[k])
+                    left_clips.push(clips[k].clone())
+                }
+            }
+            ends = left_ends
+            clips = left_clips
+            if !clips.is_empty() { out.push(.Push(clipped(clips))) }
         }
     }
-    for _ in open { out.push(.Pop) }
+    if !clips.is_empty() { out.push(.Pop) }
     if grouped { out.push(.Pop) }
+}
+
+priv fn clipped(clips: Vec<Clip>) -> Group { Group { opacity: 1.0, blend: .Normal, clips: clips.clone(), filters: [] } }
+
+/// Draws an actor inside its parent. Its own layer can still hide or fade it.
+priv fn draw_tucked(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, screen: svg.Transform, mut out: Vec<Item>) {
+    let l = p.model.layers[p.model.actors[index].layer.to_u64()]
+    let share: f64 = l.opacity
+    if !l.visible || share <= 0.0 { return }
+    let group = plain_group()
+    group.opacity = share
+    if share < 1.0 { out.push(.Push(move group)) }
+    draw_actor(p, frame, index, screen, mut out)
+    if share < 1.0 { out.push(.Pop) }
 }
 
 /// Whether an actor is drawn inside its parent instead of on its own layer.

@@ -74,7 +74,7 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset |
 | `brush` | freehand strokes with pressure |
-| `clip` | cuts every slot from here to `until` |
+| `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
 
 ## Keys
@@ -92,7 +92,7 @@ One key states only what changes. Each property has its own track, so a key that
 - Angles take the short way round. `"turn": "exact"` turns by the numbers as written, so 0 to 720 is two full turns.
 - `path` moves the actor along a path from `paths`, `at` from 0 to 1 by distance. While it is on, it replaces `x` and `y`; `"id": ""` ends it.
 - `skins`, `expression`, `attachment`, `visible` and flips change at their key and hold.
-- An IK target runs as soon as it has a position. `"mix": 0` turns it off. `"space": "actor"` counts from the actor instead of the canvas.
+- An IK target runs as soon as it has both `x` and `y`. In a clip it pulls by the clip's weight, so fades ease feet on and off. `"mix": 0` turns it off. `"space": "actor"` counts from the actor instead of the canvas.
 
 `play` runs clips under the actor's own keys: `{"clip": "walk", "start": 0, "duration": 48, "fade_out": 4}`.
 
@@ -111,7 +111,7 @@ One key states only what changes. Each property has its own track, so a key that
  "attach": {"actor": "hero", "point": "hand_l", "under": "fingers_l"}}
 ```
 
-`under` draws the sword just below that slot of the hero, so it sits between palm and fingers. The child follows position, turn, mirror and scale unless you switch the last two off.
+`under` draws the sword just below that slot of the hero, so it sits between palm and fingers. A `point` must be in the parent's `default` skin. The child follows position, turn, mirror and scale unless you switch the last two off.
 
 ## Feet that do not slide
 
@@ -141,7 +141,7 @@ Exit codes: 0 done, 1 invalid scene or file, 2 wrong usage, 3 reading or writing
 
 ## Rendering
 
-The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. Output has no sound.
+The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. Output has no sound.
 
 The same scene always gives the same pixels on the same kind of processor.
 
