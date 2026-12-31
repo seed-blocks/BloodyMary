@@ -544,6 +544,18 @@ fn start_of(a: str) -> i64 {
     n
 }
 
+/// The same actions with the ids m0, m1 and so on.
+fn named(all: str) -> str {
+    let parts = all.split("},{")
+    std.text.join([if parts[i].starts_with("{") { "{\"id\":\"m$i\",${parts[i][1..]}" } else { "\"id\":\"m$i\",${parts[i]}" } for i in 0..parts.len()], "},{")
+}
+
+/// The start that the action with this id states.
+fn stated(all: str, id: str) -> i64 {
+    for p in all.split("},{") { if p.contains("\"id\":\"$id\"") { return start_of(p) } }
+    -1
+}
+
 fn merged(s: Schedule) -> str {
     let all = s.base.clone()
     for o in s.over { all.push(o.clone()) }
@@ -568,8 +580,18 @@ test "sampled: actions together keep the feet down, the joints whole and the roo
         let s = schedule(mut t)
         let end = s.last + 70
         let settle = t.pick(2) == 0
-        let all = merged(s)
+        let all = named(merged(s))
         let .Some(p) = staged(all, START.replace("300", "500"), end, settle) else { return false }
+        // Every action begins when the scene says so.
+        for m in p.model.moments {
+            if !m.name.ends_with(".start") { continue }
+            let said = stated(all, m.name[0..m.name.len() - 6].clone())
+            if m.tick != p.model.actors[0].tick_of(said.to_f64()).to_i64() { let _ = dbg("${m.name} is ${m.tick}, not $said $all"); return false }
+        }
+        // No property has more keys than the ticks that were counted, and no more than the scene may have.
+        for x in p.model.actors[0].channels {
+            if x.keys.len().to_f64() > p.model.acted + 2.0 || p.model.acted > bm.act.MAX_SCENE { let _ = dbg("${p.model.acted} counted, ${x.keys.len()} keys $all"); return false }
+        }
         let r = follow(p, 0, end.to_u64(), 500.0)
         // The starter's own rest pose stands 2 px deep.
         let ok = r.slide < 0.5 && r.sunk < 2.0
@@ -687,4 +709,35 @@ test "moves of a pixel count against the budget too" {
     for _ in 0..60u64 { many.push("{\"type\":\"move\",\"start\":0,\"to\":101,\"duration\":19000}") }
     let c = bm.check.compile(stage(figure(0), std.text.join(many, ","), START, 1, 24)?, bm.check.Assets.none())
     assert errors(c).starts_with("out_of_range /actors/0/actions/")
+}
+
+test "a crowd that settles for the rest of a long scene repeats one breath" {
+    let crowd = stage(figure(0), "{\"type\":\"punch\"}", START, 20000, 24)?
+    crowd.actors[0].settle = true
+    for i in 0..8u64 {
+        let a = crowd.actors[0].clone()
+        a.id = "a$i"
+        // One of them moves its chest by its own key later on.
+        if i == 3 { a.keys.push(bm.spec.Key { t: 900, bones: { let b: Map<str, bm.spec.BonePose> = Map.new(); b.insert("chest", bm.spec.BonePose { angle: .Some(30.0) }); b } }) }
+        crowd.actors.push(a)
+    }
+    let c = bm.check.compile(crowd, bm.check.Assets.none())
+    let .Some(m) = c.model else { assert false; return }
+    let keys: u64 = 0
+    for a in m.actors { for x in a.channels { keys += x.keys.len() } }
+    assert keys < 9 * 38 * 400
+    let p = bm.eval.prepare(m.clone())
+    let (hand, chest, spine) = (bone(p, "hand_l"), bone(p, "chest"), bone(p, "spine"))
+    let all: Vec<bm.eval.Actor> = []
+    let was: Vec<bm.num.Vec2> = []
+    for t in 0..700u64 {
+        // Across the seams of the loop, far into the scene.
+        bm.eval.actors(p, 12000.0 + t.to_f64(), mut all)
+        let now = tip(all[0], hand)
+        if !was.is_empty() { assert now.dist(was[was.len() - 1]) < 1.0 }
+        was.push(now)
+        let b = all[4].bones
+        assert bm.num.abs(bm.num.deg(bm.num.wrap_pi(b[chest].m.heading() - b[spine].m.heading())) - 30.0) < 0.0001
+    }
+    assert was[0].dist(was[40]) > 0.3
 }
