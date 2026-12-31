@@ -44,7 +44,16 @@ pub struct Compiled { model: Option<bm.model.Model>, notes: Vec<Note> }
 
 // ---- notes ----
 
-pub struct Notes { items: Vec<Note>, errors: u64 }
+/// `waits` are the places of ticks that stand on something that never came. They are faults of their own only when
+/// nothing else is wrong.
+pub struct Notes { items: Vec<Note>, errors: u64, waits: Vec<str> = [] }
+
+/// Whether a tick stands on a moment that nobody worked out.
+pub fn Notes.wait(mut n: Notes, t: i64, move path: str) -> bool {
+    if t != bm.beats.WAITING { return false }
+    n.waits.push(path)
+    true
+}
 
 pub fn Notes.err(mut n: Notes, code: Code, move path: str, move message: str, move hint: str = "") {
     n.errors += 1
@@ -58,6 +67,7 @@ pub fn Notes.warn(mut n: Notes, code: Code, move path: str, move message: str, m
 /// `x` when it is in `[lo, hi]`; otherwise a note and `lo`. A NaN is never in range.
 pub fn Notes.range(mut n: Notes, x: f64, lo: f64, hi: f64, at: str, field: str) -> f64 {
     if x >= lo && x <= hi { return x }
+    if x == bm.beats.WAITING.to_f64() { n.waits.push("$at/$field"); return lo }
     n.err(.OutOfRange, "$at/$field", "$field is $x, outside $lo to $hi")
     lo
 }
@@ -459,6 +469,7 @@ priv fn build(s: bm.spec.Scene, files: Assets, fits: Vec<Vec<Fit>>, move n: Note
     if s.actors.is_empty() && s.effects.is_empty() {
         n.warn(.EmptyScene, "", "the scene has no actors and no effects, so every frame is only background")
     }
+    if n.errors == 0 { for x in n.waits.clone() { n.err(.UnknownRef, x.clone(), "the moment that this stands on never comes", "stand on an earlier one, or say the tick") } }
     if n.errors > 0 { return Compiled { model: .None, notes: n.items } }
     let model = bm.model.Model {
         moments: scope.moments, acted: scope.acted,

@@ -233,19 +233,25 @@ fn woven(mut t: std.Tape) -> (Vec<Vec<str>>, Vec<(str, str)>) {
         }
         let stop = if t.pick(2) == 0 && kind != "block" && kind != "crouch" && kind != "fall" && kind != "idle" { ",\"stop\":${1 + t.pick(6)},\"stops\":[\"${["a", "b"][t.pick(2)]}\"]" } else { "" }
         lists[k].push("{\"id\":\"$id\",\"type\":\"$kind\"$start$stop}")
+        // One without a name is passed over by whatever names another.
+        if t.pick(5) == 0 { lists[k].push("{\"type\":\"${["hit", "slam", "fall"][t.pick(3)]}\"}") }
         if kind != "idle" { known.push(id) }
     }
     (lists, refs)
 }
 
 test "sampled: whatever stands on a moment comes when that moment is on the screen" {
-    verify.property(seed: 51, trials: 150) { mut t =>
+    let (compared, refused): (u64, u64) = (0, 0)
+    verify.property(seed: 51, trials: 600) { mut t =>
         let (lists, refs) = woven(mut t)
         let got = fight("$PLACE,\"actions\":[${std.text.join(lists[0], ",")}]", "$PLACE,\"actions\":[${std.text.join(lists[1], ",")}]", "") catch { e => { let _ = dbg(e.message); return false } }
-        // A start that comes before the one ahead of it is refused.
-        let .Some(s) = got.scene else { return !got.notes.is_empty() }
+        // Nothing here stands on itself, so the one fault there can be is a start that comes before the one ahead of it.
+        for x in got.notes {
+            if !(x.code is .KeyOrder) { let _ = dbg("${x.path} ${x.message} ${std.text.join(lists[0], ",")} / ${std.text.join(lists[1], ",")}"); return false }
+        }
+        let .Some(s) = got.scene else { refused += 1; return !got.notes.is_empty() }
         let c = bm.check.compile(s, bm.check.Assets.none())
-        let .Some(m) = c.model else { return !c.notes.is_empty() }
+        let .Some(m) = c.model else { let _ = dbg("${c.notes[0].path} ${c.notes[0].message} ${std.text.join(lists[0], ",")} / ${std.text.join(lists[1], ",")}"); return false }
         for (id, sum) in refs {
             let parts = sum.split("+")
             let (want, start) = (-1i64, -2i64)
@@ -253,14 +259,43 @@ test "sampled: whatever stands on a moment comes when that moment is on the scre
                 if x.name == parts[0] { want = x.tick + (std.num.parse_i64(parts[1]) ?? 0) }
             }
             // Nothing is written of what comes after the end of the scene.
-            if want < 0 { continue }
+            if want < 0 {
+                let late = false
+                for l in s.actors { for a in l.actions { if bm.act.id_of(a) == .Some(id.clone()) { late = (bm.act.Common.of(a).start ?? 0) >= 150 } } }
+                if !late { let _ = dbg("$sum is missing ${std.text.join(lists[0], ",")} / ${std.text.join(lists[1], ",")}"); return false }
+                continue
+            }
+            compared += 1
             for k in 0..2u64 {
                 for a in s.actors[k].actions {
                     if bm.act.id_of(a) == .Some(id.clone()) { start = bm.act.Common.of(a).start ?? -3; want = m.actors[k].time(want.to_f64()).round().to_i64() }
                 }
             }
+            // The blows after the end of the scene, at 200, are not played here.
+            if start >= 200 { continue }
             if start != want { let _ = dbg("$id $sum: $start, not $want ${std.text.join(lists[0], ",")} / ${std.text.join(lists[1], ",")}"); return false }
         }
         true
     }
+    let _ = dbg("$compared compared, $refused schedules refused")
+    // Many are refused for a start that comes too early, and enough are left.
+    assert compared > 500 && refused < 450
+}
+
+test "what waits for a refused action does not hide why it was refused" {
+    let extra = ",\"effects\":[{\"id\":\"e\",\"start\":\"guard.contact\",\"duration\":9,\"layer\":\"l\",\"target\":{\"x\":9,\"y\":9},\"kind\":{\"type\":\"explosion\"}}]"
+    let list = "{\"type\":\"idle\",\"start\":0,\"duration\":90},{\"type\":\"punch\"},{\"type\":\"block\",\"id\":\"guard\",\"start\":20}"
+    let got = fight("$PLACE,\"actions\":[$list]", "\"keys\":[{\"t\":0,\"x\":300,\"y\":500},{\"t\":\"guard.end\",\"x\":350}],\"actions\":[{\"type\":\"kick\",\"start\":\"guard.end\"}]", extra)?
+    assert got.scene.is_none() && got.notes.len() == 1
+    assert got.notes[0].code is .KeyOrder && got.notes[0].path == "/actors/0/actions/2/start" && got.notes[0].message.contains("tick 90")
+}
+
+test "an action that starts as a blow lands does not undo it" {
+    // The kick lands 10 ticks in and holds its actor, so the tick after that is still the one at which it lands.
+    let got = fight(PLACE, "$PLACE,\"actions\":[{\"type\":\"kick\",\"id\":\"one\",\"start\":20,\"stop\":4},{\"type\":\"kick\",\"id\":\"two\",\"start\":\"one.start+11\"}]", "")?
+    assert got.notes.is_empty()
+    let .Some(s) = got.scene else { assert false; return }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = c.model else { assert false; return }
+    assert bm.act.Common.of(s.actors[1].actions[1]).start == .Some(30) && m.actors[1].freezes.len() == 1
 }

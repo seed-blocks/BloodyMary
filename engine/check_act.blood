@@ -34,9 +34,9 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
     for i in 0..a.actions.len() {
         let here = "$at/$i"
         let c = bm.act.Common.of(a.actions[i])
-        // In a rehearsal some ticks still wait for a moment.
-        if c.start == .Some(bm.beats.WAITING) && scope.rehearsal { c.start = .None }
-        if c.duration == .Some(bm.beats.WAITING) && scope.rehearsal { c.duration = .None }
+        // A rehearsal finds out what these stand on.
+        if c.start == .Some(bm.beats.WAITING) { if !scope.rehearsal { let _ = n.wait(bm.beats.WAITING, "$here/start") }; c.start = .None }
+        if c.duration == .Some(bm.beats.WAITING) { if !scope.rehearsal { let _ = n.wait(bm.beats.WAITING, "$here/duration") }; c.duration = .None }
         if c.start is .Some(t) {
             let _ = n.tick(t, here, "start")
             if t < last { n.err(.KeyOrder, "$here/start", "tick $t comes before tick $last", "sort the actions by start") }
@@ -245,6 +245,17 @@ priv fn blows(mut out: Vec<(u64, f64, f64)>, actor: u64, list: Vec<bm.spec.Actio
     }
 }
 
+/// The actions up to the first that still waits for a moment. What is wrong with them is why it waits.
+priv fn known(list: Vec<bm.spec.Action>) -> Vec<bm.spec.Action> {
+    let out: Vec<bm.spec.Action> = []
+    for a in list {
+        let c = bm.act.Common.of(a)
+        if c.start == .Some(bm.beats.WAITING) || c.duration == .Some(bm.beats.WAITING) { break }
+        out.push(a.clone())
+    }
+    out
+}
+
 /// Writes the keys of every actor's actions.
 priv fn act(
     mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, mut planned: f64,
@@ -272,6 +283,8 @@ priv fn act(
     for i in 0..actors.len() {
         if s.actors[i].actions.is_empty() { continue }
         if rigs[actors[i].rig.to_u64()].beast.is_some() {
+            // An animal that waits is not acted: the scene is refused anyway.
+            if known(s.actors[i].actions).len() < s.actors[i].actions.len() { continue }
             let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, s.actors[i].settle, mut planned, "/actors/$i/actions")
             lay(mut actors[i].channels, w.channels)
             actors[i].freezes = w.freezes
@@ -279,7 +292,7 @@ priv fn act(
             blows(mut hurt, i, s.actors[i].actions, w.moments)
             continue
         }
-        let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, "/actors/$i/actions")
+        let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], known(s.actors[i].actions), s.actors[i].settle, mut planned, "/actors/$i/actions")
         if w.breath is .Some(r) { repeat(mut w.channels, actors[i].channels, r, s.duration.to_f64(), mut planned) }
         if planned > bm.act.MAX_SCENE {
             n.err(.OutOfRange, "/actors/$i/actions", "the actions of the scene come to more than ${bm.act.MAX_SCENE} ticks with what settles after them", "use fewer actors that act, or \"settle\": false")

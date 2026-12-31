@@ -30,8 +30,9 @@ priv struct Part {
     dirty: bool
     /// Its keys changed since its actor was read.
     keyed: bool
-    /// An action was refused.
+    /// An action was refused, and why.
     bad: bool
+    faults: Vec<bm.check.Note>
     spent: f64
 }
 
@@ -140,7 +141,7 @@ priv fn Plan.act(mut p: Plan, k: u64, s: bm.spec.Scene, m: bm.model.Model) {
         let alone = bm.spec.Scene { canvas: s.canvas.clone(), duration: s.duration }
         for i in 0..s.actors.len() { alone.actors.push(bm.spec.Actor { id: "", rig: "", layer: "", actions: if i == k { [p.parts[k].list[j].clone() for j in 0..known] } else { [] } }) }
         let spent: f64 = 0.0
-        news = bm.beast.write(mut n, alone, m.actors, k, m.rigs, p.names, false, mut spent, "").moments
+        news = bm.beast.write(mut n, alone, m.actors, k, m.rigs, p.names, false, mut spent, "/actors/$k/actions").moments
         p.parts[k].spent = spent
     } else {
         if p.parts[k].scribe.is_none() {
@@ -149,7 +150,7 @@ priv fn Plan.act(mut p: Plan, k: u64, s: bm.spec.Scene, m: bm.model.Model) {
             p.parts[k].judged = 0
         }
         let .Some(w) = std.mem.take(mut p.parts[k].scribe) else { return }
-        let _ = w.go(mut n, a, rig, p.parts[k].list, known, "")
+        let _ = w.go(mut n, a, rig, p.parts[k].list, known, "/actors/$k/actions")
         for i in p.parts[k].read..w.out.moments.len() { news.push(w.out.moments[i].clone()) }
         p.parts[k].read = w.out.moments.len()
         p.parts[k].spent = w.planned()
@@ -159,6 +160,7 @@ priv fn Plan.act(mut p: Plan, k: u64, s: bm.spec.Scene, m: bm.model.Model) {
         p.judge(k, list)
     }
     p.parts[k].bad = n.errors > 0
+    p.parts[k].faults = [x.clone() for x in n.items if x.level is .Error]
     p.spent += p.parts[k].spent
     for x in news {
         let .Some(first) = p.parts[k].names[x.action] else { continue }
@@ -209,6 +211,7 @@ priv fn Plan.judge(mut p: Plan, k: u64, list: Vec<(i64, bm.act.Stop, bool)>) {
 priv fn Plan.restart(mut p: Plan, k: u64) {
     p.parts[k].scribe = .None
     p.parts[k].bad = false
+    p.parts[k].faults = []
 }
 
 priv fn Plan.wake(mut p: Plan, k: u64) {
@@ -311,7 +314,9 @@ priv fn moves(k: bm.spec.Key) -> bool {
 
 /// The first `count` names, which are those of actions, and the clocks.
 priv fn Plan.told(p: Plan, count: u64, sound: bool, settled: bool) -> Moments {
-    Moments { list: [Moment { name: p.b.names.list[i].clone(), tick: p.b.values[i] } for i in 0..count], clocks: p.b.clocks.clone(), sound, settled }
+    let faults: Vec<bm.check.Note> = []
+    for x in p.parts { for f in x.faults { faults.push(f.clone()) } }
+    Moments { list: [Moment { name: p.b.names.list[i].clone(), tick: p.b.values[i] } for i in 0..count], clocks: p.b.clocks.clone(), sound, settled, faults }
 }
 
 /// Works out when everything happens. `.None` when `v` is no scene.
@@ -332,7 +337,7 @@ priv fn plan(v: std.json.Value, takes: bm.voice.Takes) -> Option<Moments> {
         p.names.insert(s.actors[k].id.clone(), k.to_u32())
         let x = Part {
             list: s.actors[k].actions.clone(), names: [], phases: [], scribe: .None, read: 0, judged: 0, beast: m.rigs[m.actors[k].rig.to_u64()].beast.is_some(),
-            said: [], stops: [], by: [], open: [], hung: [], dirty: true, keyed: false, bad: false, spent: 0.0,
+            said: [], stops: [], by: [], open: [], hung: [], dirty: true, keyed: false, bad: false, faults: [], spent: 0.0,
         }
         for a in x.list {
             // Of an animal only the start and the end of an action are known.
