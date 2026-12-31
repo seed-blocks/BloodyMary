@@ -216,17 +216,22 @@ test "a folded mesh keeps the side that turned over" {
     assert at(out, 25, 14) == 0x336699ff && at(out, 12, 28) == 0
 }
 
-/// Draws a `w` by `h` picture, or the region `x..x + cw` of it, squeezed into 2 by 2 pixels.
-fn squeezed(px: Vec<u8>, w: u32, h: u32, x: u32, cw: u32) -> u32 fails { std.json.Bad, svg.Error } {
+/// A 40 by 40 frame with a `w` by `h` picture in it, or the region `x..x + cw` of that.
+fn pictured(px: Vec<u8>, w: u32, h: u32, x: u32, cw: u32, tf: svg.Transform) -> Vec<u8> fails { std.json.Bad, svg.Error } {
     let p = scene([square(0, 0, 1, 1, solid("#000000"))], END)?
     p.model.images.push(bm.model.Image { id: "i", width: w, height: h, pixels: px.clone(), file: [] })
-    let tf = svg.Transform { a: 2.0 / cw.to_f64(), b: 0.0, c: 0.0, d: 2.0 / h.to_f64(), e: 10.0, f: 10.0 }
     let tone = bm.draw.Tone { slot: 0, actor: 0, opacity: 1.0 }
     let list: Vec<bm.draw.Item> = [.Image { image: 0, x, y: 0, w: cw, h, tf, nearest: false, tone, blend: .Normal }]
     let r = bm.raster.Renderer.new(p, 40, 40)?
     let out: Vec<u8> = []
     r.render(p, list, mut out)
-    at(out, 11, 10)
+    out
+}
+
+/// The same, squeezed into 2 by 2 pixels.
+fn squeezed(px: Vec<u8>, w: u32, h: u32, x: u32, cw: u32) -> u32 fails { std.json.Bad, svg.Error } {
+    let tf = svg.Transform { a: 2.0 / cw.to_f64(), b: 0.0, c: 0.0, d: 2.0 / h.to_f64(), e: 10.0, f: 10.0 }
+    at(pictured(px, w, h, x, cw, tf)?, 11, 10)
 }
 
 test "a reduced region takes nothing from its neighbours, and odd edges stay" {
@@ -340,4 +345,13 @@ test "a hard squeeze one way leaves the other side sharp" {
     let px: Vec<u8> = []
     for _ in 0..64u64 { px.push_bytes(b"\xff\x00\x00\xff\x00\x00\xff\xff") }
     assert squeezed(px, 2, 64, 0, 2)? == 0x0000ffff
+}
+
+test "a million rows squeezed into a turned sliver are averaged, not summed" {
+    let px: Vec<u8> = Vec.filled<u8>(4194304, 255)
+    let s = 0.5f64.sqrt()
+    let k = s / 33554432.0
+    let out = pictured(px, 1, 1048576, 0, 1, svg.Transform { a: s, b: s, c: 0.0 - k, d: k, e: 10.1, f: 10.1 })?
+    let dot = at(out, 10, 10)
+    assert dot & 255 > 0 && dot & 255 < 20 && dot >> 8 == 0xffffff
 }
