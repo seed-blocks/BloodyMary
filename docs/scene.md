@@ -187,6 +187,7 @@ bm lib show humanoid             # bones, slots, colours and clips, without the 
 bm lib add hero.json             # keeps each rig, motion, path and asset as its own item
 bm lib add city.json --name city/street --about "A street at night"   # the file as one item
 bm lib rm hero@1 && bm lib gc    # by the name that `add` printed: that of the rig, not of the file
+bm lib fonts                     # the licence of the fonts that are part of bm
 ```
 
 `lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. `gc` removes nothing when it meets something among the items that it cannot read. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
@@ -605,7 +606,7 @@ An effect of the kind `liquid` lets drops, bodies and a surface run into each ot
 
 Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
 
-All but filters also take `time_scale` (0.1 to 4), `delay` (ticks to the first particle), `step` (1, 2 or 3: move on every tick, on twos or on threes), `unique` (copies with other ids or actors look different) and `prefill` (in full swing on the first tick; not for explosions). An `echo` takes `delay` of these: its trail starts that many ticks after `start`.
+All but filters also take `time_scale` (0.05 to 8), `delay` (ticks to the first particle), `step` (1 to 4: move on every tick, on twos, on threes or on fours), `unique` (copies with other ids or actors look different) and `prefill` (in full swing on the first tick; not for explosions). An `echo` takes `delay` of these: its trail starts that many ticks after `start`.
 
 | Effect | Pieces to switch, and counts |
 |---|---|
