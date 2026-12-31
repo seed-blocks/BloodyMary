@@ -220,11 +220,19 @@ priv fn compile_keys(
 /// The slot and name of a `point` attachment.
 priv fn point_ref(mut n: Notes, rig: bm.model.Rig, rn: RigNames, id: str, at: str) -> (i32, u32) {
     let known = Names.new()
+    // Only the default skin is sure to be worn, so a point must be there.
+    let base = rig.skins[rig.default_skin.to_u64()].parts
     for p in rig.parts {
-        if p.attachment is .Point { .. } {
-            if rn.attachments.list[p.name.to_u64()] == id { return (p.slot.to_i32(), p.name) }
-            let _ = known.intern(rn.attachments.list[p.name.to_u64()])
+        if !(p.attachment is .Point { .. }) || !base.contains(part_key(p.slot, p.name)) { continue }
+        if rn.attachments.list[p.name.to_u64()] == id {
+            for q in rig.parts {
+                if q.slot == p.slot && q.name == p.name && !(q.attachment is .Point { .. }) {
+                    n.err(.OutOfRange, "$at/point", "a skin has art that is no point under the name \"$id\"")
+                }
+            }
+            return (p.slot.to_i32(), p.name)
         }
+        let _ = known.intern(rn.attachments.list[p.name.to_u64()])
     }
     let _ = n.find(known, id, "point", at, "point")
     (-1, 0)
@@ -295,17 +303,41 @@ priv fn compile_actors(
             let here = "$at/play/$k"
             let clip = n.find(names[g].clips, p.clip, "clip", here, "clip") ?? 0
             let start = n.tick(p.start, here, "start")
-            let end: f64 = 1000000.0
-            if p.duration is .Some(d) { end = bm.num.min(end, start + n.ticks(d, here, "duration")) }
+            let end: f64 = bm.model.NO_END
+            if p.duration is .Some(d) { end = start + n.ticks(d, here, "duration") }
             plays.push(bm.model.Play {
-                clip, start, end: bm.num.Coord.check(end) ?? start, speed: n.gain(p.speed, here, "speed"),
+                clip, start, end: bm.num.Val.check(end) ?? 0.0, speed: n.gain(p.speed, here, "speed"),
                 mode: p.mode, weight: n.unit(p.weight, here, "weight"), fade_in: n.len(p.fade_in, here, "fade_in"),
                 fade_out: n.len(p.fade_out, here, "fade_out"),
             })
         }
         out.push(bm.model.Actor { id: a.id.clone(), rig, layer, skins: set, palette, attach, channels, plays })
     }
+    if n.errors == 0 { check_scales(mut n, out, order, rigs) }
     (out, order)
+}
+
+/// Refuses chains of attached actors whose scales multiply past what one actor may have.
+priv fn check_scales(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>) {
+    let most: Vec<f64> = Vec.filled(actors.len(), 1.0)
+    for o in order {
+        let i = o.to_u64()
+        let a = actors[i]
+        let own: f64 = 1.0
+        for c in a.channels { if c.prop is .Scale { for k in c.keys { own = bm.num.max(own, k.v) } } }
+        for p in a.plays {
+            for c in rigs[a.rig.to_u64()].clips[p.clip.to_u64()].channels {
+                if c.prop is .Scale { for k in c.keys { own = bm.num.max(own, k.v) } }
+            }
+        }
+        if a.attach is .Some(j) && j.scale { own *= most[j.actor.to_u64()] }
+        most[i] = own
+        if own > 1000.0 {
+            n.err(.OutOfRange, "/actors/$i/attach", "with the scale it inherits this actor grows up to $own times, over 1000",
+                "set inherit_scale to false, or use smaller scales")
+            most[i] = 1.0
+        }
+    }
 }
 
 // ---- camera ----

@@ -177,3 +177,77 @@ test "an actor travels a path and leaves it for its own position" {
     assert hits(tip(p, at(p, 5.0), 0, 0), 0.0, 60.0)
     assert hits(tip(p, at(p, 20.0), 0, 0), 17.0, 8.0)
 }
+
+// ---- faults that a review found ----
+
+test "scales that multiply past the limit are refused" {
+    let list: Vec<str> = []
+    for i in 0..3u64 {
+        let attach = if i == 0 { "" } else { ",\"attach\":{\"actor\":\"a${i - 1}\"}" }
+        list.push("{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"scale\":100}]$attach}")
+    }
+    let text = "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"skins\":[{\"id\":\"default\"}],$TWO}],\"actors\":[${std.text.join(list, ",")}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    assert c.model is .None && c.notes[0].path == "/actors/1/attach"
+}
+
+test "a clip pulls a chain only by its weight" {
+    let rig = "$LEG,\"clips\":[{\"id\":\"c\",\"duration\":10,\"keys\":[{\"t\":0,\"ik\":{\"leg\":{\"x\":60,\"y\":60}}}]}]"
+    let rest = prepared(rig, "{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"c\",\"weight\":0}]}")
+    assert hits(tip(rest, at(rest, 0.0), 0, 2), 0.0, 100.0)
+    let fade = prepared(rig, "{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"c\",\"fade_in\":10}]}")
+    assert hits(tip(fade, at(fade, 0.0), 0, 2), 0.0, 100.0)
+    let half = tip(fade, at(fade, 5.0), 0, 2)
+    assert half.x > 5.0 && half.x < 60.0
+    assert hits(tip(fade, at(fade, 10.0), 0, 2), 60.0, 60.0)
+}
+
+test "a chain waits for both coordinates, in either order" {
+    let one = prepared(LEG, "{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"ik\":{\"leg\":{\"y\":60}}},{\"t\":5,\"ik\":{\"leg\":{\"x\":60}}}]}")
+    assert hits(tip(one, at(one, 4.0), 0, 2), 0.0, 100.0)
+    assert hits(tip(one, at(one, 5.0), 0, 2), 60.0, 60.0)
+}
+
+test "ik in depth lands where it shows" {
+    let p = prepared("\"perspective\":{\"strength\":1,\"distance\":600},\"bones\":[{\"id\":\"a\",\"length\":10,\"z\":300}],\"ik\":[{\"id\":\"k\",\"tip\":\"a\",\"length\":1}]",
+        "{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"ik\":{\"k\":{\"x\":0,\"y\":20}}},{\"t\":1,\"ik\":{\"k\":{\"x\":0,\"y\":10}}}]}")
+    assert hits(tip(p, at(p, 0.0), 0, 0), 0.0, 20.0) && at(p, 0.0).actors[0].iks[0].error < 0.000001
+    assert near(at(p, 1.0).actors[0].iks[0].error, 10.0, 0.000001)
+}
+
+test "a parent of no size still turns and mirrors what it holds" {
+    let p = prepared(TWO, "{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":50,\"y\":50,\"scale\":0,\"rotation\":90,\"flip_y\":true}]},{\"id\":\"child\",\"rig\":\"r\",\"layer\":\"l\",\"attach\":{\"actor\":\"x\",\"inherit_scale\":false}}")
+    let f = at(p, 0.0)
+    assert hits(tip(p, f, 1, 0), 50.0, 80.0) && hits(tip(p, f, 1, 1), 70.0, 80.0)
+}
+
+fn hooked(skins: str) -> str {
+    "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",$HOOK,\"skins\":[$skins]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"bones\":{\"a\":{\"length\":20}}}]},{\"id\":\"c\",\"rig\":\"r\",\"layer\":\"l\",\"attach\":{\"actor\":\"x\",\"point\":\"p\"}}]}"
+}
+
+const HOOK: str = "\"bones\":[{\"id\":\"a\",\"length\":10,\"stretch\":{\"min\":1,\"max\":3}}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\"}]"
+
+test "a point moves with a stretched bone and must be in the default skin" {
+    let point = "{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"point\",\"x\":10}}"
+    let c = bm.check.compile(bm.spec.parse(hooked("{\"id\":\"default\",\"parts\":[$point]}"))?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    assert near(at(p, 0.0).actors[1].world.e, 20.0, 0.000001)
+    let d = bm.check.compile(bm.spec.parse(hooked("{\"id\":\"default\"},{\"id\":\"other\",\"parts\":[$point]}"))?, bm.check.Assets.none())
+    assert d.model is .None && d.notes[0].path == "/actors/1/attach/point"
+}
+
+test "bounds hold what is drawn" {
+    let rig = "\"bones\":[{\"id\":\"a\",\"length\":100}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"d\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"d\",\"shape\":{\"type\":\"disc\",\"width\":2,\"color\":\"#000000\"}}]}]"
+    let text = "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",$rig}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\"}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let b = at(p, 0.0).actors[0].bounds
+    assert near(b.y0, -51.0, 0.000001) && near(b.y1, 51.0, 0.000001) && near(b.x0, -1.0, 0.000001)
+}
+
+test "a folded chain of unlike bones keeps both lengths" {
+    let (p, s) = chain([(0.0, 0.0), (100000.0, 0.0), (199999.9, 0.0)], [100000.0, 99999.9], (0.0, 0.0), .Auto)
+    assert near(p[1].dist(p[2]), 99999.9, 0.001) && near(s.error, 0.1, 0.000001)
+}

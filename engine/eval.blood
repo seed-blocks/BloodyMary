@@ -32,7 +32,23 @@ pub struct Slot {
 }
 
 @derive(Copy)
-pub struct Ik { x: f64, y: f64, rotation: f64, mix: f64, local: bool, placed: bool, turned: bool, error: f64 }
+pub struct Ik {
+    x: f64
+    y: f64
+    rotation: f64
+    mix: f64
+    /// The target counts from the actor.
+    local: bool
+    /// How firmly each coordinate is held, 0 to 1. A chain needs both.
+    hold_x: f64
+    hold_y: f64
+    turned: bool
+    /// Canvas pixels from the shown tip to the target.
+    error: f64
+}
+
+/// How much a chain follows its target, 0 to 1.
+pub fn Ik.pull(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_x, k.hold_y) }
 
 pub struct Actor {
     visible: bool
@@ -41,6 +57,8 @@ pub struct Actor {
     z: f64
     /// Actor space to canvas space, before the camera.
     world: svg.Transform
+    /// The turn and mirror of `world` alone, which a scale of zero cannot hide.
+    basis: svg.Transform
     /// The uniform part of `world`'s scale.
     scale: f64
     skins: u32
@@ -124,11 +142,11 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         let n = bm.num.min(f.duration, p.model.duration.to_f64()).to_u64()
         let subjects: Vec<bm.camera.Subject> = []
         let views: Vec<bm.camera.View> = []
-        for i in 0..n {
+        for i in 0..n + f.p.look_ahead.round().to_u64() {
             let t = f.start + i.to_f64()
             actors(p, t, mut scratch)
             subjects.push(subject(f, scratch))
-            views.push(keyed_view(p.model, t))
+            if i < n { views.push(keyed_view(p.model, t)) }
         }
         steps.push(bm.camera.follow(f.p, subjects, views, p.model.width.to_f64(), p.model.height.to_f64()))
     }
@@ -225,13 +243,14 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         .SlotOpacity => put(mut s.slots[i].opacity, k, v, w),
         .SlotWidth => put(mut s.slots[i].width, k, v, w),
         .SlotTint => { s.slots[i].tint = bm.channel.blend(k, s.slots[i].tint.to_f64(), v, w).to_u32() }
-        // The first weight a target gets places it; after that weights blend.
+        // There is no rest target to blend from, so the first one counts whole and is held by its weight.
         .IkX => {
-            put(mut s.iks[i].x, k, v, if s.iks[i].placed { w } else { 1.0 })
+            put(mut s.iks[i].x, k, v, if s.iks[i].hold_x > 0.0 { w } else { 1.0 })
+            s.iks[i].hold_x += (1.0 - s.iks[i].hold_x) * w
         }
         .IkY => {
-            put(mut s.iks[i].y, k, v, if s.iks[i].placed { w } else { 1.0 })
-            s.iks[i].placed = true
+            put(mut s.iks[i].y, k, v, if s.iks[i].hold_y > 0.0 { w } else { 1.0 })
+            s.iks[i].hold_y += (1.0 - s.iks[i].hold_y) * w
         }
         .IkRotation => {
             put(mut s.iks[i].rotation, k, v, if s.iks[i].turned { w } else { 1.0 })
@@ -248,7 +267,7 @@ pub fn play_at(p: bm.model.Play, duration: f64, t: f64) -> Option<(f64, f64)> {
     let e = t - p.start
     if e < 0.0 || t >= p.end { return .None }
     let raw = e * p.speed
-    let left = p.end - t
+    let left: f64 = if p.end >= bm.model.NO_END { 1.0e12 } else { p.end - t }
     let at = match p.mode {
         .Loop => std.f64.rem_euclid(raw, duration),
         .Hold => bm.num.clamp(raw, 0.0, duration - 1.0),
@@ -301,17 +320,30 @@ pub fn lookup(rig: bm.model.Rig, set: u32, slot: u32, name: u32) -> i32 {
 priv fn socket(p: Prepared, a: bm.model.Attach, parents: Vec<Actor>) -> svg.Transform {
     let owner = parents[a.actor.to_u64()]
     let rig = p.model.rigs[p.model.actors[a.actor.to_u64()].rig.to_u64()]
-    let at = place_of(rig, owner, a.bone, a.slot, a.name)
+    let local = local_place(rig, owner, a.bone, a.slot, a.name)
+    let at = svg.tf_mul(owner.world, local)
+    let way = svg.tf_mul(owner.basis, local)
     let k = if a.scale { owner.scale } else { 1.0 }
     if !a.rotation { return svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: at.e, f: at.f } }
-    let turn = std.f64.atan2(at.b, at.a)
+    let turn = std.f64.atan2(way.b, way.a)
     let (s, c) = (std.f64.sin(turn) * k, std.f64.cos(turn) * k)
-    let m: f64 = if at.a * at.d - at.b * at.c < 0.0 { -1.0 } else { 1.0 }
+    let m: f64 = if way.a * way.d - way.b * way.c < 0.0 { -1.0 } else { 1.0 }
     svg.Transform { a: c, b: s, c: -s * m, d: c * m, e: at.e, f: at.f }
+}
+
+/// The turn and mirror that attached art inherits, without place or scale.
+priv fn turn_only(p: Prepared, a: bm.model.Attach, parents: Vec<Actor>) -> svg.Transform {
+    let t = socket(p, bm.model.Attach { scale: false, ..a }, parents)
+    svg.Transform { e: 0.0, f: 0.0, ..t }
 }
 
 /// A bone tip, a point or the root of an actor, as a transform to canvas space.
 pub fn place_of(rig: bm.model.Rig, actor: Actor, bone: i32, slot: i32, name: u32) -> svg.Transform {
+    svg.tf_mul(actor.world, local_place(rig, actor, bone, slot, name))
+}
+
+/// The same place in the actor's own space.
+priv fn local_place(rig: bm.model.Rig, actor: Actor, bone: i32, slot: i32, name: u32) -> svg.Transform {
     if slot >= 0 {
         let part = lookup(rig, actor.skins, slot.to_u32(), name)
         let f = actor.bones[rig.slots[slot.to_u64()].bone.to_u64()]
@@ -319,19 +351,19 @@ pub fn place_of(rig: bm.model.Rig, actor: Actor, bone: i32, slot: i32, name: u32
             if rig.parts[part.to_u64()].attachment is .Point { x, y, rotation } {
                 let turn: f64 = rotation
                 let local = svg.tf_mul(svg.tf_translate(x, y), svg.tf_rotate_deg(bm.num.deg(turn)))
-                return svg.tf_mul(actor.world, svg.tf_mul(f.plane(rig, false), local))
+                return svg.tf_mul(part_plane(rig, f, slot.to_u64(), part.to_u64(), false), local)
             }
         }
-        return svg.tf_mul(actor.world, f.plane(rig, false))
+        return f.plane(rig, false)
     }
     if bone >= 0 {
         let f = actor.bones[bone.to_u64()]
         let tip = bm.pose.project(rig, f.tip)
         let h = f.end.heading()
         let (s, c) = (std.f64.sin(h), std.f64.cos(h))
-        return svg.tf_mul(actor.world, svg.Transform { a: c, b: s, c: -s, d: c, e: tip.x, f: tip.y })
+        return svg.Transform { a: c, b: s, c: -s, d: c, e: tip.x, f: tip.y }
     }
-    actor.world
+    svg.tf_identity()
 }
 
 priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch: bm.pose.Scratch) -> Actor {
@@ -344,12 +376,13 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
         bones: [bm.pose.Bone.rest(b) for b in rig.bones], names: Vec.filled(rig.slots.len(), 1.0),
         slots: [Slot { part: -1, faced: false, z: q.z, opacity: q.opacity, tint: q.tint, width: 1.0 } for q in rig.slots],
         iks: Vec.filled(rig.iks.len(), Ik {
-            x: 0.0, y: 0.0, rotation: 0.0, mix: 1.0, local: false, placed: false, turned: false, error: 0.0,
+            x: 0.0, y: 0.0, rotation: 0.0, mix: 1.0, local: false, hold_x: 0.0, hold_y: 0.0, turned: false, error: 0.0,
         }),
     }
     for play in a.plays {
         let clip = rig.clips[play.clip.to_u64()]
         let .Some((at, w)) = play_at(play, clip.duration, t) else { continue }
+        if !(w > 0.0) { continue }
         for c in clip.channels {
             if bm.channel.sample(c, at) is .Some(v) { s.set(c.prop, c.target, v, w) }
         }
@@ -378,14 +411,17 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
         if s.orient >= 0.5 { s.rotation += at.angle }
     }
 
-    let (sin, cos) = (std.f64.sin(s.rotation) * s.scale, std.f64.cos(s.rotation) * s.scale)
+    // The `pivot` ease can pass its keys, and a scale below zero would mirror.
+    let scale = bm.num.clamp(s.scale, 0.0, 1000.0)
+    let (sin, cos) = (std.f64.sin(s.rotation), std.f64.cos(s.rotation))
     let mx: f64 = if s.flip_x >= 0.5 { -1.0 } else { 1.0 }
     let my: f64 = if s.flip_y >= 0.5 { -1.0 } else { 1.0 }
-    let own = svg.Transform { a: cos * mx, b: sin * mx, c: -sin * my, d: cos * my, e: s.x, f: s.y }
-    let world = own
-    let scale = s.scale
+    let basis = svg.Transform { a: cos * mx, b: sin * mx, c: -sin * my, d: cos * my, e: 0.0, f: 0.0 }
+    let world = svg.tf_mul(svg.tf_translate(s.x, s.y), svg.tf_mul(basis, svg.tf_scale(scale, scale)))
     if a.attach is .Some(j) {
-        world = svg.tf_mul(socket(p, j, done), own)
+        let from = socket(p, j, done)
+        world = svg.tf_mul(from, world)
+        if j.rotation { basis = svg.tf_mul(turn_only(p, j, done), basis) }
         if j.scale { scale *= done[j.actor.to_u64()].scale }
     }
 
@@ -395,7 +431,7 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
     for k in data.iks {
         let i = k.to_u64()
         let g = s.iks[i]
-        if !g.placed || !(g.mix > 0.0) { continue }
+        if !(g.pull() > 0.0) { continue }
         let (x, y, turn) = (g.x, g.y, g.rotation)
         if !g.local {
             let .Some(inv) = back else { continue }
@@ -404,11 +440,24 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
             y = q.y
             turn = bm.pose.heading_in(world, turn)
         }
-        let goal = bm.pose.Goal { x, y, mix: g.mix, rotation: if g.turned { .Some(turn) } else { .None } }
-        s.iks[i].error = scale *
-            bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
+        // The target is where the tip should show, so take the tip's perspective off it.
+        let chain = rig.iks[i].chain
+        let near = bm.pose.depth_scale(rig, frames[chain[chain.len() - 1].to_u64()].tip.z)
+        let goal = bm.pose.Goal {
+            x: x / near, y: y / near, mix: g.pull(), rotation: if g.turned { .Some(turn) } else { .None },
+        }
+        bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
     }
     bm.pose.connect(rig, data.held, s.bones, world, mut frames)
+    for i in 0..s.iks.len() {
+        let g = s.iks[i]
+        if !(g.pull() > 0.0) { continue }
+        let chain = rig.iks[i].chain
+        let tip = bm.pose.project(rig, frames[chain[chain.len() - 1].to_u64()].tip)
+        let shown = world.apply(tip.x, tip.y)
+        let want = if g.local { world.apply(g.x, g.y) } else { svg.Pt { x: g.x, y: g.y } }
+        s.iks[i].error = bm.num.hypot(shown.x - want.x, shown.y - want.y)
+    }
 
     let skins = s.skins.to_u32()
     for i in 0..rig.slots.len() {
@@ -424,10 +473,10 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
     let slots = s.slots
     order.sort_by { x, y => before(rig, slots, frames, x.to_u64(), y.to_u64()) }
     let out = Actor {
-        visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, scale, skins,
+        visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
         expression: face, bones: frames, slots, iks: s.iks, order, bounds: bm.camera.Box.empty(),
     }
-    out.bounds = bounds(rig, data, out)
+    out.bounds = bounds(rig, data, out, p.model.images)
     out
 }
 
@@ -448,7 +497,7 @@ priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, 
 }
 
 /// The box around everything the actor shows, in canvas space before the camera.
-priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor) -> bm.camera.Box {
+priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>) -> bm.camera.Box {
     let out = bm.camera.Box.empty()
     for i in 0..rig.slots.len() {
         if a.slots[i].part < 0 { continue }
@@ -467,7 +516,26 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor) -> bm.camera.Box {
                 }
                 continue
             }
-            .Capsule { width, .. } | .Disc { width, .. } => { r = width * a.slots[i].width / 2.0 * a.scale }
+            .Capsule { width, .. } => {
+                r = width * a.slots[i].width / 2.0 * a.scale * bm.pose.depth_scale(rig, f.start.z)
+                if bm.num.abs(f.bend) >= 0.0000001 {
+                    let tf = svg.tf_mul(a.world, f.plane(rig, false))
+                    for k in 1..32u64 {
+                        let u = k.to_f64() / 32.0
+                        let q = bm.pose.arc(f.length * u, f.bend * u)
+                        let c = tf.apply(q.x, q.y)
+                        out = out.add(c.x, c.y, r)
+                    }
+                }
+            }
+            .Disc { width, .. } => {
+                let s = bm.pose.project(rig, f.start)
+                let e = bm.pose.project(rig, f.tip)
+                let c = a.world.apply((s.x + e.x) / 2.0, (s.y + e.y) / 2.0)
+                r = (s.dist(e) + width * a.slots[i].width * bm.pose.depth_scale(rig, f.start.z)) / 2.0 * a.scale
+                out = out.add(c.x, c.y, r)
+                continue
+            }
             .Mesh { mesh } => {
                 for v in 0..mesh.vertices.len() {
                     let q = mesh_point(rig, data, a, mesh, v)
@@ -482,7 +550,19 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor) -> bm.camera.Box {
                 }
                 continue
             }
-            .Span { .. } => {}
+            .Span { image, a: from, b: to, mirror, .. } => {
+                let s = bm.pose.project(rig, f.start)
+                let e = bm.pose.project(rig, f.tip)
+                if s.dist(e) < 0.000001 { continue }
+                let img = images[image.to_u64()]
+                let tf = svg.tf_mul(a.world, bm.draw.span_transform(from, to, s, e, mirror))
+                let (w, h) = (img.width.to_f64(), img.height.to_f64())
+                for (x, y) in [(0.0f64, 0.0f64), (w, 0.0), (w, h), (0.0, h)] {
+                    let q = tf.apply(x, y)
+                    out = out.add(q.x, q.y, 0.0)
+                }
+                continue
+            }
         }
         for v in [f.start, f.tip] {
             let q = bm.pose.project(rig, v)
@@ -525,6 +605,23 @@ pub fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mes
 
 // ---- the frame ----
 
+/// One actor at `t` and those it hangs on. The other entries of `out` hold nothing of use.
+pub fn one(p: Prepared, actor: u64, t: f64, mut out: Vec<Actor>) {
+    let scratch = bm.pose.Scratch.new()
+    if out.len() != p.model.actors.len() {
+        out.clear()
+        for _ in p.model.actors { out.push(blank()) }
+    }
+    let chain: Vec<u64> = [actor]
+    while p.model.actors[chain[chain.len() - 1]].attach is .Some(a) { chain.push(a.actor.to_u64()) }
+    while !chain.is_empty() {
+        let i = chain[chain.len() - 1]
+        chain.truncate(chain.len() - 1)
+        let a = evaluate(p, i, t, out, mut scratch)
+        out[i] = move a
+    }
+}
+
 /// Every actor at `t`, by index, before the camera.
 pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
     let scratch = bm.pose.Scratch.new()
@@ -540,7 +637,7 @@ pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
 
 priv fn blank() -> Actor {
     Actor {
-        visible: false, opacity: 0.0, tint: 0, z: 0.0, world: svg.tf_identity(), scale: 1.0, skins: 0, expression: -1,
+        visible: false, opacity: 0.0, tint: 0, z: 0.0, world: svg.tf_identity(), basis: svg.tf_identity(), scale: 1.0, skins: 0, expression: -1,
         bones: [], slots: [], iks: [], order: [], bounds: bm.camera.Box.empty(),
     }
 }

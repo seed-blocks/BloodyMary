@@ -76,17 +76,20 @@ fn solve_real(a: f64, b: f64, t: bm.num.Vec2, side: i32) -> (Vec<bm.num.Vec2>, f
     (out, s.error)
 }
 
-/// The same triangle without the guard on its height.
+/// The engine's triangle, step for step, but with a bare square root for its height.
 fn solve_unguarded(a: f64, b: f64, t: bm.num.Vec2, side: i32) -> (Vec<bm.num.Vec2>, f64) {
     let far = bm.num.hypot(t.x, t.y)
-    if far < 0.5 || a * b == 0.0 { return solve_real(a, b, t, side) }
+    if far < 0.000001 || far >= a + b - 0.0000000001 || a * b == 0.0 { return solve_real(a, b, t, side) }
     let (ux, uy) = (t.x / far, t.y / far)
-    let along = (a * a - b * b + far * far) / (2.0 * far)
-    let h = (a * a - along * along).sqrt() * side.to_f64()
-    ([bm.num.vec2(0.0, 0.0), bm.num.vec2(ux * along - uy * h, uy * along + ux * h), t], 0.0)
+    let d = bm.num.max(bm.num.abs(a - b), bm.num.min(a + b, far))
+    let along = (a * a - b * b + d * d) / (2.0 * d)
+    let h = (a * a - along * along).sqrt() * (if side < 0 { -1.0 } else { 1.0 })
+    let end = bm.num.vec2(ux * d, uy * d)
+    ([bm.num.vec2(0.0, 0.0), bm.num.vec2(ux * along - uy * h, uy * along + ux * h), end], end.dist(t))
 }
 
-struct Reach { unguarded: bool }
+/// `unit` is the size of one step of the lattice.
+struct Reach { unguarded: bool, unit: f64 }
 
 fn ik_case(s: u64) -> (f64, f64, bm.num.Vec2, i32) {
     let t = bm.num.vec2(digit(s, 13, 0).to_f64() - 6.0, digit(s, 13, 1).to_f64() - 6.0)
@@ -99,7 +102,8 @@ impl verify.Model<u64, u64> for Reach {
     fn actions(_m: Reach, _s: u64, mut _out: Vec<u64>) {}
     fn step(_m: Reach, _s: u64, _a: u64) -> Option<u64> { .None }
     fn check(m: Reach, s: u64, mut broken: Vec<verify.FailureId>) {
-        let (a, b, t, side) = ik_case(s)
+        let (la, lb, lt, side) = ik_case(s)
+        let (a, b, t) = (la * m.unit, lb * m.unit, bm.num.vec2(lt.x * m.unit, lt.y * m.unit))
         let (p, error) = if m.unguarded { solve_unguarded(a, b, t, side) } else { solve_real(a, b, t, side) }
         for q in p { if !bm.num.finite(q.x) || !bm.num.finite(q.y) { broken.push(broke("finite", "a joint is not a number")); return } }
         if bm.num.abs(p[0].dist(p[1]) - a) > 0.000000001 || bm.num.abs(p[1].dist(p[2]) - b) > 0.000000001 {
@@ -112,11 +116,14 @@ impl verify.Model<u64, u64> for Reach {
 }
 
 test "proof: two-bone ik keeps lengths and misses only by the shortfall" {
-    let _ = verify.spec<Reach, u64, u64>(Reach { unguarded: false }).explore(.{ name: "ik" })
+    // Whole numbers, then a step that binary fractions cannot hold, where rounding shows.
+    for unit in [1.0f64, 0.1] {
+        let _ = verify.spec<Reach, u64, u64>(Reach { unguarded: false, unit }).explore(.{ name: "ik" })
+    }
 }
 
 test "mutant: ik without the square root guard is caught" {
-    let v = verify.spec<Reach, u64, u64>(Reach { unguarded: true }).try_explore(.{ name: "ik" }).verdict
+    let v = verify.spec<Reach, u64, u64>(Reach { unguarded: true, unit: 0.1 }).try_explore(.{ name: "ik" }).verdict
     verify.breaks("unguarded height", v, .{}).assert_caught()
 }
 
@@ -151,7 +158,7 @@ impl verify.Model<u64, u64> for Knees {
         bm.pose.forward(rig, held, values, id, mut frames)
         let goal = bm.pose.Goal { x: digit(s, 13, 0).to_f64() - 6.0, y: digit(s, 13, 1).to_f64() - 6.0, mix: 1.0, rotation: .None }
         let scratch = bm.pose.Scratch.new()
-        let _ = bm.pose.reach(rig, held, rig.iks[0], goal, id, mut values, mut frames, mut scratch)
+        bm.pose.reach(rig, held, rig.iks[0], goal, id, mut values, mut frames, mut scratch)
         let bend = bm.num.wrap_pi(frames[1].m.heading() - frames[0].m.heading())
         let (lo, hi) = RANGES[k % 4]
         if bend < bm.num.rad(lo.to_f64()) - 0.000000001 || bend > bm.num.rad(hi.to_f64()) + 0.000000001 {
@@ -312,13 +319,14 @@ impl verify.Model<u64, u64> for Forest {
         if !acyclic(parents) { broken.push(broke("cycle", "an accepted edit made a cycle")) }
         for a in 0..20u64 {
             let n = s - digit(s, 5, a / 5) * power(5, a / 5) + a % 5 * power(5, a / 5)
-            if acyclic(actor_parents(n)) != bm.check.parents_first(actor_parents(n)).is_ok() {
+            if acyclic(actor_parents(n)) != forest_model(n).model.is_some() {
                 broken.push(broke("refusal", "a sound edit was refused or a cycle accepted"))
             }
         }
-        if bm.check.parents_first(parents) is .Ok(order) {
+        if forest_model(s).model is .Some(m) {
+            if m.order.len() != 4 { broken.push(broke("order", "an actor is missing from the order")) }
             let seen: Vec<bool> = Vec.filled(4, false)
-            for o in order {
+            for o in m.order {
                 let p = parents[o.to_u64()]
                 if p >= 0 && !seen[p.to_u64()] { broken.push(broke("order", "a child comes before its parent")) }
                 seen[o.to_u64()] = true
