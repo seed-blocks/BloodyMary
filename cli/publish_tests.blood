@@ -68,3 +68,23 @@ test "when names cannot be given, files, links and folders are as before" {
         assert all_in("/work")? == before && std.sys.Fs.read_link("/work/b")? == "/far/b" && std.sys.Fs.read_text("/far/b")? == "far"
     }
 }
+
+test "an import that cannot write its scene leaves no pictures" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture } {
+        put("/work/s.json", bm.spec.write(bm.preset.humanoid("ember")))?
+        bmcli.convert.write(bmcli.Export { scene: "/work/s.json", out: "/work/h.piv", allow_lossy: true, json: false, lib: .None })?
+        for (out, dir) in [("/work/taken", "/work/taken_assets"), ("/work/taken", "/work/mine")] {
+            put("$out/x", "")?
+            // One picture of an earlier import, which has to stay as it is.
+            if dir == "/work/mine" { put("$dir/image_1.png", "mine")? }
+            let before = all_in("/work")?
+            let a = bmcli.Import { file: "/work/h.piv", out: out.clone(), assets: .Some(dir.clone()), json: false }
+            let got: Result<(), bmcli.Failure> = try bmcli.convert.read(a)
+            let .Err(e) = got else { assert false; return }
+            assert e.exit == bmcli.IO && all_in("/work")? == before
+            bmcli.convert.read(bmcli.Import { out: "/work/ok.json", ..a })?
+            assert std.sys.Fs.list(dir)?.len() > 3 && bmcli.command.load("/work/ok.json", .None)?.model.images.len() > 0
+            std.sys.Fs.remove_tree(dir)?
+        }
+    }
+}
