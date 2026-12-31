@@ -170,8 +170,8 @@ priv fn Out.kept(o: Out, t: f64, since: f64) -> bool {
     let .Some(c) = o.own else { return false }
     let last: f64 = c.keys[c.keys.len() - 1].t
     if t < c.keys[0].t { return false }
-    // Keys at the very tick that an action starts place the actor for it.
-    let root = o.group <= ROOT_Y
+    // Keys at the very tick that an action starts place the actor for it. A mirror is no place.
+    let root = o.prop is .X | .Y
     !(since > last || (root && since == last))
 }
 
@@ -489,6 +489,8 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         let was = s.face
         if face is .Some(f) { s.face = if f is .Left { -1.0 } else { 1.0 } }
             else if to is .Some(x) && bm.num.abs(x - s.now.x) > 0.01 * s.reach() { s.face = if x < s.now.x { -1.0 } else { 1.0 } }
+        // The actor's own key has the last word.
+        if s.outs[2].kept(t, t) { s.face = was }
         if s.face != was {
             let swap = s.now.front
             s.now.front = s.now.back
@@ -975,6 +977,7 @@ priv fn Stage.foot(s: Stage, r: Run, front: bool, t: f64, shown: Shown) -> Foot 
 /// Works out tick `t` and writes its keys.
 priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
     s.hand_over(a, rig, t)
+    s.mirror(t)
     let out = s.now
     let wishes: Vec<Option<Shown>> = Vec.filled(s.runs.len(), .None)
     for g in 0..GROUPS {
@@ -1113,8 +1116,8 @@ pub fn write(
         if start > last { break }
         // The scale and side that the own keys give when the action starts.
         s.scale = bm.num.max(0.0001, below(a, rig, .Scale, 0, t, 1.0) ?? 1.0)
-        if !s.moved[ROOT_X] || s.outs[2].kept(t, s.since(ROOT_X)) || s.outs[2].own.is_some() {
-            if below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) && !s.moved[ROOT_X] { s.face = if v >= 0.5 { -1.0 } else { 1.0 } }
+        if !s.moved[ROOT_X] || s.outs[2].kept(t, t) {
+            if below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) { s.face = if v >= 0.5 { -1.0 } else { 1.0 } }
         }
         if s.ready != t {
             s.refresh(a, rig, if s.ready < 0.0 { t } else { t - 1.0 })
@@ -1164,6 +1167,13 @@ priv fn Stage.rest(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64, o
         trip: Trip.none(), x0: s.now.x, y0: s.now.y, x1: s.now.x, y1: s.now.y, v0: 0.0, launch: 0.0, pull: 0.0, lift: 0.0,
         face: s.face, front: [], back: [], still: Pose.of(s.now.pose), armed: s.armed, amount: 0.7,
     })
+}
+
+/// Faces the way that an own key says at `t`, if one does.
+priv fn Stage.mirror(mut s: Stage, t: f64) {
+    if !s.outs[2].kept(t, s.since(ROOT_X)) { return }
+    let .Some(c) = s.outs[2].own else { return }
+    s.face = if (bm.channel.sample(c, t) ?? 0.0) >= 0.5 { -1.0 } else { 1.0 }
 }
 
 /// Forgets the actions that are over at `t`.
