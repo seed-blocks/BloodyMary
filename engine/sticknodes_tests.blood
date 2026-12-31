@@ -204,6 +204,29 @@ test "a hand-made project of version 160" {
     assert bm.sticknodes.encode_project(p) == old_project()
 }
 
+/// Projects with nothing in them, written out by hand. No code of the reader makes these bytes, so
+/// a wrong field count in its version table cannot hide in them.
+test "hand-made empty projects of versions 300, 417 and 431" {
+    // Name, header with the frame rate 12 and 3 tweens, then the list and item counts.
+    let old = "0000012C 00000000 00 00000000 00000000 0000000C 00000003 000000000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00"
+    let mid = "00000000 00 00 00000000 00000000 0000000C 00000003 000000000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000"
+    // The trailer's list, a whole number, five real ones and a whole number, before its flags.
+    let tail = "00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000"
+    let files = [
+        // Figures, sounds, clips and frames. 6 flags.
+        (version(300, 1), hex("$old 00000000 00000000 00000000 00000000 $tail 000000000000")),
+        // Sprites as well. 8 flags, and a list.
+        (version(417, 35), hex("000001A1 00000023 $mid 00000000 00000000 00000000 00000000 00000000 $tail 0000000000000000 00000000")),
+        // 12 flags, a mode, 7 colours and a list.
+        (version(431, 117), hex("000001AF 00000075 $mid 00000000 00000000 00000000 00000000 00000000 $tail 000000000000000000000000 00 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000")),
+    ]
+    for (own, bytes) in files {
+        let p = bm.sticknodes.read_project(bytes)?
+        assert p.version == own && p.fps == 12 && p.tweens == 3 && p.frames.is_empty()
+        assert bm.sticknodes.encode_project(p) == bytes
+    }
+}
+
 test "figures read back as written" {
     verify.property(seed: 3, trials: 200) { mut t =>
         let f = any_figure(mut t, bm.sticknodes.LATEST, "")
@@ -460,6 +483,25 @@ test "wrappers and archives" {
     let i = bm.sticknodes.decode(z.to_bytes(), "all.zip")?
     assert i.scene.rigs[0].id == "arm" && i.notes.len() == 2
     assert (try bm.sticknodes.decode(raw, "a.doc")) is .Err(bm.codec.CodecError { code: .Unsupported, .. })
+}
+
+test "a zip64 archive is refused" {
+    let z = zip.Archive.new()
+    z.put("arm.nodes", bm.sticknodes.write_figure(arm()), .Stored)?
+    let d = z.to_bytes()
+    assert (try bm.sticknodes.decode(d, "a.zip")).is_ok()
+    // The ZIP64 end record and its locator go between the directory and the end record.
+    let end = d.len() - 22
+    let size = d[end + 12].to_u32() + d[end + 13].to_u32() * 256
+    let out = d[..end].to_vec()
+    for b in hex("504B0606 2C00000000000000 2D00 2D00 00000000 00000000 0100000000000000 0100000000000000") { out.push(b) }
+    out.push_u64_le(size.to_u64())
+    out.push_u64_le(end - size.to_u64())
+    for b in hex("504B0607 00000000") { out.push(b) }
+    out.push_u64_le(end)
+    for b in hex("01000000") { out.push(b) }
+    for b in d[end..] { out.push(b) }
+    assert (try bm.sticknodes.decode(out, "a.zip")) is .Err(bm.codec.CodecError { code: .Unsupported, .. })
 }
 
 test "every random project makes a scene that compiles" {
