@@ -7,16 +7,30 @@ pub struct Takes { files: Map<str, Vec<u8>>, seconds: Map<str, f64> }
 
 pub fn Takes.none() -> Takes { Takes { files: Map.new(), seconds: Map.new() } }
 
-/// One recording. Two lines that say the same in the same voice share it.
+/// One recording. Two lines that say the same in the same voice share it. `direction` is empty for an engine that does
+/// not take one.
 @derive(std.Eq, std.Show)
-pub struct Want { id: str, text: str, voice: str, engine: str, language: str, key: str }
+pub struct Want { id: str, text: str, voice: str, engine: str, language: str, direction: str, take: i64, key: str }
 
-priv fn want(id: str, text: str, voice: str, engine: str, language: str) -> Want {
+pub const MAX_DIRECTION: u64 = 500
+
+/// Engines that take no notice of a direction.
+pub fn is_deaf(engine: str) -> bool { engine == "fast" || engine == "expressive" || engine == "multilingual" || engine == "sonic" }
+
+priv fn want(id: str, text: str, voice: str, engine: str, language: str, direction: str, take: i64) -> Want {
+    // What an engine does not hear changes no recording, so it makes no new one either.
+    let heard = if is_deaf(engine) { "" } else { direction.trim() }
     // Lengths keep the parts apart, whatever they hold.
     let all = "vois 1"
     for x in [voice.clone(), engine.clone(), language.clone(), text.clone()] { all.push(" ${x.len()}:$x") }
+    // These came later, and a line without them keeps the recording that it had.
+    if !heard.is_empty() { all.push(" direction ${heard.len()}:$heard") }
+    if take > 1 { all.push(" take $take") }
     let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(all)))
-    Want { id: id.clone(), text: text.clone(), voice: voice.clone(), engine: engine.clone(), language: language.clone(), key: hash[0..32].clone() }
+    Want {
+        id: id.clone(), text: text.clone(), voice: voice.clone(), engine: engine.clone(), language: language.clone(), direction: heard.clone(), take,
+        key: hash[0..32].clone(),
+    }
 }
 
 priv fn text_of(v: std.json.Value, field: str) -> str {
@@ -26,24 +40,28 @@ priv fn text_of(v: std.json.Value, field: str) -> str {
 /// What the lines of a scene need, in their order, read from plain JSON: a scene with beats in its ticks
 /// cannot be decoded before the lengths are known.
 pub fn wants(v: std.json.Value) -> Vec<Want> {
-    let (voice, engine, language) = ("", "", "")
+    let (voice, engine, language, direction) = ("", "", "", "")
     if v.get_view("voice") is .Some(q) {
         voice = text_of(q, "voice")
         engine = text_of(q, "engine")
         language = text_of(q, "language")
+        direction = text_of(q, "direction")
     }
     let out: Vec<Want> = []
     let .Some(.List { items }) = v.get_view("lines") else { return out }
     for i in 0..items.len() {
         let own = text_of(items[i], "voice")
-        out.push(want(text_of(items[i], "id"), text_of(items[i], "text"), if own.is_empty() { voice } else { own }, engine, language))
+        // An empty direction of its own takes that of the scene away.
+        let said = if items[i].get_view("direction") is .Some(.Str { value }) { value.clone() } else { direction.clone() }
+        let take = if items[i].get_view("take") is .Some(x) { std.json.decode<i64>(x.encode()) ?? 1 } else { 1 }
+        out.push(want(text_of(items[i], "id"), text_of(items[i], "text"), if own.is_empty() { voice } else { own }, engine, language, said, take))
     }
     out
 }
 
 pub fn wants_of(s: bm.spec.Scene) -> Vec<Want> {
     let q = s.voice.clone() ?? bm.spec.Voice { voice: "" }
-    [want(l.id, l.text, l.voice ?? q.voice, q.engine ?? "", q.language ?? "") for l in s.lines]
+    [want(l.id, l.text, l.voice ?? q.voice, q.engine ?? "", q.language ?? "", l.direction ?? (q.direction ?? ""), l.take) for l in s.lines]
 }
 
 /// The recordings that a scene holds itself. What cannot be heard is left out, and has a note when the scene is checked.

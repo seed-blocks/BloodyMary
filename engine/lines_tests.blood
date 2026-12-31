@@ -71,3 +71,37 @@ test "lines that stand on each other or take a name twice have notes" {
     let c = bm.check.compile(s, bm.check.Assets.none())
     assert c.notes.find_index({ n => n.code == .DuplicateId && n.path == "/lines/1/id" }) is .Some(_)
 }
+
+const WORDS: str = "Hello there."
+
+test "a direction and a take make another recording, and lines without them keep the one they had" {
+    let own = "\"voice\":\"v\",\"engine\":\"omni\""
+    let plain = key(own)?
+    // As it was before there were directions. A change here makes every recording again, and those can cost money.
+    assert plain == std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("vois 1 1:v 4:omni 0: ${WORDS.len()}:$WORDS")))[0..32]
+    let slow = key("$own,\"direction\":\"slowly\"")?
+    assert slow != plain && key("$own,\"direction\":\" \"")? == plain
+    // An engine that does not hear it says the same as before.
+    assert key("\"voice\":\"v\",\"engine\":\"fast\",\"direction\":\"slowly\"")? == key("\"voice\":\"v\",\"engine\":\"fast\"")?
+    let v = std.json.Value.parse("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"voice\":{$own,\"direction\":\"slowly\"},\"lines\":[{\"id\":\"a\",\"text\":\"$WORDS\"},{\"id\":\"b\",\"text\":\"$WORDS\",\"direction\":\"\"},{\"id\":\"c\",\"text\":\"$WORDS\",\"direction\":\"fast\"},{\"id\":\"d\",\"text\":\"$WORDS\",\"take\":2}]}")?
+    let keys = [w.key.clone() for w in bm.voice.wants(v)]
+    assert keys[0] == slow && keys[1] == plain && keys[2] != slow && keys[3] != slow && keys[3] != plain
+    let got = bm.beats.read(v.encode())?
+    let .Some(s) = got.scene else { assert false; return }
+    assert [w.key.clone() for w in bm.voice.wants_of(s)] == keys
+}
+
+test "a direction that the engine does not hear is told at its place" {
+    for (engine, warned) in [("omni", false), ("craft", false), ("fast", true), ("sonic", true), ("", true)] {
+        let voice = if engine.is_empty() { "\"voice\":\"v\"" } else { "\"voice\":\"v\",\"engine\":\"$engine\"" }
+        let got = bm.beats.read("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"voice\":{$voice},\"lines\":[{\"id\":\"a\",\"text\":\"Hi.\",\"direction\":\"slowly\"},{\"id\":\"b\",\"text\":\"Hi.\"}]}")?
+        let .Some(s) = got.scene else { assert false; return }
+        let told = [n.path.clone() for n in bm.check.compile(s, bm.check.Assets.none()).notes if n.code is .Dropped]
+        assert told == (if warned { ["/lines/0/direction"] } else { [] })
+    }
+    let long = std.text.join(Vec.filled(501, "x"), "")
+    let got = bm.beats.read("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"voice\":{\"voice\":\"v\",\"engine\":\"omni\",\"direction\":\"$long\"},\"lines\":[{\"id\":\"a\",\"text\":\"Hi.\",\"take\":0}]}")?
+    let .Some(s) = got.scene else { assert false; return }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    for path in ["/voice/direction", "/lines/0/take"] { assert c.notes.any({ n => n.code == .OutOfRange && n.path == path }) }
+}
