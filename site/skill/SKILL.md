@@ -67,7 +67,7 @@ Say so and take the better tool:
 - a true 3D scene with cameras, materials and shadows: Three.js or Blender (`bm` turns simple solids and flat art in space, no more);
 - anything that a viewer clicks, scrolls or resizes: SVG, CSS or canvas in the page;
 - cutting, colouring or subtitling recorded footage: ffmpeg or an editor. Do make its overlays with `bm`, as transparent WebM;
-- one single film that stands or falls with the acting of drawn people: a drama, a chase, a joke told by a face. In a blind test the same agent's own canvas code was liked better there. Films made with `bm` won with animals, were level on type and data, and took a fifth less writing. For all of those, for a character or style that comes back, for changes to come and for several films, use `bm`;
+- one single film that stands or falls with the acting of drawn people: a drama, a chase, a joke told by a face. In a blind test the same agent's own canvas code was liked better there. There `bm` won the one request with animals, was level on type and data, and took a fifth less writing, but cost no less. It also lost all 8 votes on a character in two films, both made in one run: the woman looked young and stiff, so look hard at who your figure is. Use `bm` for animals, type, data and explanations, for changes to come, and when the same figure must return exactly in later films;
 - a single static diagram, or one shape that slides once: a few lines of SVG are quicker.
 
 A painted or photographed figure can act too, when `bm --help` lists `rig`: see `references/characters.md`, A figure from a picture.

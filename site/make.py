@@ -24,7 +24,7 @@ def texts():
     guide = (ROOT / "docs/scene.md").read_text()
     what = between(readme, "`bm` is an animation engine", "```sh")
     loop = between(readme, "```sh", "```")
-    judged = "So on " + between(readme, "\nSo on ", "\n")
+    judged = "In a blind test (ten requests, 80 votes) films from the agent's own code won 52 to 28; by the rule fixed beforehand that shows no difference, but only just.\n\nSo on " + between(readme, "\nSo on ", "\n")
     when = between(readme, "Use it when\n", "\nWrite your own code")
     when_not = "Write your own code" + " " + between(readme, "\nWrite your own code", "\n## ")
     can = between(readme, "## What it can do", "\n## ")

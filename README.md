@@ -23,9 +23,9 @@ An agent can write its own canvas code, and we measured twice what happens when 
 | Written by the agent | **35 KB** | 44 KB |
 | Cost | US$1.54 | **US$1.50** |
 
-By the rule fixed beforehand the votes show no difference, but only just, and they lean towards code. A fifth judge, who saw each film alone, found none (6.35 and 6.45). Most `bm` films were made on a quieter machine, so the minutes are a rough guide.
+By the rule fixed beforehand the votes show no difference, but only just, and they lean towards code. The judges found 0.57 serious faults in a `bm` film and 0.26 in one from code. A fifth judge, who saw each film alone, found no difference (6.35 and 6.45). All `bm` films but only 4 of 20 from code were made while the Mac was less busy, so the minutes are a rough guide.
 
-So on 1 January 2027 plain code still made the better liked film more often: for people, action, jokes and stories. `bm` won with animals (7 votes of 8) and was level on type and data, and it took a fifth less writing. In the same test 20 agents that merely had `bm` and its skill at hand all chose their own code. The skill had advised it; that advice is now narrower, and the new wording is untested.
+So on 1 January 2027 plain code still made the better liked film more often: for a character in two films (all 8 votes, both films made in one run), people, action, jokes and stories, and narrowly for the product and the explanation. `bm` won the one request with animals (7 votes of 8; in the first test animals went to code) and was level on type and data. It took a fifth less writing, but cost no less. In the same test the agent merely had `bm` and its skill at hand in 20 runs, and never made its film with `bm`: probably because the skill advised against it, as three runs said. That advice is narrower now, and its new wording is untested.
 
 Use it when
 

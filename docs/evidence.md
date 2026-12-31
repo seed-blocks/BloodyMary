@@ -1,6 +1,6 @@
 # Evidence: does `bm` help an agent?
 
-There are two tests: the first of 31 December 2026, then the second of 1 January 2027, which is larger and used the present engine almost as released. The films, sheets, requests and verdicts that they name are kept outside this repository.
+There are two tests: the first of 31 December 2026, then the second of 1 January 2027, which is larger and used build a35dfc5; what changed later stands under "After the test". The films, sheets, requests and verdicts that they name are kept outside this repository.
 
 The first was measured on 31 December 2026. The owner's question was: agents can do better than this without a tool, so why would an agent use it?
 
@@ -93,11 +93,11 @@ First places, counted over judges and requests:
 - **Other folders.** The runs of (b) for promo, explainer, chart and fight listed or searched `/tmp/bmeval`, the folder above their guide, which held test files. The log shows no other run whose commands left its own folder and its own copy of the skill.
 - **Load.** The Mac was busy with other work and the cells did not run at the same moment: the skill cells of the first round ran after most others. Minutes are rough; tokens are not affected.
 - **Thrown away:** the first two skill cells (explainer and promo), stopped because the test program had not shown the skill to the agent, and the first seconds of round two, restarted because a line of the skill gave away the promo request.
-- After the last run the skill got more changes, which no run has tested: figures from a picture, "never cut away from the action", and the advice on when not to use `bm`.
+- After the last run the skill got more changes, which no run of this first test has tested: figures from a picture, "never cut away from the action", and the advice on when not to use `bm`.
 
 ## Does the skill trigger?
 
-`evals/triggers.json` has 20 requests, 10 that should and 10 that should not lead to the skill, with nine patterns of rival video and design skills in view. The description got 20 of 20 right, each asked once, and was not changed. This was measured with omp, not Claude Code, and with omp's setting `skillful: true`. With the owner's present setting, `skillful: false`, omp does not list the skill to the agent at all, so there it triggers never.
+`skills/bloodymary/evals/triggers.json` has 20 requests, 10 that should and 10 that should not lead to the skill, with nine patterns of rival video and design skills in view. The description got 20 of 20 right, each asked once, and was not changed. This was measured with omp, not Claude Code, and with omp's setting `skillful: true`. With the owner's present setting, `skillful: false`, omp does not list the skill to the agent at all, so there it triggers never.
 
 ## Second blind test, 1 January 2027
 
@@ -269,7 +269,7 @@ Regime: 4 = four runs at once, 2 = two at most, alone = repeated after the guard
 | type-told2 | 2 | 3.6 | 2.6 | 17.0k | 608k | 0.81 | 25 | 17 | yes | 7 (0/4) · 8 (0/4) · 8 (0/0) · 6 (0/2) | 7.25 | 8.0 |
 | type-code1 | 4 | 5.5 | 2.7 | 18.4k | 460k | 0.81 | 22 | 14 | no | 7 (0/4) · 6.5 (1/3) · 7 (0/3) · 7 (0/2)<br>6 (1/5) · 7 (0/6) · 7 (0/2) · 8 (0/1) | 6.88<br>7.0 | 8.0 |
 | type-code2 | 4 | 2.9 | 1.7 | 10.7k | 106k | 0.40 | 9 | 8 | no | 8 (0/5) · 7 (0/4) · 7 (0/2) · 7 (0/3)<br>8 (0/3) · 7 (0/5) · 6 (0/2) · 8 (0/1) | 7.25<br>7.25 | 8.0 |
-Everything is in `BloodyMary-evidence/second/`: `requests/`, `rules.md`, `judge.md`, `films/`, `verdicts/`, `keys/key.json`, `logs/`, `scripts/`.
+Everything is in `BloodyMary-evidence/second/`, a folder that is not in this repository: `requests/`, `rules.md`, `judge.md`, `films/`, `verdicts/`, `keys/key.json`, `logs/`, `scripts/`.
 
 ### After the test
 
