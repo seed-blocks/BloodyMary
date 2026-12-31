@@ -491,36 +491,63 @@ priv fn is_hash(s: str) -> bool {
 @derive(Copy, std.Json)
 priv struct Swept { ok: bool, removed: u64, bytes: u64 }
 
+/// Every hash that a text in `v` has as a part of a path. Some disks do not tell cases apart.
+priv fn hashes(v: std.json.Value, mut out: Set<str>) {
+    match v {
+        .Str { value } => {
+            for part in std.text.ascii_lower_str(value).split("/") { if is_hash(part) { let _ = out.insert(part.clone()) } }
+        }
+        .List { items } => { for i in 0..items.len() { hashes(items[i], mut out) } }
+        .Object { values, .. } => { for i in 0..values.len() { hashes(values[i], mut out) } }
+        _ => {}
+    }
+}
+
+priv fn doubt(path: str, why: str) -> bmcli.Failure {
+    bmcli.failure(bmcli.INVALID, "in_doubt", "$path $why, so nothing was removed; repair it or take it out of the library first")
+}
+
+/// The files that anything in the library names. All JSON in the folder counts, wherever it is and
+/// whatever its folder is called: a disk that does not tell cases apart finds `hero` in `Hero`. What
+/// cannot be read, or has no place among the items, could name any file, so it is a failure.
+priv fn named_files(folder: str) -> Set<str> needs { std.sys.Fs } fails { bmcli.Failure } {
+    let out: Set<str> = Set.new()
+    // Items that are there and cannot be listed are not no items.
+    let _ = listing_in(std.path.join(folder, "items"))?
+    // Each folder, and whether it is among the items.
+    let look: Vec<(str, bool)> = [(folder.clone(), false)]
+    let next: u64 = 0
+    while next < look.len() {
+        let (at, item) = (look[next].0.clone(), look[next].1)
+        next += 1
+        for e in listing_in(at)? {
+            let path = std.path.join(at, e.name)
+            let low = std.text.ascii_lower_str(e.name)
+            match e.kind {
+                .Symlink => fail linked(path),
+                .Dir => look.push((path, item || (at == folder && low == "items"))),
+                .File if low.ends_with(".json") => {
+                    let bytes = bmcli.command.read(path)?
+                    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail doubt(path, "is not UTF-8") }
+                    let v = std.json.Value.parse(text) catch { _ => fail doubt(path, "is not JSON") }
+                    hashes(v, mut out)
+                }
+                // Finder leaves the first, and `rm` the second.
+                .File if e.name == ".DS_Store" || (low.starts_with("@") && low.ends_with(".gone")) => {}
+                _ => if item { fail doubt(path, "is not a version of an item") },
+            }
+        }
+    }
+    out
+}
+
 pub fn sweep(a: bmcli.LibSweep) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let folder = target(a.lib, a.global, ".")?
     let (removed, bytes) = (0u64, 0u64)
     if std.sys.Fs.exists(folder) catch { e => fail io("read $folder", e) } {
         let lock = alone(folder)?
         defer std.sys.Fs.Lock.release(move lock)
-        // An item behind a link would not be seen, and what it names would look unused.
-        let look: Vec<str> = [std.path.join(folder, "items"), std.path.join(folder, "blobs")]
-        let next: u64 = 0
-        while next < look.len() {
-            let at = look[next].clone()
-            next += 1
-            if is_link(at)? { fail linked(at) }
-            for e in listing_in(at)? {
-                let path = std.path.join(at, e.name)
-                if e.kind is .Symlink { fail linked(path) }
-                if e.kind is .Dir { look.push(path) }
-            }
-        }
-        let named: Set<str> = Set.new()
-        for id in catalog_in(folder)? {
-            for v in versions_in(folder, id)? {
-                let text = version_in(folder, id, v)?.text
-                // What an unreadable item names is not known, so nothing can go.
-                let pack = std.json.Value.parse(text) catch {
-                    _ => fail bmcli.failure(bmcli.INVALID, "bad_json", "lib:$id@$v cannot be read, so nothing was removed; repair or remove it first")
-                }
-                for x in members(pack, "assets") { let _ = named.insert(std.path.file_name(text_of(x, "path")) ?? "") }
-            }
-        }
+        let named = named_files(folder)?
         let dir = std.path.join(folder, "blobs")
         for e in listing_in(dir)? {
             if !(e.kind is .File) || !is_hash(e.name) || named.contains(e.name) { continue }
