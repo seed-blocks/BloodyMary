@@ -1,20 +1,20 @@
-# Turn a picture into a puppet
+# Animate a figure from a picture
 
-Read it when a painted, drawn or photographed figure should move: a mascot, a character from a picture model, a child's drawing.
+Read this when a painted, drawn or photographed figure should move: a mascot, a generated character, a child's drawing.
 
-Contents: [The picture](#the-picture) · [The joints](#the-joints) · [The rig](#the-rig) · [Let it act](#let-it-act) · [What goes wrong](#what-goes-wrong)
+Contents: [The picture](#the-picture) · [The joints](#the-joints) · [The rig](#the-rig) · [The scene](#the-scene) · [Troubleshooting](#troubleshooting)
 
-<!-- clip examples/painted.json: A painted man in a teal jumper walks to a stool, takes the lantern from it and holds it up. The figure is one picture. -->
+<!-- clip examples/painted.json: A painted man in a teal jumper walks to a stool, takes the lantern from it and holds it up. The figure is a single picture. -->
 
-First ask whether it has to be that picture. A `cast` figure turns, talks and grips better, and costs one line ([guide-character.md](guide-character.md)).
+First check that you really need this picture. A figure from `cast` turns, talks and grips better, and takes a single line ([guide-character.md](guide-character.md)).
 
 ## The picture
 
-A PNG with one whole figure, standing, its arms and legs clear of the body, on a transparent ground or one flat colour. When it has to be painted first, [sprites.md](sprites.md#the-picture-to-ask-for) has a prompt to copy.
+Use a PNG of one whole, standing figure on a transparent or single-colour background. Arms and legs must not touch the body. If the picture does not exist yet, [sprites.md](sprites.md#the-picture-to-ask-for) has a prompt that you can copy.
 
 ## The joints
 
-Lay a grid over the picture, or open it and read off the pixels. Save them as `joints.json`:
+Measure the pixel position of each joint in the picture; a grid laid over it helps. Save them as `joints.json`:
 
 <!-- shown: the joints file of `bm rig`, not a scene -->
 ```json
@@ -31,18 +31,18 @@ Lay a grid over the picture, or open it and read off the pixels. Save them as `j
 }
 ```
 
-`_l` is the side that is nearer to us, `_r` the far one. `height` is how tall the figure is in the film, in pixels. An animal and the parts of the file that are optional: [rigs.md](rigs.md#a-rig-from-a-picture).
+`_l` is the side closer to the viewer, `_r` the far side. `height` is the height of the figure in the film, in pixels. For animals and the optional fields, see [rigs.md](rigs.md#a-rig-from-a-picture).
 
 ## The rig
 
 ```sh
-bm rig figure.png --joints joints.json -o walker.json      # a scene that holds the rig
-bm render walker.json -o rest.png --frame 0                # compare it with the picture
+bm rig figure.png --joints joints.json -o walker.json      # writes a scene that contains the rig
+bm render walker.json -o rest.png --frame 0                # compare this with the picture
 ```
 
-## Let it act
+## The scene
 
-Use the rig in a scene of your own. Bones and roles have the usual names, so every action works at once:
+Use the rig in your own scene. Its bones and roles have the standard names, so all actions work:
 
 <!-- shown: it uses the file walker.json from the step before -->
 ```json
@@ -57,14 +57,14 @@ Use the rig in a scene of your own. Bones and roles have the usual names, so eve
 }
 ```
 
-`bm check` says what is missing, and `bm critique --full --strips look` where the picture tears.
+Then run `bm check` and `bm critique --full --strips look`, and look for places where the picture tears.
 
-## What goes wrong
+## Troubleshooting
 
-| You see | Do |
+| Problem | Fix |
 |---|---|
-| the trunk tears when an arm lifts | the arm touched the body in the picture: ask for the arm as a layer of its own ([sprites.md](sprites.md#layers)) |
-| a coloured rim | the ground was not flat: `bm key in.png -o out.png` before the rig |
-| the elbow bends beside the elbow | the joint is off the middle of the limb: read it again on the grid |
-| the hand does not close | one more picture of that hand, under `pictures` ([rigs.md](rigs.md#a-rig-from-a-picture)) |
-| `invalid_figure` | the message names the joint |
+| the body tears when an arm lifts | the arm touched the body in the picture: get the arm as a separate layer ([sprites.md](sprites.md#layers)) |
+| the figure has a coloured edge | the background was not a single colour: run `bm key in.png -o out.png` before `bm rig` |
+| the arm bends in the wrong place | the joint is not in the middle of the limb: measure it again |
+| the hand does not close | add another picture of the hand under `pictures` ([rigs.md](rigs.md#a-rig-from-a-picture)) |
+| `invalid_figure` | the message names the joint to correct |

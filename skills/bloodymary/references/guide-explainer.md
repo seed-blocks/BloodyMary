@@ -1,10 +1,10 @@
 # Make an explainer
 
-Read it when somebody should explain something to the viewer: a how-to, a fact, a product in thirty seconds, with a voice and a few words beside the speaker.
+Read this when someone should explain a topic, a how-to or a product to the viewer, with a voice and a few words on screen.
 
-Contents: [The scene](#the-scene) · [How it is built](#how-it-is-built) · [Change it](#change-it) · [What goes wrong](#what-goes-wrong)
+Contents: [The scene](#the-scene) · [How it works](#how-it-works) · [Change it](#change-it) · [Troubleshooting](#troubleshooting)
 
-Write the text first and read it aloud. English runs at about 2.5 words a second, so 30 seconds hold about 65 words. One thought is one line.
+Write the script first and read it aloud. Spoken English runs at about 2.5 words a second, so 30 seconds hold about 65 words. Put one thought in each line.
 
 ## The scene
 
@@ -31,26 +31,26 @@ Write the text first and read it aloud. English runs at about 2.5 words a second
 }
 ```
 
-## How it is built
+## How it works
 
-- **Lines carry the clock.** `ask`, `why` and `end` are names of ticks: `"start": "why+6"`, `"end": "end-4"`. A line without `start` follows the one before it after `gap` ticks. When the voice changes, everything moves with it.
-- **Somebody who has a line is framed by itself:** from the front, from the waist up, with room for words. Leave out `size`, `x` and `shots`.
-- **One gesture for a sentence,** at its main word. While a line runs, the hands talk by themselves.
-- **`words` say less than the voice:** two or three words, and the old ones leave before new ones come.
-- **The voice:** `bm voice scene.json` has the lines spoken by Vois Studio, once each. Until then `check` warns with `no_voice`, lengths are guessed, and the mouth moves already. Without Vois: [sound.md](sound.md#without-vois).
+- **The lines set the timing.** `ask`, `why` and `end` can be used as times: `"start": "why+6"`, `"end": "end-4"`. A line without `start` follows the previous one after `gap` ticks. When the recorded voice is longer or shorter, everything shifts with it.
+- **The speaker is framed automatically:** from the front, from the waist up, with room for text. Leave out `size`, `x` and `shots`.
+- **Use one gesture per sentence,** on its main word. The hands also move by themselves while a line is spoken.
+- **Keep on-screen `words` shorter than the speech:** two or three words. Remove the old text before the new one appears.
+- **The voice:** `bm voice scene.json` records the lines with Vois Studio, once each. Until then, `check` warns with `no_voice` and line lengths are estimates, but captions and mouth movements already work. If you do not have Vois, see [sound.md](sound.md#without-vois).
 
 ## Change it
 
-- A list: `{"type": "count", "n": 3}` and one text with `\n` between the lines, as in the recipe [presenter](recipes.md#presenter).
-- A thing beside the speaker: an actor with a `prop`, or a `chart` ([guide-chart.md](guide-chart.md)).
-- Captions for phones: `"captions": true`. They lie at the bottom and cannot be moved.
-- Another mood: `"place": {"name": "room"}`, `"look": "paper"`.
+- **A list:** use `{"type": "count", "n": 3}` and one text with `\n` between the items, as in the recipe [presenter](recipes.md#presenter).
+- **An object next to the speaker:** add an actor with a `prop`, or a `chart` ([guide-chart.md](guide-chart.md)).
+- **Captions for phones:** `"captions": true`. They appear at the bottom and cannot be moved.
+- **Another style:** `"place": {"name": "room"}`, `"look": "paper"`.
 
-## What goes wrong
+## Troubleshooting
 
-| You see | Do |
+| Problem | Fix |
 |---|---|
-| words end before they can be read | `text_brief`: an earlier `start`, or fewer words. They need 0.25 s plus 1 s for each 25 characters |
-| the speaker stares | `"face": {"joy": 0.3}` and `"gaze": {"camera": true}` at tick 0 |
-| the hands never rest | take out gestures; the line already moves them |
+| `text_brief`: a text disappears before it can be read | start it earlier, or use fewer words. A text needs 0.25 s plus 1 s for every 25 characters |
+| the speaker stares | add `"face": {"joy": 0.3}` and `"gaze": {"camera": true}` at tick 0 |
+| the hands never rest | remove gestures; the line already moves the hands |
 | the film stops on the last word | `"duration": "end.end+30"` |

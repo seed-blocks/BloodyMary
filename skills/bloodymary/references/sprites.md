@@ -1,10 +1,10 @@
-# Figures from pictures: draw, cut, rig
+# Characters from pictures
 
-Read it when a figure comes from pictures: what to ask an image model for, how to cut it, layer it and rig it.
+Read this when a figure comes from pictures: what to ask an image model for, and how to cut, layer and rig the result.
 
-Contents: [Which way](#which-way) · [The picture to ask for](#the-picture-to-ask-for) · [Layers](#layers) · [Rig it](#rig-it) · [Cutting by hand](#cutting-by-hand) · [Numbers](#numbers) · [Order](#order) · [Faces, mouths, hands](#faces-mouths-hands) · [Views](#views) · [Faults and repairs](#faults-and-repairs) · [Sources](#sources)
+Contents: [Which method to use](#which-method-to-use) · [The picture to ask for](#the-picture-to-ask-for) · [Layers](#layers) · [Build the rig](#build-the-rig) · [Cutting by hand](#cutting-by-hand) · [Measurements](#measurements) · [Drawing order](#drawing-order) · [Faces, mouths, hands](#faces-mouths-hands) · [Turnarounds](#turnarounds) · [Troubleshooting](#troubleshooting) · [Sources](#sources)
 
-## Which way
+## Which method to use
 
 1. **`cast` first.** A person or animal in one line, with face, hands, voice and every action. Take a picture only when the look itself is the point.
 2. **One whole picture with `bm rig`** when the arms and legs stand clear of the body and move less than about 40 degrees at shoulder and hip: a mascot that waves, a figure that breathes and nods. Elbows and knees are good to 130 degrees.
@@ -35,7 +35,7 @@ Pose: neutral stance, upright, NOT walking. Both legs straight, like a pair of c
 ```
 
 - **An animal**: "exact side view, facing right, all four legs straight down and apart, clear background between every pair of legs, the far legs a little darker, the tail held away from the hind legs".
-- **No transparent output?** Ask for "one perfectly flat solid pure magenta #ff00ff, the same in every pixel, no floor, no gradient; no magenta anywhere in the figure". Green for figures without green, blue for orange and brown ones. Never white: eyes, teeth and shirts are white too. `bm rig` takes that colour away by itself, and `bm key in.png -o out.png` does it for a prop or a hand. Do not use a "replace this colour" tool: it leaves a coloured rim (see [Numbers](#numbers)).
+- **No transparent output?** Ask for "one perfectly flat solid pure magenta #ff00ff, the same in every pixel, no floor, no gradient; no magenta anywhere in the figure". Green for figures without green, blue for orange and brown ones. Never white: eyes, teeth and shirts are white too. `bm rig` takes that colour away by itself, and `bm key in.png -o out.png` does it for a prop or a hand. Do not use a "replace this colour" tool: it leaves a coloured rim (see [Measurements](#measurements)).
 - Never write "checkerboard" or "white background" when you want transparency; the model may paint it.
 - Another picture of the same figure is always an **edit of the first picture**, never a new prompt.
 
@@ -60,7 +60,7 @@ Everything that stays is exactly where it is in the source: same position, same 
 - **The model says yes and moves the part.** In 16 edits, most were within 1 to 3%, but one leg came back 10% larger and 199 pixels off, and one head 18%. Your eye does not see it on a single layer. `"whole"` puts every layer back by the part that can be seen in both.
 - Look at each layer on grey before rigging: closed round end, nothing missing, nothing of the neighbour left.
 
-## Rig it
+## Build the rig
 
 <!-- shown: the joints file of `bm rig` -->
 ```json
@@ -101,7 +101,7 @@ Everything that stays is exactly where it is in the source: same position, same 
 - With an outline, draw it around neither end where the parts lie over each other, or the line crosses the joint.
 - Shoulder: the arm ends round, the trunk is whole behind it. Hip: the thigh ends round and lies **over** a trunk that gets narrower below the belt; a wide hip shows as a corner when the legs pass each other. Neck: the neck goes 60 pixels down behind collar or scarf.
 
-## Numbers
+## Measurements
 
 Elbow, knee and hip of a flat, a painted and an outlined figure, every 10 degrees from 0 to 130 both ways, as shares of the limb's width. Gap and bump are counted against a limb with a **round** joint, so the table says how far a cut is from that shape, and a round end of half the width comes out best by its nature. That it also looks right was judged by eye, in strips of every step. Shoulder and neck gave no numbers that can be trusted, because the trunk lies beside them: look at them.
 
@@ -121,7 +121,7 @@ Elbow, knee and hip of a flat, a painted and an outlined figure, every 10 degree
 - **Points**: 2000 for one mesh, 5000 for nine layers.
 - **Clear border** in an atlas: 2 pixels between the parts. `bm` blends with premultiplied colours, so clear pixels do not darken an edge; other engines need the edge colour bled outward.
 
-## Order
+## Drawing order
 
 From the side: hair, far arm, trunk, far leg, near leg, near arm, head, scarf. In a three-quarter A-pose: hair, near arm, trunk, both legs, the other arm, head, scarf. The near arm goes **under** the head and the scarf, or its round end looks out at the neck. A part that has to be before and behind another is two parts.
 
@@ -133,7 +133,7 @@ From the side: hair, far arm, trunk, far leg, near leg, near arm, head, scarf. I
 - Hands: `relaxed fist point grip open` first. All from the same side, with the cuff, cut at the wrist.
 - Not tried in motion: mouths and eyes from pictures of this kind. Look at every change of picture at full size.
 
-## Views
+## Turnarounds
 
 A turnaround needs front, three-quarter, side, three-quarter back and back, in one sheet or as edits of one picture, all of the same height on one ground line. The left side is the right one mirrored, so give the figure nothing that is on one side only.
 
@@ -144,12 +144,14 @@ A turnaround needs front, three-quarter, side, three-quarter back and back, in o
 
 <!-- try {"canvas":{"width":360,"height":360},"duration":32,"layers":[{"id":"main"}],"rigs":[{"id":"mary","bones":[{"id":"hip"},{"id":"nose"},{"id":"hair_back"},{"id":"upper_arm_l"}],"slots":[{"id":"arm_r","bone":"hip"},{"id":"leg_r","bone":"hip"},{"id":"leg_l","bone":"hip"},{"id":"trunk","bone":"hip"},{"id":"head","bone":"hip"},{"id":"arm_l","bone":"upper_arm_l"}],"skins":[{"id":"default"}],@}],"actors":[{"id":"mary","rig":"mary","layer":"main","keys":[{"t":0,"turn":90},{"t":30,"turn":20}]}]} -->
 ```json
-"turnaround": {
-  "views": [{"id":"front","at":0},{"id":"quarter","at":40},{"id":"side","at":90},{"id":"reverse","at":140},{"id":"back","at":180}],
-  "mirror": true,
-  "depth": {"nose":31,"hair_back":-26},
-  "rest": {"side":{"upper_arm_l":{"y":4}}},
-  "order": {"quarter":["arm_r","leg_r","leg_l","trunk","head","arm_l"]}
+{
+  "turnaround": {
+    "views": [{"id":"front","at":0},{"id":"quarter","at":40},{"id":"side","at":90},{"id":"reverse","at":140},{"id":"back","at":180}],
+    "mirror": true,
+    "depth": {"nose":31,"hair_back":-26},
+    "rest": {"side":{"upper_arm_l":{"y":4}}},
+    "order": {"quarter":["arm_r","leg_r","leg_l","trunk","head","arm_l"]}
+  }
 }
 ```
 
@@ -159,7 +161,7 @@ For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["he
 
 For a close shot, cut holes inside the eyelids and put a second mesh behind the face, with whites extending past those holes. Name its slot in `eyes` and set `"eye_travel":5` on `head`. This keeps the eye mesh registered with the head view but lets the pupils move up to five rig pixels before the nose turns. Reduce the travel if an iris leaves its eye.
 
-### One character from five drawings
+### A turnaround from five drawings
 
 1. **Ask for one sheet.** “The same woman in five full-length standing drawings in one row: front, three-quarter facing right, right profile, three-quarter back, back. Identical height and proportions, one ground line. Arms away from the jacket, feet apart, no props, transparent background. Soft shapes, one tomato-red jacket, no outlines.” For other expressions, edit this sheet rather than drawing a different person.
 2. **Cut.** In each view separate `trunk`, `head`, `arm_l`, `arm_r`, `leg_l`, `leg_r`. The `_l` arm stays the same arm, even when it passes behind the trunk. Fill in what was hidden, complete shoulder and thigh caps, and continue the neck into the collar. Keep a transparent border around every crop.
@@ -169,7 +171,7 @@ For a close shot, cut holes inside the eyelids and put a second mesh behind the 
 
 This is not a reconstruction of the hidden side of a face. A print can visibly change at the middle, an asymmetric haircut can change sides across the mirror line, and a foot cannot reach beyond the length of the leg. Supply real left views for asymmetry and a closer drawing for a large gap.
 
-## Faults and repairs
+## Troubleshooting
 
 | What you see | Cause | Repair |
 |---|---|---|

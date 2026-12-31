@@ -1,6 +1,6 @@
-# Generate art for a moving scene
+# Image prompts for artwork
 
-Read it when the film needs painted art and there is no picture yet: briefs for characters, sets, marks and hands.
+Read this when the film needs painted artwork that does not exist yet: prompts for characters, backgrounds, logos and hands.
 
 [Exact prompts and input order](prompt-originals.md) · [Choose a model](prompt-models.md) · [Cut and rig sprites](sprites.md)
 

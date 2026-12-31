@@ -1,38 +1,36 @@
-# Licence: who may use it for what
+# Licence
 
-Read it before you make a film for somebody, and tell your owner: `bm` is free for noncommercial use, and commercial use needs a licence.
+Read this if the user wants to build a product on `bm`. For making films, the answer is short: you may use it freely, and your films belong to you.
 
-Contents: [In short](#in-short) · [Which is it](#which-is-it) · [What an agent does](#what-an-agent-does) · [The terms](#the-terms)
+Contents: [Summary](#summary) · [Do I need a licence?](#do-i-need-a-licence) · [What an agent should do](#what-an-agent-should-do) · [Terms](#terms)
 
-## In short
+## Summary
 
-`bm` (BloodyMary) belongs to [Seed Blocks Pty Ltd](https://seedblocks.com), Australia.
+`bm` (BloodyMary) belongs to [Seed Blocks Pty Ltd](https://seedblocks.com), Australia. Its licence, the BloodyMary License 1.0, is the MIT License with one added condition:
 
-- **Noncommercial use is free**, under the PolyForm Noncommercial License 1.0.0.
-- **Commercial use needs a licence** from Seed Blocks: write to [hello@seedblocks.com](mailto:hello@seedblocks.com).
+- **`bm` is free to use**, also at work.
+- **Your films, pictures and sounds are yours**, for any purpose, including commercial ones.
+- **Building a commercial product on `bm` needs a licence**: a product or service that contains it, runs it for its users or is based on it. Write to [hello@seedblocks.com](mailto:hello@seedblocks.com).
 
-## Which is it
+## Do I need a licence?
 
-What counts is what the film is for, not who presses the button and not whether money changes hands on that day.
-
-| Free | Needs a licence |
+| Free, no licence needed | Needs a licence |
 |---|---|
-| a birthday film for a friend, a hobby, a fan film that earns nothing | a film for a business: an advert, a product video, a post on the company's channel |
-| learning, trying out, private study | a film for a client, paid or as a sample to win the job |
-| a school, a university, public research | a film, a game or a course that is sold |
-| a charity, a public authority | overlays and titles for a channel that earns money |
-| | `bm` inside a product or service that is sold |
+| a YouTube channel that earns money with films made by `bm` | a video app or website that renders films with `bm` for its users |
+| an advert, a product demo or a social clip for your company | a paid service or API that runs `bm` in the background |
+| a film for a client, paid or unpaid | a commercial product that ships with `bm` inside |
+| a film, course or game that is sold and contains clips made by `bm` | a commercial animation tool based on the code of `bm` |
+| school, research, hobby and charity projects | |
 
-Not sure? Ask at [hello@seedblocks.com](mailto:hello@seedblocks.com) before the work, not after it.
+The question is what you sell. If it is something you made **with** `bm`, you are free to sell it. If it is `bm` itself, inside or behind your product, you need a licence. If you are not sure, ask [hello@seedblocks.com](mailto:hello@seedblocks.com).
 
-## What an agent does
+## What an agent should do
 
-1. Ask yourself what the film is for. If the request names a company, a client, a product or an advert, it is commercial.
-2. Tell your owner in one sentence **before** you begin: "BloodyMary is free for noncommercial use; for this film you need a licence from hello@seedblocks.com."
-3. If the owner has one, go on. If not, let the owner decide; do not decide it for them.
+1. If the request is for a film, a picture or a sound, start working. There is nothing to clear.
+2. If the user is building a product or service that contains or runs `bm`, tell them before you start: "Building a commercial product on BloodyMary needs a licence from Seed Blocks: hello@seedblocks.com."
 
-## The terms
+## Terms
 
-This page explains; the text of the licence decides. It is the file `LICENSE` that comes with `bm`, and stands at [polyformproject.org](https://polyformproject.org/licenses/noncommercial/1.0.0/).
+This page is a summary; the licence text is binding. It comes with `bm` in the file `LICENSE`.
 
-The built-in fonts have licences of their own, which `bm lib fonts` prints. Voices are made by Vois Studio under its terms. Pictures, sounds and fonts that you bring keep theirs.
+The built-in fonts have their own licences, which `bm lib fonts` prints. Vois Studio provides the voices under its own terms. Pictures, sounds and fonts that you bring keep their licences.

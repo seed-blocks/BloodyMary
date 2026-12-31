@@ -1,10 +1,10 @@
-# Scene, time, keys
+# Scene, time and keys
 
-Read it before you write keys by hand: canvas, time, eases, fonts and colours, the smallest scene, which value wins, and `bm patch`.
+Read this before you write keys by hand. It covers the canvas, time, easing, fonts and colours, the smallest scene, which value wins, and `bm patch`.
 
-Contents: [Decide](#decide) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Changing a scene](#changing-a-scene)
+Contents: [Where to start](#where-to-start) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Patch a scene](#patch-a-scene)
 
-## Decide
+## Where to start
 
 Rules marked *taste* are ours; the rest is measured by `bm critique` or fixed in the engine.
 
@@ -19,7 +19,7 @@ Rules marked *taste* are ours; the rest is measured by `bm critique` or fixed in
 | Loop | The last key lies on `duration` and equals the first; `turn` by one step of a pattern that repeats; `play` with `loop` | Make the scene one tick longer for a test, render `--frame 0` and `--frame DURATION` as PNG and compare the files: they must be equal. Waves come back when `speed` times `duration` is a whole number of `length`s; dashes when `dash_offset` moves by whole patterns, measured along the line; springs do not loop: key the swing. A GIF repeats for ever, and 20, 25 and 50 fps fit its clock |
 | Amount of keys | Actions first, then 2 or 3 keys of your own | Keys win over actions, so many of them quietly switch the acting off |
 
-### Which ease
+### Which ease to use
 
 | Move | Ease | Length |
 |---|---|---|
@@ -72,7 +72,7 @@ An ease stands on the key where the move **begins** and rules until the next key
 }
 ```
 
-Most scenes do not need to write a rig at all: see [Use things again](rigs.md#use-things-again).
+Most scenes do not need to write a rig at all: see [Use things again](rigs.md#reuse-rigs-and-assets).
 
 A `background` paint on the canvas is optional. Without one, WebM, PNG, APNG and GIF are transparent.
 
@@ -108,7 +108,7 @@ One key states only what changes. Each property has its own track, so a key that
 
 `turns` go smoothly from one drawing to the next instead: `"turns": [{"yaw": 0, "attachment": "front"}, {"yaw": 40, "attachment": "quarter"}, {"yaw": 80, "attachment": "side"}]`. The drawings must be shapes with the same parts and the same path commands, and a yaw below zero turns them over. `also` gives one part to more slots: `{"slot": "hand_l", "also": ["hand_r"], "name": "fist", "shape": ...}`.
 
-## Changing a scene
+## Patch a scene
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
 

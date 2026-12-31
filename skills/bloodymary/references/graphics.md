@@ -1,10 +1,10 @@
-# Type, charts, shapes, solids, brushes
+# Text, charts, shapes and solids
 
-Read it for everything that is not a figure: type, charts, logos, lines that draw themselves, morphs, solids, copies, mattes and brushes.
+Read this for everything that is not a character: text, charts, logos, self-drawing lines, morphs, solids, copies, mattes and brushes.
 
-Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Shapes that turn into others](#shapes-that-turn-into-others) · [Solids](#solids) · [Many copies of one thing](#many-copies-of-one-thing) · [Mattes](#mattes)
+Contents: [Where to start](#where-to-start) · [Animated text](#animated-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Morphing shapes](#morphing-shapes) · [Solids](#solids) · [Repeating things](#repeating-things) · [Mattes](#mattes)
 
-## Decide
+## Where to start
 
 | I want | Take |
 |---|---|
@@ -17,7 +17,7 @@ Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw t
 | a phone, a card, a box | a `solid` with a small `depth`; flat art on a bone before its front (`recipes/product.json`) |
 | a pattern, confetti in order, a wave | `repeat` |
 
-### Type that can be read
+### Readable text
 
 | | 1920x1080 | 1080x1920 | 1080x1080 |
 |---|---|---|---|
@@ -59,11 +59,11 @@ Key `trim` from `{"to": 0}` to `{"to": 1}`. A `capsule` with square ends grows p
 
 For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. Corners come out round: a letter with sharp ones needs a stroke for each line. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
 
-### Which solid
+### Which solid to use
 
 `box` for phones, cards, books and packs; `prism` for thick letters and logos (`depth` a quarter of the `size`); `cylinder` for cans, coins and wheels; `sphere` for balls and planets; `lathe` for bottles, vases and lamps; `mesh` only for a file that you already have. `shine` 0.2 to 0.4 for plastic, 0.6 and more for metal. Turn by 15 to 40 degrees of `yaw`: from the front a solid looks flat.
 
-## Moving text
+## Animated text
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
 
@@ -97,7 +97,7 @@ A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap,
 
 Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
 
-## Shapes that turn into others
+## Morphing shapes
 
 A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
 
@@ -128,7 +128,7 @@ A `solid` stands around the start of its bone and turns with the bone's `yaw`, `
 - One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up. Without a `color` it is white, or has the colour of the `look`.
 - `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
 
-## Many copies of one thing
+## Repeating things
 
 `repeat` on an actor or a slot draws it `count` times, without more actors. Each copy is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
 

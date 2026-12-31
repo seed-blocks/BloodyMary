@@ -1,10 +1,10 @@
-# Moving, jumping, fighting: actions and their moments
+# Actions: moving, jumping, fighting
 
-Read it when somebody walks, runs, jumps, climbs, takes something or fights, and when anything else should happen at the moment of a step or a blow.
+Read this when a character walks, runs, jumps, climbs, picks something up or fights, or when something else has to happen at the moment of a step or a blow.
 
-Contents: [Decide](#decide) · [Actions](#actions)
+Contents: [Where to start](#where-to-start) · [Actions](#actions)
 
-## Decide
+## Where to start
 
 - **Going somewhere:** `move`. Leave out `duration`: the natural pace is for a walk about 0.64 of the figure's height a second, so somebody of 500 px needs 3 s for 1000 px. Too far for the time? Start with `ahead` or nearer, or take `run`; a long `duration` makes slow motion, a short one skating legs.
 - **Never the clips `walk` and `run` on an actor that also moves by keys:** the feet slide unless both speeds agree. `foot_slide` tells.
@@ -13,7 +13,7 @@ Contents: [Decide](#decide) · [Actions](#actions)
 - **Hit-stop:** `stop` 2 to 3 for a jab, 5 to 6 for the last blow, with `stops` naming the other one.
 - **After the last blow** hold for 1.5 to 2 s.
 
-### A blow by hand
+### Choreograph a blow by hand
 
 1. **Distance.** At the height that `cast` gives, from the hips a fist reaches about 0.43 and a foot 0.46 of the figure's `size`; a sword adds its own length. Closer than a third of the `size` the bodies run into each other. Measure: `python3 scripts/moment.py scene.json jab.contact ash/hand_l bo/chest` prints the tick and the gap. Then look at a still of that tick: a gap shows most in the frozen frame.
 2. **One clock.** Give the blow an `id`. The other one reacts at its contact: `{"type": "hit", "start": "jab.contact"}`; a `block` starts 6 ticks before it.
@@ -22,7 +22,7 @@ Contents: [Decide](#decide) · [Actions](#actions)
 5. **Shots.** Eyes or blade before the exchange and before the finish. Purely from the side "like a platform game" cost five votes.
 6. A `jump` with `flip` needs clear air: go over the other one with `height`, never through.
 
-### What actions do not do
+### Limits of actions
 
 - **`push`, `pull` and `carry` move only the figure's body.** Move the thing by keys of its own over the same ticks, and hold the hands to it by `contacts` with a `target` on it, 0.3 of the figure's `size` above the ground or higher.
 - **`hang` and `climb` are for an edge that stands still.** Nothing swings on a rope by itself: pin the hand by `contacts` to the rope's bone, key the actor's `x`, `y` and `rotation` as a pendulum, and leave the legs to a pose such as `@fall`.

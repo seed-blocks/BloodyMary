@@ -1,8 +1,8 @@
-# Commands, install, outputs, other programs
+# Installation, commands and output
 
-Read it for installing `bm`, choosing the output format, the commands in their order, MCP, rendering and files of other programs.
+Read this to install `bm`, choose an output format, run the commands in the right order, connect it over MCP, or import and export files.
 
-Contents: [Install](#install) · [Which output](#which-output) · [The commands in order](#the-commands-in-order) · [As tools of an agent](#as-tools-of-an-agent) · [Rendering](#rendering) · [Other programs' files](#other-programs-files)
+Contents: [Install](#install) · [Output formats](#output-formats) · [Commands](#commands) · [MCP server](#mcp-server) · [Rendering](#rendering) · [Import and export](#import-and-export)
 
 ## Install
 
@@ -16,7 +16,7 @@ The skills folder can be a symbolic link. `bm skill --install` refuses links at 
 
 An update replaces only files that still match the hashes in `.bm-skill.json`. Keep this record. Use `--force` only if you want to replace changed or untracked files and the record itself.
 
-## Which output
+## Output formats
 
 | For | Render | |
 |---|---|---|
@@ -35,7 +35,7 @@ ffmpeg -i film.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overla
 
 `-framerate` is the `fps` of the scene. In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.
 
-## The commands in order
+## Commands
 
 A scene is one JSON file. `bm` checks it, tells you where everything is, and renders it. You never need a window.
 
@@ -62,7 +62,7 @@ Work in that order: **check, pose, critique, critique --full, look at the strips
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
-## As tools of an agent
+## MCP server
 
 `bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
 
@@ -88,7 +88,7 @@ bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail hero/hand_r --fra
 
 The same scene always gives the same pixels on the same kind of processor.
 
-## Other programs' files
+## Import and export
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
 

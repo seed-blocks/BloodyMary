@@ -1,10 +1,10 @@
-# Using things again, rigs, pictures, cloth
+# Rigs, reuse and the library
 
-Read it when you use a rig or a library again, draw a creature or a thing of your own, rig a picture, or want hair and cloth that follow.
+Read this when you reuse a rig or the library, draw your own creature or object, rig a picture, or need hair and cloth that follow the movement.
 
-Contents: [Decide](#decide) · [Use things again](#use-things-again) · [Rigs](#rigs) · [What a slot can show](#what-a-slot-can-show) · [A rig from a picture](#a-rig-from-a-picture) · [Hair, cloth and ropes](#hair-cloth-and-ropes)
+Contents: [Where to start](#where-to-start) · [Reuse rigs and assets](#reuse-rigs-and-assets) · [Rigs](#rigs) · [What a slot can contain](#what-a-slot-can-contain) · [A rig from a picture](#a-rig-from-a-picture) · [Hair, cloth and ropes](#hair-cloth-and-ropes)
 
-## Decide
+## Where to start
 
 - **Do not write a person's rig.** `cast`, then `lib:humanoid` with `extends`, then `bm rig` from a picture; your own bones only for machines, props, mascots and graphics.
 - **One bone, one slot, one `shape`** is the rig of every graphic. Write the art straight into the slot; the skin `default` is needed only when a slot can show more than one thing.
@@ -17,7 +17,7 @@ Contents: [Decide](#decide) · [Use things again](#use-things-again) · [Rigs](#
 - `yaw` and `pitch` need a `perspective` to look like depth: `strength` 0.4 to 0.7.
 - `static` marks a bone that no key may move; `"inherit_angle": false` keeps a bone upright whatever its parent does, like a hanging sign.
 
-## Use things again
+## Reuse rigs and assets
 
 Do not copy a rig into each scene. Name it:
 
@@ -101,7 +101,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 
 - **Bones** are a flat list with parent names. A bone starts at its parent's tip, moved by `x, y, z` in the parent's own direction, and its `angle` counts from the parent's direction. A bone with no parent starts at the actor's origin.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
-- **Turnaround** gives one skeleton several drawings. A number in `turn` keys the body direction. `move` supplies a side direction when there is no key, `gaze` leads with the head and the feet step around. See [one character from five drawings](sprites.md#one-character-from-five-drawings) and `examples/turn.json`.
+- **Turnaround** gives one skeleton several drawings. A number in `turn` keys the body direction. `move` supplies a side direction when there is no key, `gaze` leads with the head and the feet step around. See [one character from five drawings](sprites.md#a-turnaround-from-five-drawings) and `examples/turn.json`.
 - **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
 - **Handover:** `"attach": {"actor": "boy", "point": "hand_l", "transfer": {"from": "gift", "t": 18}}` starts at the other actor's world position and angle at tick 18 and settles into the hand over 0.2 seconds. Its world size stays the same unless you key `scale`. Switch visibility at that tick. Use a simple prop without contacts or springs, no `ahead` or `freeze` on the prop or holders, and no chains or cycles. The copy cannot hold other actors or be a contact target. One transfer per tick, 256 per scene, actors times transfers at most 1,000,000.
@@ -114,7 +114,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **`scale`**, on a rig or a bone, resizes it with its art and all that hangs on it.
 - **`palette`** names colours. Parts write `"$skin"`, and each actor can change it.
 
-## What a slot can show
+## What a slot can contain
 
 Local x runs along the bone from its start; y is to its right-hand side as you look along it.
 

@@ -73,9 +73,9 @@ def fields(bm):
             path.unlink()
     known, missing, used = meanings(), [], set()
     out = ["# Every field of a scene", "",
-           "Read it when you write a field: its type, default, range and unit, for every part of a scene.", "",
-           "Written by `tools/docs.py` from the schema and from what `bm check` answers; do not change it by hand. `bm features NAME` prints one part of it.", "",
-           "Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.", ""]
+           "Read this to look up a field: its type, default, range and unit.", "",
+           "Written by `tools/docs.py` from the schema and the answers of `bm check`; do not edit it by hand. `bm features NAME` prints one part.", "",
+           "Each line gives the **field**, its type, `= default`, the range that `bm check` accepts, the [unit] and a description. `!` marks required fields. A `tick` is a whole number, or a beat or moment such as `hello.end+4`. A `share` runs from 0 to 1. If no range is given, any value of the type is accepted, as long as names refer to something that exists.", ""]
     names = [n for n in schema.names if n not in SHOWN]
     out += ["Parts: " + " ".join(f"`{n}`" for n in names), ""]
     for name in names:

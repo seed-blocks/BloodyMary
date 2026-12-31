@@ -1,6 +1,6 @@
-# Choose an image model
+# Image models
 
-Read it before you send a picture brief to a model: what each image model takes, and how to word it there.
+Read this before you write a prompt for an image model: what each model accepts and how to word the prompt.
 
 [Asset recipes](prompts.md) · [Exact prompts](prompt-originals.md)
 

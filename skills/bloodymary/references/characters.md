@@ -1,10 +1,10 @@
-# People: gestures, faces, holding on
+# People: gestures, faces and hands
 
-Read it when people show something: gestures, faces, gaze, moods, poses, hands on things, and feet that stay where they are.
+Read this when people act: gestures, facial expressions, gaze, moods, poses, holding things, and feet that stay in place.
 
-Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Hanging one actor on another](#hanging-one-actor-on-another) · [Feet that do not slide](#feet-that-do-not-slide)
+Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Attach one actor to another](#attach-one-actor-to-another) · [Keep feet from sliding](#keep-feet-from-sliding)
 
-## Decide
+## Where to start
 
 | They should show | Take | Hold |
 |---|---|---|
@@ -28,7 +28,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for a picture model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
 - A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to us.
 
-### Which mood, which pose
+### Moods and poses
 
 - `mood` is for a whole scene, `face` for a moment. `proud` for a winner or a boss, `tired` after work, `sad` for a loss, `happy` for a stroll, `angry` before a fight, `scared` in the dark, `sneaky` with the style `sneak`, `drunk` for comedy only. Begin with an `amount` of 0.6.
 - A pose with `@` is for a figure that is seen in it for a second or more, blended in over 8 to 12 ticks with `inout`. To stand: `stand`, `contrapposto` (at ease), `hero` (strong), `ready` (about to act), `lean_wall`, `relax`. To sit or lie: `sit_chair` (needs a chair of its height), `sit_floor`, `lie`, `slump` (given up). To speak without words: `think`, `cross_arms` (no), `hands_on_hips` (well?), `shrug`, `present`, `point`, `wave`, `salute`, `bow`, `facepalm`, `phone`. Large feelings: `triumph`, `star`, `dance`, `cower`, `pray`, `kneel`, `kneel_both`. In the middle of an action, for a still or a freeze: `run`, `walk`, `jump`, `land`, `lunge`, `crouch`, `sneak`, `fall`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `stretch`.
@@ -37,7 +37,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 
 - **Age and build make the person.** `"age": "old"` on any kind, `"build": "round"`, `"wear": "overcoat"`, `"extra": ["beanie", "peg_leg"]`, `"hair": "plait"`, `"big_beard"`: ask for them before you draw anything by hand. A part drawn by hand breaks in motion.
 
-### Hands on things
+### Hold and use things
 
 | Action | Use |
 |---|---|
@@ -45,7 +45,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 | `read stare` | reads what is in the hand; stops and looks at us |
 | `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
 
-### The decisive moment
+### The key moment
 
 - Show the act itself: the hand on the handle (`reach`), the cut, the catch (`hang`). Never put smoke, a dissolve or a cut in its place.
 - Time what follows by the act: `"start": "open.contact+8"`.
@@ -120,7 +120,7 @@ Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the
 
 `examples/acting.json` is a minute of all this.
 
-## Hanging one actor on another
+## Attach one actor to another
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"sword","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90 H0 Z","fill":{"type":"solid","color":"#ffffff"}}]}}]}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},@]} -->
 ```json
@@ -130,7 +130,7 @@ Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the
 
 `under` draws the sword just below that slot of the hero, so it sits between palm and fingers. A `point` must be in the parent's `default` skin. The child follows position, turn, mirror and scale unless you switch the last two off.
 
-## Feet that do not slide
+## Keep feet from sliding
 
 Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 8.054 pixels a tick, and its `run` 25.53. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
