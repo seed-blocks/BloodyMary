@@ -159,7 +159,9 @@ BloodyMary came into existence because its owner wanted to try out the Blood pro
 
 Copyright 2026 [Seed Blocks Pty Ltd](https://seedblocks.com), Australia.
 
-- **Noncommercial use is free**, under the [PolyForm Noncommercial License 1.0.0](LICENSE): your own projects, learning, research, charities, schools, public bodies.
-- **Commercial use needs a licence.** That includes films for a business, for a client or for a product you sell. Write to [hello@seedblocks.com](mailto:hello@seedblocks.com).
+[MIT with one added condition](LICENSE):
+
+- **Free to use**, also at work. The films, pictures and sounds you make with `bm` are yours for any purpose: YouTube videos that earn money, demos, adverts, client work.
+- **Building a commercial product on `bm` needs a licence.** That is any product or service offered for commercial gain that contains `bm`, runs it for its users or is based on it. Write to [hello@seedblocks.com](mailto:hello@seedblocks.com).
 
 Parts of the Blood toolchain are compiled into `bm`; their notices are in `LICENSE-blood.txt`. Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.
