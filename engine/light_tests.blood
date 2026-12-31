@@ -1,0 +1,50 @@
+namespace bm.light_tests
+
+const BAR: str = "{\"type\":\"capsule\",\"width\":12,\"color\":\"#4080c0\"}"
+
+fn figure(more: str, rest: str = "") -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$BAR}]", ",\"keys\":[{\"t\":0,\"x\":50,\"y\":40}]$more", rest)
+}
+
+test "an actor on a layer that is not there is a note, with a look and without" {
+    for look in ["", ",\"look\":{\"style\":\"soft3d\"}"] {
+        let s = figure("", look).replace("\"layers\":[{\"id\":\"l\"}]", "\"layers\":[]")
+        let c = bm.stage_tests.compiled(s)?
+        assert c.model is .None && c.notes.any({ n => n.code == .UnknownRef && n.path == "/actors/0/layer" })
+    }
+}
+
+test "a shutter smears past the edge of the art, evenly to both sides" {
+    // 40 pixels in a tick, and the shutter is open all the time: 20 to each side.
+    let s = "{\"canvas\":{\"width\":120,\"height\":20},\"duration\":9,\"layers\":[{\"id\":\"l\",\"shutter\":1}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-5 -5H5V5H-5Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}}]}}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":60,\"y\":10}]}],\"camera\":{\"keys\":[{\"t\":0,\"x\":-100,\"y\":10},{\"t\":8,\"x\":220,\"y\":10}]}}"
+    let px = bm.stage_tests.shot(s, 4.0)?
+    let row = [px[(10 * 120 + x) * 4 + 3].to_i64() for x in 0..120u64]
+    let sum: i64 = 0
+    for v in row { sum += v }
+    // Nothing is lost: 10 pixels of light, spread over 41 places.
+    assert row[37] > 0 && row[82] > 0 && row[30] == 0 && row[89] == 0 && sum > 2450 && sum < 2650
+    for i in 0..60u64 { assert row[i] == row[119 - i] }
+    // The ramp is straight: half way out there is half as much.
+    assert row[40] >= 28 && row[40] <= 40
+}
+
+/// Where an export for stick figures loses something.
+fn losses(s: str) -> Vec<str> fails { std.json.Bad, bm.stage_tests.Refused } { [x.0.clone() for x in bm.lower.beyond(bm.stage_tests.ready(s)?.model)] }
+
+test "an export says that it leaves out what a look adds" {
+    assert losses(figure(""))? == Vec.new<str>()
+    assert losses(figure(",\"look\":{\"style\":\"ink\"}"))? == ["/actors/0"]
+    assert losses(figure("", ",\"look\":{\"style\":\"none\",\"grain\":1}"))? == ["/look"]
+    let far = ",\"look\":{\"style\":\"none\",\"haze\":1}"
+    assert losses(figure("", far).replace("{\"id\":\"l\"}", "{\"id\":\"l\",\"parallax\":{\"x\":0.5},\"shutter\":0.5}"))? == ["/layers/0/shutter", "/layers/0"]
+}
+
+test "a white light is white, and a light without a colour leaves that to the look" {
+    let colors: Vec<str> = ["", ",\"color\":\"#ffffff\"", ",\"color\":\"#ffffffff\""]
+    let got: Vec<u32> = []
+    for c in colors {
+        let p = bm.stage_tests.ready(figure(",\"look\":{\"style\":\"night\"}", ",\"light\":{\"yaw\":10$c}"))?
+        got.push((p.model.actors[0].lit ?? bm.light.Lit {}).light)
+    }
+    assert got[1] == 0xffffffff && got[2] == 0xffffffff && got[0] != 0xffffffff
+}
