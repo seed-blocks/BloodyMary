@@ -821,10 +821,48 @@ test "a scene written as a project keeps every joint at every tick" {
     // The prop hangs from the arm, and does so for the whole scene.
     let joined: u64 = 0
     for a in q.model.actors { if a.attach.is_some() { joined += 1 } }
-    assert joined == 1 && q.model.actors.len() == 3
+    // The box of the arm is a picture of its own.
+    assert joined == 1 && q.model.actors.len() == 4
     let messages: Vec<str> = [n.message.clone() for n in low.losses]
-    assert messages.contains("shapes and text are left out") && messages.contains("bent bones become straight")
-    for n in low.losses { assert n.code is .Dropped && n.level is .Warning }
+    assert messages.contains("shapes, brush strokes and images become pictures") && messages.contains("bent bones become straight")
+    for n in low.losses { assert (n.code is .Dropped || n.code is .Rasterized) && n.level is .Warning }
+    let bare: Vec<str> = [n.message.clone() for n in bm.lower_nodes.nodes(p).losses]
+    assert bare.contains("shapes and text are left out")
+}
+
+fn painted(p: bm.eval.Prepared, t: f64) -> Vec<u8> fails { svg.Error } {
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, at(p, t), mut items)
+    let r = bm.raster.Renderer.new(p, 480, 270)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+test "shapes and brush strokes written as pictures look the same when read back" {
+    let ell = "{\"type\":\"shape\",\"x\":5,\"parts\":[{\"d\":\"M0 0h160v40h-120v80h-40z\",\"fill\":{\"type\":\"solid\",\"color\":\"#c04020\"}}]}"
+    let line = "{\"type\":\"brush\",\"strokes\":[{\"points\":[[0,-60],[80,-90],[160,-40]],\"brush\":{\"color\":\"#2060c0\",\"size\":24}}]}"
+    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":3,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":160,\"angle\":25,\"stretch\":{\"min\":1,\"max\":2}}],\"slots\":[{\"id\":\"ell\",\"bone\":\"b\",\"attachment\":\"a\"},{\"id\":\"bar\",\"bone\":\"b\",\"attachment\":\"a\"},{\"id\":\"line\",\"bone\":\"b\",\"attachment\":\"a\",\"opacity\":0.5}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"ell\",\"name\":\"a\",\"shape\":$ell},{\"slot\":\"bar\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":20,\"color\":\"#103010\"}},{\"slot\":\"line\",\"name\":\"a\",\"shape\":$line}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"ease\":\"hold\",\"x\":900,\"y\":500,\"scale\":2},{\"t\":1,\"ease\":\"hold\",\"flip_x\":true,\"rotation\":70},{\"t\":2,\"bones\":{\"b\":{\"length\":240}}}]}]}")?
+    let low = bm.lower_nodes.stknds(p)
+    assert low.losses.len() == 1 && low.losses[0].code is .Rasterized
+    let q = prepared(bm.sticknodes.decode(low.bytes, "a.stknds")?)
+    for t in 0..3 {
+        let (a, b) = (painted(p, t.to_f64())?, painted(q, t.to_f64())?)
+        let (far, ink): (u64, u64) = (0, 0)
+        for i in 0..a.len() / 4 {
+            let worst: f64 = 0.0
+            // Both over white.
+            let k = a[i * 4 + 3].to_f64() / 255.0
+            let j = b[i * 4 + 3].to_f64() / 255.0
+            if k > 0.0 { ink += 1 }
+            for c in 0..3u64 {
+                worst = bm.num.max(worst, bm.num.abs(a[i * 4 + c].to_f64() * k + 255.0 * (1.0 - k) - b[i * 4 + c].to_f64() * j - 255.0 * (1.0 - j)))
+            }
+            // Edges are resampled, so a thin line of pixels may differ.
+            if worst > 64.0 { far += 1 }
+        }
+        assert ink > 2000 && far * 200 < ink
+    }
 }
 
 test "parts keep their kind, colour and order" {
@@ -841,7 +879,8 @@ test "parts keep their kind, colour and order" {
     assert f.polyfills.len() == 1 && f.polyfills[0].ids[0] == 0 && f.polyfills[0].color == 0x445566ff
     assert f.polyfills[0].anchor > drawn[3].id && f.polyfills[0].anchor < drawn[4].id
     let late = p.frames[4].items[p.frames[4].items.len() - 1]
-    assert p.frames[3].items.len() == 2 && late.id == 3 && late.style.opacity == 1.0 - 0.5
+    // The prop, the man and the picture of his box.
+    assert p.frames[3].items.len() == 3 && late.id == 3 && late.style.opacity == 1.0 - 0.5
 }
 
 test "a rig written as a figure keeps its rest pose" {

@@ -2,7 +2,13 @@
 /// No Stick Nodes app has confirmed these files. Only our own reader has.
 ///
 /// The canvas of a project is always 1920 by 1080. Ours keeps its size in pixels and sits in the middle of it.
-/// Every tick is a frame of its own, so easing, clips, IK, paths and follow need no equal in the file.
+/// Every tick is a frame of its own, so easing, clips, IK, paths and follow need no equal in the file. The
+/// app's own tweens have one length for the whole project, and how they move is not known, so none are used.
+/// A figure has the parts of all its looks, and a frame clears those that are off. So a change of attachment
+/// keeps the figure, and with it what hangs from its nodes.
+///
+/// Shapes, brush strokes and images become the project's pictures. A figure's nodes cannot hold a picture,
+/// so a `.nodes` file loses them.
 namespace bm.lower_nodes
 
 /// One node to write, in depth-first order. Node 0 is the root.
@@ -40,6 +46,12 @@ priv fn Losses.new() -> Losses { Losses { seen: Set.new(), notes: [] } }
 
 priv fn Losses.drop(mut l: Losses, path: str, message: str) {
     if l.seen.insert(message.clone()) { l.notes.push(bm.sticknodes.dropped(path, message)) }
+}
+
+priv fn Losses.raster(mut l: Losses, path: str, message: str) {
+    if l.seen.insert(message.clone()) {
+        l.notes.push(bm.check.Note { code: .Rasterized, ..bm.sticknodes.dropped(path, message) })
+    }
 }
 
 // ---- colours ----
@@ -82,8 +94,16 @@ priv fn rest_slots(rig: bm.model.Rig) -> Vec<bm.eval.Slot> {
     out
 }
 
-/// Whether a part has an equal in the format. Says so when it has none.
-priv fn holds(a: bm.model.Attachment, mut lost: Losses, at: str) -> bool {
+/// Whether a part becomes a picture of its own in a project.
+priv fn pictured(a: bm.model.Attachment) -> bool { a is .Shape { .. } | .Brush { .. } | .Sprite { .. } }
+
+/// Whether a part has an equal among a figure's nodes. Says so when it has none. With `pictures`, the file
+/// has a place for those too.
+priv fn holds(a: bm.model.Attachment, pictures: bool, mut lost: Losses, at: str) -> bool {
+    if pictures && pictured(a) {
+        lost.raster(at, "shapes, brush strokes and images become pictures")
+        return false
+    }
     let what = match a {
         .Capsule { cap, .. } => {
             if cap is .Square { lost.drop(at, "square ends become flat") }
@@ -156,7 +176,7 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, room: u64, mut lost:
         if !(rig.slots[s].blend is .Normal) { lost.drop(at, "blend modes are left out") }
         for i in by_slot[s] {
             let a = rig.parts.get_view(i.to_u64()) ?? continue
-            if !holds(a.attachment, mut lost, at) { continue }
+            if !holds(a.attachment, all, mut lost, at) { continue }
             if stems.len() + 1 >= bm.sticknodes.MAX_NODES {
                 lost.drop(at, "a figure has ${bm.sticknodes.MAX_NODES} nodes at most, so further parts are left out")
                 break
@@ -353,6 +373,86 @@ priv fn poses(
     out
 }
 
+// ---- pictures ----
+
+/// Pixels of a picture for each unit of its bone's space.
+const PER_UNIT: f64 = 2.0
+
+/// The pictures of a project. `known` finds the one of an actor's part, or -1 for a part with nothing to show.
+priv struct Album { sprites: Vec<bm.sticknodes.Sprite>, bones: Vec<svg.Transform>, known: Map<u64, i32> }
+
+/// The picture of part `part`, made when it is first shown.
+priv fn Album.find(mut s: Album, p: bm.eval.Prepared, actor: u64, part: u64, mut room: Room, mut lost: Losses) -> i32 {
+    // Actors of one rig in the same colours share their pictures.
+    let own = p.model.actors[actor]
+    let first = p.model.actors.find_index({ a => a.rig == own.rig && a.palette == own.palette }) ?? actor
+    let key = first << 32 | part
+    if s.known.lookup(key) is .Some(i) { return i }
+    let at: i32 = -1
+    if bm.bake.part_image(p, actor, part, PER_UNIT) is .Some(img) {
+        if (try image.decode(img.png, image.Caps {})) is .Ok(art) {
+            let size = art.pixels.len() + 256
+            if s.sprites.len() >= bm.sticknodes.MAX_ASSETS || room.bytes + size > room.limit {
+                lost.drop("/actors/$actor", "the project is full, so further pictures are left out")
+            } else {
+                room.bytes += size
+                at = s.sprites.len().to_i32()
+                s.bones.push(img.to_bone)
+                s.sprites.push(bm.sticknodes.Sprite {
+                    name: "picture$at", width: img.width.to_i32(), height: img.height.to_i32(), pixels: art.pixels.clone(),
+                })
+            }
+        }
+    }
+    s.known.insert(key, at)
+    at
+}
+
+/// A picture put on the stage by `tf`, which maps its pixels to the project's canvas.
+priv fn placed(pic: bm.sticknodes.Sprite, asset: i32, id: i32, tf: svg.Transform, opacity: f64, mut lost: Losses, at: str) -> bm.sticknodes.Instance {
+    let across = bm.num.hypot(tf.a, tf.b)
+    let down = bm.num.div_or(tf.a * tf.d - tf.b * tf.c, across, 0.0)
+    if bm.num.abs(tf.a * tf.c + tf.b * tf.d) > 0.001 * across * bm.num.hypot(tf.c, tf.d) { lost.drop(at, "slanted pictures become upright") }
+    let mid = tf.apply(pic.width.to_f64() / 2.0, pic.height.to_f64() / 2.0)
+    bm.sticknodes.Instance {
+        kind: 2, asset, id, style: bm.sticknodes.Style { opacity }, x: mid.x, y: bm.sticknodes.HEIGHT - mid.y,
+        scale_x: across, scale_y: bm.num.abs(down), flip_y: down < 0.0, pivot_x: 0.5, pivot_y: 0.5,
+        rotation: 0.0 - bm.num.deg(std.f64.atan2(tf.b, tf.a)),
+    }
+}
+
+/// The pictures that an actor shows, from back to front: first those behind all its lines, then the others.
+priv fn Album.of(
+    mut s: Album, p: bm.eval.Prepared, f: bm.eval.Frame, actor: u64, move_by: (f64, f64), first_id: i32, mut room: Room,
+    mut lost: Losses,
+) -> (Vec<bm.sticknodes.Instance>, Vec<bm.sticknodes.Instance>) {
+    let a = f.actors[actor]
+    let rig = p.model.rigs[p.model.actors[actor].rig.to_u64()]
+    let at = "/actors/$actor"
+    let (behind, front): (Vec<bm.sticknodes.Instance>, Vec<bm.sticknodes.Instance>) = ([], [])
+    let lines = false
+    for o in a.order {
+        let i = o.to_u64()
+        let k = a.slots[i]
+        if k.part < 0 || !(k.opacity > 0.0) { continue }
+        let part = k.part.to_u64()
+        if !pictured(rig.parts[part].attachment) {
+            if !(rig.parts[part].attachment is .Capsule { .. } | .Disc { .. } | .Polygon { .. }) { continue }
+            lines = true
+            if !front.is_empty() { lost.drop(at, "pictures are drawn in front of the lines between them") }
+            continue
+        }
+        let n = s.find(p, actor, part, mut room, mut lost)
+        if n < 0 { continue }
+        if (k.tint | a.tint) & 255 != 0 { lost.drop(at, "pictures are not tinted") }
+        let plane = bm.eval.part_plane(rig, a.bones[rig.slots[i].bone.to_u64()], i, part, k.faced)
+        let tf = svg.tf_mul(svg.tf_translate(move_by.0, move_by.1), svg.tf_mul(a.world, svg.tf_mul(plane, s.bones[n.to_u64()])))
+        let made = placed(s.sprites[n.to_u64()], n, first_id + i.to_i32(), tf, bm.num.unit(a.opacity * k.opacity), mut lost, at)
+        if lines { front.push(move made) } else { behind.push(move made) }
+    }
+    (behind, front)
+}
+
 // ---- whole files ----
 
 /// The unpacked bytes a project may take. Its reader stops at 512 MiB.
@@ -504,6 +604,15 @@ pub fn stknds_within(p: bm.eval.Prepared, bytes: u64) -> bm.codec.Lowered {
         orders.push(slot_order(rig))
     }
 
+    let album = Album { sprites: [], bones: [], known: Map.new() }
+    // Pictures are things of their own on a frame, with an id for each slot of each actor.
+    let ids: Vec<i32> = []
+    let next = m.actors.len().to_i32() + 1
+    for a in m.actors {
+        ids.push(next)
+        next += m.rigs[a.rig.to_u64()].slots.len().to_i32()
+    }
+
     let color: u32 = 0xffffff00
     if m.background is .Some(b) { color = first_color(b, []) }
     let (instances, records) = (0u64, 0u64)
@@ -542,6 +651,12 @@ pub fn stknds_within(p: bm.eval.Prepared, bytes: u64) -> bm.codec.Lowered {
             let (dx, dy) = shift(m, f, i)
             let b = body(m.rigs[g], a.bones, a.world, a.scale, dx, dy)
             let at = "/actors/$i"
+            let (behind, front) = album.of(p, f, i, (dx, dy), ids[i], mut room, mut lost)
+            let more = behind.len() + front.len()
+            instances += more
+            room.bytes += more * 256
+            room.values += more
+            frame.items.append_move(move behind)
             if m.actors[i].attach is .Some(j) {
                 let k = j.actor.to_u64()
                 // A child held at a tip can hang there. Any other place is only written down.
@@ -561,8 +676,10 @@ pub fn stknds_within(p: bm.eval.Prepared, bytes: u64) -> bm.codec.Lowered {
                 x: b.origin.x, y: bm.sticknodes.HEIGHT - b.origin.y, scale: b.scale,
                 poses: poses(plans[g], m.rigs[g], b, a.slots, m.actors[i].palette, a.tint, mut lost, at),
             })
+            frame.items.append_move(move front)
         }
         out.frames.push(move frame)
     }
+    out.sprites = move album.sprites
     bm.codec.Lowered { bytes: std.compress.gzip.compress(bm.sticknodes.write_project(out)), losses: lost.notes }
 }

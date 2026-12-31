@@ -172,4 +172,6 @@ The same scene always gives the same pixels on the same kind of processor.
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
 
+A Stick Nodes project holds shapes, brush strokes and images as pictures in front of or behind the lines of their actor. A `.nodes` figure has no pictures.
+
 Files for Stick Nodes have only been read back by `bm` itself. No Stick Nodes app has confirmed them yet.
