@@ -1,0 +1,162 @@
+/// Puts a picture of one part back on the picture of the whole figure that it was made from. An image model that
+/// is asked for one arm of a figure draws it well, but some percent too large and some pixels off.
+namespace bm.fit
+
+/// A place in the whole is at `(place - middle) / scale + middle - shift` in the part.
+@derive(Copy)
+pub struct Fit {
+    scale: f64
+    shift: bm.num.Vec2
+    middle: bm.num.Vec2
+    /// How far the colours are off where the two should be the same, 0 to 255.
+    error: f64
+}
+
+/// Where the part can be seen in the whole: a line with a width.
+@derive(Copy)
+pub struct Seen { a: bm.num.Vec2, b: bm.num.Vec2, half: f64 }
+
+/// What lies in front of the part, or a hidden piece that the model painted, counts this much at most.
+const MOST: i64 = 90
+/// How far off the part may be, as a part of the picture's larger side, and how much larger or smaller.
+const FAR: f64 = 0.14
+const SCALES: i64 = 8
+
+/// The four channels with the colour as strong as the pixel is opaque, and clear outside the picture.
+@inline
+priv fn at(p: Vec<u8>, w: i64, h: i64, x: i64, y: i64) -> (i64, i64, i64, i64) {
+    if x < 0 || y < 0 || x >= w || y >= h { return (0, 0, 0, 0) }
+    let i = ((y * w + x) * 4).to_u64()
+    let a = p[i + 3].to_i64()
+    (p[i].to_i64() * a / 255, p[i + 1].to_i64() * a / 255, p[i + 2].to_i64() * a / 255, a)
+}
+
+@inline
+priv fn gap(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+priv struct Look { places: Vec<(i64, i64)>, colours: Vec<(i64, i64, i64, i64)> }
+
+/// The places of the whole that are looked at, `step` pixels apart.
+priv fn look(whole: Vec<u8>, w: i64, h: i64, seen: Vec<Seen>, step: i64) -> Look {
+    let out = Look { places: [], colours: [] }
+    for y in 0..h / step {
+        for x in 0..w / step {
+            let p = bm.num.vec2((x * step).to_f64() + 0.5, (y * step).to_f64() + 0.5)
+            if !seen.any({ s => p.dist(on(p, s.a, s.b)) <= s.half }) { continue }
+            out.places.push((x * step, y * step))
+            out.colours.push(at(whole, w, h, x * step, y * step))
+        }
+    }
+    out
+}
+
+priv fn on(p: bm.num.Vec2, a: bm.num.Vec2, b: bm.num.Vec2) -> bm.num.Vec2 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    a.lerp(b, bm.num.unit(bm.num.div_or((p.x - a.x) * dx + (p.y - a.y) * dy, dx * dx + dy * dy, 0.0)))
+}
+
+priv fn off(l: Look, part: Vec<u8>, w: i64, h: i64, f: Fit) -> f64 {
+    let sum: i64 = 0
+    let (kx, ky) = (f.middle.x - f.shift.x - f.middle.x / f.scale, f.middle.y - f.shift.y - f.middle.y / f.scale)
+    for i in 0..l.places.len() {
+        let (x, y) = l.places[i]
+        let (r, g, b, a) = at(part, w, h, (x.to_f64() / f.scale + kx).round().to_i64(), (y.to_f64() / f.scale + ky).round().to_i64())
+        let c = l.colours[i]
+        sum += std.num.min(MOST, std.num.max(std.num.max(gap(r, c.0), gap(g, c.1)), std.num.max(gap(b, c.2), gap(a, c.3))))
+    }
+    sum.to_f64() / l.places.len().to_f64()
+}
+
+/// Finds the size and place of `part` on `whole`, both `w` by `h` pixels in RGBA. `None` when nothing is to be seen.
+pub fn place(whole: Vec<u8>, part: Vec<u8>, w: u64, h: u64, seen: Vec<Seen>) -> Option<Fit> {
+    let (iw, ih) = (w.to_i64(), h.to_i64())
+    let (x0, y0, x1, y1) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for s in seen {
+        x0 = bm.num.min(x0, bm.num.min(s.a.x, s.b.x)); x1 = bm.num.max(x1, bm.num.max(s.a.x, s.b.x))
+        y0 = bm.num.min(y0, bm.num.min(s.a.y, s.b.y)); y1 = bm.num.max(y1, bm.num.max(s.a.y, s.b.y))
+    }
+    let side = std.num.max(iw, ih)
+    let step = std.num.max(side / 120, 1)
+    let grid = std.num.max(step * 3 / 2, 1)
+    let l = look(whole, iw, ih, seen, grid)
+    // A small part, such as a scarf, is looked at more closely.
+    while l.places.len() < 150 && grid > 1 {
+        grid = grid / 2
+        l = look(whole, iw, ih, seen, grid)
+    }
+    if l.places.len() < 24 { return .None }
+    let middle = bm.num.vec2((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    let best = Fit { scale: 1.0, shift: bm.num.vec2(0.0, 0.0), middle, error: 1.0e9 }
+    let reach = (side.to_f64() * FAR / step.to_f64()).to_i64()
+    for k in 0..SCALES * 2 + 1 {
+        let scale = 1.0 + (k - SCALES).to_f64() * 0.02
+        for y in 0..reach * 2 + 1 {
+            for x in 0..reach * 2 + 1 {
+                let f = Fit { scale, shift: bm.num.vec2(((x - reach) * step).to_f64(), ((y - reach) * step).to_f64()), middle, error: 0.0 }
+                f.error = off(l, part, iw, ih, f)
+                if f.error < best.error { best = f }
+            }
+        }
+    }
+    let (fine, grow) = (step, 0.01f64)
+    while fine > 1 {
+        fine = std.num.max(fine / 2, 1)
+        let m = look(whole, iw, ih, seen, fine)
+        best.error = off(m, part, iw, ih, best)
+        for _ in 0..64 {
+            let from = best
+            for c in 0..27i64 {
+                let f = Fit {
+                    scale: from.scale + (c % 3 - 1).to_f64() * grow, middle, error: 0.0,
+                    shift: bm.num.vec2(from.shift.x + ((c / 3 % 3 - 1) * fine).to_f64(), from.shift.y + ((c / 9 - 1) * fine).to_f64()),
+                }
+                f.error = off(m, part, iw, ih, f)
+                if f.error < best.error { best = f }
+            }
+            if best.error >= from.error { break }
+        }
+        grow = grow / 2.0
+    }
+    .Some(best)
+}
+
+/// The part in its place on the whole, smooth between its pixels.
+pub fn moved(part: Vec<u8>, w: u64, h: u64, f: Fit) -> Vec<u8> {
+    let (iw, ih) = (w.to_i64(), h.to_i64())
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..ih {
+        for x in 0..iw {
+            let (px, py) = ((x.to_f64() - f.middle.x) / f.scale + f.middle.x - f.shift.x, (y.to_f64() - f.middle.y) / f.scale + f.middle.y - f.shift.y)
+            let (fx, fy) = (px - px.floor(), py - py.floor())
+            let (ix, iy) = (px.floor().to_i64(), py.floor().to_i64())
+            let (r, g, b, a) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+            for (dx, dy, k) in [(0i64, 0i64, (1.0 - fx) * (1.0 - fy)), (1i64, 0i64, fx * (1.0 - fy)), (0i64, 1i64, (1.0 - fx) * fy), (1i64, 1i64, fx * fy)] {
+                let c = at(part, iw, ih, ix + dx, iy + dy)
+                r += c.0.to_f64() * k; g += c.1.to_f64() * k; b += c.2.to_f64() * k; a += c.3.to_f64() * k
+            }
+            for v in [r, g, b] { out.push(bm.num.clamp(bm.num.div_or(v * 255.0, a, 0.0), 0.0, 255.0).round().to_u8()) }
+            out.push(a.round().to_u8())
+        }
+    }
+    out
+}
+
+/// Ends a limb round about its joint: near `joint`, nothing is left further from the bone to `next` than `half`,
+/// and the last `soft` pixels fade. A ball that is wider than its limb becomes as wide as that.
+pub fn rounded(mut part: Vec<u8>, w: u64, h: u64, joint: bm.num.Vec2, next: bm.num.Vec2, half: f64, soft: f64) {
+    let long = joint.dist(next)
+    if long < 1.0 { return }
+    let (ux, uy) = ((next.x - joint.x) / long, (next.y - joint.y) / long)
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4 + 3
+            if part[i] == 0 { continue }
+            let (dx, dy) = (x.to_f64() + 0.5 - joint.x, y.to_f64() + 0.5 - joint.y)
+            let along = dx * ux + dy * uy
+            if along >= long * 0.25 { continue }
+            let far = if along < 0.0 { bm.num.hypot(dx, dy) } else { bm.num.abs(dy * ux - dx * uy) }
+            let k = bm.num.unit((half - far) / bm.num.max(soft, 1.0))
+            part[i] = (part[i].to_f64() * k * k * (3.0 - 2.0 * k)).round().to_u8()
+        }
+    }
+}

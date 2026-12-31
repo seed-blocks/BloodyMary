@@ -7,6 +7,9 @@
 - New actions: `reach` to a place, with `busy`, `take` and `give`; `read`, `stare`, `hang` and `climb`. New things to hold: `letter`, `scissors`, `comb`.
 - Bodies have weight: the trunk, head and arms follow a start, a stop and a reach, people who wait stand each in their own way and shift from leg to leg, and a plait hangs on somebody who walks. `"weight": 0` in `roles` and `"air": 0` on a spring turn that off.
 - What somebody holds is hidden when its holder is.
+- `bm rig` takes limbs, hair and cloth from pictures of their own (`layers`), puts them back in place on the whole figure (`whole`), and lets a ponytail or a scarf hang on a person (`more`, `springs`, `order`).
+- `bm key` takes the flat colour behind a picture away without a rim of it, and `bm rig` does so by itself.
+- `bm rig` moves a joint that lies at the side of its limb to the middle, and a picture whose limbs touch shows no holes any more.
 
 ## 0.1.1
 

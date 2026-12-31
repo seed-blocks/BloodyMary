@@ -1,0 +1,162 @@
+# Figures from pictures: draw, cut, rig
+
+Contents: [Which way](#which-way) · [The picture to ask for](#the-picture-to-ask-for) · [Layers](#layers) · [Rig it](#rig-it) · [Cutting by hand](#cutting-by-hand) · [Numbers](#numbers) · [Order](#order) · [Faces, mouths, hands](#faces-mouths-hands) · [Views](#views) · [Faults and repairs](#faults-and-repairs) · [Sources](#sources)
+
+## Which way
+
+1. **`cast` first.** A person or animal in one line, with face, hands, voice and every action. Take a picture only when the look itself is the point.
+2. **One whole picture with `bm rig`** when the arms and legs stand clear of the body and move less than about 40 degrees at shoulder and hip: a mascot that waves, a figure that breathes and nods. Elbows and knees are good to 130 degrees.
+3. **Whole picture plus layers** (`"whole"` and `"layers"`) for everything that walks, reaches or turns its arms over the chest. This is the way for a main character. In profile there is no other: the near arm hides the trunk, and behind it the picture has nothing.
+4. **Parts cut hard** (`sprite` on a bone, round ends) only for robots, armour and dolls, whose parts are stiff.
+
+A mesh keeps lines and folds whole through a bend. A hard cut shows its edge as soon as there is a line, a fold or a shade across the joint.
+
+## The picture to ask for
+
+One figure, whole, 1024x1536, drawn two to three times as tall as it is shown. Nothing may touch: background between each arm and the body, and between the legs.
+
+Copy, and change the first two lines:
+
+```text
+One full-body character for cut-out animation, seen in three-quarter view, turned to the right, whole figure inside the frame with a wide margin.
+Subject: <who, hair, clothes, shoes, colours>. Style: <for example flat vector illustration, two tones per colour, no outlines, no texture>.
+Pose: neutral A-pose, standing straight. Both arms straight and held 40 degrees away from the body, elbows not bent, hands open and relaxed. Legs straight and apart, with a clear gap between them from the crotch to the feet. Clear background is visible between each arm and the body, and between the legs. No limb crosses another or the trunk. Hair does not touch the shoulders.
+Light: flat and even, no cast shadow, no contact shadow, no glow.
+An isolated figure on a fully transparent background. No text, no props, no second figure.
+```
+
+- **For a walk**, draw the figure from the side. A three-quarter A-pose has shoes that point apart, and no rig turns them. Replace the pose by:
+
+```text
+View: faces RIGHT. Hips, legs and shoes in side view, trunk about 60 degrees from the front, head in three-quarter view to the right.
+Pose: neutral stance, upright, NOT walking. Both legs straight, like a pair of compasses: the near leg 14 degrees back, the far leg 14 degrees forward, clear background between them from the crotch down. Both toes point RIGHT, soles flat on the same ground line. Both arms bent 30 degrees at the elbow and clear of the body, one back, one forward. Hands relaxed, thumb to the front. The ponytail flows back and touches neither shoulder nor arm.
+```
+
+- **An animal**: "exact side view, facing right, all four legs straight down and apart, clear background between every pair of legs, the far legs a little darker, the tail held away from the hind legs".
+- **No transparent output?** Ask for "one perfectly flat solid pure magenta #ff00ff, the same in every pixel, no floor, no gradient; no magenta anywhere in the figure". Green for figures without green, blue for orange and brown ones. Never white: eyes, teeth and shirts are white too. `bm rig` takes that colour away by itself, and `bm key in.png -o out.png` does it for a prop or a hand. Do not use a "replace this colour" tool: it leaves a coloured rim (see [Numbers](#numbers)).
+- Never write "checkerboard" or "white background" when you want transparency; the model may paint it.
+- Another picture of the same figure is always an **edit of the first picture**, never a new prompt.
+
+## Layers
+
+Ask for each part as an edit of the whole picture, one edit a part, with the whole picture attached:
+
+```text
+Keep only the arm on the left of the picture: its sleeve, cuff, forearm and hand. Erase everything else. Continue the sleeve up to the shoulder and end it there in a full closed round shape as wide as the sleeve, with the same cloth and shading right to its edge, no opening, no hole, no line.
+Everything that stays is exactly where it is in the source: same position, same size, same canvas of 1024x1536, same colours, same soft shading, no outlines. Isolated on a fully transparent background, no shadow.
+```
+
+| Layer | First sentence of its prompt |
+|---|---|
+| legs | "Keep only the near leg: trouser leg, cuff, ankle and shoe. Erase everything else. Continue the trouser leg up to the hip and end it there in a full closed round shape as wide as the thigh, …" |
+| trunk | "Keep only the trunk: jacket without sleeves, shirt, belt, and below the belt the trousers only as a narrow rounded hip, 110 pixels deep, that gets narrower downward and ends round. Erase the head, the neck, all hair, both arms, both legs. Paint what they hid, as closed shapes with no armholes and no openings, and a round stump of skin at the neck." |
+| head | "Keep only the head with its fringe, ears and face, and the neck. Erase the ponytail, the scarf and everything below. Paint the back of the head whole. Continue the neck downward by 60 pixels and end it there round." |
+| hair, tail, cape | "Keep only the ponytail. Erase everything else. Paint it whole, also where the head hid it, up to where it is tied; it ends there round." |
+
+- **What nothing hides** (a scarf over the chest) you cut out of the whole picture itself. Asked for alone, it came back in another shape.
+- A sheet with all parts beside each other is a poor source: size, angle and place are lost.
+- **The model says yes and moves the part.** In 16 edits, most were within 1 to 3%, but one leg came back 10% larger and 199 pixels off, and one head 18%. Your eye does not see it on a single layer. `"whole"` puts every layer back by the part that can be seen in both.
+- Look at each layer on grey before rigging: closed round end, nothing missing, nothing of the neighbour left.
+
+## Rig it
+
+```json
+{
+  "id": "mary", "height": 640, "points": 5000, "whole": "whole.png",
+  "joints": {"hip": [495, 730], "neck": [500, 400], "crown": [530, 110], "…": [0, 0], "tie": [455, 110], "t1": [330, 95], "t2": [265, 220]},
+  "layers": {"arm_l": "arm_l.png", "arm_r": "arm_r.png", "leg_l": "leg_l.png", "leg_r": "leg_r.png", "head": "head.png", "tail": "tail.png"},
+  "more": [{"id": "tail_1", "parent": "head", "from": "tie", "to": "t1"}, {"id": "tail_2", "parent": "tail_1", "from": "t1", "to": "t2"}],
+  "groups": [{"slot": "head", "bones": ["neck", "head"]}, {"slot": "tail", "bones": ["tail_1", "tail_2"], "behind": true}],
+  "springs": [{"id": "tail", "bones": ["tail_2"], "stiffness": 0.3, "gravity": 0.12}],
+  "order": ["tail", "arm_r", "body", "leg_r", "leg_l", "arm_l", "head"]
+}
+```
+
+`bm rig trunk.png --joints joints.json -o mary.json`. The picture in the command shows the figure **without** the layers.
+
+- `joints` are pixels of `whole`. Lay a grid over the picture (a line every 50 pixels, numbers every 100) and read them off; a guess without a grid was up to a quarter of the limb's width off.
+- `arm_l`, `arm_r`, `leg_l`, `leg_r` are there for a person. `groups` makes more slots, `more` adds bones to a person, `springs` let hair and cloth follow.
+- `order` names every slot once, back to front, with `body` for the picture in the command.
+- The rig works with every action at once: `"actions": [{"type": "move", "to": 1200}]`.
+- **Then look**: `bm render mary.json -o rest.png --frame 0` beside the source, and every frame of a walk with `--sheet 8x9`. `examples/mary.json` is a finished one.
+
+**A second look on the same mesh** (a pencil sketch, a night coat): edit every fitted layer, put the edits back on their outline, and give the rig a skin with one part a slot, `{"slot": "arm_l", "name": "arm_l", "shape": {"type": "piece", "of": "arm_l", "asset": "sketch_arm_l"}}`. An actor wears it with `"skins": ["sketch"]`. A layer that you cut by its alpha alone still has the whole figure under its clear pixels, and the model draws all of it: clear their colour first.
+
+## Cutting by hand
+
+```text
+        upper arm                     the forearm keeps a full disc
+   ______________________             about the joint; it lies on top
+  |                  .-"-.________
+  |                 (  +  )       |   + pivot: middle of the disc,
+  |__________________`-.-'________|     middle of the limb
+                       forearm
+```
+
+- Cut **at the joint, across the limb**, and leave a full round end about the pivot on one of the two parts, the upper one. Both is fine; neither gives a gap at the first degree.
+- The radius is half the width of the limb **at that place**. The overlap past the joint is then half a width.
+- With an outline, draw it around neither end where the parts lie over each other, or the line crosses the joint.
+- Shoulder: the arm ends round, the trunk is whole behind it. Hip: the thigh ends round and lies **over** a trunk that gets narrower below the belt; a wide hip shows as a corner when the legs pass each other. Neck: the neck goes 60 pixels down behind collar or scarf.
+
+## Numbers
+
+Elbow, knee and hip of a flat, a painted and an outlined figure, every 10 degrees from 0 to 130 both ways, as shares of the limb's width. Gap and bump are counted against a limb with a **round** joint, so the table says how far a cut is from that shape, and a round end of half the width comes out best by its nature. That it also looks right was judged by eye, in strips of every step. Shoulder and neck gave no numbers that can be trusted, because the trunk lies beside them: look at them.
+
+| Cut at elbow, knee, hip | Largest gap | Largest bump |
+|---|---|---|
+| straight, no overlap | 45 to 47% | 0 |
+| straight, overlap 25% | 20 to 21% | 7 to 8%, hip 22% |
+| straight, overlap 50% | 2 to 4% | 22 to 26%, hip 34% |
+| round, radius 40% of the width | 8 to 10% | 0 |
+| **round, radius 50%** | **2 to 4%** | **1 to 2%** |
+| round, radius 55% | 2 to 4% | 6 to 7% |
+| round, radius 65% | 2 to 4% | 16 to 17% |
+
+- **Pivot**: at 15% of the width beside the middle, a ball already sticks out at the joint. In a mesh, 22% off gave a spur outside and a thin bend inside. `bm rig` moves an elbow, knee, wrist or ankle that is more than 20% off and says so.
+- **Rim after taking a background away** (share of edge pixels with over a quarter of the background's colour in them): colour replace at 10% tolerance 46 to 50%, at 20% 31 to 34%, at 35% 4 to 16%; `bm key` 0.1 to 3%, the 3% on fur.
+- **Gap between limbs**: 10 pixels at 1024x1536.
+- **Points**: 2000 for one mesh, 5000 for nine layers.
+- **Clear border** in an atlas: 2 pixels between the parts. `bm` blends with premultiplied colours, so clear pixels do not darken an edge; other engines need the edge colour bled outward.
+
+## Order
+
+From the side: hair, far arm, trunk, far leg, near leg, near arm, head, scarf. In a three-quarter A-pose: hair, near arm, trunk, both legs, the other arm, head, scarf. The near arm goes **under** the head and the scarf, or its round end looks out at the neck. A part that has to be before and behind another is two parts.
+
+## Faces, mouths, hands
+
+- `"pictures": {"head": {"a": "head_a.png"}}` gives a bone more pictures: edits of the head layer, "Change only the mouth: wide open as when she says AH. Change nothing else at all."
+- A slot called `mouth` with the attachments `rest a e o m f` follows the voice. Those six are enough.
+- Keep the head the same and change the mouth **or** the eyes in one edit. Faces: rest, blink, happy, worried, angry, surprised.
+- Hands: `relaxed fist point grip open` first. All from the same side, with the cuff, cut at the wrist.
+- Not tried in motion: mouths and eyes from pictures of this kind. Look at every change of picture at full size.
+
+## Views
+
+A turnaround needs front, three-quarter, side, three-quarter back and back, in one sheet or as edits of one picture, all of the same height on one ground line. The left side is the right one mirrored, so give the figure nothing that is on one side only.
+
+- Cut **the same parts with the same names** in every view, and write the same joints for each.
+- Arms and legs can pass smoothly from view to view: a point is told by its bone, how far along it lies, and how far across. Heads and trunks cannot; they change drawing at the middle of the turn, behind a blink or a step.
+- Today a slot changes its drawing with `views` by the yaw of its bone. A whole figure that turns is not proven with pictures yet.
+
+## Faults and repairs
+
+| What you see | Cause | Repair |
+|---|---|---|
+| a gap at the outside of a bend | straight cut, or a round end that is too small | radius = half the limb's width |
+| a ball at the joint | round end too large, or pivot off the middle | trim it, or move the joint to the middle |
+| a spur at the elbow | joint at the side of the limb | read it again with a grid |
+| shreds at the armpit or crotch | one picture, moved more than 40 degrees | layers |
+| a hole in the trunk | the arm lay on it in the picture | layers |
+| a limb that is too large or beside its place | the edit moved it | `"whole"` |
+| a corner at the hip | trunk too wide below the belt, or drawn over the thighs | narrow it, thighs in front |
+| specks that fly along | crumbs in the picture, or a part without a bone | clear them, or add a bone with `more` |
+| a coloured rim | background replaced, not keyed | `bm key` from the first picture |
+| shoes point apart in a walk | three-quarter or front view | the picture for a walk |
+| a flat face on a turned body | one view only | another head as an edit |
+| soft or grainy | picture smaller than it is shown | twice to three times the height |
+
+Before you hand over: first frame beside the source · every frame of a walk · an arm over the head · `bm critique --full`.
+
+## Sources
+
+Read for this page: Esoteric Software, [How to cut your assets](https://esotericsoftware.com/blog/How-to-cut-your-assets-for-animation) (hidden parts, round ends, straight limbs, outlines) and [Texture packer](http://esotericsoftware.com/spine-texture-packer) (padding 2, bleed, premultiplied alpha) · Toon Boom, [Classical articulations](https://docs.toonboom.com/help/harmony-24/premium/rigging/create-classical-articulation.html) (half-circle joint, pivot in its middle, its limits) · Live2D, [Material separation](https://docs.live2d.com/en/cubism-editor-manual/divide-the-material) (paint what a moving part uncovers) · Moho forum, [Joints of image layers](https://lostmarble.net/forum/viewtopic.php?t=31122) (circles with one centre, smooth joints for bitmaps) · Adobe, [Mouth shapes](https://www.adobe.com/learn/adobe-character-animator/web/lip-sync-mouth-shapes) and [Turner views](https://helpx.adobe.com/adobe-character-animator/desktop/behaviors/learn-more-about-behaviors/body-directly-controlled.html) · Rive, [Bones](https://rive.app/docs/editor/manipulating-shapes/bones) (weights that add to 100%) · OpenAI, [Image prompting guide](https://developers.openai.com/cookbook/examples/multimodal/image-gen-models-prompting-guide) (change only X, keep the rest) · Google, [Image generation](https://ai.google.dev/gemini-api/docs/image-generation) (views from earlier pictures) · [Keying order and unmixing](https://dev.to/shu_jing_915fa287b22539ad/put-despill-before-chromakey-and-the-green-screen-stops-keying-10ln). DragonBones has no guide of its own on cutting that we found. The numbers are our own.
