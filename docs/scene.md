@@ -57,6 +57,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
 - **`locks`** hold a bone's direction whatever its parents do. **`connectors`** stretch a bone between two other tips, in list order.
 - **`poses`** are named sets of bone values. **`clips`** are reusable animations.
+- **`scale`**, on a rig or a bone, resizes it with its art and all that hangs on it.
 - **`palette`** names colours. Parts write `"$skin"`, and each actor can change it.
 
 ### What a slot can show
