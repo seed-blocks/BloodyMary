@@ -41,6 +41,10 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
         }
         if c.duration is .Some(d) { let _ = n.range(d.to_f64(), 1.0, 100000.0, here, "duration") }
         let _ = n.range(c.intensity, 0.0, 2.0, here, "intensity")
+        let (stop, others) = bm.act.stops(a.actions[i])
+        let _ = n.range(stop.to_f64(), 0.0, 240.0, here, "stop")
+        for k in 0..others.len() { let _ = n.find(scope.actors, others[k], "actor", "$here/stops", "$k") }
+        if stop == 0 && !others.is_empty() { n.err(.OutOfRange, "$here/stops", "it stops others for no time", "say how many ticks with \"stop\"") }
         match a.actions[i] {
             .Move { origin, to, speed, lean, energy, path, .. } => {
                 let _ = n.coord(to, here, "to")
@@ -117,8 +121,86 @@ priv fn lay(mut own: Vec<bm.model.Channel>, move written: Vec<bm.model.Channel>)
     }
 }
 
+/// Lets the last breath of a figure go on to the end of the scene. A property that has an own key to come
+/// cannot repeat, so its breaths are written out up to that key.
+priv fn repeat(mut written: Vec<bm.model.Channel>, own: Vec<bm.model.Channel>, r: bm.model.Span, last: f64, mut planned: f64) {
+    for w in mut written {
+        // What rests needs no breath.
+        if w.keys[w.keys.len() - 1].t < r.end { continue }
+        let until: f64 = 0.0
+        for c in own { if c.prop == w.prop && c.target == w.target { for k in c.keys { if until < r.end { until = 0.0 + k.t } } } }
+        if until < r.end { w.again = .Some(r); continue }
+        until = bm.num.min(until, last + 1.0)
+        let t = r.end + 1.0
+        planned += bm.num.max(0.0, until - t)
+        if planned > bm.act.MAX_SCENE { return }
+        let loose = bm.model.Channel { prop: w.prop, target: w.target, keys: w.keys.clone(), again: .Some(r) }
+        while t < until {
+            w.keys.push(bm.model.ChannelKey { t: bm.num.Coord.check(t) ?? 0.0, v: bm.num.Val.check(bm.channel.sample(loose, t) ?? 0.0) ?? 0.0 })
+            t += 1.0
+        }
+        let end = w.keys.len() - 1
+        w.keys[end].ease = .Hold
+    }
+}
+
+/// Adds one freeze to a clock, in the order of their starts.
+priv fn stop_at(mut clock: Vec<bm.model.Freeze>, at: f64, ticks: i64) {
+    let f = bm.model.Freeze { start: bm.num.Coord.check(at) ?? 0.0, ticks: bm.num.Coord.check(ticks.to_f64()) ?? 0.0 }
+    clock.push(f)
+    let k = clock.len() - 1
+    while k > 0 && clock[k - 1].start > at {
+        clock[k] = clock[k - 1]
+        k -= 1
+    }
+    clock[k] = f
+}
+
+/// Holds the actors of each blow, and those it names, from the moment it lands. A stop makes what comes
+/// after it late, so the first one on the screen goes first.
+priv fn hold(mut actors: Vec<bm.model.Actor>, scope: Scope, stops: Vec<(u64, f64, i64, Vec<str>)>) {
+    let done = Vec.filled(stops.len(), false)
+    for _ in 0..stops.len() {
+        let first: u64 = 0
+        while done[first] { first += 1 }
+        for i in first + 1..stops.len() {
+            if !done[i] && actors[stops[i].0].tick_of(stops[i].1) < actors[stops[first].0].tick_of(stops[first].1) { first = i }
+        }
+        done[first] = true
+        let (who, own, ticks) = (stops[first].0, stops[first].1, stops[first].2)
+        let tick = actors[who].tick_of(own)
+        stop_at(mut actors[who].freezes, own, ticks)
+        for id in stops[first].3 {
+            let .Some(i) = scope.actors.index.lookup(id) else { continue }
+            let k = i.to_u64()
+            if k != who { let at = actors[k].time(tick); stop_at(mut actors[k].freezes, at, ticks) }
+        }
+    }
+}
+
+/// Whether moment `name` belongs to a freeze of this actor.
+priv fn frozen(a: bm.spec.Actor, name: str) -> bool {
+    for x in a.actions { if x is .Freeze { id: .Some(id), .. } && name.starts_with("$id.") { return true } }
+    false
+}
+
+/// Checks the names that actions give to their moments.
+priv fn action_ids(mut n: Notes, s: bm.spec.Scene) {
+    let seen = Names.new()
+    for i in 0..s.actors.len() {
+        for k in 0..s.actors[i].actions.len() {
+            let .Some(id) = bm.act.id_of(s.actors[i].actions[k]) else { continue }
+            let at = "/actors/$i/actions/$k"
+            if !bm.beats.is_name(id) { n.err(.DuplicateId, "$at/id", "\"$id\" cannot name an action", "use letters, digits and _, with no digit first"); continue }
+            let _ = seen.add(id, mut n, at)
+        }
+    }
+}
+
 /// Writes the keys of every actor's actions.
-priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>) {
+priv fn act(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, mut planned: f64,
+) -> Vec<bm.model.Moment> {
     for i in 0..s.actors.len() {
         let a = s.actors[i]
         if a.actions.is_empty() { continue }
@@ -135,19 +217,88 @@ priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.mod
             }
         }
     }
-    if n.errors > 0 { return }
-    let planned: f64 = 0.0
+    if n.errors > 0 { return [] }
+    let stops: Vec<(u64, f64, i64, Vec<str>)> = []
+    let marks: Vec<(u64, str, f64)> = []
     for i in 0..actors.len() {
         if s.actors[i].actions.is_empty() { continue }
         if rigs[actors[i].rig.to_u64()].beast.is_some() {
             let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, s.actors[i].settle, mut planned, "/actors/$i/actions")
             lay(mut actors[i].channels, w.channels)
             actors[i].freezes = w.freezes
+            for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
             continue
         }
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, "/actors/$i/actions")
+        if w.breath is .Some(r) { repeat(mut w.channels, actors[i].channels, r, s.duration.to_f64(), mut planned) }
+        if planned > bm.act.MAX_SCENE {
+            n.err(.OutOfRange, "/actors/$i/actions", "the actions of the scene come to more than ${bm.act.MAX_SCENE} ticks with what settles after them", "use fewer actors that act, or \"settle\": false")
+            return []
+        }
         lay(mut actors[i].channels, w.channels)
         actors[i].freezes = w.freezes
         actors[i].sneaks = w.sneaks
+        for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
+        for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
     }
+    if n.errors > 0 { return [] }
+    hold(mut actors, scope, stops)
+    let out: Vec<bm.model.Moment> = []
+    for x in marks {
+        let tick = actors[x.0].tick_of(x.2)
+        // A freeze ends when its actor goes on.
+        if x.1.ends_with(".end") { for f in actors[x.0].freezes { if f.start == x.2 && frozen(s.actors[x.0], x.1) { tick += f.ticks } } }
+        out.push(bm.model.Moment { name: x.1.clone(), tick: tick.to_i64() })
+    }
+    out
+}
+
+/// Plays the actions of a scene through for when things happen. Only what can move a root or a foot is
+/// kept of it, so that it needs no files. Ticks that wait for a moment end what is known of their actor.
+pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
+    let t = bm.spec.Scene {
+        canvas: s.canvas.clone(), duration: 20000, layers: s.layers.clone(), folders: s.folders.clone(), paths: s.paths.clone(),
+    }
+    let out = bm.beats.Moments { list: [], clocks: [], sound: true }
+    for r in s.rigs {
+        t.rigs.push(bm.spec.Rig {
+            id: r.id.clone(), bones: r.bones.clone(), ik: r.ik.clone(), poses: r.poses.clone(), roles: r.roles.clone(),
+            skins: [bm.spec.Skin { id: "default" }],
+            clips: [bm.spec.Clip { id: c.id.clone(), duration: c.duration, keys: [bare(k) for k in c.keys] } for c in r.clips],
+        })
+    }
+    for a in s.actors {
+        let b = bm.spec.Actor { id: a.id.clone(), rig: a.rig.clone(), layer: a.layer.clone(), settle: false }
+        for k in a.keys { if k.t != bm.beats.WAITING { b.keys.push(bare(k)) } }
+        b.keys.sort_by { x, y => x.t.cmp(y.t) }
+        for p in a.play { if p.start != bm.beats.WAITING && p.duration != .Some(bm.beats.WAITING) { b.play.push(p.clone()) } }
+        for x in a.actions {
+            let c = bm.act.Common.of(x)
+            if c.start == .Some(bm.beats.WAITING) || c.duration == .Some(bm.beats.WAITING) { break }
+            b.actions.push(x.clone())
+        }
+        t.actors.push(b)
+    }
+    let c = compile(t, Assets.none())
+    let .Some(m) = c.model else { return bm.beats.Moments { sound: false, ..out } }
+    for a in m.actors { out.clocks.push(a.freezes.clone()) }
+    for i in 0..s.actors.len() {
+        for x in s.actors[i].actions {
+            let .Some(id) = bm.act.id_of(x) else { continue }
+            // Of an animal only the start and the end of an action are known.
+            let phases: Vec<str> = if m.rigs[m.actors[i].rig.to_u64()].beast.is_some() { ["start", "end"] } else { bm.act.phases(x) }
+            for phase in phases {
+                let name = "$id.$phase"
+                let tick: Option<i64> = .None
+                for k in m.moments { if k.name == name { tick = .Some(k.tick) } }
+                out.list.push(bm.beats.Moment { name, tick })
+            }
+        }
+    }
+    out
+}
+
+/// A key without what only shows.
+priv fn bare(k: bm.spec.Key) -> bm.spec.Key {
+    bm.spec.Key { slots: Map.new(), skins: .None, expression: .None, tint: .None, ..k.clone() }
 }

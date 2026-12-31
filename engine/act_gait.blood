@@ -283,6 +283,8 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
     if from.is_some() { p.up = bm.num.max(p.up, 0.75 / cadence(g, v, s.leg, s.fps)) }
     // Turning back, it may drift on no farther than its standing leg reaches.
     p.v0 = bm.num.max(p.v0, -0.6 * s.leg / p.up)
+    // With less way to go than it takes to stop, it brakes harder.
+    if p.v0 > 0.0 && p.v0 * p.up / 2.0 > 0.8 * far { p.up = bm.num.max(0.16 * s.fps, 1.6 * far / p.v0) }
     p.down = if flows { 0.0 } else { p.up }
     if ticks is .Some(d) {
         // Finds the speed that arrives on time.
@@ -308,6 +310,15 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
 
     // The rear foot goes first. A phase of n is a landing of the front foot, n + 0.5 of the back one.
     let first_back = (s.front.x - s.back.x) * way >= 0.0
+    // Turning back, the body drifts on. The foot farther from where that ends goes first, and one in the
+    // air comes down near it.
+    let drift = s.x + way * bm.num.min(0.0, p.v0) * p.up * 0.35
+    let (front, back) = (s.front, s.back)
+    if p.v0 < 0.0 {
+        if front.lift > 0.01 * s.leg { front.x = bm.num.clamp(front.x, drift - 0.3 * s.leg, drift + 0.3 * s.leg) }
+        if back.lift > 0.01 * s.leg { back.x = bm.num.clamp(back.x, drift - 0.3 * s.leg, drift + 0.3 * s.leg) }
+        first_back = bm.num.abs(back.x - drift) >= bm.num.abs(front.x - drift)
+    }
     let begin = old_phase ?? (if first_back { g.stance - 0.56 } else { g.stance - 0.06 })
     let n = bm.num.min(p.length().ceil(), 1000000.0).to_u64()
     p.phase.push(begin)
@@ -331,17 +342,20 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
         let offset: f64 = if side == 0 { 0.0 } else { 0.5 }
         let home = if side == 0 { s.home_front } else { s.home_back }
         let first: Plant = Plant { on: 0.0, off: 0.0, x: 0.0 }
+        let coming: Option<Plant> = .None
         if from is .Some(q) {
             // The foot that stands keeps its place, and the one in the air its way.
-            let (now, _) = q.stand(side, begin)
+            let (now, next) = q.stand(side, begin)
             first = now
+            // One that is almost down comes down where it was going.
+            if next is .Some(k) && begin > now.off && (begin - now.off) / (k.on - now.off) > 0.7 { coming = .Some(k) }
             if begin < first.off { first.off = bm.num.max(begin, first.on + g.stance) }
         } else {
             // It stands until its first swing.
             let off = offset + g.stance
             while off - 1.0 >= begin { off -= 1.0 }
             while off < begin { off += 1.0 }
-            first = Plant { on: off - g.stance, off, x: if side == 0 { s.front.x } else { s.back.x } }
+            first = Plant { on: off - g.stance, off, x: if side == 0 { front.x } else { back.x } }
         }
         first.off = p.let_go(first)
         list.push(first)
@@ -362,6 +376,8 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
             // Not farther ahead than the leg can land.
             let most = p.x(t) + way * 0.5 * s.leg
             if flows || on <= end - 0.75 { x = if way > 0.0 { bm.num.min(x, most) } else { bm.num.max(x, most) } }
+            if coming is .Some(k) && bm.num.abs(k.on - on) < 0.01 { x = k.x }
+            coming = .None
             let next = Plant { on: down, off: down + here.stance, x }
             next.off = p.let_go(next)
             list.push(next)
@@ -432,7 +448,10 @@ pub fn Trip.foot(p: Trip, side: u64, t: f64, flat: f64) -> Foot {
         out.lift = p.leg * high * swing(g.rise, s)
         // It rises before it goes and comes down where it is going, and never skims the ground.
         let way = bm.num.min(bm.num.abs(out.x - now.x), bm.num.abs(n.x - out.x))
-        out.lift = bm.num.max(out.lift, bm.num.min(0.5 * way, 0.04 * p.leg))
+        // The first step out of another movement is quicker, so it goes higher.
+        let list = if side == 0 { p.front } else { p.back }
+        let least: f64 = if p.v0 > 0.0 && now.on == list[0].on { 0.075 } else { 0.04 }
+        out.lift = bm.num.max(out.lift, bm.num.min(0.5 * way, least * p.leg))
     }
     out.pitch = much * cycle(g.pitch, if p.reverse { g.stance - at } else { at })
     out

@@ -438,3 +438,24 @@ test "a bone has one role, and the parts of an animal hang where they belong" {
     assert ask(bm.spec.Roles { tail: ["tail_2", "tail_1"], ..r.clone() }).contains("/roles/tail/1 bone \"tail_1\" does not hang from \"tail_2\"")
     assert ask(bm.spec.Roles { foot_fl: "foot_bl", foot_bl: "foot_fl", ..r.clone() }).contains("/roles/foot_fl this leg does not hang from the chest")
 }
+
+test "the actions of a herd have a start and an end that ticks can stand on" {
+    let s = stage(figure("dog"), "{\"type\":\"idle\"}", START, 200, 24)?
+    // The herd. If each could act for as long as an actor may, it would be too much for one scene.
+    for k in 0..30u64 { s.actors.push(bm.spec.Actor { id: "d$k", actions: [bm.spec.Action.Shake {}], ..s.actors[0].clone() }) }
+    let text = bm.spec.write(s)
+    let acts = "\"actions\":[{\"id\":\"go\",\"type\":\"move\",\"start\":2,\"to\":600},{\"id\":\"on\",\"type\":\"move\",\"to\":900,\"style\":\"run\"},{\"id\":\"cry\",\"type\":\"bark\",\"start\":\"on.end+4\"},{\"id\":\"rest\",\"type\":\"sit\",\"start\":\"cry.end\"}"
+    let whole = text.replace("\"actions\":[{\"type\":\"idle\"", "$acts,{\"type\":\"idle\"")
+    assert whole.contains("cry.end")
+    let got = bm.beats.read(whole)?
+    assert got.notes.is_empty()
+    let .Some(scene) = got.scene else { assert false; return }
+    let c = bm.check.compile(scene, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { assert false; return }
+    let ticks: Vec<i64> = [x.tick for x in m.moments[0..8]]
+    assert ticks[0] == 2 && ticks[1] == ticks[2] && ticks[3] > ticks[2] && ticks[4] == ticks[3] + 4 && ticks[5] > ticks[4] && ticks[6] == ticks[5]
+    // An animal has no other moments.
+    let wrong = bm.beats.read(whole.replace("cry.end", "cry.contact"))?
+    assert wrong.scene.is_none() && wrong.notes.len() == 1 && wrong.notes[0].code is .UnknownRef
+}
