@@ -20,7 +20,7 @@ fn rig(clips: str) -> str {
         slots.push("{\"id\":\"$b\",\"bone\":\"$b\",\"attachment\":\"a\"}")
         parts.push("{\"slot\":\"$b\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"#123456\"}}")
     }
-    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\"}],\"clips\":[$clips]}"
+    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\",\"slots\":{\"b2\":\"\"}}],\"clips\":[$clips]}"
 }
 
 fn foot(t: u64, k: str, x: f64, y: f64) -> str {
@@ -223,4 +223,37 @@ test "a jump on a screen layer counts the same at any zoom" {
         let p = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":80,\"layers\":[{\"id\":\"l\",\"space\":\"screen\"}],\"rigs\":[${rig(IDLE)}],\"camera\":{\"keys\":[{\"t\":0,\"zoom\":$zoom}]},\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$jump],\"play\":[{\"clip\":\"go\"}]}]}")?
         std.test.assert_eq("zoom", codes(p), "pop")
     }
+}
+
+/// A slot that shows `a`, then `b` for a tick, then `a` in a clip of 20 ticks.
+const FLASH: str = "{\"id\":\"go\",\"duration\":20,\"keys\":[{\"t\":0,\"slots\":{\"b2\":{\"attachment\":\"a\"}}},{\"t\":5,\"slots\":{\"b2\":{\"attachment\":\"\"}}},{\"t\":6,\"slots\":{\"b2\":{\"attachment\":\"a\"}}}]}"
+
+fn turning_head() -> bm.spec.Scene {
+    let s = bm.preset.humanoid()
+    let keys: Vec<bm.spec.Key> = []
+    for (t, yaw) in [(0i64, 45.0f64), (20, 45.0), (24, -45.0)] {
+        let bones: Map<str, bm.spec.BonePose> = Map.new()
+        bones.insert("face", bm.spec.BonePose { yaw: .Some(yaw) })
+        keys.push(bm.spec.Key { t, x: .Some(300.0), y: .Some(330.0), bones })
+    }
+    s.actors[0].keys = keys
+    s
+}
+
+test "only swaps that show can be too short" {
+    let own = ",{\"t\":0,\"slots\":{\"b2\":{\"attachment\":\"a\"}}}"
+    assert !codes(scene(FLASH, 80, "$HERE$own")?).contains("unread")
+    let p = scene(FLASH, 80, HERE)?
+    let found: Vec<bm.critique.Finding> = []
+    for f in bm.critique.watch(p, 40, 60).findings { if f.code is .Unread { found.push(f.clone()) } }
+    assert found.len() == 1 && found[0].part == "b2" && found[0].from == 45 && found[0].to == 46
+    // The starter's head passes through its front view when it turns from side to side.
+    let c = bm.check.compile(turning_head(), bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    for f in bm.critique.watch(bm.eval.prepare(move m), 0, 1000).findings { assert !(f.code is .Unread) }
+    // Every round of the loop has the same one.
+    let whole = bm.critique.watch(p, 0, 80)
+    let n: u64 = 0
+    for f in whole.findings { if f.code is .Unread { n += 1 } }
+    assert n == 1
 }
