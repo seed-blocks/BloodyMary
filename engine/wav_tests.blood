@@ -1,0 +1,58 @@
+/// Sound files, sample rates and the measure of loudness.
+namespace bm.wav_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+test "wav files keep their samples in every width" {
+    let s = bm.wav.Stereo.new(4)
+    for (i, x) in [(0u64, 0.5f64), (1, -1.0), (2, 0.0), (3, 0.9)] { s.l[i] = x.to_f32(); s.r[i] = (-x).to_f32() }
+    let w = bm.wav.read(bm.wav.write(s, 44100, 0, 4))?
+    assert w.rate == 44100 && w.left.len() == 4
+    for i in 0..4u64 { assert near(w.left[i].to_f64(), s.l[i].to_f64(), 0.0000002) && near(w.right[i].to_f64(), s.r[i].to_f64(), 0.0000002) }
+    // One channel of -0.5: 16 bits, 32 bits, float, and 16 bits from a program that could not know the length.
+    for (kind, bits, size, data) in [
+        (1u8, 16u8, 2u8, [0u8, 192].to_vec()), (1, 32, 4, [0u8, 0, 0, 192].to_vec()), (3, 32, 4, [0u8, 0, 0, 191].to_vec()), (1, 16, 255, [0u8, 192].to_vec()),
+    ] {
+        let b = file(kind, bits, size)
+        for x in data { b.push(x) }
+        let one = bm.wav.read(b)?
+        assert one.left == [-0.5f32] && one.right.is_empty() && one.rate == 8000
+    }
+}
+
+fn file(kind: u8, bits: u8, size: u8) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_bytes(b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00")
+    b.append_move([kind, 0, 1, 0, 64, 31, 0, 0, 0, 0, 0, 0, 2, 0, bits, 0])
+    b.push_bytes(b"data")
+    b.append_move(if size == 255 { [255u8, 255, 255, 255] } else { [size, 0, 0, 0] })
+    b
+}
+
+test "a damaged wav file is refused and never a trap" {
+    let whole = bm.wav.write(bm.wav.Stereo.new(20), 48000, 0, 20)
+    verify.property(seed: 5, trials: 500) { mut t =>
+        let b = whole.clone()
+        for _ in 0..3u64 { b[t.draw<u32>().to_u64() % b.len()] = t.draw<u8>() }
+        b.truncate(t.draw<u32>().to_u64() % (b.len() + 1))
+        match (try bm.wav.read(b)) { .Ok(w) => w.left.len() <= 200, .Err(_) => true }
+    }
+}
+
+test "another rate keeps pitch, level and length" {
+    let x: Vec<f32> = [std.f64.sin(bm.num.TAU * 1000.0 * i.to_f64() / 44100.0).to_f32() for i in 0..44100u64]
+    let y = bm.wav.resample(x, 44100, 48000)
+    assert y.len() == 48000
+    for i in 2000..46000u64 { assert near(y[i].to_f64(), std.f64.sin(bm.num.TAU * 1000.0 * i.to_f64() / 48000.0), 0.002) }
+    // What the lower rate cannot hold is gone, not mirrored.
+    let high: Vec<f32> = [std.f64.sin(bm.num.TAU * 9000.0 * i.to_f64() / 48000.0).to_f32() for i in 0..48000u64]
+    for v in bm.wav.resample(high, 48000, 16000)[1000..15000] { assert near(v.to_f64(), 0.0, 0.01) }
+}
+
+test "loudness is measured as the standard says" {
+    // Its own reference: a sine of 997 Hz at full scale in one ear is -3.01.
+    let s = bm.wav.Stereo.new(96000)
+    for i in 0..96000u64 { s.l[i] = std.f64.sin(bm.num.TAU * 997.0 * i.to_f64() / 48000.0).to_f32() }
+    assert near(bm.loudness.lufs(s, 0, 96000) ?? 0.0, -3.01, 0.05)
+    assert bm.loudness.lufs(bm.wav.Stereo.new(48000), 0, 48000) is .None
+}

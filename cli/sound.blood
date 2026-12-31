@@ -1,0 +1,55 @@
+/// The sound of `bm render`: a WAV file, or the second stream of a video. Files that are no WAV are read by ffmpeg.
+namespace bmcli.sound
+
+/// What ffmpeg may read. A playlist could name any other file, so none is among them.
+const KNOWN: str = "mp3,flac,ogg,mov,aac,aiff,matroska,w64,caf,au,amr,wv,ape,ac3,eac3,asf"
+
+/// A sound file as WAV. What cannot be turned into one is handed on as it is, and gets its note when the scene is checked.
+pub fn as_wav(path: str, move bytes: Vec<u8>) -> Vec<u8> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if bytes.is_empty() || bm.wav.is_wav(bytes) { return bytes }
+    let .Some(program) = std.sys.which("ffmpeg", .BinaryOnly) else { return bytes }
+    // The program does not know what folder a path counts from.
+    let .Ok(full) = try std.sys.Fs.resolve(path) else { return bytes }
+    let cmd = std.sys.command(program)
+    for a in ["-hide_banner", "-loglevel", "error", "-format_whitelist", KNOWN.clone(), "-i", full.clone(), "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s24le", "-f", "wav", "-"] { std.sys.arg(mut cmd, a) }
+    if move (try std.sys.run_bytes(cmd, 1073741824)) is .Ok(got) && got.status is .Code(0) && !got.stdout.is_empty() { return got.stdout }
+    bytes
+}
+
+/// Where in the mix ticks `from` up to `to` are.
+priv fn cut(p: bm.eval.Prepared, from: u64, to: u64) -> (u64, u64) {
+    let fps = p.model.fps.to_f64()
+    (bm.mix.sample_of(from.to_f64(), fps), bm.mix.sample_of(to.to_f64(), fps))
+}
+
+priv fn tenth(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
+
+/// `-o mix.wav`: writes the mix and says what is in it.
+pub fn write(a: bmcli.Render, p: bm.eval.Prepared, from: u64, to: u64) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let .Some(m) = bm.mix.render(p) else {
+        fail bmcli.failure(bmcli.INVALID, "no_audio", "the scene has no `audio` and no `lines`, so there is nothing to hear; `\"audio\": {\"auto\": true}` adds sounds that fit it")
+    }
+    let (i, j) = cut(p, from, to)
+    bmcli.command.write(a.out, bm.wav.write(m.sound, bm.synth.RATE, i, j))?
+    for c in m.cues {
+        let kind = std.json.encode(c.order.kind).replace("\"", "")
+        bmcli.command.say("tick ${tenth(c.tick)}: $kind, volume ${(c.volume * 100.0).round() / 100.0}, pan ${(c.pan * 100.0).round() / 100.0}, ${std.json.encode("${c.why}").replace("\"", "").replace("Why.", "")}")?
+    }
+    let level = if m.loudness <= -200.0 { "silent" } else { "${tenth(m.loudness)} LUFS" }
+    bmcli.command.say("${(j - i).to_f64() / bm.synth.SR} seconds, $level, peak ${tenth(20.0 * std.f64.log10(bm.num.max(bm.loudness.peak(m.sound), 0.000001)))} dBFS")?
+}
+
+/// Writes the mix beside a video under a name that nobody has, for ffmpeg to read. `.None` when the scene is silent.
+/// The caller removes it.
+pub fn stage(p: bm.eval.Prepared, out: str, from: u64, to: u64) -> Option<str> needs { std.sys.Fs } fails { bmcli.Failure } {
+    let .Some(m) = bm.mix.render(p) else { return .None }
+    let (i, j) = cut(p, from, to)
+    let path = bmcli.video.reserve("$out.mix.wav") catch { e => fail bmcli.failure(bmcli.IO, "io", e.message) }
+    std.sys.Fs.write(path, bm.wav.write(m.sound, bm.synth.RATE, i, j)) catch {
+        e => {
+            let _ = try std.sys.Fs.remove(path)
+            fail bmcli.failure(bmcli.IO, "io", "could not write $path: $e")
+        }
+    }
+    .Some(path)
+}

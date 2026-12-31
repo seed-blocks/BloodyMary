@@ -1,0 +1,71 @@
+/// Lines as subtitles: a layer, a rig and an actor that the scene does not have to write.
+namespace bm.check
+
+const CAPTIONS: str = "@captions"
+
+/// Breaks a text into lines of about `most` characters.
+priv fn wrap(text: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for w in text.replace("\n", " ").split(" ") {
+        if w.is_empty() { continue }
+        if !line.is_empty() && line.len() + 1 + w.len() > most { out.push(line.clone()); line = "" }
+        if !line.is_empty() { line.push(" ") }
+        line.push(w)
+    }
+    if !line.is_empty() { out.push(line) }
+    out
+}
+
+/// The scene with a layer over everything that shows each line while it is spoken, two rows at a time.
+priv fn captioned(s: bm.spec.Scene, takes: bm.voice.Takes) -> bm.spec.Scene {
+    let out = s.clone()
+    let font: Option<str> = .None
+    for a in s.assets { if a.kind is .Font && font is .None { font = .Some(a.id.clone()) } }
+    let .Some(font) = font else { return out }
+    let (w, h) = (s.canvas.width.to_f64(), s.canvas.height.to_f64())
+    let size = bm.num.clamp(bm.num.min(w, h) * 0.055, 6.0, 400.0)
+    let most = bm.num.clamp(w * 0.82 / (size * 0.52), 8.0, 200.0).to_u64()
+    let spans = bm.voice.spans(s, bm.voice.wants_of(s), takes)
+    let parts: Vec<bm.spec.Part> = []
+    let keys: Vec<(i64, str)> = []
+    for i in 0..s.lines.len() {
+        let rows = wrap(s.lines[i].text, most)
+        let total: u64 = 0
+        for r in rows { total += r.len() }
+        let (before, k) = (0u64, 0u64)
+        while k < rows.len() {
+            let two = std.num.min(k + 2, rows.len())
+            let text = std.text.join([rows[j].clone() for j in k..two], "\n")
+            let name = "line_${i}_$k"
+            let y = -size * 1.25 * (two - k - 1).to_f64()
+            for (slot, ink, edge) in [("edge", "#101318", size * 0.22), ("text", "#ffffff", 0.0f64)] {
+                parts.push(bm.spec.Part { slot: slot.clone(), name: name.clone(), shape: bm.spec.Attachment.Text {
+                    asset: font.clone(), text: text.clone(), size, align: .Center, y, fill: bm.spec.Paint.Solid { color: ink.clone() },
+                    stroke: if edge > 0.0 { .Some(bm.spec.Paint.Solid { color: ink.clone() }) } else { .None }, stroke_width: edge,
+                } })
+            }
+            keys.push((spans[i].start + (spans[i].length.to_f64() * bm.num.div_or(before.to_f64(), total.to_f64(), 0.0)).round().to_i64(), name))
+            for j in k..two { before += rows[j].len() }
+            k = two
+        }
+        keys.push((spans[i].start + spans[i].length, ""))
+    }
+    keys.sort_by { a, b => a.0.cmp(b.0) }
+    let list: Vec<bm.spec.Key> = [bm.spec.Key { t: 0, x: .Some(w / 2.0), y: .Some(h * 0.91) }]
+    for i in 0..keys.len() {
+        // Where one line starts as another ends, the one that shows something wins.
+        if i + 1 < keys.len() && keys[i + 1].0 == keys[i].0 { if keys[i].1.is_empty() { continue }; if keys[i + 1].1.is_empty() { keys[i + 1].1 = keys[i].1.clone(); continue } }
+        if keys[i].0 < 0 { continue }
+        let slots: Map<str, bm.spec.SlotPose> = Map.new()
+        for slot in ["edge", "text"] { slots.insert(slot.clone(), bm.spec.SlotPose { attachment: .Some(keys[i].1.clone()) }) }
+        if keys[i].0 == 0 { list[0].slots = slots } else if list[list.len() - 1].t < keys[i].0 { list.push(bm.spec.Key { t: keys[i].0, slots }) }
+    }
+    out.layers.push(bm.spec.Layer { id: CAPTIONS.clone(), space: .Screen })
+    out.rigs.push(bm.spec.Rig {
+        id: CAPTIONS.clone(), bones: [bm.spec.Bone { id: "line" }],
+        slots: [bm.spec.Slot { id: "edge", bone: "line" }, bm.spec.Slot { id: "text", bone: "line" }], skins: [bm.spec.Skin { id: "default", parts }],
+    })
+    out.actors.push(bm.spec.Actor { id: CAPTIONS.clone(), rig: CAPTIONS.clone(), layer: CAPTIONS.clone(), keys: list })
+    out
+}

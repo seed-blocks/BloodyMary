@@ -1,0 +1,79 @@
+/// The recordings that a scene's `lines` need, known by what is said and who says it. This package never
+/// makes one: `bm voice` does, and everything else reads the files.
+namespace bm.voice
+
+/// Recordings by key, and the seconds of those whose file is not here but whose length was written down.
+pub struct Takes { files: Map<str, Vec<u8>>, seconds: Map<str, f64> }
+
+pub fn Takes.none() -> Takes { Takes { files: Map.new(), seconds: Map.new() } }
+
+/// One recording. Two lines that say the same in the same voice share it.
+@derive(std.Eq, std.Show)
+pub struct Want { id: str, text: str, voice: str, engine: str, language: str, key: str }
+
+priv fn want(id: str, text: str, voice: str, engine: str, language: str) -> Want {
+    // Lengths keep the parts apart, whatever they hold.
+    let all = "vois 1"
+    for x in [voice.clone(), engine.clone(), language.clone(), text.clone()] { all.push(" ${x.len()}:$x") }
+    let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(all)))
+    Want { id: id.clone(), text: text.clone(), voice: voice.clone(), engine: engine.clone(), language: language.clone(), key: hash[0..32].clone() }
+}
+
+priv fn text_of(v: std.json.Value, field: str) -> str {
+    if v.get_view(field) is .Some(x) && x.as_str_view() is .Some(s) { s.to_owned() } else { "" }
+}
+
+/// What the lines of a scene need, in their order, read from plain JSON: a scene with beats in its ticks
+/// cannot be decoded before the lengths are known.
+pub fn wants(v: std.json.Value) -> Vec<Want> {
+    let (voice, engine, language) = ("", "", "")
+    if v.get_view("voice") is .Some(q) {
+        voice = text_of(q, "voice")
+        engine = text_of(q, "engine")
+        language = text_of(q, "language")
+    }
+    let out: Vec<Want> = []
+    let .Some(.List { items }) = v.get_view("lines") else { return out }
+    for i in 0..items.len() {
+        let own = text_of(items[i], "voice")
+        out.push(want(text_of(items[i], "id"), text_of(items[i], "text"), if own.is_empty() { voice } else { own }, engine, language))
+    }
+    out
+}
+
+pub fn wants_of(s: bm.spec.Scene) -> Vec<Want> {
+    let q = s.voice.clone() ?? bm.spec.Voice { voice: "" }
+    [want(l.id, l.text, l.voice ?? q.voice, q.engine ?? "", q.language ?? "") for l in s.lines]
+}
+
+/// Seconds that a line takes, and whether its recording was measured. Without one it is a guess by the letters.
+pub fn Takes.length(t: Takes, w: Want) -> (f64, bool) {
+    if t.files.get_view(w.key) is .Some(b) {
+        if (try bm.wav.read(b.view_of())) is .Ok(wav) { return (wav.seconds(), true) }
+    }
+    if t.seconds.lookup(w.key) is .Some(s) && s > 0.0 && s < 3600.0 { return (s, true) }
+    (bm.num.max(bm.speech.seconds(bm.speech.spell(w.text, .Talk)) + 0.25, 0.3), false)
+}
+
+pub fn ticks(seconds: f64, fps: f64) -> i64 { std.num.max((seconds * fps - 0.000001).ceil().to_i64(), 1) }
+
+/// When a line is spoken. `measured` is false for a guess.
+@derive(Copy)
+pub struct Span { start: i64, length: i64, measured: bool }
+
+/// When each line of a scene is spoken.
+pub fn spans(s: bm.spec.Scene, wants: Vec<Want>, t: Takes) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let fps = bm.num.clamp(s.canvas.fps.to_f64(), 1.0, 240.0)
+    let next: i64 = 0
+    for i in 0..s.lines.len() {
+        let l = s.lines[i]
+        let (seconds, measured) = t.length(wants[i])
+        let gap = if i == 0 { 0i64 } else { std.num.clamp(l.gap, -1000000i64, 1000000i64) }
+        let start = std.num.clamp(l.start ?? (next + gap), -1000000000i64, 1000000000i64)
+        let length = ticks(seconds, fps)
+        out.push(Span { start, length, measured })
+        next = start + length
+    }
+    out
+}
