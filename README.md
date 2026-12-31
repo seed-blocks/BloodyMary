@@ -60,6 +60,21 @@ macOS on Apple silicon is what we test. You need [Blood](https://github.com/anom
 blood build bmcli.main --release -o bm
 ```
 
+## Speed
+
+Measured on 1 January 2027 on a 16-core Apple silicon Mac that other work kept partly busy (load 8 to 10). Best of three for the first two rows, one run for the others.
+
+| | Time |
+|---|---|
+| 48 frames of a 191-figure scene, 1920x1080, first prototype | 8.8 s |
+| the same frames, 0.1.0 on all cores | 1.4 s |
+| `examples/motion_graphics.json`, 30 s of film, 1920x1080 | 7.6 s |
+| `examples/studio/dog.json`, 7 s of film, 1280x720, with light and shadows | 3.1 s |
+| `examples/studio/fight.json`, 10 s of film, 1280x720, with light and shadows | 7.3 s |
+| `bm check` of any of the three | 0.05 s or less |
+| `bm critique --full` of any of the three | under 2 s |
+
+These renders took up to 1 GB of memory.
 ## What we know is missing
 
 - `bm critique --full` found 26 of 57 clear faults that another agent had planted in scenes its author never saw, and stayed silent on 27 of 30 clean ones. `docs/scene.md` lists what it misses.
