@@ -3,34 +3,78 @@ namespace bm.check
 
 const CAPTIONS: str = "@captions"
 
-/// Breaks a text into lines of about `most` characters.
-priv fn wrap(text: str, most: u64) -> Vec<str> {
+/// Breaks a text into rows no wider than `most`: between words, and within a word that is wider than a row.
+priv fn wrap(chars: Vec<u32>, widths: Vec<f64>, most: f64) -> Vec<str> {
     let out: Vec<str> = []
-    let line = ""
-    for w in text.replace("\n", " ").split(" ") {
-        if w.is_empty() { continue }
-        if !line.is_empty() && line.len() + 1 + w.len() > most { out.push(line.clone()); line = "" }
-        if !line.is_empty() { line.push(" ") }
-        line.push(w)
+    let (row, wide): (Vec<u32>, f64) = ([], 0.0)
+    // Where the last space of the row is, and how wide the row is up to it.
+    let space: Option<(u64, f64)> = .None
+    for i in 0..chars.len() {
+        let blank = chars[i] == 32 || chars[i] == 10 || chars[i] == 9
+        if blank && (row.is_empty() || row[row.len() - 1] == 32) { continue }
+        if !blank && wide + widths[i] > most && !row.is_empty() {
+            let rest: Vec<u32> = []
+            if space is .Some((k, w)) {
+                rest = row.view_of()[k + 1..].to_vec()
+                row.truncate(k)
+                wide -= w
+            } else { wide = 0.0 }
+            out.push(text_of(row))
+            row = rest
+            space = .None
+        }
+        wide += widths[i]
+        if blank {
+            space = .Some((row.len(), wide))
+            row.push(32)
+        } else { row.push(chars[i]) }
     }
-    if !line.is_empty() { out.push(line) }
+    while !row.is_empty() && row[row.len() - 1] == 32 { row.truncate(row.len() - 1) }
+    if !row.is_empty() { out.push(text_of(row)) }
     out
 }
 
+priv fn text_of(chars: Vec<u32>) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in chars {
+        // UTF-8, as it was before it was taken apart.
+        if c < 128 { out.push_byte(c.to_u8()) }
+        else if c < 2048 { out.push_byte((192 | (c >> 6)).to_u8()); out.push_byte((128 | (c & 63)).to_u8()) }
+        else if c < 65536 { out.push_byte((224 | (c >> 12)).to_u8()); out.push_byte((128 | (c >> 6 & 63)).to_u8()); out.push_byte((128 | (c & 63)).to_u8()) }
+        else { out.push_byte((240 | (c >> 18)).to_u8()); out.push_byte((128 | (c >> 12 & 63)).to_u8()); out.push_byte((128 | (c >> 6 & 63)).to_u8()); out.push_byte((128 | (c & 63)).to_u8()) }
+    }
+    out.to_str() ?? ""
+}
+
+/// How far each character moves the pen, or half of the size for a font that cannot be read, which has a note of its own.
+priv fn widths_of(font: Vec<u8>, chars: Vec<u32>, size: f64) -> Vec<f64> {
+    let look = bm.textlayout.Look { font: 0, scale: 1.0 }
+    match (try bm.textlayout.block([font.clone()], chars, [look], Vec.filled(chars.len(), 0u32), bm.textlayout.Setting { size })) {
+        .Ok(b) => [g.width for g in b.glyphs],
+        .Err(_) => Vec.filled(chars.len(), size * 0.52),
+    }
+}
+
+/// Two rows of a line, and the ticks for which they are read.
+priv struct Shown { line: u64, start: i64, end: i64, name: str }
+
 /// The scene with a layer over everything that shows each line while it is spoken, two rows at a time.
-priv fn captioned(s: bm.spec.Scene, takes: bm.voice.Takes) -> bm.spec.Scene {
+priv fn captioned(s: bm.spec.Scene, files: Assets) -> bm.spec.Scene {
     let out = s.clone()
     let font: Option<str> = .None
     for a in s.assets { if a.kind is .Font && font is .None { font = .Some(a.id.clone()) } }
     let .Some(font) = font else { return out }
     let (w, h) = (s.canvas.width.to_f64(), s.canvas.height.to_f64())
     let size = bm.num.clamp(bm.num.min(w, h) * 0.055, 6.0, 400.0)
-    let most = bm.num.clamp(w * 0.82 / (size * 0.52), 8.0, 200.0).to_u64()
-    let spans = bm.voice.spans(s, bm.voice.wants_of(s), takes)
+    let most = w * 0.82
+    let bytes = files.files.lookup(font) ?? []
+    let spans = bm.voice.spans(s, bm.voice.wants_of(s), files.voice)
     let parts: Vec<bm.spec.Part> = []
-    let keys: Vec<(i64, str)> = []
+    let list_of: Vec<Shown> = []
     for i in 0..s.lines.len() {
-        let rows = wrap(s.lines[i].text, most)
+        let chars = bm.textlayout.chars_of(s.lines[i].text)
+        let rows = wrap(chars, widths_of(bytes, chars, size), most)
+        let first = list_of.len()
         let total: u64 = 0
         for r in rows { total += r.len() }
         let (before, k) = (0u64, 0u64)
@@ -45,21 +89,34 @@ priv fn captioned(s: bm.spec.Scene, takes: bm.voice.Takes) -> bm.spec.Scene {
                     stroke: if edge > 0.0 { .Some(bm.spec.Paint.Solid { color: ink.clone() }) } else { .None }, stroke_width: edge,
                 } })
             }
-            keys.push((spans[i].start + (spans[i].length.to_f64() * bm.num.div_or(before.to_f64(), total.to_f64(), 0.0)).round().to_i64(), name))
+            let from = spans[i].start + (spans[i].length.to_f64() * bm.num.div_or(before.to_f64(), total.to_f64(), 0.0)).round().to_i64()
+            if list_of.len() > first { list_of[list_of.len() - 1].end = from }
+            list_of.push(Shown { line: i, start: from, end: spans[i].start + spans[i].length, name })
             for j in k..two { before += rows[j].len() }
             k = two
         }
-        keys.push((spans[i].start + spans[i].length, ""))
     }
-    keys.sort_by { a, b => a.0.cmp(b.0) }
+    // At each tick where something begins or ends, the line that began last is read, and the ones under it come back.
+    let ticks: Vec<i64> = []
+    for x in list_of { ticks.push(x.start); ticks.push(x.end) }
+    ticks.sort()
     let list: Vec<bm.spec.Key> = [bm.spec.Key { t: 0, x: .Some(w / 2.0), y: .Some(h * 0.91) }]
-    for i in 0..keys.len() {
-        // Where one line starts as another ends, the one that shows something wins.
-        if i + 1 < keys.len() && keys[i + 1].0 == keys[i].0 { if keys[i].1.is_empty() { continue }; if keys[i + 1].1.is_empty() { keys[i + 1].1 = keys[i].1.clone(); continue } }
-        if keys[i].0 < 0 { continue }
+    let shown = ""
+    for t in ticks {
+        if t < 0 { continue }
+        let best: Option<u64> = .None
+        for i in 0..list_of.len() {
+            let x = list_of[i]
+            if x.start > t || x.end <= t { continue }
+            if best is .Some(k) && spans[list_of[k].line].start > spans[x.line].start { continue }
+            best = .Some(i)
+        }
+        let name: str = if best is .Some(k) { list_of[k].name.clone() } else { "" }
+        if name == shown { continue }
+        shown = name.clone()
         let slots: Map<str, bm.spec.SlotPose> = Map.new()
-        for slot in ["edge", "text"] { slots.insert(slot.clone(), bm.spec.SlotPose { attachment: .Some(keys[i].1.clone()) }) }
-        if keys[i].0 == 0 { list[0].slots = slots } else if list[list.len() - 1].t < keys[i].0 { list.push(bm.spec.Key { t: keys[i].0, slots }) }
+        for slot in ["edge", "text"] { slots.insert(slot.clone(), bm.spec.SlotPose { attachment: .Some(name.clone()) }) }
+        if t == 0 { list[0].slots = slots } else { list.push(bm.spec.Key { t, slots }) }
     }
     out.layers.push(bm.spec.Layer { id: CAPTIONS.clone(), space: .Screen })
     out.rigs.push(bm.spec.Rig {
