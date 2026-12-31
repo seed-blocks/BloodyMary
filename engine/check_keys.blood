@@ -220,6 +220,8 @@ priv fn compile_keys(
 /// The slot and name of a `point` attachment.
 priv fn point_ref(mut n: Notes, rig: bm.model.Rig, rn: RigNames, id: str, at: str) -> (i32, u32) {
     let known = Names.new()
+    // Without a default skin, which is an error of its own, there is nothing to look in.
+    if rig.default_skin.to_u64() >= rig.skins.len() { return (-1, 0) }
     // Only the default skin is sure to be worn, so a point must be there.
     let base = rig.skins[rig.default_skin.to_u64()].parts
     for p in rig.parts {
@@ -313,6 +315,13 @@ priv fn compile_actors(
         }
         out.push(bm.model.Actor { id: a.id.clone(), rig, layer, skins: set, palette, attach, channels, plays })
     }
+    // Each level can need a canvas of its own to fade in.
+    let depth: Vec<u64> = Vec.filled(s.actors.len(), 0)
+    for o in order {
+        let i = o.to_u64()
+        if parents[i] >= 0 { depth[i] = depth[parents[i].to_u64()] + 1 }
+        if depth[i] == 33 { n.err(.OutOfRange, "/actors/$i/attach", "actors hang more than 32 deep") }
+    }
     if n.errors == 0 { check_scales(mut n, out, order, rigs) }
     (out, order)
 }
@@ -324,8 +333,15 @@ priv fn check_scales(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>,
         let i = o.to_u64()
         let a = actors[i]
         let own: f64 = 1.0
-        for c in a.channels { if c.prop is .Scale { for k in c.keys { own = bm.num.max(own, k.v) } } }
+        let from: f64 = bm.model.NO_END
+        for c in a.channels {
+            if !(c.prop is .Scale) { continue }
+            from = 0.0 + c.keys[0].t
+            for k in c.keys { own = bm.num.max(own, k.v) }
+        }
         for p in a.plays {
+            // Clips that weigh nothing or start under the actor's own scale never count.
+            if !(p.weight > 0.0) || from <= p.start { continue }
             for c in rigs[a.rig.to_u64()].clips[p.clip.to_u64()].channels {
                 if c.prop is .Scale { for k in c.keys { own = bm.num.max(own, k.v) } }
             }

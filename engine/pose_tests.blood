@@ -251,3 +251,34 @@ test "a folded chain of unlike bones keeps both lengths" {
     let (p, s) = chain([(0.0, 0.0), (100000.0, 0.0), (199999.9, 0.0)], [100000.0, 99999.9], (0.0, 0.0), .Auto)
     assert near(p[1].dist(p[2]), 99999.9, 0.001) && near(s.error, 0.1, 0.000001)
 }
+
+fn clips(list: str, play: str) -> bm.eval.Prepared {
+    prepared("$LEG,\"clips\":[$list]", "{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[$play]}")
+}
+
+test "a clip's own mix and rotation are weighed once" {
+    let off = clips("{\"id\":\"c\",\"duration\":9,\"keys\":[{\"t\":0,\"ik\":{\"leg\":{\"x\":60,\"y\":60,\"mix\":0}}}]}", "{\"clip\":\"c\",\"weight\":0.5}")
+    assert hits(tip(off, at(off, 0.0), 0, 2), 0.0, 100.0)
+    let turn = clips("{\"id\":\"c\",\"duration\":9,\"keys\":[{\"t\":0,\"ik\":{\"leg\":{\"x\":0,\"y\":90}}}]},{\"id\":\"d\",\"duration\":9,\"keys\":[{\"t\":0,\"ik\":{\"leg\":{\"rotation\":90}}}]}",
+        "{\"clip\":\"c\"},{\"clip\":\"d\",\"weight\":0.01}")
+    let none = clips("{\"id\":\"c\",\"duration\":9,\"keys\":[{\"t\":0,\"ik\":{\"leg\":{\"x\":0,\"y\":90}}}]}", "{\"clip\":\"c\"}")
+    let a = at(turn, 0.0).actors[0].bones[3].m.heading()
+    let b = at(none, 0.0).actors[0].bones[3].m.heading()
+    assert a != b && bm.num.abs(bm.num.shortest(a, b)) < 0.05
+}
+
+test "bounds follow a bone that winds up many times" {
+    let text = "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"length\":10000,\"bend\":11520}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"d\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"d\",\"shape\":{\"type\":\"capsule\",\"width\":2,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\"}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    // Thirty-two turns of a circle 99.47 across.
+    let b = at(p, 0.0).actors[0].bounds
+    assert near(b.y1, 10000.0 / 32.0 / bm.num.PI + 1.0, 0.1)
+}
+
+test "nearly equal long bones fold without growing" {
+    let b = 99999.99999999987
+    let (p, _) = chain([(0.0, 0.0), (100000.0, 0.0), (199999.9, 0.0)], [100000.0, b], (0.0, 0.0), .Auto)
+    assert near(p[0].dist(p[1]), 100000.0, 0.001) && near(p[1].dist(p[2]), b, 0.001)
+}

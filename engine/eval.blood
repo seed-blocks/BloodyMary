@@ -42,7 +42,12 @@ pub struct Ik {
     /// How firmly each coordinate is held, 0 to 1. A chain needs both.
     hold_x: f64
     hold_y: f64
-    turned: bool
+    /// The same for the rotation.
+    hold_turn: f64
+    /// Some key has stated the mix.
+    mixed: bool
+    /// The position was held before the clip that is being laid on now.
+    held: bool
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
@@ -253,10 +258,14 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
             s.iks[i].hold_y += (1.0 - s.iks[i].hold_y) * w
         }
         .IkRotation => {
-            put(mut s.iks[i].rotation, k, v, if s.iks[i].turned { w } else { 1.0 })
-            s.iks[i].turned = true
+            put(mut s.iks[i].rotation, k, v, if s.iks[i].hold_turn > 0.0 { w } else { 1.0 })
+            s.iks[i].hold_turn += (1.0 - s.iks[i].hold_turn) * w
         }
-        .IkMix => put(mut s.iks[i].mix, k, v, w),
+        // A mix that comes with its target counts whole, because the target's weight is in its hold.
+        .IkMix => {
+            put(mut s.iks[i].mix, k, v, if s.iks[i].mixed || s.iks[i].held { w } else { 1.0 })
+            s.iks[i].mixed = true
+        }
         .IkSpace => { if w >= 0.5 { s.iks[i].local = v >= 0.5 } }
         .CameraX | .CameraY | .CameraSpan | .CameraAngle => {}
     }
@@ -376,13 +385,15 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
         bones: [bm.pose.Bone.rest(b) for b in rig.bones], names: Vec.filled(rig.slots.len(), 1.0),
         slots: [Slot { part: -1, faced: false, z: q.z, opacity: q.opacity, tint: q.tint, width: 1.0 } for q in rig.slots],
         iks: Vec.filled(rig.iks.len(), Ik {
-            x: 0.0, y: 0.0, rotation: 0.0, mix: 1.0, local: false, hold_x: 0.0, hold_y: 0.0, turned: false, error: 0.0,
+            x: 0.0, y: 0.0, rotation: 0.0, mix: 1.0, local: false, hold_x: 0.0, hold_y: 0.0, hold_turn: 0.0,
+            mixed: false, held: false, error: 0.0,
         }),
     }
     for play in a.plays {
         let clip = rig.clips[play.clip.to_u64()]
         let .Some((at, w)) = play_at(play, clip.duration, t) else { continue }
         if !(w > 0.0) { continue }
+        for k in 0..s.iks.len() { s.iks[k].held = bm.num.min(s.iks[k].hold_x, s.iks[k].hold_y) > 0.0 }
         for c in clip.channels {
             if bm.channel.sample(c, at) is .Some(v) { s.set(c.prop, c.target, v, w) }
         }
@@ -444,7 +455,8 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
         let chain = rig.iks[i].chain
         let near = bm.pose.depth_scale(rig, frames[chain[chain.len() - 1].to_u64()].tip.z)
         let goal = bm.pose.Goal {
-            x: x / near, y: y / near, mix: g.pull(), rotation: if g.turned { .Some(turn) } else { .None },
+            x: x / near, y: y / near, mix: g.pull(), rotation: turn,
+            turn_mix: bm.num.unit(g.mix) * bm.num.min(g.hold_turn, bm.num.min(g.hold_x, g.hold_y)),
         }
         bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
     }
@@ -520,8 +532,10 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.
                 r = width * a.slots[i].width / 2.0 * a.scale * bm.pose.depth_scale(rig, f.start.z)
                 if bm.num.abs(f.bend) >= 0.0000001 {
                     let tf = svg.tf_mul(a.world, f.plane(rig, false))
-                    for k in 1..32u64 {
-                        let u = k.to_f64() / 32.0
+                    // Past a full turn the arc runs over itself.
+                    let share = bm.num.min(1.0, bm.num.TAU / bm.num.abs(f.bend))
+                    for k in 1..=128u64 {
+                        let u = share * k.to_f64() / 128.0
                         let q = bm.pose.arc(f.length * u, f.bend * u)
                         let c = tf.apply(q.x, q.y)
                         out = out.add(c.x, c.y, r)
@@ -551,11 +565,11 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.
                 continue
             }
             .Span { image, a: from, b: to, mirror, .. } => {
-                let s = bm.pose.project(rig, f.start)
-                let e = bm.pose.project(rig, f.tip)
+                let (s, e) = bm.draw.ends(rig, a, f)
                 if s.dist(e) < 0.000001 { continue }
                 let img = images[image.to_u64()]
-                let tf = svg.tf_mul(a.world, bm.draw.span_transform(from, to, s, e, mirror))
+                let flipped = a.world.a * a.world.d - a.world.b * a.world.c < 0.0
+                let tf = bm.draw.span_transform(from, to, s, e, mirror != flipped)
                 let (w, h) = (img.width.to_f64(), img.height.to_f64())
                 for (x, y) in [(0.0f64, 0.0f64), (w, 0.0), (w, h), (0.0, h)] {
                     let q = tf.apply(x, y)

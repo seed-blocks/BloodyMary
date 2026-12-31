@@ -269,5 +269,35 @@ test "effects run on through long scenes and large seeds" {
 test "particle budgets hold over all effects" {
     let burst = "{\"burst\":65536,\"life\":[9,9],\"size\":[1,1]}"
     let n = storm("{\"type\":\"emitter\",\"emitters\":[$burst,$burst,$burst,$burst]}", 9, 1, 1.0)?
-    assert n > 190000 && n < 210000
+    assert n > 190000 && n <= 200000
+    let one = storm("{\"type\":\"emitter\",\"emitters\":[{\"rate\":60000,\"life\":[4,4],\"size\":[1,1]}]}", 20, 1, 10.0)?
+    assert one > 60000 && one <= 65536
+}
+
+test "bursts that never meet keep all their particles" {
+    let list: Vec<str> = []
+    for i in 0..4u64 {
+        list.push("{\"id\":\"e$i\",\"start\":${i * 20},\"duration\":1000,\"layer\":\"l\",\"target\":{\"x\":5},\"kind\":{\"type\":\"emitter\",\"emitters\":[{\"burst\":65536,\"life\":[9,9],\"size\":[1,1]}]}}")
+    }
+    let text = "{\"canvas\":{\"width\":40,\"height\":40},\"duration\":1100,\"layers\":[{\"id\":\"l\"}],\"effects\":[${std.text.join(list, ",")}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let out: Vec<bm.draw.Item> = []
+    bm.fx.draw(p, 21.0, 1, svg.tf_identity(), mut out)
+    assert out.len() == 65536
+}
+
+test "a tucked child fades with its layer once" {
+    let text = "{\"canvas\":{\"width\":40,\"height\":40},\"duration\":9,\"layers\":[{\"id\":\"l\",\"opacity\":0.5}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":20}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":${square(0, 0, 5, 5, solid("#ff0000"))}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\"},{\"id\":\"y\",\"rig\":\"r\",\"layer\":\"l\",\"attach\":{\"actor\":\"x\",\"under\":\"s\"},\"keys\":[{\"t\":0,\"x\":20}]}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let px = pixels(bm.eval.prepare(move m))?
+    assert at(px, 2, 2) == at(px, 22, 2) && near((at(px, 22, 2) & 255).to_f64(), 128.0, 1.0)
+}
+
+test "a sprite squeezed one way stays sharp the other way" {
+    let px: Vec<u8> = []
+    for _ in 0..8u64 { px.push_bytes(b"\xff\x00\x00\xff\x00\x00\xff\xff") }
+    assert squeezed(px, 2, 8, 0, 2)? == 0x0000ffff
 }
