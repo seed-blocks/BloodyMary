@@ -80,6 +80,26 @@ priv fn stained(px: Vec<u8>, i: u64, ink: u32) -> (u32, u32, u32) {
     (((ink >> 16) * 3 + light) / 4, ((ink >> 8 & 255) * 3 + light) / 4, ((ink & 255) * 3 + light) / 4)
 }
 
+/// The actors that ghosts must not cover: those that move, and those drawn in front of all that move.
+priv fn in_front(p: bm.eval.Prepared, seen: bm.eval.Frame, moving: Vec<bool>) -> Vec<bool> {
+    let out = moving.clone()
+    let top: Option<u64> = .None
+    for i in 0..moving.len() {
+        if moving[i] { if top is .Some(k) { if above(p, seen, i, k) { top = .Some(i) } } else { top = .Some(i) } }
+    }
+    let .Some(k) = top else { return out }
+    for i in 0..out.len() { if above(p, seen, i, k) { out[i] = true } }
+    out
+}
+
+/// True when actor `a` is drawn later than actor `b`.
+priv fn above(p: bm.eval.Prepared, seen: bm.eval.Frame, a: u64, b: u64) -> bool {
+    let (la, lb) = (p.model.actors[a].layer, p.model.actors[b].layer)
+    if la != lb { return la > lb }
+    let (za, zb) = (seen.actors[a].z, seen.actors[b].z)
+    if za != zb { za > zb } else { a > b }
+}
+
 /// Draws the marks over the still of `tick` in `px`, which is `w` pixels wide.
 pub fn Marks.lay(m: Marks, p: bm.eval.Prepared, tick: u64, w: u32, mut r: bm.raster.Renderer, mut px: Vec<u8>) {
     if m.ghosts == 0 && m.trail.is_empty() { return }
@@ -105,13 +125,13 @@ pub fn Marks.lay(m: Marks, p: bm.eval.Prepared, tick: u64, w: u32, mut r: bm.ras
         let (now, ghost): (Vec<u8>, Vec<u8>) = ([], [])
         let still = bm.eval.Frame.new()
         bm.eval.frame(p, tick.to_f64(), mut still)
-        alone(p, mut still, seen, moving, mut r, mut now)
+        alone(p, mut still, seen, in_front(p, seen, moving), mut r, mut now)
         for (pose, later, share) in move poses {
             let f = pose
             alone(p, mut f, seen, moving, mut r, mut ghost)
             let i: u64 = 0
             while i < px.len() {
-                // The pose of the still stays in front of its ghosts.
+                // The pose of the still and what stands before it stay in front of the ghosts.
                 let a = ghost[i + 3].to_f64() * share * (1.0 - now[i + 3].to_f64() / 255.0)
                 over(mut px, i, stained(ghost, i, if later { LATER } else { EARLIER }), a.round().to_u32())
                 i += 4
