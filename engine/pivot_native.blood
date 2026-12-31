@@ -1,0 +1,395 @@
+/// The document of a StykAnimate file as a Pivot `Document`, by the field names in
+/// `docs/spec/rig.md` 1 and `docs/spec/timeline.md` 1. The program keeps Pivot's model and adds to it.
+/// What it adds has no described layout here, so every such field becomes a note.
+namespace bm.pivot
+
+priv struct Native {
+    file: bm.native.File
+    notes: bm.check.Notes
+    /// Fields that were passed over: where they stand, their name and how often.
+    unread: Vec<(str, str, u64)>
+    /// The index of each figure type by its id.
+    kinds: Map<u64, u64>
+    media: u64
+    posed: u64
+}
+
+/// Field `name` of `v`, or `.None` when it is missing or null.
+priv fn field(v: std.json.Value, name: str) -> Option<std.json.Value> {
+    let x = v.get_view(name)?
+    if x.is_null() { .None } else { .Some(x.to_owned()) }
+}
+
+priv fn number(v: std.json.Value, name: str, fallback: f64) -> f64 fails { bm.codec.CodecError } {
+    let .Some(x) = field(v, name) else { return fallback }
+    if x.as_bool() is .Some(b) { return if b { 1.0 } else { 0.0 } }
+    x.as_f64() ?? { fail stop(.BadValue, 0) }
+}
+
+/// A number that a file of Pivot could hold too.
+priv fn single(x: f64) -> f32 fails { bm.codec.CodecError } {
+    if !(bm.num.abs(x) <= 3.4028234e38) { fail stop(.BadValue, 0) }
+    x.to_f32()
+}
+
+priv fn whole(x: f64, lo: f64, hi: f64) -> u64 fails { bm.codec.CodecError } {
+    if !(x >= lo && x <= hi) || x != x.floor() { fail stop(.BadValue, 0) }
+    x.to_u64()
+}
+
+/// 0 to 255, however it was rounded.
+priv fn byte(x: f64) -> u8 { bm.num.clamp(x.round(), 0.0, 255.0).to_u8() }
+
+priv fn yes(v: std.json.Value, name: str) -> bool fails { bm.codec.CodecError } { number(v, name, 0.0)? != 0.0 }
+
+/// True for what says nothing: null, false, 0, and empty text, lists and objects.
+priv fn idle(v: std.json.Value) -> bool {
+    match v {
+        .Null => true,
+        .Bool { value } => !value,
+        .Number { .. } => v.as_f64() == .Some(0.0),
+        .Str { value } => value.is_empty(),
+        .List { items } => items.len() == 0,
+        .Object { keys, .. } => keys.len() == 0,
+    }
+}
+
+priv fn Native.pass(mut n: Native, place: str, name: str) {
+    for u in mut n.unread { if u.0 == place && u.1 == name { u.2 += 1; return } }
+    // Made-up names could fill the memory with notes.
+    if n.unread.len() < 200 { n.unread.push((place.clone(), name.clone(), 1)) }
+}
+
+/// Remembers the fields of `v` that are not in `known`.
+priv fn Native.skim(mut n: Native, place: str, v: std.json.Value, known: [str]) {
+    let .Object { keys, values } = v else { return }
+    for i in 0..keys.len() {
+        let read = idle(values[i])
+        for k in known { if k == keys[i] { read = true } }
+        if !read { n.pass(place, keys[i]) }
+    }
+}
+
+priv fn list(v: std.json.Value, name: str) -> Vec<std.json.Value> fails { bm.codec.CodecError } {
+    let .Some(x) = field(v, name) else { return [] }
+    let .List { items } = x else { fail stop(.BadValue, 0) }
+    [items[i].clone() for i in 0..items.len()]
+}
+
+/// A colour as `#rrggbb`, as three bytes in a list, or as an object with r, g and b. The order of the
+/// bytes in one whole number is not described, so only a grey can be read from it.
+priv fn Native.rgb(mut n: Native, v: std.json.Value, name: str) -> u32 fails { bm.codec.CodecError } {
+    let .Some(x) = field(v, name) else { return 0 }
+    match x {
+        .List { items } => {
+            if items.len() < 3 { fail stop(.BadValue, 0) }
+            let out: u32 = 0
+            for i in 0..3u64 { out = out << 8 | byte(items[i].as_f64() ?? { fail stop(.BadValue, 0) }).to_u32() }
+            out
+        }
+        .Object { .. } => {
+            (byte(number(x, "r", 0.0)?).to_u32() << 16) | (byte(number(x, "g", 0.0)?).to_u32() << 8)
+                | byte(number(x, "b", 0.0)?).to_u32()
+        }
+        .Str { value } => {
+            if value.len() != 7 || value.byte(0) != '#' { fail stop(.BadValue, 0) }
+            std.num.parse_u64_radix(value[1..], 16).to_u32() catch { _ => fail stop(.BadValue, 0) }
+        }
+        _ => {
+            let c = whole(x.as_f64() ?? { fail stop(.BadValue, 0) }, 0.0, 16777215.0)?.to_u32()
+            if c >> 16 != c & 255 {
+                n.notes.warn(.BadColor, "/rigs", "colour $c is one number, and the order of its bytes is not known, so it is black")
+                return 0
+            }
+            c
+        }
+    }
+}
+
+/// `raw` counts from 0, opaque, to 255. Without it, `alpha` says the opposite, as a share or a byte.
+priv fn clearness(v: std.json.Value, raw: str) -> u8 fails { bm.codec.CodecError } {
+    if field(v, raw).is_some() { return byte(number(v, raw, 0.0)?) }
+    let a = number(v, "color_alpha", 255.0)?
+    byte(255.0 - (if a <= 1.0 { a * 255.0 } else { a }))
+}
+
+priv const SEGMENT: [str; 21] = [
+    "segment_id", "parent_id", "length", "angle_rad", "thickness", "bend_rad", "primitive_code", "color_rgb",
+    "transparency", "color_alpha", "secondary", "z_order", "visible", "extra_u16", "extra_u8_a", "extra_u8_b", "aux_code",
+    "static_raw", "flag_bits", "is_static", "flags",
+]
+
+priv fn Native.segment(mut n: Native, v: std.json.Value, index: u64) -> Segment fails { bm.codec.CodecError } {
+    if !v.is_object() { fail stop(.BadValue, 0) }
+    n.skim("segment", v, SEGMENT)
+    let s = Segment {
+        parent: whole(number(v, "parent_id", 0.0)?, 0.0, 65535.0)?.to_u16(),
+        joint: whole(number(v, "segment_id", (index + 1).to_f64())?, 1.0, 65535.0)?.to_u16(),
+        length: single(number(v, "length", 0.0)?)?, angle: number(v, "angle_rad", 0.0)?,
+        thickness: single(number(v, "thickness", 0.0)?)?, bend: number(v, "bend_rad", 0.0)?,
+    }
+    let code = whole(number(v, "primitive_code", 0.0)?, 0.0, 255.0)?.to_u8()
+    s.ink = Ink { rgb: n.rgb(v, "color_rgb")?, transparency: clearness(v, "transparency")? }
+    if field(v, "secondary") is .Some(c) { s.second = .Some(Ink { rgb: n.rgb(c, "rgb")?, transparency: byte(number(c, "a", 0.0)?) }) }
+    s.media = whole(number(v, "extra_u16", 0.0)?, 0.0, 65535.0)?.to_u16()
+    s.reverse = yes(v, "extra_u8_a")?
+    s.mirror = yes(v, "extra_u8_b")?
+    let flags = field(v, "flag_bits")
+    let fixed = if field(v, "aux_code").is_some() { whole(number(v, "aux_code", 0.0)?, 0.0, 255.0)? & 1 == 1 }
+        else if field(v, "static_raw").is_some() { yes(v, "static_raw")? }
+        else if flags is .Some(f) && field(f, "is_static").is_some() { yes(f, "is_static")? }
+        else if field(v, "is_static").is_some() { yes(v, "is_static")? }
+        else { whole(number(v, "flags", 0.0)?, 0.0, 4294967295.0)? & 256 != 0 }
+    if fixed { s.aux = 1 }
+    let hidden = number(v, "visible", 1.0)? == 0.0
+    match primitive_of(code) {
+        // The layout of a text is not described.
+        .Some(.Text) => { n.pass("figure", "text_assets"); hidden = true }
+        .Some(p) => { s.primitive = p }
+        .None => { n.notes.warn(.Dropped, "/rigs", "a segment draws shape $code, which is not known"); hidden = true }
+    }
+    if hidden { s = Segment { primitive: .Line, ink: Ink { transparency: 255 }, second: .None, ..s } }
+    s
+}
+
+/// An image with the names of its bytes that the container gives. Those of its two points are not described.
+priv fn Native.picture(mut n: Native, v: std.json.Value) -> Picture fails { bm.codec.CodecError } {
+    let out = Picture { ax: 0, ay: 0, bx: 0, by: 0, bytes: [] }
+    for name in ["data_base64", "source_base64", "data_url"] {
+        let .Some(x) = field(v, name) else { continue }
+        let .Some(b) = n.file.bytes(x)? else { fail stop(.BadValue, 0) }
+        n.media += b.len()
+        if n.media > MAX_FILE { fail stop(.TooLarge, 0) }
+        out.bytes = b
+        break
+    }
+    n.notes.warn(.Dropped, "/rigs", "where the bone holds this image is not described, so it holds the bottom corners")
+    out
+}
+
+/// One figure type with the joints it has.
+priv fn Native.figure(mut n: Native, v: std.json.Value) -> (Figure, Map<u16, u32>) fails { bm.codec.CodecError } {
+    if !v.is_object() { fail stop(.BadValue, 0) }
+    n.skim("figure", v, ["figure_type_id", "name", "segments", "polyfills", "image_assets", "text_assets"])
+    let parts = list(v, "segments")?
+    if parts.is_empty() || parts.len() > MAX_SEGMENTS { fail stop(.CountLimit, 0) }
+    let f = Figure.new("", [])
+    if field(v, "name") is .Some(t) { f.name = bm.native.words(t) ?? "" }
+    let depth: Vec<f64> = []
+    for i in 0..parts.len() {
+        f.segments.push(n.segment(parts[i], i)?)
+        depth.push(number(parts[i], "z_order", (i + 1).to_f64())?)
+    }
+    let ids: Set<u16> = Set.new()
+    for s in f.segments { let _ = ids.insert(s.joint) }
+    // A parent that is not there means the root.
+    for s in mut f.segments { if !ids.contains(s.parent) { s.parent = 0 } }
+    let joints = joints_of(f.segments, 0)?
+    if has_media(f) { for a in list(v, "image_assets")? { f.images.push(n.picture(a)?) } }
+    for s in mut f.segments {
+        if !(s.primitive is .Image) { s.media = 0; continue }
+        if s.media.to_u64() >= f.images.len() { fail stop(.BadReference, 0) }
+    }
+    let areas = list(v, "polyfills")?
+    if areas.len() > MAX_POLYGONS { fail stop(.CountLimit, 0) }
+    // Areas come first, so on a tie they lie below.
+    let order: Vec<(f64, u64)> = []
+    for i in 0..areas.len() {
+        let a = areas[i]
+        n.skim("polygon", a, ["polyfill_id", "segment_ids", "color_rgb", "alpha_raw", "color_alpha", "z_order"])
+        let p = Polygon { ink: Ink { rgb: n.rgb(a, "color_rgb")?, transparency: clearness(a, "alpha_raw")? }, joints: [] }
+        let ends: Vec<f64> = if field(a, "segment_ids") is .Some(x) { n.file.numbers(x)? ?? [] } else { [] }
+        for e in ends {
+            let j = whole(e, 0.0, 65535.0)?.to_u16()
+            if j != 0 && !joints.contains(j) { fail stop(.BadReference, 0) }
+            p.joints.push(j)
+        }
+        f.polygons.push(move p)
+        order.push((number(a, "z_order", 0.0)?, parts.len() + i))
+    }
+    for i in 0..depth.len() { order.push((depth[i], i)) }
+    order.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    if order.len() > 65535 { fail stop(.CountLimit, 0) }
+    f.ranks = Vec.filled(order.len(), 0u16)
+    for k in 0..order.len() { f.ranks[order[k].1] = k.to_u16() }
+    (f, joints)
+}
+
+/// One number for each segment, or none when `flag` is there and says no.
+priv fn Native.each(n: Native, v: std.json.Value, flag: str, name: str, count: u64) -> Vec<f64> fails { bm.codec.CodecError } {
+    if !flag.is_empty() && !yes(v, flag)? { return [] }
+    let .Some(x) = field(v, name) else { return [] }
+    let .Some(out) = n.file.numbers(x)? else { fail stop(.BadValue, 0) }
+    if out.len() != count { fail stop(.BadValue, 0) }
+    out
+}
+
+priv fn Native.object(mut n: Native, v: std.json.Value, d: Document) -> Object fails { bm.codec.CodecError } {
+    if !v.is_object() { fail stop(.BadValue, 0) }
+    n.skim("object", v, [
+        "unique_id", "figure_type_id", "root_x", "root_y", "scale", "color_override_raw", "field28", "transparency",
+        "image_text_flags", "angles", "len_flag", "lengths", "bend_flag", "bends", "join",
+    ])
+    let id = whole(number(v, "figure_type_id", 0.0)?, 0.0, 4294967295.0)?
+    let .Some(k) = n.kinds.lookup(id) else { fail stop(.BadReference, 0) }
+    let count = d.figures[k].segments.len()
+    n.posed += count
+    if n.posed > MAX_POSED { fail stop(.CountLimit, 0) }
+    let angles = n.each(v, "", "angles", count)?
+    if angles.is_empty() { for s in d.figures[k].segments { angles.push(s.angle) } }
+    let out = Object {
+        id: whole(number(v, "unique_id", 0.0)?, 0.0, 4294967295.0)?.to_u32(), figure: (k + 1).to_u16(),
+        scale: single(number(v, "scale", 1.0)?)?, x: single(number(v, "root_x", 0.0)?)?, y: single(number(v, "root_y", 0.0)?)?,
+        color: whole(number(v, "color_override_raw", 0.0)?, 0.0, 4294967295.0)?.to_u32(),
+        transparency: byte(if field(v, "field28").is_some() { number(v, "field28", 0.0)? } else { number(v, "transparency", 0.0)? }),
+        mirror: yes(v, "image_text_flags")?, angles,
+    }
+    for x in n.each(v, "len_flag", "lengths", count)? { out.lengths.push(single(x)?) }
+    out.bends = n.each(v, "bend_flag", "bends", count)?
+    if field(v, "join") is .Some(j) {
+        out.join = .Some(Join {
+            slot: whole(number(j, "target_object_slot", 0.0)?, 0.0, 65535.0)?.to_u16(),
+            joint: whole(number(j, "target_handle_id", 0.0)?, 0.0, 65535.0)?.to_u16(),
+        })
+    }
+    out
+}
+
+priv fn Native.key(
+    mut n: Native, v: std.json.Value, mut d: Document, joints: Vec<Map<u16, u32>>,
+) -> Keyframe fails { bm.codec.CodecError } {
+    if !v.is_object() { fail stop(.BadValue, 0) }
+    n.skim("key", v, [
+        "duration_raw", "objects", "object_draw_order", "camera", "background_id", "background_id_b", "background_mix",
+        "_stykBackgroundColor", "_styk",
+    ])
+    if field(v, "_styk") is .Some(more) { n.skim("key", more, ["frameId"]) }
+    let time = bm.num.max(number(v, "duration_raw", 1.0)?, 0.0).floor()
+    if time > 65535.0 { n.notes.warn(.OutOfRange, "/actors", "a key of $time ticks lasts 65535") }
+    let k = Keyframe { duration: bm.num.min(time, 65535.0).to_u16() }
+    for o in list(v, "objects")? {
+        if k.objects.len() == 65535 { fail stop(.CountLimit, 0) }
+        k.objects.push(n.object(o, d)?)
+    }
+    check_joins(d, joints, k.objects, 0)?
+    // An order that is not one of all slots is passed over, as the program does it.
+    let seen = Vec.filled(k.objects.len(), false)
+    let order: Vec<f64> = if field(v, "object_draw_order") is .Some(x) { n.file.numbers(x)? ?? [] } else { [] }
+    if order.len() == seen.len() {
+        for x in order {
+            if !(x >= 0.0 && x < seen.len().to_f64()) || seen[x.to_u64()] { k.order.clear(); break }
+            seen[x.to_u64()] = true
+            k.order.push(x.to_u16())
+        }
+    }
+    if k.order.is_empty() { k.order = ranks_in_order(k.objects.len()) }
+    if field(v, "camera") is .Some(c) {
+        n.skim("camera", c, ["x", "y", "angle", "scale"])
+        let (x, y) = (single(number(c, "x", 0.0)?)?, single(number(c, "y", 0.0)?)?)
+        k.camera = .Some(Camera { x, y, angle: number(c, "angle", 0.0)?, scale: single(number(c, "scale", 1.0)?)? })
+    }
+    if field(v, "_stykBackgroundColor").is_some() {
+        let color = whole(number(v, "_stykBackgroundColor", 0.0)?, 0.0, 4294967295.0)?.to_u32()
+        let at = d.backgrounds.len()
+        for i in 0..d.backgrounds.len() { if d.backgrounds[i].fill == (Fill.Solid { color }) { at = i } }
+        if at == d.backgrounds.len() {
+            if at == 65535 { fail stop(.CountLimit, 0) }
+            d.backgrounds.push(Background { name: "", fill: .Solid { color } })
+        }
+        k.background = (at + 1).to_u16()
+    } else if yes(v, "background_id")? { n.pass("document", "backgrounds") }
+    k
+}
+
+/// The sum of the Pivot file that the document came from must be right when both are there.
+priv fn Native.source(n: Native, v: std.json.Value) fails { bm.codec.CodecError } {
+    let .Some(s) = field(v, "_stykSource") else { return }
+    let .Some(data) = field(s, "source_base64") else { return }
+    let .Some(bytes) = n.file.bytes(data)? else { return }
+    let .Some(sum) = field(s, "sha256") else { return }
+    let hex = ""
+    for b in std.crypto.sha256(bytes) { hex.push(std.text.fmt_hex_u64(b.to_u64(), 2)) }
+    if sum.as_str() is .Some(t) && std.text.ascii_lower_str(t) != hex { fail stop(.BadChecksum, 0) }
+}
+
+/// A figure or a clip is one figure in one key; anything more is not such a file.
+priv fn check_kind(kind: bm.native.Kind, v: std.json.Value, d: Document) fails { bm.codec.CodecError } {
+    if kind is .Project { return }
+    let more = field(v, "_styk")
+    let sheet = if more is .Some(m) { field(m, "layerSheet").is_some() || field(m, "animation").is_some() } else { false }
+    if d.keys.len() != 1 || d.keys[0].objects.is_empty() || !list(v, "backgrounds")?.is_empty() || sheet { fail stop(.BadValue, 0) }
+    if kind is .Clip && (d.keys[0].objects.len() != 1 || d.keys[0].objects[0].join.is_some()) { fail stop(.BadValue, 0) }
+}
+
+/// The document with a note for everything that has no place in it.
+priv fn from_native(move file: bm.native.File) -> (Document, Vec<bm.check.Note>) fails { bm.codec.CodecError } {
+    let v = file.document.clone()
+    let kind = file.kind
+    if !v.is_object() { fail stop(.BadValue, 0) }
+    let n = Native {
+        file: move file, notes: bm.check.Notes { items: [], errors: 0 }, unread: [], kinds: Map.new(), media: 0, posed: 0,
+    }
+    n.source(v)?
+    let version = whole(number(v, "version", 5.0)?, 2.0, 5.0)?
+    let width = whole(number(v, "canvas_width", 640.0)?, 1.0, 100000.0)?
+    let d = Document.new(width.to_u32(), whole(number(v, "canvas_height", 480.0)?, 1.0, 100000.0)?.to_u32())
+    d.held = version < 5
+    d.easing = number(v, "auto_easing", if version == 5 { 1.0 } else { 0.0 })? != 0.0
+    let delay = number(v, "frame_delay_ms", 0.0)?
+    let rate = if version < 5 && delay > 0.0 { 1000.0 / delay } else { number(v, "fps", 24.0)? }
+    if !(rate >= 0.5 && rate <= 1000.0) { fail stop(.BadValue, 0) }
+    d.fps = std.num.max(rate.round_ties_even().to_u32(), 1)
+    if d.fps.to_f64() != rate { n.notes.warn(.OutOfRange, "/canvas/fps", "$rate frames a second become ${d.fps}") }
+    n.skim("document", v, [
+        "version", "canvas_width", "canvas_height", "fps", "frame_delay_ms", "auto_easing", "figure_types", "keyframes",
+        "_styk", "_stykSource", "format",
+    ])
+    if field(v, "_styk") is .Some(more) {
+        n.skim("document", more, ["frameSources", "layerSheet", "nextId"])
+        if field(more, "layerSheet").is_some() {
+            n.notes.warn(.Dropped, "/layers", "the timeline by layers is not read, so only the keys of the document itself are here")
+        }
+    }
+    let joints: Vec<Map<u16, u32>> = [joints_of(d.figures[0].segments, 0)?]
+    n.kinds.insert(1, 0)
+    for f in list(v, "figure_types")? {
+        if d.figures.len() == 65535 { fail stop(.CountLimit, 0) }
+        let id = whole(number(f, "figure_type_id", (d.figures.len() + 1).to_f64())?, 0.0, 4294967295.0)?
+        // Type 1 can be written out, and then takes the place of the built-in one.
+        if id != 1 && n.kinds.contains(id) { fail stop(.BadValue, 0) }
+        if field(f, "_styk") is .Some(m) && field(m, "movieclip").is_some() {
+            n.notes.warn(.Dropped, "/rigs", "the frames of a clip are not described, so only the pose of its figure is here")
+        }
+        let (figure, known) = n.figure(f)?
+        n.kinds.insert(id, d.figures.len())
+        d.figures.push(move figure)
+        joints.push(move known)
+    }
+    let keys = list(v, "keyframes")?
+    if keys.len() > MAX_KEYS { fail stop(.CountLimit, 0) }
+    for k in keys {
+        let key = n.key(k, mut d, joints)?
+        d.keys.push(move key)
+    }
+    check_kind(kind, v, d)?
+    part_twins(mut d)
+    for (place, name, count) in n.unread {
+        n.notes.warn(.Dropped, "", "\"$name\" of ${if count == 1 { "a" } else { "$count" }} $place${if count == 1 { "" } else { "s" }} is not described, so it is not read")
+    }
+    (d, n.notes.items.clone())
+}
+
+/// Reads a `.styk`, `.stkz` or `.stykmov` file, or a plain JSON document. The notes name what is not in
+/// the document, and media whose place in a figure is not described.
+pub fn read_native(bytes: [u8]) -> (Document, Vec<bm.check.Note>) fails { bm.codec.CodecError } {
+    from_native(bm.native.open(bytes)?)?
+}
+
+/// The same as a scene.
+pub fn decode_native(bytes: [u8]) -> bm.codec.Imported fails { bm.codec.CodecError } {
+    let (d, notes) = read_native(bytes)?
+    let out = to_scene(d)?
+    for x in out.notes { notes.push(x.clone()) }
+    out.notes = notes
+    out
+}
