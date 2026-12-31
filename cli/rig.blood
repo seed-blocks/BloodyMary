@@ -6,9 +6,21 @@ namespace bmcli.rig
 @derive(std.Json)
 pub struct Report { ok: bool, points: u64, triangles: u64, notes: Vec<bm.check.Note> }
 
+priv fn too_large(path: str, w: u32, h: u32) -> bmcli.Failure {
+    bmcli.failure(bmcli.INVALID, "out_of_range", "$path is $w by $h; key and rig accept up to ${bm.key.MAX_PIXELS} pixels per picture (4096 by 4096); make it smaller")
+}
+
+priv fn header(path: str, bytes: [u8]) -> image.Header fails { bmcli.Failure } {
+    image.inspect(bytes, image.Caps { max_pixels: bm.check.ALL_PIXELS }) catch {
+        e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e; use at most ${bm.key.MAX_PIXELS} pixels")
+    }
+}
+
 priv fn decoded(path: str) -> image.Image needs { std.sys.Fs } fails { bmcli.Failure } {
     let bytes = bmcli.command.read(path)?
-    image.decode(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
+    let size = header(path, bytes)?
+    if size.w.to_u64() * size.h.to_u64() > bm.key.MAX_PIXELS { fail too_large(path, size.w, size.h) }
+    image.decode(bytes, image.Caps { max_pixels: bm.key.MAX_PIXELS }) catch {
         e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
     }
 }
@@ -17,6 +29,7 @@ priv fn decoded(path: str) -> image.Image needs { std.sys.Fs } fails { bmcli.Fai
 priv fn keyed(path: str, mut img: image.Image) -> Option<(Vec<u8>, str)> fails { bmcli.Failure } {
     let k = match bm.key.clear(img.w.to_u64(), img.h.to_u64(), img.pixels) {
         .Ok(k) => k
+        .Err(.TooLarge) => fail too_large(path, img.w, img.h)
         .Err(.Clear) => return .None
         .Err(.Uneven) => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path has no transparent background, and what lies along its edge is not one flat colour; ask for a transparent picture, or for one flat strong colour that the figure does not have")
         .Err(.Empty) => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path shows nothing but its background")
@@ -97,14 +110,15 @@ priv fn picture(path: str, out: str, name: str, mut made: Vec<Generated>, mut sa
 /// Adds up the sizes of the pictures, which takes only the start of each file.
 priv fn room(paths: Vec<str>) needs { std.sys.Fs } fails { bmcli.Failure } {
     let sum: u64 = 0
+    let oversized: Option<bmcli.Failure> = .None
     for path in paths {
-        let bytes = bmcli.command.read(path)?
-        let h = image.inspect(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
-            e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
-        }
-        sum += h.w.to_u64() * h.h.to_u64()
+        let h = header(path, bmcli.command.read(path)?)?
+        let count = h.w.to_u64() * h.h.to_u64()
+        sum += count
+        if count > bm.key.MAX_PIXELS && oversized.is_none() { oversized = .Some(too_large(path, h.w, h.h)) }
     }
     if sum > bm.check.ALL_PIXELS { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the ${paths.len()} pictures have $sum pixels together, and a figure can have ${bm.check.ALL_PIXELS}; make them smaller") }
+    if oversized is .Some(e) { fail e.clone() }
 }
 
 /// Keeps a picture that was put back on the whole figure, to be written beside the scene. Gives its name.
