@@ -1,0 +1,263 @@
+/// What a scene is full of besides figures: balls, cards, solids, signs. They have no skeleton to watch, so they are
+/// watched by the box around them.
+namespace bm.critique
+
+/// The corners of what an actor shows, on the canvas: two opposite ones tell of place, size and turn.
+priv fn corner_of(k: Track, t: u64, far: bool) -> bm.num.Vec2 {
+    let b = k.ticks[t].box
+    if far { bm.num.vec2(b.x1, b.y1) } else { bm.num.vec2(b.x0, b.y0) }
+}
+
+/// How far it moved, turned or grew on the way to tick `t`, in pixels of the screen.
+priv fn stir_of(k: Track, t: u64) -> f64 {
+    if t == 0 || !k.ticks[t].box.valid || !k.ticks[t - 1].box.valid { return 0.0 }
+    bm.num.max(corner_of(k, t, false).dist(corner_of(k, t - 1, false)), corner_of(k, t, true).dist(corner_of(k, t - 1, true))) * k.ticks[t].zoom
+}
+
+/// Where a thing is for its flight: its root, or its middle when the root rests and the art moves.
+priv fn middle_of(k: Track, t: u64, rooted: bool) -> bm.num.Vec2 {
+    if rooted { return k.ticks[t].root }
+    let b = k.ticks[t].box
+    bm.num.vec2((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0)
+}
+
+/// A thing that hits something: its way changes in one tick. `fall` when it came down, `back` when it goes back.
+@derive(Copy)
+pub struct Bump { tick: u64, actor: u32, speed: f64, fall: bool, back: bool }
+
+priv fn letters_only(rig: bm.model.Rig) -> bool {
+    for q in rig.parts { if q.letters == 0 { return false } }
+    !rig.parts.is_empty()
+}
+
+priv fn bumps_of(m: bm.model.Model, index: u64, k: Track, a: u64, b: u64, mut out: Vec<Bump>) {
+    if b < a + 5 { return }
+    let ways: Vec<bm.num.Vec2> = []
+    let travel: f64 = 0.0
+    for t in a + 1..b { travel += k.ticks[t].root.dist(k.ticks[t - 1].root) }
+    let rooted = travel > 1.0
+    for t in a + 1..b {
+        let (u, v) = (middle_of(k, t - 1, rooted), middle_of(k, t, rooted))
+        ways.push(bm.num.vec2(v.x - u.x, v.y - u.y))
+    }
+    let n = ways.len()
+    let last: Option<u64> = .None
+    for i in 1..n {
+        // Tick a + i is the last one before the way changes. A hit between two ticks spreads over both.
+        let t = a + i
+        if last is .Some(q) && t <= q + 3 { continue }
+        let floor = 0.011 * m.height.to_f64() / k.ticks[t].zoom
+        for wide in [0u64, 1] {
+            if i + wide >= n || i < 1 + wide { continue }
+            let (u, w) = (ways[i - 1], ways[i + wide])
+            let size = bm.num.hypot(u.x, u.y)
+            if size < floor { continue }
+            let turn = u.dist(w)
+            let before = if i >= 2 { ways[i - 2].dist(u) } else { 0.0 }
+            let after = if i + wide + 1 < n { ways[i + wide + 1].dist(w) } else { 0.0 }
+            if turn < 0.6 * size || turn < (if wide == 0 { 2.2 } else { 4.5 }) * bm.num.max(before, after) { continue }
+            let along = (u.x * w.x + u.y * w.y) / size
+            if along > 0.5 * size { continue }
+            out.push(Bump { tick: t + (if wide == 1 && bm.num.hypot(ways[i].x, ways[i].y) > 0.6 * size { 1 } else { 0 }), actor: index.to_u32(), speed: size, fall: u.y > 0.6 * size, back: along < -0.15 * size })
+            last = .Some(t)
+            break
+        }
+    }
+}
+
+/// Everything without a skeleton that bounces, lands or runs into something.
+pub fn bumps(p: bm.eval.Prepared) -> Vec<Bump> {
+    let m = p.model
+    let w = Watch.new(p)
+    let f = bm.eval.Frame.new()
+    for t in 0..m.duration.to_u64() {
+        bm.eval.frame(p, t.to_f64(), mut f)
+        w.see(p, f)
+    }
+    let out: Vec<Bump> = []
+    if w.tracks.is_empty() || w.views.is_empty() { return out }
+    let cut = cuts(m, w.views)
+    for i in 0..m.actors.len() {
+        if w.tracks[i].body.character || m.actors[i].attach.is_some() || letters_only(m.rigs[m.actors[i].rig.to_u64()]) { continue }
+        for (a, b) in takes(w.tracks[i], cut) { bumps_of(m, i, w.tracks[i], a, b, mut out) }
+    }
+    out.sort_by { x, y => x.tick.cmp(y.tick) }
+    out
+}
+
+/// How many actors move at each tick, on the canvas.
+priv fn stirring(tracks: Vec<Track>, ticks: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(ticks, 0)
+    for k in tracks { for t in 1..k.ticks.len() { if k.ticks[t].seen && stir_of(k, t) > 0.4 { out[t] += 1 } } }
+    out
+}
+
+/// A thing that goes along and stands still from one tick to the next, though nothing stops it.
+priv fn stuck(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, others: Vec<u64>, fps: f64, mut out: List) {
+    let actor = p.model.actors[index]
+    if !actor.freezes.is_empty() || actor.attach.is_some() { return }
+    let hold = std.num.max((0.75 * fps).to_u64(), 12)
+    let need = std.num.max((0.6 * fps).to_u64(), 10)
+    let hits: Vec<Bump> = []
+    bumps_of(p.model, index, k, a, b, mut hits)
+    let stops: Vec<(u64, u64, bool)> = []
+    let t = a + 1
+    while t < b {
+        if stir_of(k, t) > 0.05 { t += 1; continue }
+        let from = t
+        while t < b && stir_of(k, t) <= 0.05 { t += 1 }
+        if t - from < hold || from < a + need + 1 { continue }
+        // It has to have been under way for a while, and fast up to the last tick.
+        let (moved, speeds): (u64, Vec<f64>) = (0, [])
+        for q in from - need..from { let v = stir_of(k, q); if v > 0.3 { moved += 1; speeds.push(v) } }
+        if moved * 5 < need * 4 { continue }
+        let usual = { sort(mut speeds); speeds[speeds.len() / 2] }
+        let end = (stir_of(k, from - 1) + stir_of(k, from - 2)) / 2.0
+        if usual < 0.8 || end < 0.5 * usual { continue }
+        // What falls or runs into something may stop so.
+        if hits.any({ h => h.tick + 1 >= from - 1 && h.tick <= from + 1 && h.fall }) { continue }
+        let busy: u64 = 0
+        for q in from..t { if others[q] > 0 { busy += 1 } }
+        if busy * 10 < (t - from) * 6 { continue }
+        // It goes on as before afterwards, or it went round and round before: then the stop is no arrival.
+        let on = t + 2 < b && stir_of(k, t + 1) > 0.5 * usual && stir_of(k, t + 1) < 2.0 * usual
+        let (u, v) = (corner_of(k, from - 1, false), corner_of(k, from - need, false))
+        let (gone, path) = (u.dist(v) * k.ticks[from].zoom, 0.0f64)
+        for q in from - need + 1..from { path += stir_of(k, q) }
+        let round = path > 3.0 * bm.num.max(gone, 1.0)
+        if !on && !round { continue }
+        stops.push((from, t, on))
+    }
+    for (from, to, on) in stops {
+        // What goes and stops time after time is a machine at work.
+        if stops.len() > 2 { return }
+        note(mut out, p, index, "", "stuck", Mark {
+            code: .Frozen, fault: true, a: from, b: to, value: (to - from).to_f64(), limit: hold.to_f64(), gap: 0,
+        }, "it moves, stands still from one tick to the next for ${to - from} ticks${if on { ", and then goes on as before" } else { "" }}, while the rest of the scene goes on",
+            "key its motion through these ticks, or let it slow down with the ease `out` if it is meant to stop")
+    }
+}
+
+/// A thing that swings to and fro evenly and is left hanging while the rest goes on. One that swings less and less
+/// has come to rest by itself.
+priv fn ran_down(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, others: Vec<u64>, fps: f64, mut out: List) {
+    let actor = p.model.actors[index]
+    if !actor.freezes.is_empty() || actor.attach.is_some() { return }
+    // The turning points of its way.
+    let turns: Vec<(u64, bm.num.Vec2)> = []
+    let (last, still) = (bm.num.vec2(0.0, 0.0), 0u64)
+    for t in a + 1..b {
+        let (u, v) = (middle_of(k, t - 1, false), middle_of(k, t, false))
+        let way = bm.num.vec2(v.x - u.x, v.y - u.y)
+        if bm.num.hypot(way.x, way.y) * k.ticks[t].zoom < 0.05 { still += 1; continue }
+        if last.x * way.x + last.y * way.y < 0.0 { turns.push((t - 1, u)) }
+        last = way
+        still = 0
+    }
+    let n = turns.len()
+    if n < 3 || still.to_f64() < 1.0 * fps { return }
+    let stop = b - 1 - still
+    turns.push((stop, middle_of(k, stop, false)))
+    // The last three swings, as wide and as long as each other.
+    let (wide, long): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in n - 2..n + 1 {
+        wide.push(turns[i].1.dist(turns[i - 1].1) * k.ticks[turns[i].0].zoom)
+        long.push((turns[i].0 - turns[i - 1].0).to_f64())
+    }
+    sort(mut wide)
+    sort(mut long)
+    if wide[0] < 4.0 || wide[0] < 0.75 * wide[2] || long[0] < 0.7 * long[2] || still.to_f64() < 2.0 * long[2] { return }
+    let busy: u64 = 0
+    for q in stop + 1..b { if others[q] > 0 { busy += 1 } }
+    if busy * 10 < still * 6 { return }
+    note(mut out, p, index, "", "stuck", Mark {
+        code: .Frozen, fault: false, a: stop, b, value: still.to_f64(), limit: fps, gap: 0,
+    }, "it goes to and fro evenly ${n + 1} times and then hangs still for $still ticks, while the rest of the scene goes on",
+        "go on with its keys or loop them in a clip, or let the swings grow smaller if it is meant to come to rest")
+}
+
+/// Jumps of size or turn, which leave the root in its place.
+priv fn turns_over(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, mut out: List, jumped: Vec<bool>) {
+    let m = p.model
+    let actor = m.actors[index]
+    // Limbs and clips have their own points to watch, and a flap of wings changes the box as fast as it likes.
+    if actor.attach.is_some() || !actor.plays.is_empty() || !actor.repeat.is_empty() || m.rigs[actor.rig.to_u64()].bones.len() > 2 { return }
+    let made: u64 = 0
+    for t in a + 2..b {
+        if t + 1 >= b { return }
+        let q = k.ticks[t]
+        if jumped[t] || !q.seen || q.look != k.ticks[t - 1].look || !q.box.valid || !k.ticks[t - 1].box.valid || !k.ticks[t + 1].box.valid || !k.ticks[t - 2].box.valid { continue }
+        // The part of the way that the root has no share in.
+        let least = bm.num.max(0.12 * bm.num.min(q.size, m.height.to_f64() / q.zoom), 0.008 * m.height.to_f64() / q.zoom)
+        let worst: f64 = 0.0
+        for far in [false, true] {
+            let way = { let u = corner_of(k, t - 1, far); let v = corner_of(k, t, far); bm.num.vec2(v.x - u.x, v.y - u.y) }
+            let was = { let u = corner_of(k, t - 2, far); let v = corner_of(k, t - 1, far); bm.num.vec2(v.x - u.x, v.y - u.y) }
+            let next = { let u = corner_of(k, t, far); let v = corner_of(k, t + 1, far); bm.num.vec2(v.x - u.x, v.y - u.y) }
+            let (x, y) = (way.dist(was), way.dist(next))
+            if bm.num.min(x, y) > 4.0 * was.dist(next) && bm.num.min(x, y) > bm.num.max(bm.num.hypot(was.x, was.y), bm.num.hypot(next.x, next.y)) { worst = bm.num.max(worst, bm.num.min(x, y)) }
+        }
+        if worst < least { continue }
+        if made >= MAX_FINDINGS { out.lost += 1; continue }
+        let .Some(why) = explain(p, index, 0, (t + out.from).to_f64()) else { continue }
+        made += 1
+        note(mut out, p, index, "", why, Mark { code: .Pop, fault: true, a: t, b: t + 1, value: worst, limit: least, gap: 1 },
+            "it turns or changes its size at once: its edge jumps ${say(worst)} px in one tick", why)
+    }
+}
+
+/// Things that come to rest half out of the frame.
+priv fn cut_off(p: bm.eval.Prepared, index: u64, k: Track, list: Vec<(u64, u64)>, tracks: Vec<Track>, fps: f64, mut out: List) {
+    let m = p.model
+    let actor = m.actors[index]
+    let rig = m.rigs[actor.rig.to_u64()]
+    let layer = m.layers[bm.eval.root_layer(m, index.to_u32()).to_u64()]
+    // Far layers and things that come by the dozen are scenery, and letters have a check of their own.
+    if actor.attach.is_some() || actor.hidden || layer.parallax_x != 1.0 || layer.depth != 1.0 { return }
+    if rig.parts.any({ q => q.letters > 0 }) { return }
+    let same: u64 = 0
+    for o in m.actors { if o.rig == actor.rig { same += 1 } }
+    if same > 3 { return }
+    let (w, h) = (m.width.to_f64(), m.height.to_f64())
+    let best: f64 = 1.0
+    let (rest, from, at, to, moved) = (0u64, 0u64, 0u64, 0u64, false)
+    let worst: f64 = 0.0
+    for (a, b) in list {
+        for t in a..b {
+            let q = k.ticks[t].on
+            if !q.valid || q.x1 <= 0.0 || q.y1 <= 0.0 || q.x0 >= w || q.y0 >= h { continue }
+            let (bw, bh) = (q.x1 - q.x0, q.y1 - q.y0)
+            // What fills the frame is a ground or a close-up.
+            if bw > 0.75 * w || bh > 0.85 * h || bw < 0.02 * w || bh < 0.02 * h { return }
+            let inside = (bm.num.min(q.x1, w) - bm.num.max(q.x0, 0.0)) * (bm.num.min(q.y1, h) - bm.num.max(q.y0, 0.0))
+            let out_of = 1.0 - inside / (bw * bh)
+            best = bm.num.min(best, out_of)
+            if stir_of(k, t) > 0.4 { moved = true }
+            let still = t > a && k.ticks[t - 1].on.valid && bm.num.abs(q.x0 - k.ticks[t - 1].on.x0) < 0.5 && bm.num.abs(q.y0 - k.ticks[t - 1].on.y0) < 0.5
+            if !still { from = t; rest = 0; continue }
+            rest += 1
+            if out_of > worst && rest.to_f64() >= 0.5 * fps { worst = out_of; at = from; to = t + 1 }
+            if out_of > worst - 0.02 { to = t + 1 }
+        }
+    }
+    // One that is whole at some time is only coming or going.
+    if worst < 0.07 || best < 0.04 { return }
+    // A thing that never moves and lies behind everything alive belongs to the backdrop.
+    let front = k.body.character
+    if !moved && !front {
+        for o in m.order {
+            let i = o.to_u64()
+            if i == index { break }
+            if tracks[i].ticks.is_empty() { continue }
+            let alive = tracks[i].body.character
+            if !alive { for t in 1..tracks[i].ticks.len() { if stir_of(tracks[i], t) > 0.4 { alive = true; break } } }
+            if alive { front = true }
+        }
+    }
+    let side = { let q = k.ticks[at].on; if q.x0 < 0.0 { "left" } else if q.x1 > w { "right" } else if q.y0 < 0.0 { "top" } else { "bottom" } }
+    if !moved && !front { return }
+    note(mut out, p, index, "", "cut", Mark {
+        code: .OffScreen, fault: moved && worst > 0.12, a: at, b: to, value: 100.0 * worst, limit: 7.0, gap: 0,
+    }, "it rests with ${say(100.0 * worst)}% of it outside the $side edge of the frame, and is never seen whole",
+        "move it inward, make its `scale` smaller, or move the camera")
+}

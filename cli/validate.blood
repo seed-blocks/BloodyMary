@@ -76,13 +76,16 @@ pub fn run(
 ) -> Full needs { std.tasks.Tasks } fails { bmcli.Failure } {
     let r = bm.critique.watch(p, from, to, only)
     let m = p.model
-    let found: Vec<bm.critique.Finding> = []
+    // The other judges see all of it, also when the motion was too much.
+    r.to = std.num.max(r.to, to)
+    let found = bm.critique.Pile.new(from, to, if only is .Some(i) { .Some(m.actors[i].id.clone()) } else { .None })
+    let one: i32 = if only is .Some(i) { i.to_i32() } else { -1 }
 
     // Every tick, small.
     let (w, h) = bm.look.size_for(p, bm.look.FILM_WIDTH)
-    let cast = bm.look.Cast.new(p)
+    let cast = bm.look.Cast.new(p, one)
     let crew = desks(p, w, h, to - from)?
-    let film = bm.look.Film.new(w, h, from, if m.background.is_some() { crew[0].ground(p, from) } else { [] })
+    let film = bm.look.Film.new(w, h, from, if m.background.is_some() { crew[0].ground(p, from) } else { [] }, one)
     let t = from
     while t < to {
         let n = std.num.min(crew.len(), to - t)
@@ -99,8 +102,8 @@ pub fn run(
 
     // Texts and figures, larger, with and without them.
     cast.lost(p, mut found)
-    let subjects = cast.subjects(p, mut r.coverage)
-    if only is .Some(i) { subjects.retain { s => s.actor.to_u64() == i } }
+    let subjects = cast.subjects(p, from, to, mut r.coverage)
+    bm.look.crossed(p, subjects, from == 0 && to >= m.duration.to_u64() && only.is_none(), mut found)
     let (pw, ph) = bm.look.size_for(p, bm.look.PROBE_WIDTH, true)
     let total = subjects.len() * bm.look.SAMPLES
     if total > 0 {
@@ -126,8 +129,6 @@ pub fn run(
     if only.is_none() { bm.listen.judge(p, mut found, mut r.coverage) } else {
         r.coverage.skip(bm.critique.Skip { check: "sound", actor: "", from, to, why: "--actor asks about one actor, and the mix is of all" })
     }
-    found.retain { f => f.from < to && f.to > from }
-    if only is .Some(i) { found.retain { f => f.actor.is_empty() || f.actor == m.actors[i].id } }
     r.include(move found)
     let strips: Vec<Strip> = if look { cut(p, r, film.change, from, to)? } else { [] }
     Full { report: r, strips }
