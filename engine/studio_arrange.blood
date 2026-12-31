@@ -116,12 +116,75 @@ priv fn cut_in(mut c: bm.spec.Camera, from: Vec<str>, end: i64, mut trail: Trail
     c.shots = [c.shots[i].clone() for i in put]
 }
 
+/// Both sides of a pickup or gift. The copy's visibility key is on the screen clock.
+pub struct Pass { source: u64, held: u64, receiver: u64, action: u64, giver: i64 = -1, receive: str = "" }
+
+priv fn clock(a: bm.spec.Actor, t: i64) -> i64 {
+    let freezes: Vec<bm.model.Freeze> = []
+    for act in a.actions {
+        if act is .Freeze { start, duration, .. } { bm.model.freeze(mut freezes, start.to_f64(), duration.to_f64()) }
+    }
+    bm.model.own_time(bm.model.led(a.ahead.to_f64(), freezes), t.to_f64()).round().to_i64()
+}
+
+/// A cut under the closing hand still needs the actual size at contact, including keyed easing.
+priv fn size_at(a: bm.spec.Actor, t: i64) -> f64 {
+    let track = bm.check.Track { channels: [], index: Map.new() }
+    let quiet = bm.check.Notes { items: [], errors: 0 }
+    for k in a.keys {
+        if k.scale.is_none() { continue }
+        let w = quiet.timing(k.t, k.ease, k.curve, k.turn, "")
+        track.opt(mut quiet, .Scale, 0, w, k.scale, .Scale, "", "scale")
+    }
+    if track.channels.is_empty() { return 1.0 }
+    bm.num.clamp(bm.channel.sample(track.channels[0], clock(a, t).to_f64()) ?? 1.0, 0.0, 1000.0)
+}
+
+priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>) {
+    let sizes: Map<u64, f64> = Map.new()
+    for p in list {
+        let t = s.actors[p.held].keys[1].t
+        let receiver = s.actors[p.receiver]
+        if p.giver >= 0 {
+            // The receiver may have a different clock, or a duration written as a beat.
+            let now = clock(receiver, t)
+            let name = p.receive
+            let slot = receiver.actions.find_index { x => x is .Reach { id, .. } && id is .Some(v) && v == name }
+            if slot is .Some(i) && receiver.actions[i] is .Reach { duration, busy, at, hand, .. } {
+                let lead = bm.act.transfer_lead(s.canvas.fps.to_f64(), duration, busy)
+                let length = if lead > now { Option.Some(bm.act.reach_in(now, busy)) } else { duration }
+                s.actors[p.receiver].actions[i] = bm.spec.Action.Reach { id: .Some(name.clone()), start: .Some(std.num.max(0, now - lead)), duration: length, busy, at: at.clone(), hand, take: true }
+            }
+        }
+        let previous = sizes.lookup(p.source)
+        let owner = if p.giver >= 0 { p.giver.to_u64() } else { p.source }
+        let scale = previous ?? size_at(s.actors[owner], t)
+        sizes.insert(p.held, scale)
+        let plain: fn(bm.spec.Actor) -> bool = { a => a.ahead == 0 && !a.actions.any({ x => x is .Freeze { .. } }) }
+        let simple = previous.is_none() && plain(s.actors[owner]) && plain(s.actors[p.receiver]) && plain(s.actors[p.source]) &&
+            s.actors[p.source].contacts.is_empty() && !s.rigs.any({ r => r.id == s.actors[p.source].rig && !r.springs.is_empty() })
+        if simple && s.actors[p.held].attach is .Some(j) {
+            let x = bm.spec.Transfer { source: s.actors[p.source].id.clone(), t }
+            s.actors[p.held].attach = .Some(bm.spec.Attach { transfer: .Some(x), ..j.clone() })
+        } else {
+            s.actors[p.held].keys[0].scale = .Some(scale)
+        }
+    }
+}
+
 /// Finishes a scene that `expand` has written out, now that its ticks are numbers. Answers the way back from there, and
 /// what there is to say of it.
 pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> (Trail, Vec<bm.check.Note>) {
     let trail = e.trail.clone()
     let n = bm.check.Notes { items: [], errors: 0 }
     let left = e.left
+    for p in e.passes {
+        // When the handover was before frame zero, the old copy is already hidden.
+        if s.actors[p.held].keys[1].t < 0 {
+            s.actors[p.held].keys[1].t = 0
+            for k in mut s.actors[p.source].keys { if k.t < 0 && k.visible == .Some(false) { k.t = 0 } }
+        }
+    }
     for i in 0..s.actors.len() {
         let own = i < e.marks.len()
         let len = s.actors[i].keys.len()
@@ -132,6 +195,7 @@ pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> (Trail, Vec<bm.check.Note>)
         s.actors[i].keys = keys
         if own { trail.list(i, "keys", [marks[k].clone() for k in from]) }
     }
+    if !e.passes.is_empty() { passes(mut s, e.passes) }
     if !e.shots.is_empty() && s.camera is .Some(c) {
         let own = c.clone()
         cut_in(mut own, e.shots, s.duration, mut trail, mut n)

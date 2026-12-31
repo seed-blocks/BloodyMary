@@ -5,7 +5,7 @@ namespace bm.studio
 
 /// The scene written out, and the way back to where each part of it was said. `shots` says it of the last shots of the
 /// camera, which are those that were made.
-pub struct Expanded { value: std.json.Value, trail: Trail, marks: Vec<Vec<Mark>>, shots: Vec<str>, tosses: Vec<Vec<Toss>>, left: f64 = 0.0, layers: bm.pack.Made = bm.pack.Made {}, notes: bm.check.Notes }
+pub struct Expanded { value: std.json.Value, trail: Trail, marks: Vec<Vec<Mark>>, shots: Vec<str>, tosses: Vec<Vec<Toss>>, passes: Vec<Pass> = [], left: f64 = 0.0, layers: bm.pack.Made = bm.pack.Made {}, notes: bm.check.Notes }
 
 /// Whether the text of a scene may have anything to write out; `short` knows.
 pub fn wanted(text: str) -> bool {
@@ -106,6 +106,7 @@ pub struct Stage {
     acts: Vec<Vec<Mark>> = []
     /// The flights of each of them.
     tosses: Vec<Vec<Toss>> = []
+    passes: Vec<Pass> = []
     notes: bm.check.Notes
 }
 
@@ -267,7 +268,7 @@ pub fn expand(v: std.json.Value) -> Expanded {
         out = with(out, "look", base)
     }
     if !s.light.is_empty() && field(v, "light").is_null() { out = with(out, "light", json(s.light)) }
-    Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, left: s.left, layers: made, notes: s.notes }
+    Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, passes: s.passes, left: s.left, layers: made, notes: s.notes }
 }
 
 /// A transfer chooses once, before either the arm or the thing on it is made.
@@ -293,9 +294,8 @@ priv fn Grip.attach(g: Grip, actor: str) -> std.json.Value {
     json("{'actor':${quoted(actor)},'point':'hand_$side','under':'fingers_$side'}")
 }
 
-priv fn Grip.carry(g: Grip, who: str, source: str, name: str) -> std.json.Value {
-    let attach = with(with(g.attach(who), "inherit_rotation", .Bool(false)), "inherit_scale", .Bool(false))
-    with(attach, "transfer", json("{'from':${quoted(source)},'t':${quoted("$name.contact")}}"))
+priv fn Grip.carry(g: Grip, who: str) -> std.json.Value {
+    with(with(g.attach(who), "inherit_rotation", .Bool(false)), "inherit_scale", .Bool(false))
 }
 
 /// Whoever gives something away reaches out with it, and the other one reaches for it at the same moment.
@@ -310,10 +310,9 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         let found = actors.find_index { a => text_of(a, "id") == to }
         let .Some(k) = found else { s.notes.err(.UnknownRef, "$at/give", "there is no actor \"$to\""); continue }
         // Either a prop held from the start, or the copy on the hand after a pickup.
-        let thing = s.actors.find_index { x =>
-            let held = json(x)
-            let socket = field(held, "attach")
-            text_of(socket, "actor") == who && (text_of(held, "id").starts_with("${who}_") || !field(socket, "transfer").is_null())
+        let pickup = s.passes.find_index { p => p.giver < 0 && p.receiver == index && p.action < i }
+        let thing = if pickup is .Some(k0) { Option.Some(s.passes[k0].held - actors.len()) } else {
+            s.actors.find_index { x => text_of(json(x), "id").starts_with("${who}_") && text_of(field(json(x), "attach"), "actor") == who }
         }
         let .Some(j) = thing else { s.notes.err(.OutOfRange, "$at/give", "\"$who\" has nothing in the hand to give", "say what with \"holds\""); continue }
         if text_of(acts[i], "id").is_empty() { acts[i] = with(acts[i], "id", .Str("${who}_give_$i")) }
@@ -327,10 +326,10 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         let place = "{'x':${num(b + (if a < b { -near } else { near }))},'y':${num(foot - 0.5 * size)}}"
         let mine = json(s.actors[j])
         let socket = field(mine, "attach")
-        let picked = !field(socket, "transfer").is_null()
+        let picked = pickup.is_some()
         let offer = if picked { Grip { back: text_of(socket, "point") == "hand_r" } } else { s.grip(actors[index], acts[i], b) }
-        if picked && !field(acts[i], "hand").is_null() && (text_of(acts[i], "hand") == "b") != offer.back {
-            let pick = acts.find_index { x => field(x, "take").as_bool() == .Some(true) && "${text_of(x, "id")}.contact" == text_of(field(socket, "transfer"), "t") } ?? 0
+        if pickup is .Some(k0) && !field(acts[i], "hand").is_null() && (text_of(acts[i], "hand") == "b") != offer.back {
+            let pick = s.passes[k0].action
             s.notes.err(.OutOfRange, "$at/hand", "this hand did not take the prop at /actors/$index/actions/$pick", "use the same hand for take and give")
             continue
         }
@@ -342,7 +341,10 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         let slot = theirs.find_index { x => !field(x, "start").is_null() && field(x, "start").encode().contains(name) } ?? theirs.len()
         let duration = field(acts[i], "duration")
         let lead = bm.act.transfer_lead(s.fps, duration.as_i64(), field(acts[i], "busy").as_bool() == .Some(true))
-        let start = if duration is .Str { .. } { "$name.start" } else { "$name.contact-$lead" }
+        // Rehearse a pre-rolled giver at a non-negative start. Once the screen tick is known
+        // the receiver can spend just the remaining time reaching out.
+        let ahead = field(actors[index], "ahead").as_i64() ?? 0
+        let start = if ahead > 0 { "$name.start+$ahead" } else if duration is .Str { .. } { "$name.start" } else { "$name.contact-$lead" }
         let receive = get.reach(json("{'type':'reach','id':'${name}_receive','start':${quoted(start)},'at':$place,'take':true}"))
         for field_name in ["duration", "busy"] {
             if acts[i].get_view(field_name) is .Some(x) { receive = with(receive, field_name, x.to_owned()) }
@@ -352,7 +354,8 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         actors[k] = with(actors[k], "actions", list_from(theirs))
         // A gift stays upright and keeps the giver's scale rather than inheriting the recipient's.
         if !picked { mine = with(mine, "attach", with(offer.attach(who), "inherit_rotation", .Bool(false))) }
-        let double = with(with(mine, "id", .Str("${to}_got_$i")), "attach", get.carry(to, text_of(mine, "id"), name))
+        let double = with(with(without(mine, "ahead"), "id", .Str("${to}_got_$i")), "attach", get.carry(to))
+        s.passes.push(Pass { source: actors.len() + j, held: actors.len() + s.actors.len(), giver: index.to_i64(), receiver: k, action: i, receive: "${name}_receive" })
         if !picked && offer.back && !s.marks[index].is_empty() && s.marks[index][0].start {
             let keys = list_of(actors[index], "keys")
             keys[0] = with(keys[0], "hands", json("{'b':'grip'}"))
@@ -395,7 +398,8 @@ priv fn Stage.takes(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         changed = true
         let double = without(without(without(actors[k], "actions"), "play"), "contacts")
         double = with(double, "id", .Str("${id}_held"))
-        double = with(double, "attach", grip.carry(who, id, text_of(acts[i], "id")))
+        double = with(without(double, "ahead"), "attach", grip.carry(who))
+        s.passes.push(Pass { source: k, held: actors.len() + s.actors.len(), receiver: index, action: i })
         let k0 = list_of(actors[k], "keys")
         // No scale on the copy: the handover samples the original's actual scale at contact.
         let first = with(json("{'t':0,'visible':false}"), "y", .from_f64(0.5 * high))
