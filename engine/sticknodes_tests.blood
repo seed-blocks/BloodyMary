@@ -971,6 +971,58 @@ test "a project stays within the bytes it is given" {
     }
 }
 
+test "a clip shown many times counts for all that it holds" {
+    let p = bm.sticknodes.Project {}
+    p.sprites = [bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] }]
+    let shot = bm.sticknodes.Frame {}
+    for i in 0..10000 { shot.items.push(bm.sticknodes.Instance { kind: 2, id: i.to_i32() }) }
+    p.clips = [bm.sticknodes.Clip { frames: [shot] }]
+    // 100 times 10000 and the 100 clips themselves are just past a million.
+    let f = bm.sticknodes.Frame {}
+    for i in 0..100 { f.items.push(bm.sticknodes.Instance { kind: 1, id: i.to_i32() }) }
+    p.frames = [f]
+    let d = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.decode(d, "p.stknds")) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    p.frames[0].items.truncate(2)
+    assert bm.sticknodes.decode(bm.sticknodes.write_project(p), "p.stknds")?.scene.actors.len() == 20002
+}
+
+test "a figure file stays within its reader's size limit" {
+    let corners = "\"b0\",\"b1\",\"b2\""
+    let p = chain(3, false, "\"slots\":[{\"id\":\"s\",\"bone\":\"b0\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"polygon\",\"bones\":[$corners],\"fill\":{\"type\":\"solid\",\"color\":\"#112233\"}}}]}]")?
+    // 850 slots like the first one, with 10000 corners each: 34 MB. Made here, as the text would be slow to read.
+    let part = p.model.rigs[0].parts[0].clone()
+    part.attachment = .Polygon { bones: [(i % 3).to_i32() for i in 0..10000], fill: .Solid { color: bm.model.Color { rgba: 255 } }, rule: .EvenOdd }
+    p.model.rigs[0].parts = []
+    let slot = p.model.rigs[0].slots[0].clone()
+    p.model.rigs[0].slots = []
+    for i in 0..850 {
+        part.slot = i.to_u32()
+        p.model.rigs[0].parts.push(part.clone())
+        p.model.rigs[0].slots.push(slot.clone())
+        p.model.rigs[0].skins[0].parts.insert((i << 32) | part.name.to_u64(), i.to_u32())
+    }
+    let low = bm.lower_nodes.nodes(p)
+    let f = bm.sticknodes.unwrap_figure(low.bytes)?.figure
+    // 838 of them at 40013 bytes and a node each fill the 32 MiB.
+    assert f.polyfills.len() > 830 && f.polyfills.len() < 850 && low.bytes.len() > 33000000
+    assert low.losses.len() == 1 && low.losses[0].message.contains("do not fit")
+}
+
+test "an actor of no size stays invisible" {
+    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":3,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":50}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"capsule\",\"width\":20,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":90,\"y\":90,\"scale\":0},{\"t\":2,\"scale\":2}]}]}")?
+    let low = bm.lower_nodes.stknds(p)
+    assert low.losses.is_empty()
+    let q = prepared(bm.sticknodes.decode(low.bytes, "a.stknds")?)
+    for t in 0..3 {
+        let a = at(q, t.to_f64()).actors[0]
+        // The box holds the round ends too, 20 wide at scale 1.
+        let k = t.to_f64()
+        assert near(a.scale, k, 0.000001) && near(a.bounds.x1 - a.bounds.x0, 70.0 * k, 0.01)
+        assert near(a.bounds.y1 - a.bounds.y0, 20.0 * k, 0.01)
+    }
+}
+
 test "a file read, written and read again poses the same" {
     verify.property(seed: 10, trials: 60) { mut t =>
         let made = any_project(mut t, bm.sticknodes.LATEST)

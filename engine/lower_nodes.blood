@@ -30,8 +30,8 @@ priv struct Plan {
     figure: bm.sticknodes.Figure
 }
 
-/// Where a rig's joints are on the canvas.
-priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, depth: Vec<f64>, scale: f64 }
+/// Where a rig's joints are on the canvas. Lengths there are divided by `unit` to be in the actor's own size.
+priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, depth: Vec<f64>, scale: f64, unit: f64 }
 
 /// Each kind of loss once.
 priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
@@ -112,8 +112,9 @@ priv fn holds(a: bm.model.Attachment, mut lost: Losses, at: str) -> bool {
 }
 
 /// Lays out the nodes for a rig. `gaps` marks the bones that ever start away from their parent's tip.
-/// With `all`, every part of every skin gets a node, so that frames can show any of them.
-priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at: str) -> Plan {
+/// With `all`, every part of every skin gets a node, so that frames can show any of them. The
+/// figure takes at most `room` bytes.
+priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, room: u64, mut lost: Losses, at: str) -> Plan {
     let n = rig.bones.len()
     // A chain deeper than the format allows is written with every bone on the root.
     let deep: Vec<u32> = []
@@ -145,6 +146,9 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at
         let s = rig.parts[i].slot.to_u64()
         if all || shown[s].part == i.to_i32() { by_slot[s].push(i.to_u32()) }
     }
+    let record = bm.sticknodes.node_size(bm.sticknodes.LATEST)
+    // The figure's header and its two other counts take 24 bytes.
+    let used = 24 + stems.len() * record
     let drawn: Vec<u32> = []
     for o in slot_order(rig) {
         let s = o.to_u64()
@@ -157,6 +161,14 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at
                 lost.drop(at, "a figure has ${bm.sticknodes.MAX_NODES} nodes at most, so further parts are left out")
                 break
             }
+            // At worst the part takes a node of its own.
+            let more = record
+            if a.attachment is .Polygon { bones, .. } { more += 13 + bones.len() * 4 }
+            if used + more > room {
+                lost.drop(at, "a figure takes $room bytes at most, so parts that do not fit are left out")
+                continue
+            }
+            used += more
             let own = tips[b].to_u64()
             if a.attachment is .Polygon { bones, .. } {
                 // The anchor sits on the first corner, so it changes nothing if an app counts it as one.
@@ -252,7 +264,8 @@ priv fn Plan.define(mut p: Plan, rig: bm.model.Rig, rest: Vec<bm.sticknodes.Pose
 priv fn body(rig: bm.model.Rig, bones: Vec<bm.pose.Frame>, world: svg.Transform, scale: f64, dx: f64, dy: f64) -> Body {
     let out = Body {
         origin: bm.num.vec2(world.e + dx, world.f + dy), starts: [], tips: [], depth: [],
-        scale: if scale > 0.000001 { scale } else { 1.0 },
+        // An actor this small is a point, whose lengths say nothing about its size.
+        scale, unit: if scale > 0.000001 { scale } else { 1.0 },
     }
     for f in bones {
         out.depth.push(bm.pose.depth_scale(rig, f.start.z))
@@ -302,7 +315,7 @@ priv fn poses(
             q.angle = 0.0 - bm.num.deg(bm.num.shortest(head, own))
             head = own
         }
-        q.length = far / b.scale
+        q.length = far / b.unit
         ends.push(end)
         heads.push(head)
         if s.part >= 0 {
@@ -374,7 +387,7 @@ pub fn nodes(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let b = body(rig, p.rigs[0].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
     let gaps = Vec.filled(rig.bones.len(), false)
     mark_gaps(rig, b, mut gaps)
-    let plan = plan(rig, gaps, false, mut lost, "/rigs/0")
+    let plan = plan(rig, gaps, false, bm.sticknodes.MAX_FIGURE_BYTES, mut lost, "/rigs/0")
     bends(rig, p.rigs[0].rest, mut lost, "/rigs/0")
     let rest = poses(plan, rig, b, rest_slots(rig), rig.palette, 0, mut lost, "/rigs/0")
     plan.define(rig, rest)
@@ -469,7 +482,7 @@ pub fn stknds_within(p: bm.eval.Prepared, bytes: u64) -> bm.codec.Lowered {
     for r in 0..m.rigs.len() {
         let rig = m.rigs[r]
         let at = "/rigs/$r"
-        let q = plan(rig, gaps[r], true, mut lost, at)
+        let q = plan(rig, gaps[r], true, MAX_BYTES, mut lost, at)
         let b = body(rig, p.rigs[r].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
         let rest = poses(q, rig, b, rest_slots(rig), rig.palette, 0, mut lost, at)
         q.define(rig, rest)
