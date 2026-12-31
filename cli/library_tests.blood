@@ -213,3 +213,27 @@ test "a link does not take a pack out of its folder, and a scene can name a file
         assert check("/work/s.json")?.model.is_some()
     }
 }
+
+test "nothing is written or removed through a link in the library" {
+    for link in ["items/cat", "items", "items/a", "blobs"] {
+        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+            // What the link leads to looks like a part of a library.
+            let spare = "00000000000000000000000000000000000000000000000000000000000000ff"
+            for f in ["/far/@1.json", "/far/cat/@1.json", "/far/$spare"] { put(f, "{}")? }
+            std.sys.Fs.make_dir_all(bmcli.library.folder_of("/lib/$link"))?
+            std.sys.Fs.symlink("/far", "/lib/$link")?
+            put("/work/cat.json", rig("cat", "p.png"))?
+            std.sys.Fs.write("/work/p.png", picture(9))?
+            let id = if link == "items/a" { "a/cat" } else { "cat" }
+            let one: Result<(), bmcli.Failure> = try add("/work/cat.json", .Some(id.clone()))
+            assert one is .Err(_)
+            if link != "blobs" {
+                let two: Result<(), bmcli.Failure> = try bmcli.shelf.remove(bmcli.LibRemove { id, lib: .Some("/lib"), global: false })
+                assert two is .Err(_)
+            }
+            let three: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false })
+            assert three is .Err(_)
+            assert std.sys.Fs.list("/far")?.len() == 3 && std.sys.Fs.list("/far/cat")?.len() == 1
+        }
+    }
+}
