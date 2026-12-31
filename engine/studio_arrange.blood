@@ -86,28 +86,47 @@ priv fn woven(keys: Vec<bm.spec.Key>, marks: Vec<Mark>) -> (Vec<bm.spec.Key>, Ve
     (out, from)
 }
 
-/// Finishes a scene that `expand` has written out, now that its ticks are numbers. Answers the way back from there.
-pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> Trail {
+/// Puts the shots that recipes made among those of the camera. Of two that would start together a shot of the camera
+/// stays, then one that `shots` names, then one of a fight, and of equals the last.
+priv fn cut_in(mut c: bm.spec.Camera, from: Vec<str>, end: i64, mut trail: Trail, mut n: bm.check.Notes) {
+    let own = c.shots.len() - from.len()
+    let marks: Vec<Mark> = [if i < own { Mark { own: i.to_i64() } } else { Mark { at: from[i - own].clone() } } for i in 0..c.shots.len()]
+    let starts: Vec<i64> = [x.start for x in c.shots]
+    let put: Vec<u64> = []
+    for i in order(marks, starts) {
+        let last = if put.is_empty() { i } else { put[put.len() - 1] }
+        if marks[i].is_own() || last == i || starts[last] != starts[i] { put.push(i); continue }
+        let gone = if marks[last].is_own() { i } else { last }
+        if marks[gone].at.starts_with("/shots/") { n.warn(.DuplicateKey, marks[gone].at.clone(), "another shot starts at tick ${starts[gone]} too, so this one is not seen", "give them different starts") }
+        if gone == last { put[put.len() - 1] = i }
+    }
+    // A fight can end after the film, and then its last shots are nobody's business.
+    put = [i for i in put if starts[i] < end || !marks[i].at.starts_with("/fight")]
+    for k in 0..put.len() {
+        let now = "/camera/shots/$k"
+        if marks[put[k]].is_own() { trail.moved(now, "/camera/shots/${marks[put[k]].own}") } else { trail.made(now, marks[put[k]].at) }
+    }
+    c.shots = [c.shots[i].clone() for i in put]
+}
+
+/// Finishes a scene that `expand` has written out, now that its ticks are numbers. Answers the way back from there, and
+/// what there is to say of it.
+pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> (Trail, Vec<bm.check.Note>) {
     let trail = e.trail.clone()
+    let n = bm.check.Notes { items: [], errors: 0 }
     for i in 0..s.actors.len() {
         let own = i < e.marks.len()
-        let n = s.actors[i].keys.len()
-        let marks: Vec<Mark> = if own { e.marks[i].clone() } else { [Mark {} for _ in 0..n] }
-        if marks.len() != n || marks.all({ m => m.is_own() }) { continue }
+        let len = s.actors[i].keys.len()
+        let marks: Vec<Mark> = if own { e.marks[i].clone() } else { [Mark {} for _ in 0..len] }
+        if marks.len() != len || marks.all({ m => m.is_own() }) { continue }
         let (keys, from) = woven(s.actors[i].keys, marks)
         s.actors[i].keys = keys
         if own { trail.keys(i, [marks[k].clone() for k in from]) }
     }
-    if s.camera is .Some(c) {
-        // Of two that start together, the one written last stays.
-        let shots = c.shots.clone()
-        shots.sort_by { a, b => a.start.cmp(b.start) }
-        let out: Vec<bm.spec.Shot> = []
-        for x in shots {
-            if !out.is_empty() && out[out.len() - 1].start == x.start { out.truncate(out.len() - 1) }
-            if x.start < s.duration { out.push(x.clone()) }
-        }
-        s.camera = .Some(bm.spec.Camera { shots: out, ..c.clone() })
+    if !e.shots.is_empty() && s.camera is .Some(c) {
+        let own = c.clone()
+        cut_in(mut own, e.shots, s.duration, mut trail, mut n)
+        s.camera = .Some(own)
     }
-    trail
+    (trail, n.items)
 }
