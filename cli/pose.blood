@@ -1,0 +1,154 @@
+/// `bm pose`: the numbers behind a frame, so that a program can check its own animation.
+namespace bmcli.pose
+
+@derive(std.Json)
+pub struct Point { x: f64, y: f64 }
+
+@derive(std.Json)
+pub struct Bone { id: str, start: Point, tip: Point, angle: f64 }
+
+/// `attachment` is null when the slot shows nothing.
+@derive(std.Json)
+pub struct Slot { id: str, attachment: Option<str>, skin: Option<str>, opacity: f64 }
+
+/// `error` is the distance in pixels between the chain's tip and its target.
+@derive(std.Json)
+pub struct Ik { id: str, active: bool, error: f64 }
+
+@derive(std.Json)
+pub struct Bounds { x: f64, y: f64, width: f64, height: f64 }
+
+@derive(std.Json)
+pub struct Actor {
+    id: str
+    visible: bool
+    opacity: f64
+    expression: Option<str>
+    bounds: Option<Bounds>
+    /// Slots from back to front.
+    slots: Vec<Slot>
+    bones: Vec<Bone>
+    ik: Vec<Ik>
+}
+
+@derive(std.Json)
+pub struct Camera { x: f64, y: f64, zoom: f64, angle: f64 }
+
+@derive(std.Json)
+pub struct Step { tick: u64, x: f64, y: f64 }
+
+/// Positions are canvas pixels as they appear on screen, after the camera.
+@derive(std.Json)
+pub struct Report { tick: u64, camera: Camera, actors: Vec<Actor>, trail: Option<Vec<Step>> }
+
+/// Two decimals, which is finer than a pixel can show.
+priv fn short(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+priv fn point(t: svg.Transform, x: f64, y: f64) -> Point {
+    let q = t.apply(x, y)
+    Point { x: short(q.x), y: short(q.y) }
+}
+
+priv fn skin_of(rig: bm.model.Rig, part: u64, set: u32) -> Option<str> {
+    let p = rig.parts[part]
+    let key = (p.slot.to_u64() << 32) | p.name.to_u64()
+    if set.to_u64() < rig.skin_sets.len() {
+        for s in rig.skin_sets[set.to_u64()] {
+            if rig.skins[s.to_u64()].parts.lookup(key) == .Some(part.to_u32()) { return .Some(rig.skin_names[s.to_u64()].clone()) }
+        }
+    }
+    .Some("default")
+}
+
+pub fn report(p: bm.eval.Prepared, tick: u64) -> Report {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, tick.to_f64(), mut f)
+    let actors: Vec<Actor> = []
+    for i in 0..p.model.actors.len() {
+        let m = p.model.actors[i]
+        let rig = p.model.rigs[m.rig.to_u64()]
+        let a = f.actors[i]
+        let screen = bm.eval.layer_transform(p, f, bm.eval.root_layer(p.model, i.to_u32()))
+        let world = svg.tf_mul(screen, a.world)
+        let bones: Vec<Bone> = []
+        for k in 0..a.bones.len() {
+            let s = bm.pose.project(rig, a.bones[k].start)
+            let t = bm.pose.project(rig, a.bones[k].tip)
+            bones.push(Bone {
+                id: rig.bone_names[k].clone(), start: point(world, s.x, s.y), tip: point(world, t.x, t.y),
+                angle: short(bm.num.deg(a.bones[k].m.heading())),
+            })
+        }
+        let slots: Vec<Slot> = []
+        for o in a.order {
+            let s = a.slots[o.to_u64()]
+            let shown = s.part >= 0
+            slots.push(Slot {
+                id: rig.slot_names[o.to_u64()].clone(),
+                attachment: if shown { .Some(rig.names[rig.parts[s.part.to_u64()].name.to_u64()].clone()) } else { .None },
+                skin: if shown { skin_of(rig, s.part.to_u64(), a.skins) } else { .None }, opacity: short(s.opacity),
+            })
+        }
+        let ik: Vec<Ik> = []
+        for k in 0..a.iks.len() {
+            ik.push(Ik {
+                id: rig.ik_names[k].clone(), active: a.iks[k].placed && a.iks[k].mix > 0.0, error: short(a.iks[k].error),
+            })
+        }
+        let bounds: Option<Bounds> = .None
+        if a.bounds.valid {
+            let b = bm.camera.Box.empty()
+            for (x, y) in [
+                (a.bounds.x0, a.bounds.y0), (a.bounds.x1, a.bounds.y0), (a.bounds.x1, a.bounds.y1),
+                (a.bounds.x0, a.bounds.y1),
+            ] {
+                let q = screen.apply(x, y)
+                b = b.add(q.x, q.y, 0.0)
+            }
+            bounds = .Some(Bounds { x: short(b.x0), y: short(b.y0), width: short(b.x1 - b.x0), height: short(b.y1 - b.y0) })
+        }
+        let face: Option<str> = if a.expression >= 0 {
+            .Some(rig.expression_names[a.expression.to_u64()].clone())
+        } else { .None }
+        actors.push(Actor {
+            id: m.id.clone(), visible: a.visible, opacity: short(a.opacity), expression: face, bounds, slots, bones, ik,
+        })
+    }
+    let v = f.view
+    let camera = Camera {
+        x: short(v.x), y: short(v.y), zoom: short(bm.num.div_or(1.0, v.span, 1.0)), angle: short(bm.num.deg(v.angle)),
+    }
+    Report { tick, camera, actors, trail: .None }
+}
+
+/// The tip of one bone at every tick, on screen.
+priv fn trail(p: bm.eval.Prepared, spec: str) -> Vec<Step> fails { bmcli.Failure } {
+    let parts = spec.split("/")
+    for i in 0..p.model.actors.len() {
+        if parts.len() != 2 || p.model.actors[i].id != parts[0] { continue }
+        let rig = p.model.rigs[p.model.actors[i].rig.to_u64()]
+        for b in 0..rig.bone_names.len() {
+            if rig.bone_names[b] != parts[1] { continue }
+            let f = bm.eval.Frame.new()
+            let out: Vec<Step> = []
+            for t in 0..p.model.duration.to_u64() {
+                bm.eval.frame(p, t.to_f64(), mut f)
+                let q = bm.eval.corner(rig, f.actors[i], b.to_i32())
+                let s = bm.eval.layer_transform(p, f, bm.eval.root_layer(p.model, i.to_u32())).apply(q.x, q.y)
+                out.push(Step { tick: t, x: short(s.x), y: short(s.y) })
+            }
+            return out
+        }
+    }
+    fail bmcli.failure(bmcli.USAGE, "usage", "--trail takes ACTOR/BONE, and there is no \"$spec\"")
+}
+
+pub fn pose(a: bmcli.Pose) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let p = bmcli.command.load(a.scene)?
+    if a.frame >= p.model.duration.to_u64() {
+        fail bmcli.failure(bmcli.USAGE, "usage", "tick ${a.frame} is not in the scene, which has ticks 0 to ${p.model.duration - 1}")
+    }
+    let r = report(p, a.frame)
+    if a.trail is .Some(t) { r.trail = .Some(trail(p, t)?) }
+    bmcli.command.say(std.json.encode(r))?
+}

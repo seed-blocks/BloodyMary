@@ -1,13 +1,126 @@
+/// `bm`: check, render, inspect and convert scene files. Made for programs to call: every answer
+/// can be JSON and every failure has its own exit code.
 namespace bmcli
 
-pub fn greet() -> str {
-    "hello from bmcli\n"
+/// Exit codes.
+pub const INVALID: u8 = 1
+pub const USAGE: u8 = 2
+pub const IO: u8 = 3
+pub const ENCODER: u8 = 4
+pub const LOSSY: u8 = 5
+
+/// Why a command stopped.
+@derive(std.Json, std.Show, std.Eq)
+pub struct Failure {
+    exit: u8
+    error: str
+    message: str
+    notes: Vec<bm.check.Note> = []
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+pub fn failure(exit: u8, error: str, move message: str) -> Failure {
+    Failure { exit, error: error.clone(), message }
 }
 
-test "greets" {
-    assert greet() == "hello from bmcli\n"
+/// Write a starter scene
+@derive(cli.Command)
+pub struct New {
+    @cli.Command(positional: true, help: "stick or humanoid")
+    kind: str
+    @cli.Command(short: "o", help: "File to write (default: standard output)")
+    out: Option<str>
+}
+
+/// Check a scene and print every problem
+@derive(cli.Command)
+pub struct Check {
+    @cli.Command(positional: true, help: "Scene file")
+    scene: str
+    @cli.Command(help: "Print JSON")
+    json: bool
+}
+
+/// Render to .mp4, .webm, .gif, .apng, .png, .jpg or .svg
+@derive(cli.Command)
+pub struct Render {
+    @cli.Command(positional: true, help: "Scene file")
+    scene: str
+    @cli.Command(short: "o", help: "Output file; %04d in the name writes numbered stills")
+    out: str
+    @cli.Command(help: "Render this tick only")
+    frame: Option<u64>
+    @cli.Command(help: "Ticks A up to, not including, B", value_name: "A:B")
+    frames: Option<str>
+    @cli.Command(help: "Output size (default: the canvas)", value_name: "WxH")
+    size: Option<str>
+    @cli.Command(help: "Video CRF 0-51, lower is better (default 18)")
+    quality: Option<u64>
+    @cli.Command(help: "One PNG of evenly spaced frames, C across and R down", value_name: "CxR")
+    sheet: Option<str>
+    @cli.Command(help: "Print errors as JSON")
+    json: bool
+}
+
+/// Print where everything is at a tick, as JSON
+@derive(cli.Command)
+pub struct Pose {
+    @cli.Command(positional: true, help: "Scene file")
+    scene: str
+    @cli.Command(help: "The tick")
+    frame: u64
+    @cli.Command(help: "Also print this bone's tip at every tick", value_name: "ACTOR/BONE")
+    trail: Option<str>
+    @cli.Command(help: "Print errors as JSON")
+    json: bool
+}
+
+/// Headless character animation
+@derive(cli.Command)
+@cli.Command(name: "bm", version: "0.1.0")
+pub enum Command {
+    New(New)
+    /// Print the JSON Schema of scene files
+    Schema
+    Check(Check)
+    Render(Render)
+    Pose(Pose)
+}
+
+priv fn run(c: Command) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Failure } {
+    match c {
+        .New(a) => bmcli.command.create(a)?,
+        .Schema => bmcli.command.say(std.json.encode_pretty(bm.spec.schema()))?,
+        .Check(a) => bmcli.command.check(a)?,
+        .Render(a) => bmcli.render.render(a)?,
+        .Pose(a) => bmcli.pose.pose(a)?,
+    }
+}
+
+priv fn wants_json(c: Command) -> bool {
+    match c {
+        .Check(a) => a.json,
+        .Render(a) => a.json,
+        .Pose(a) => a.json,
+        _ => false,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let c = cli.parse<Command>(std.os.args()) catch { u => return cli.report(u) }
+    try {
+        run(c)?
+        0
+    } catch {
+        Failure { exit, error, message, notes } => {
+            if message.is_empty() { return exit }
+            if wants_json(c) {
+                let whole = Failure { exit, error, message, notes }
+                let _ = try std.sys.Stdio.write_out("${std.json.encode(whole)}\n")
+            } else {
+                for n in notes { std.sys.Stdio.eprintln(bmcli.command.line(n)) }
+                std.sys.Stdio.eprintln("bm: $message")
+            }
+            exit
+        }
+    }
 }

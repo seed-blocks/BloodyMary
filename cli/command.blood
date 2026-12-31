@@ -1,0 +1,97 @@
+/// What the commands share: reading a scene, printing, and `check`.
+namespace bmcli.command
+
+pub fn line(n: bm.check.Note) -> str {
+    let level = if n.level is .Error { "error" } else { "warning" }
+    let hint = if n.hint.is_empty() { "" } else { "\n  hint: ${n.hint}" }
+    "$level ${n.code.text()} ${n.path}: ${n.message}$hint"
+}
+
+/// Prints text with a line end.
+pub fn say(text: str) needs { std.sys.Stdio } fails { bmcli.Failure } {
+    std.sys.Stdio.write_out("$text\n") catch {
+        e => fail bmcli.failure(bmcli.IO, "io", "could not write to standard output: $e")
+    }
+}
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { bmcli.Failure } {
+    std.sys.Fs.read(path) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not read $path: $e") }
+}
+
+pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { bmcli.Failure } {
+    std.sys.Fs.write_atomic(path, bytes) catch {
+        e => fail bmcli.failure(bmcli.IO, "io", "could not write $path: $e")
+    }
+}
+
+/// Parses and compiles a scene file, with the assets it names next to it.
+pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
+    let bytes = read(path)?
+    let text = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { at } => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path is not UTF-8 at byte $at")
+    }
+    let scene = bm.spec.parse(text) catch {
+        e => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path: ${e.format_in(bytes)}")
+    }
+    let files = bm.check.Assets.none()
+    let folder = std.path.parent(path) ?? "."
+    for a in scene.assets {
+        // A file that cannot be read is a note on the asset, with every other problem.
+        let full = std.path.join(if folder.is_empty() { "." } else { folder }, a.path)
+        if (try std.sys.Fs.read(full)) is .Ok(b) { files.files.insert(a.id.clone(), b.clone()) }
+    }
+    bm.check.compile(scene, files)
+}
+
+/// A scene that is ready to evaluate, or a failure with every note.
+pub fn load(path: str) -> bm.eval.Prepared needs { std.sys.Fs } fails { bmcli.Failure } {
+    let c = compile(path)?
+    let notes = c.notes.clone()
+    let .Some(m) = move c.model else {
+        let n: u64 = 0
+        for x in notes { if x.level is .Error { n += 1 } }
+        fail bmcli.Failure {
+            exit: bmcli.INVALID, error: "invalid_scene", message: "$path has $n error${if n == 1 { "" } else { "s" }}",
+            notes,
+        }
+    }
+    bm.eval.prepare(move m)
+}
+
+@derive(std.Json)
+priv struct Report { ok: bool, notes: Vec<bm.check.Note> }
+
+pub fn check(a: bmcli.Check) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let c = compile(a.scene)?
+    let ok = c.model.is_some()
+    if a.json {
+        say(std.json.encode(Report { ok, notes: c.notes.clone() }))?
+        // The report has said it all, so main must not print a second object.
+        if !ok { fail bmcli.Failure { exit: bmcli.INVALID, error: "", message: "" } }
+        return
+    }
+    for n in c.notes { say(line(n))? }
+    if !ok { fail bmcli.failure(bmcli.INVALID, "invalid_scene", "${a.scene} has errors") }
+    say("${a.scene} is ok")?
+}
+
+/// Two whole numbers around `mark`, as in `640x480` or `10:20`.
+pub fn pair(text: str, mark: str, flag: str) -> (u64, u64) fails { bmcli.Failure } {
+    let parts = text.split(mark)
+    if parts.len() == 2 {
+        let a: Option<u64> = try std.num.parse_u64(parts[0])
+        let b: Option<u64> = try std.num.parse_u64(parts[1])
+        if a is .Some(x) && b is .Some(y) { return (x, y) }
+    }
+    fail bmcli.failure(bmcli.USAGE, "usage", "$flag takes two whole numbers around \"$mark\", not \"$text\"")
+}
+
+pub fn create(a: bmcli.New) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let scene = match a.kind {
+        "stick" => bm.preset.stick(),
+        "humanoid" => bm.preset.humanoid(),
+        _ => fail bmcli.failure(bmcli.USAGE, "usage", "there is no starter \"${a.kind}\"; use stick or humanoid"),
+    }
+    let text = bm.spec.write(scene)
+    if a.out is .Some(path) { write(path, "$text\n")? } else { say(text)? }
+}

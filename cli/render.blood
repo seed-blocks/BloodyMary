@@ -1,0 +1,209 @@
+/// `bm render`: a scene to pictures and clips. The file name chooses the format.
+namespace bmcli.render
+
+@derive(Copy, std.Eq)
+priv enum Format { Mp4, Webm, Gif, Apng, Png, Jpg, Svg }
+
+priv fn format_of(path: str) -> Option<Format> {
+    let low = std.text.ascii_lower_str(path)
+    if low.ends_with(".mp4") { return .Some(.Mp4) }
+    if low.ends_with(".webm") { return .Some(.Webm) }
+    if low.ends_with(".gif") { return .Some(.Gif) }
+    if low.ends_with(".apng") { return .Some(.Apng) }
+    if low.ends_with(".png") { return .Some(.Png) }
+    if low.ends_with(".jpg") || low.ends_with(".jpeg") { return .Some(.Jpg) }
+    if low.ends_with(".svg") { return .Some(.Svg) }
+    .None
+}
+
+/// The number placeholder in a name, as its start, its end and its width: `%d` or `%04d`.
+pub fn placeholder(name: str) -> Option<(u64, u64, u64)> {
+    let at = name.find("%") catch { NotFound { .. } => return .None }
+    let i = at + 1
+    let width: u64 = 0
+    while i < name.len() && name.byte(i) >= '0' && name.byte(i) <= '9' && width < 100 {
+        width = width * 10 + (name.byte(i) - '0').to_u64()
+        i += 1
+    }
+    if i < name.len() && name.byte(i) == 'd' { .Some((at, i + 1, width)) } else { .None }
+}
+
+pub fn numbered(name: str, n: u64) -> str {
+    let .Some((from, to, width)) = placeholder(name) else { return name.clone() }
+    let digits = "$n"
+    let zeros = ""
+    for _ in digits.len()..std.num.max(width, digits.len()) { zeros.push("0") }
+    "${name[..from]}$zeros$digits${name[to..]}"
+}
+
+/// Draws ticks of one scene at one size.
+priv struct Camera { frame: bm.eval.Frame, items: Vec<bm.draw.Item>, renderer: bm.raster.Renderer }
+
+priv fn Camera.new(p: bm.eval.Prepared, w: u32, h: u32) -> Camera fails { bmcli.Failure } {
+    let renderer = bm.raster.Renderer.new(p, w, h) catch {
+        e => fail bmcli.failure(bmcli.USAGE, "usage", "cannot draw at $w by $h: $e")
+    }
+    Camera { frame: bm.eval.Frame.new(), items: [], renderer }
+}
+
+priv fn Camera.shoot(mut c: Camera, p: bm.eval.Prepared, tick: u64, mut out: Vec<u8>) {
+    bm.eval.frame(p, tick.to_f64(), mut c.frame)
+    bm.draw.list(p, c.frame, mut c.items)
+    c.renderer.render(p, c.items, mut out)
+}
+
+priv fn encoded(move got: Option<Vec<u8>>) -> Vec<u8> fails { bmcli.Failure } {
+    got ?? { fail bmcli.failure(bmcli.ENCODER, "encoder", "the picture could not be encoded") }
+}
+
+/// Straight RGBA over white, for formats without alpha.
+priv fn over_white(mut px: Vec<u8>) {
+    let i: u64 = 0
+    while i + 3 < px.len() {
+        let a = px[i + 3].to_u32()
+        for c in 0..3u64 { px[i + c] = ((px[i + c].to_u32() * a + 255 * (255 - a) + 127) / 255).to_u8() }
+        px[i + 3] = 255
+        i += 4
+    }
+}
+
+priv fn still(mut c: Camera, p: bm.eval.Prepared, f: Format, tick: u64, w: u32, h: u32) -> Vec<u8> fails { bmcli.Failure } {
+    if f is .Svg {
+        bm.eval.frame(p, tick.to_f64(), mut c.frame)
+        bm.draw.list(p, c.frame, mut c.items)
+        return encoded((try bm.svgout.write(p, c.items)).ok())?
+    }
+    let pixels: Vec<u8> = []
+    c.shoot(p, tick, mut pixels)
+    if f is .Jpg {
+        over_white(mut pixels)
+        return encoded((try image.jpeg_encode(image.Image { w, h, pixels }, 94)).ok())?
+    }
+    encoded((try image.png_encode(image.Image { w, h, pixels })).ok())?
+}
+
+/// One PNG of `cols` by `rows` evenly spaced ticks from `from` to `to`, with their ticks printed.
+priv fn sheet(
+    a: bmcli.Render, p: bm.eval.Prepared, from: u64, to: u64, cols: u64, rows: u64, w: u32, h: u32,
+) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let gap: u64 = 2
+    let (cw, ch) = (w.to_u64(), h.to_u64())
+    let (sw, sh) = (cols * (cw + gap) + gap, rows * (ch + gap) + gap)
+    if cols == 0 || rows == 0 || sw > 16384 || sh > 16384 {
+        fail bmcli.failure(bmcli.USAGE, "usage", "a sheet of $cols by $rows cells of $w by $h is empty or too large")
+    }
+    let out: Vec<u8> = Vec.filled(sw * sh * 4, 128)
+    for i in 0..sw * sh { out[i * 4 + 3] = 255 }
+    let c = Camera.new(p, w, h)?
+    let pixels: Vec<u8> = []
+    let ticks: Vec<str> = []
+    for k in 0..cols * rows {
+        let tick = from + k * (to - from) / (cols * rows)
+        ticks.push("$tick")
+        c.shoot(p, tick, mut pixels)
+        over_white(mut pixels)
+        let (x, y) = (gap + (k % cols) * (cw + gap), gap + (k / cols) * (ch + gap))
+        for row in 0..ch {
+            let at = ((y + row) * sw + x) * 4
+            let cells = out.slice_mut(at, at + cw * 4)
+            for i in 0..cw * 4 { cells[i] = pixels[row * cw * 4 + i] }
+        }
+    }
+    let png = encoded((try image.png_encode(image.Image { w: sw.to_u32(), h: sh.to_u32(), pixels: out })).ok())?
+    bmcli.command.write(a.out, png)?
+    bmcli.command.say("ticks, row by row: ${std.text.join(ticks, " ")}")?
+}
+
+priv fn animate(
+    a: bmcli.Render, p: bm.eval.Prepared, f: Format, from: u64, to: u64, w: u32, h: u32,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
+    let c = Camera.new(p, w, h)?
+    let pixels: Vec<u8> = []
+    match f {
+        .Apng => {
+            let out = bm.apng.Writer.new(w, h, p.model.fps, (to - from).to_u32())
+            for t in from..to { c.shoot(p, t, mut pixels); out.frame(pixels) }
+            bmcli.command.write(a.out, out.finish())?
+        }
+        .Gif => {
+            if p.model.fps > 50 {
+                fail bmcli.failure(bmcli.USAGE, "gif_fps", "GIF holds up to 50 frames a second, and the scene has ${p.model.fps}")
+            }
+            // Two passes: the palette needs every colour before the first frame can be written.
+            let counter = bm.gif.Counter.new()
+            for t in from..to { c.shoot(p, t, mut pixels); counter.add(pixels) }
+            let soft = !p.model.images.is_empty() || (p.model.background.is_some() && !(p.model.background is .Some(.Solid { .. })))
+            let out = bm.gif.Writer.new(w, h, p.model.fps, counter.palette(), soft)
+            for t in from..to { c.shoot(p, t, mut pixels); out.frame(pixels) }
+            bmcli.command.write(a.out, out.finish())?
+        }
+        _ => {
+            let mp4 = f is .Mp4
+            let quality: Option<u32> = if a.quality is .Some(q) { .Some(q.to_u32()) } else { .None }
+            let job = bmcli.video.Job {
+                container: if mp4 { .Mp4 } else { .Webm }, width: if mp4 { w + w % 2 } else { w },
+                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality,
+            }
+            provide { bmcli.video.Encoder.Ffmpeg } {
+                bmcli.video.export(job, to - from, { i, mut buffer =>
+                    if mp4 {
+                        c.shoot(p, from + i, mut pixels)
+                        let _ = bmcli.video.matte_even(pixels, w, h, mut buffer)
+                    } else { c.shoot(p, from + i, mut buffer) }
+                }) catch { e => fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message) }
+            }
+        }
+    }
+}
+
+pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
+    let .Some(f) = format_of(a.out) else {
+        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg or .svg")
+    }
+    if a.quality is .Some(q) && q > 51 { fail bmcli.failure(bmcli.USAGE, "usage", "--quality is 0 to 51") }
+    let p = bmcli.command.load(a.scene)?
+    let (from, to) = (0u64, p.model.duration.to_u64())
+    if a.frames is .Some(r) {
+        let (x, y) = bmcli.command.pair(r, ":", "--frames")?
+        from = x
+        to = y
+    }
+    if a.frame is .Some(t) {
+        from = t
+        to = t + 1
+    }
+    if from >= to || to > p.model.duration.to_u64() {
+        fail bmcli.failure(bmcli.USAGE, "usage", "ticks $from to $to are not in the scene, which has ticks 0 to ${p.model.duration - 1}")
+    }
+    let (w, h) = (p.model.width, p.model.height)
+    if a.size is .Some(s) {
+        let (x, y) = bmcli.command.pair(s, "x", "--size")?
+        if x < 1 || y < 1 || x > 16384 || y > 16384 || x * y > 67108864 {
+            fail bmcli.failure(bmcli.USAGE, "usage", "--size is 1 to 16384 a side and at most 67108864 pixels")
+        }
+        w = x.to_u32()
+        h = y.to_u32()
+    }
+    if a.sheet is .Some(s) {
+        if !(f is .Png) { fail bmcli.failure(bmcli.USAGE, "usage", "--sheet writes a .png") }
+        let (cols, rows) = bmcli.command.pair(s, "x", "--sheet")?
+        if a.size is .None && w > 320 {
+            h = std.num.max((h.to_u64() * 320 / w.to_u64()).to_u32(), 1)
+            w = 320
+        }
+        sheet(a, p, from, to, cols, rows, w, h)?
+        return
+    }
+    if !(f is .Png | .Jpg | .Svg) {
+        animate(a, p, f, from, to, w, h)?
+        return
+    }
+    let many = placeholder(a.out).is_some()
+    if !many && a.frame is .None && a.frames.is_some() && to - from > 1 {
+        fail bmcli.failure(bmcli.USAGE, "usage", "put %04d in the output name to write more than one still")
+    }
+    let c = Camera.new(p, w, h)?
+    for t in from..(if many { to } else { from + 1 }) {
+        bmcli.command.write(numbered(a.out, t), still(mut c, p, f, t, w, h)?)?
+    }
+}
