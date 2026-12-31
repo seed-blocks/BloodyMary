@@ -144,37 +144,68 @@ priv fn repeat(mut written: Vec<bm.model.Channel>, own: Vec<bm.model.Channel>, r
     }
 }
 
-/// Adds one freeze to a clock, in the order of their starts.
-priv fn stop_at(mut clock: Vec<bm.model.Freeze>, at: f64, ticks: i64) {
-    let f = bm.model.Freeze { start: bm.num.Coord.check(at) ?? 0.0, ticks: bm.num.Coord.check(ticks.to_f64()) ?? 0.0 }
-    clock.push(f)
-    let k = clock.len() - 1
-    while k > 0 && clock[k - 1].start > at {
-        clock[k] = clock[k - 1]
-        k -= 1
+/// The next stop of an actor and when it comes on the screen, as far as is known. `t` counts in sixteenths,
+/// below zero, so the first on the screen comes out of the heap first.
+@derive(Copy, std.Eq, std.Ord)
+priv struct Turn { t: i64, actor: i64 }
+
+/// How far the walk through the stops has come on one actor: `clock` holds the freezes it has passed.
+priv struct Pass { clock: Vec<bm.model.Freeze>, said: Vec<bm.model.Freeze>, freezes: u64, stops: Vec<bm.act.Stop>, next: u64 }
+
+/// Takes the actor's own freezes before scene tick `t`, and answers what its clock shows then.
+priv fn Pass.to(mut p: Pass, t: f64) -> f64 {
+    while p.freezes < p.said.len() && bm.model.tick_of(p.clock, 0.0 + p.said[p.freezes].start) < t {
+        bm.model.freeze(mut p.clock, 0.0 + p.said[p.freezes].start, 0.0 + p.said[p.freezes].ticks)
+        p.freezes += 1
     }
-    clock[k] = f
+    bm.model.own_time(p.clock, t)
+}
+
+/// When the next stop comes. A freeze of the actor's own before it makes it late.
+priv fn Pass.turn(mut p: Pass, actor: u64) -> Option<Turn> {
+    if p.next >= p.stops.len() { return .None }
+    let own = p.stops[p.next].at
+    // The freezes still to come before it. Those that were passed are on the clock already.
+    let passed = if p.freezes == 0 { 0.0 } else { p.said[p.freezes - 1].late + p.said[p.freezes - 1].ticks }
+    let late = bm.num.max(0.0, bm.model.tick_of(p.said, own) - own - passed)
+    .Some(Turn { t: -(16.0 * (bm.model.tick_of(p.clock, own) + late)).round().to_i64(), actor: -actor.to_i64() })
 }
 
 /// Holds the actors of each blow, and those it names, from the moment it lands. A stop makes what comes
-/// after it late, so the first one on the screen goes first.
-priv fn hold(mut actors: Vec<bm.model.Actor>, scope: Scope, stops: Vec<(u64, f64, i64, Vec<str>)>) {
-    let done = Vec.filled(stops.len(), false)
-    for _ in 0..stops.len() {
-        let first: u64 = 0
-        while done[first] { first += 1 }
-        for i in first + 1..stops.len() {
-            if !done[i] && actors[stops[i].0].tick_of(stops[i].1) < actors[stops[first].0].tick_of(stops[first].1) { first = i }
+/// after it late, so they are walked once, in the order of the screen.
+priv fn hold(mut actors: Vec<bm.model.Actor>, scope: Scope, move stops: Vec<Vec<bm.act.Stop>>) {
+    let all: Vec<Pass> = []
+    let heap = std.BinaryHeap.new<Turn>()
+    let who: u64 = 0
+    for list in move stops {
+        list.sort_by { a, b => a.at.cmp(b.at) }
+        let p = Pass { clock: [], said: [], freezes: 0, stops: list, next: 0 }
+        for f in actors[who].freezes { bm.model.freeze(mut p.said, 0.0 + f.start, 0.0 + f.ticks) }
+        if p.turn(who) is .Some(x) { heap.push(x) }
+        all.push(p)
+        who += 1
+    }
+    while heap.pop() is .Some(x) {
+        let i = (-x.actor).to_u64()
+        let .Some(now) = all[i].turn(i) else { continue }
+        // Another blow has made this one late since.
+        if now.t != x.t { heap.push(now); continue }
+        let tick = -now.t.to_f64() / 16.0
+        let blow = all[i].stops[all[i].next].clone()
+        all[i].next += 1
+        let held: Vec<u64> = [i]
+        for id in blow.others {
+            if scope.actors.index.lookup(id) is .Some(k) && !held.contains(k.to_u64()) { held.push(k.to_u64()) }
         }
-        done[first] = true
-        let (who, own, ticks) = (stops[first].0, stops[first].1, stops[first].2)
-        let tick = actors[who].tick_of(own)
-        stop_at(mut actors[who].freezes, own, ticks)
-        for id in stops[first].3 {
-            let .Some(i) = scope.actors.index.lookup(id) else { continue }
-            let k = i.to_u64()
-            if k != who { let at = actors[k].time(tick); stop_at(mut actors[k].freezes, at, ticks) }
+        for k in held {
+            let own = if k == i { let _ = all[k].to(tick); blow.at } else { all[k].to(tick) }
+            bm.model.freeze(mut all[k].clock, own, blow.ticks.to_f64())
         }
+        if all[i].turn(i) is .Some(y) { heap.push(y) }
+    }
+    for i in 0..all.len() {
+        let _ = all[i].to(1.0e12)
+        actors[i].freezes = all[i].clock.clone()
     }
 }
 
@@ -218,7 +249,7 @@ priv fn act(
         }
     }
     if n.errors > 0 { return [] }
-    let stops: Vec<(u64, f64, i64, Vec<str>)> = []
+    let stops: Vec<Vec<bm.act.Stop>> = [[] for _ in 0..actors.len()]
     let marks: Vec<(u64, str, f64)> = []
     for i in 0..actors.len() {
         if s.actors[i].actions.is_empty() { continue }
@@ -239,18 +270,18 @@ priv fn act(
         actors[i].freezes = w.freezes
         actors[i].sneaks = w.sneaks
         for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
-        for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
+        stops[i] = w.stops.clone()
         for x in s.actors[i].actions {
             if x is .Hit { start: .Some(t), force, .. } && bm.num.Coord.check(t.to_f64()) is .Some(at) { actors[i].struck.push((at, bm.num.Gain.check(force) ?? 1.0)) }
         }
     }
     if n.errors > 0 { return [] }
-    hold(mut actors, scope, stops)
+    hold(mut actors, scope, move stops)
     let out: Vec<bm.model.Moment> = []
     for x in marks {
         let tick = actors[x.0].tick_of(x.2)
         // A freeze ends when its actor goes on.
-        if x.1.ends_with(".end") { for f in actors[x.0].freezes { if f.start == x.2 && frozen(s.actors[x.0], x.1) { tick += f.ticks } } }
+        if x.1.ends_with(".end") { if frozen(s.actors[x.0], x.1) { tick = actors[x.0].tick_of(x.2 + 0.5) - 0.5 } }
         out.push(bm.model.Moment { name: x.1.clone(), tick: tick.to_i64() })
     }
     out
