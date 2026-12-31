@@ -46,15 +46,15 @@ const groups = written.map((group) => ({
     return { ...h, labels, at: at.toFixed(2), text: counted(h.text), code, scene: clip.scene, width: clip.size[0], height: clip.size[1], kind: clip.alpha ? "picture" : clip.options || clip.strip ? "still" : "film" };
   }),
   list: group.list.map(([id, start, text, words = true]) => {
-    const fits = bm.features.filter((f) => f.name.startsWith(start));
+    const fits = bm.features.filter((f) => f.write.startsWith(start));
     if (fits.length !== 1) fail(`"${start}" fits ${fits.length} features of bm`);
-    if (found.has(fits[0].name)) fail(`"${start}" stands on the page twice`);
-    found.set(fits[0].name, id);
+    if (found.has(fits[0].write)) fail(`"${start}" stands on the page twice`);
+    found.set(fits[0].write, id);
     return { id, text: counted(text), words: words ? fits[0].words : [], chapter: fits[0].chapter };
   }),
 }));
 
-const missing = bm.features.filter((f) => !found.has(f.name)).map((f) => f.name);
+const missing = bm.features.filter((f) => !found.has(f.write)).map((f) => `${f.name}: ${f.write}`);
 if (missing.length) fail(`these features of bm are not on the page:\n  ${missing.join("\n  ")}`);
 const ids = groups.flatMap((g) => [g.id, ...g.highlights.map((h) => h.id), ...g.list.map((i) => i.id)]);
 const twice = ids.filter((id, i) => ids.indexOf(id) !== i);

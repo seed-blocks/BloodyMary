@@ -108,6 +108,11 @@ const things = groups.map((g) => ({
   group: g, head: plain(g.querySelector("h2").textContent), all: g.querySelector(".all"), box: g.querySelector(".highlights"),
   items: [...g.querySelectorAll(".highlight, .list li")].map((el) => ({ el, text: plain(el.matches("li") ? el.textContent : el.querySelector(".says").textContent) })),
 }));
+// a link of the page to something that the search has put away ends the search first
+addEventListener("click", (e) => {
+  const to = e.target.closest?.('main a[href^="#"]')?.hash.slice(1);
+  if (to && $(to)?.closest("[hidden]")) { word.value = ""; word.oninput(); }
+});
 $("find").hidden = false;
 $("find").onsubmit = (e) => { e.preventDefault(); groups.find((g) => !g.hidden)?.scrollIntoView(); };
 word.oninput = () => {
@@ -125,7 +130,7 @@ word.oninput = () => {
     group.hidden = shown === 0;
     all.hidden = listed === 0;
     box.hidden = large === 0;
-    links.get(group.id).classList.toggle("empty", shown === 0);
+    links.get(group.id).parentElement.hidden = shown === 0;
     hits += shown;
   }
   $("nothing").hidden = hits > 0;
