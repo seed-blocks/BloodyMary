@@ -548,6 +548,18 @@ priv fn Stage.charge(mut s: Stage, ticks: f64, mut n: bm.check.Notes, at: str) -
     false
 }
 
+/// The one way for an action into the stage: its ticks are counted first. Answers when it ends.
+priv fn Stage.keep(mut s: Stage, move r: Run, mut n: bm.check.Notes, at: str) -> f64 {
+    let (start, end) = (r.start, r.end)
+    if end > MAX_TICKS {
+        n.err(.OutOfRange, at.clone(), "this ends after tick $MAX_TICKS, the most that one actor can act")
+        return start
+    }
+    if !s.charge(end - start, mut n, at) { return start }
+    s.runs.push(r)
+    end
+}
+
 /// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into
 /// if that one need not begin after `wait`.
 priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, wait: f64, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
@@ -636,8 +648,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
             }
             run.front = stands(s, run, true)
             run.back = stands(s, run, false)
-            s.runs.push(run)
-            return t + wait
+            return s.keep(run, mut n, at)
         }
         let set = Setting {
             start: t, x: s.now.x + v, v, face: s.face, leg: s.reach(), fps: s.fps, front: s.now.front, back: s.now.back,
@@ -648,7 +659,6 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
             n.err(.OutOfRange, at.clone(), "this move ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
             return t
         }
-        if !s.charge(bm.num.max(ticks, (c.duration ?? 0).to_f64()), mut n, at) { return t }
         run.trip = plan(set, to, c.duration, gait(style), speed, lean, energy, path, flows, from)
         run.end = (t + run.trip.length()).ceil()
         if flows && wait > run.end {
@@ -658,19 +668,14 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         // The trip that it takes over does not come back when this one ends.
         for r in mut s.runs { if r.kind is .Trip { r.end = bm.num.min(r.end, t - 0.5) } }
         s.upstage(t)
-        let end = run.end
-        s.runs.push(run)
-        return end
+        return s.keep(run, mut n, at)
     }
     if a is .Idle { .. } {
         run.kind = .Idle
         run.rank = -1
         run.end = t + (if c.duration is .Some(d) { d.to_f64() } else { (60.0 * run.pace).round() })
-        if !s.charge(run.end - t, mut n, at) { return t }
         if trip >= 0 { run.claims = upper(run.claims) }
-        let end = run.end
-        s.runs.push(run)
-        return end
+        return s.keep(run, mut n, at)
     }
     if light && trip >= 0 { run.claims = upper(run.claims) }
     if !light && trip >= 0 { s.runs[trip.to_u64()].end = t }
@@ -734,14 +739,11 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
     }
     run.end = t + bm.num.max(1.0, (run.script.end() * run.pace).round())
     if run.end > MAX_TICKS { n.err(.OutOfRange, at.clone(), "this action ends after tick $MAX_TICKS, the most that one actor can act"); return t }
-    if !s.charge(run.end - t, mut n, at) { return t }
     if run.claims[LEG_F] {
         run.front = stands(s, run, true)
         run.back = stands(s, run, false)
     }
-    let end = run.end
-    s.runs.push(run)
-    end
+    s.keep(run, mut n, at)
 }
 
 /// The rest pose for a move of one hand, before the sides are swapped back.
