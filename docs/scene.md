@@ -12,11 +12,21 @@ bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
 bm render scene.json -o out.mp4
 ```
 
-Work in that order: **check, pose, critique, sheet, render**. `bm schema` prints the full JSON Schema.
+Work in that order: **check, pose, critique, sheet, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
+
+## As tools of an agent
+
+`bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
+
+```json
+{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}
+```
+
+The tools are `schema`, `new`, `patch`, `check`, `critique`, `pose`, `sheet`, `render`, `import`, `export`, `lib_search` and `lib_show`. `sheet` answers with the picture itself: evenly spaced frames, or one still with `frame`, `onion` and `trail`. Paths count from the root, and nothing outside of it is read or written, not even a picture or a pack that a scene names. The library is `.bm/lib` in the root, then the one beside the scene; `$BM_LIB` and `~/.bm/lib` count only when they lie inside the root.
 
 ## The smallest scene
 
@@ -294,6 +304,19 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
 | `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
 
+## Changing a scene
+
+`bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
+
+```json
+[
+  {"op": "replace", "path": "/actors/0/keys/1/bones/lower/angle", "value": -120},
+  {"op": "add", "path": "/actors/0/keys/-", "value": {"t": 30, "x": 160}}
+]
+```
+
+All steps are done or none. The file is written only when the result passes the check; otherwise the notes come back, with exit code 1, and the file stays as it was. `--dry-run` never writes.
+
 ## Notes from `bm check`
 
 | Code | Meaning |
@@ -348,11 +371,22 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 
 The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. Output has no sound.
 
+Two marks help you judge motion from one still (`.png` or `.jpg`):
+
+```sh
+bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail hero/hand_r --frames 10:80
+```
+
+- `--onion N[:STEP]` lays N earlier poses (blue) and N later ones (orange), STEP ticks apart, behind the actors that move. N is at most 24.
+- `--trail ACTOR/BONE` draws the path of the bone's tip as the still's camera sees it. There is a dot for each tick, so wide gaps are fast and dense dots are slow. Every tenth tick has a larger dot, and the still's own tick a white one. `--frames` limits the path.
+
 The same scene always gives the same pixels on the same kind of processor.
 
 ## Other programs' files
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
+
+It also reads StykAnimate's `.stkz`, `.styk` and `.stykmov`, as far as their layout is known: figures, their poses and keys, joins, images and the camera. Everything else is a note, among it text, clip frames, layers with their own timeline, rigs and styles. An image has no known place on its bone and holds the bone by its bottom corners. No file made by StykAnimate itself has been tried yet.
 
 A Stick Nodes project holds shapes, brush strokes and images as pictures in front of or behind the lines of their actor. A `.nodes` figure has no pictures.
 

@@ -1,0 +1,250 @@
+namespace bm.native_tests
+
+/// A two-segment figure in a version 2 container whose parts are packed by the `zstd` program. The
+/// angles of its pose, 0.5 and 2.0, stand in a section.
+fn arm() -> Vec<u8> {
+    let rows = [
+        "53544b5a0202000002020000000000002f0100000000000016884ade9ccb9ad392849633b5382a8baeece7936c087997608093a246daf4",
+        "990100000028b52ffd04581509006652392230a7580783c9aaa416b1472da2510e9b375ce761c11ca285190b423c1a8fc88848e12e002d",
+        "003200fc861abc2efce6b108822fbb214dd6d1e1dee2baabf8d371af9d5d02df99cd3b60b23d6063ae053e8c9e8cfd78247c858b2c464f",
+        "c45c0d7c291b3298e7ccebf29b16593f0eb6eb2ebe331dece7bab135aec9840db996d74331e001f341ef7984efde00439a925d096bad83",
+        "41392c4b11d661d9a500902889d269f9dd440cebc79b0f7ab1714dacd25574572102d3f4f3218ff0af787959590b165004e74b035fda4d",
+        "f81036a328b6c3e04107d3058a086a712135e39a9812d394f00316000f13001d23f02c92613237a31454889415caba4c347ba050301800",
+        "7219cc118014001f1cccaa838c315f31250066064035b86872b715d309f1d0ee90010200000000000010000000000000001d0000000000",
+        "000020ba818bfc78b9c3ac5f0742b1ea2ff917e873b42576657b8d76968418da4463000000000000000028b52ffd045881000000000000",
+        "0000e03f00000000000000409a4ddd92",
+    ]
+    std.text.from_hex(std.text.join(rows.to_vec(), "")) ?? []
+}
+
+fn sealed(kind: u8, codec: u8, raw: Vec<u8>, mut head: Vec<u8>) -> Vec<u8> {
+    let packed = if codec == 1 { std.compress.deflate.deflate_zlib(raw) } else { raw.clone() }
+    let sizes = std.bytes.Bytes.new()
+    sizes.push_u64_le(raw.len())
+    sizes.push_u64_le(packed.len())
+    head.push(kind)
+    head.push(codec)
+    if kind != 1 && kind != 2 { return packed }
+    for _ in 0..6 { head.push(0) }
+    head.push_bytes(sizes.view_of())
+    for b in std.crypto.sha256(raw) { head.push(b) }
+    for _ in 0..8 { head.push(0) }
+    packed
+}
+
+/// A document and its two sections as a file of version 2, or of version 1 when it has no sections.
+fn packed(magic: str, text: str, sections: Vec<Vec<u8>>, codec: u8) -> Vec<u8> {
+    let raw = std.bytes.of_str(text)
+    let body = if codec == 1 { std.compress.deflate.deflate_zlib(raw) } else { raw.clone() }
+    let out = std.bytes.of_str(magic)
+    out.push(if sections.is_empty() { 1 } else { 2 })
+    out.push(codec)
+    out.push(0)
+    out.push(0)
+    let sizes = std.bytes.Bytes.new()
+    sizes.push_u64_le(raw.len())
+    sizes.push_u64_le(body.len())
+    out.push_bytes(sizes.view_of())
+    for b in std.crypto.sha256(raw) { out.push(b) }
+    if sections.is_empty() { out.push_bytes(body); return out }
+    for b in [sections.len().to_u8(), 0, 0, 0] { out.push(b) }
+    out.push_bytes(body)
+    let records: Vec<u8> = []
+    let rest: Vec<u8> = []
+    for i in 0..sections.len() { rest.push_bytes(sealed((i + 1).to_u8(), codec, sections[i], mut records)) }
+    out.push_bytes(records)
+    out.push_bytes(rest)
+    out
+}
+
+/// Writes documents the way the format notes describe them.
+struct Writer { arrays: std.bytes.Bytes, media: Vec<u8> }
+
+fn Writer.list(mut w: Writer, v: Vec<f64>, wide: bool) -> str {
+    while w.arrays.len() % 8 != 0 { w.arrays.push_byte(0) }
+    let at = w.arrays.len()
+    for x in v { if wide { w.arrays.push_u64_le(std.f64.to_bits(x)) } else { w.arrays.push_u32_le(std.f32.to_bits(x.to_f32())) } }
+    "\"S2B:${if wide { "f64" } else { "f32" }}:0:$at:${v.len()}\""
+}
+
+fn rgb(c: u32) -> str { "[${c >> 16},${c >> 8 & 255},${c & 255}]" }
+
+fn part(s: bm.pivot.Segment, place: u16) -> str {
+    let code: u8 = match s.primitive {
+        .Line => 0, .WhiteCircle => 1, .Image => 2, .FilledCircle => 3, .Ring => 4, .Text => 5, .SquareLine => 6,
+    }
+    let second = if s.second is .Some(i) { ",\"secondary\":{\"rgb\":${rgb(i.rgb)},\"a\":${i.transparency}}" } else { "" }
+    let a = "\"segment_id\":${s.joint},\"parent_id\":${s.parent},\"length\":${s.length.to_f64()},\"angle_rad\":${s.angle}"
+    let b = "\"thickness\":${s.thickness.to_f64()},\"bend_rad\":${s.bend},\"primitive_code\":$code,\"color_rgb\":${rgb(s.ink.rgb)}"
+    let c = "\"transparency\":${s.ink.transparency},\"z_order\":$place,\"extra_u16\":${s.media},\"extra_u8_a\":${s.reverse}"
+    "{$a,$b,$c,\"extra_u8_b\":${s.mirror},\"aux_code\":${s.aux}$second}"
+}
+
+fn Writer.document(mut w: Writer, d: bm.pivot.Document) -> str {
+    let figures: Vec<str> = []
+    for i in 1..d.figures.len() {
+        let f = d.figures[i]
+        let n = f.segments.len()
+        let parts: Vec<str> = [part(f.segments[k], f.ranks[k]) for k in 0..n]
+        let areas: Vec<str> = []
+        for k in 0..f.polygons.len() {
+            let p = f.polygons[k]
+            let ends: Vec<str> = ["$j" for j in p.joints]
+            areas.push("{\"polyfill_id\":$k,\"segment_ids\":[${std.text.join(ends, ",")}],\"color_rgb\":${rgb(p.ink.rgb)},\"alpha_raw\":${p.ink.transparency},\"z_order\":${f.ranks[n + k]}}")
+        }
+        let images: Vec<str> = []
+        for p in f.images {
+            images.push("{\"data_base64\":\"S2S:1:${w.media.len()}:${p.bytes.len()}\"}")
+            w.media.push_bytes(p.bytes)
+        }
+        figures.push("{\"figure_type_id\":${i + 1},\"name\":${std.json.encode(f.name)},\"segments\":[${std.text.join(parts, ",")}],\"polyfills\":[${std.text.join(areas, ",")}],\"image_assets\":[${std.text.join(images, ",")}]}")
+    }
+    let keys: Vec<str> = []
+    for k in d.keys {
+        let objects: Vec<str> = []
+        for o in k.objects {
+            let more = ""
+            if !o.lengths.is_empty() { more.push(",\"len_flag\":1,\"lengths\":${w.list([x.to_f64() for x in o.lengths], false)}") }
+            if !o.bends.is_empty() { more.push(",\"bend_flag\":1,\"bends\":${w.list(o.bends, true)}") }
+            if o.join is .Some(j) { more.push(",\"join\":{\"target_object_slot\":${j.slot},\"target_handle_id\":${j.joint}}") }
+            let a = "\"unique_id\":${o.id},\"figure_type_id\":${o.figure},\"root_x\":${o.x.to_f64()},\"root_y\":${o.y.to_f64()},\"scale\":${o.scale.to_f64()}"
+            objects.push("{$a,\"color_override_raw\":${o.color},\"field28\":${o.transparency},\"image_text_flags\":${o.mirror},\"angles\":${w.list(o.angles, true)}$more}")
+        }
+        let order: Vec<str> = ["$s" for s in k.order]
+        let camera = if k.camera is .Some(c) { ",\"camera\":{\"x\":${c.x.to_f64()},\"y\":${c.y.to_f64()},\"angle\":${c.angle},\"scale\":${c.scale.to_f64()}}" } else { "" }
+        keys.push("{\"duration_raw\":${k.duration},\"objects\":[${std.text.join(objects, ",")}],\"object_draw_order\":[${std.text.join(order, ",")}]$camera}")
+    }
+    "{\"version\":5,\"canvas_width\":${d.width},\"canvas_height\":${d.height},\"fps\":${d.fps},\"auto_easing\":${d.easing},\"figure_types\":[${std.text.join(figures, ",")}],\"keyframes\":[${std.text.join(keys, ",")}]}"
+}
+
+/// A random document of Pivot without what the notes on the native format leave out.
+fn document(mut t: std.Tape) -> bm.pivot.Document {
+    let d = bm.pivot_tests.document(mut t)
+    d.backgrounds = []
+    d.trailer = []
+    for f in mut d.figures {
+        f.outline = .None
+        f.texts = []
+        for s in mut f.segments { if s.primitive is .Text { s.primitive = .Line } }
+        for s in mut f.segments { if !(s.primitive is .Image) { s.media = 0 } }
+        for p in mut f.images { p = bm.pivot.Picture { ax: 0, ay: 0, bx: 0, by: 0, bytes: p.bytes.clone() } }
+        let images = false
+        for s in f.segments { images = images || s.primitive is .Image }
+        if !images { f.images = [] }
+    }
+    for k in mut d.keys { k.background = 0; k.second = 0; k.mix = 0 }
+    d
+}
+
+fn file(d: bm.pivot.Document, magic: str, codec: u8) -> Vec<u8> {
+    let w = Writer { arrays: std.bytes.Bytes.new(), media: [] }
+    let text = w.document(d)
+    packed(magic, text, [w.arrays.view_of().to_vec(), w.media], codec)
+}
+
+test "a document reads as the Pivot file with the same content" {
+    verify.property(seed: 41, trials: 200) { mut t =>
+        let d = document(mut t)
+        match (try bm.pivot.read_native(file(d, "STYK", t.pick(2).to_u8()))) { .Ok(got) => got.0 == d, .Err(_) => false }
+    }
+}
+
+test "a figure packed with zstd stands as its pose says, and a field without a meaning is a note" {
+    let got = bm.pivot.decode_native(arm())?
+    assert got.notes.find_index { n => n.message.contains("\"_stykRig\" of a segment") }.is_some()
+    let c = bm.check.compile(got.scene, got.assets)
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    let a = bm.eval.corner(p.model.rigs[0], f.actors[0], 0)
+    let b = bm.eval.corner(p.model.rigs[0], f.actors[0], 1)
+    assert bm.num.abs(a.x - (100.0 + 60.0 * std.f64.cos(0.5))) < 0.001 && bm.num.abs(a.y - (80.0 + 60.0 * std.f64.sin(0.5))) < 0.001
+    assert bm.num.abs(b.x - a.x - 40.0 * std.f64.cos(2.0)) < 0.001 && bm.num.abs(b.y - a.y - 40.0 * std.f64.sin(2.0)) < 0.001
+}
+
+fn code(b: Vec<u8>) -> Option<bm.codec.Code> {
+    match (try bm.pivot.read_native(b)) { .Ok(_) => .None, .Err(e) => .Some(e.code) }
+}
+
+test "each version opens, and a wrong sum, magic or length does not" {
+    let text = "{\"version\":5,\"figure_types\":[],\"keyframes\":[{\"objects\":[{\"unique_id\":3,\"figure_type_id\":1}]}]}"
+    assert code(std.bytes.of_str("\u{feff} $text")) == .None
+    assert code(std.bytes.of_str("{\"format\":\"stykanimate\",\"version\":1,\"document\":$text}")) == .None
+    let old = packed("STYK", text, [], 1)
+    assert code(old) == .None && code(packed("STKZ", text, [], 1)) == .None
+    // The digest of `{}` and its container from the format notes.
+    let empty = "5354594B 01 01 0000 0200000000000000 0D00000000000000 44136FA355B3678A1146AD16F7E8649E94FB4FC21FE77E8310C060F61CAAFF8A 7801 01 0200 FDFF 7B7D 017500F9"
+    let file = bm.native.open(std.text.from_hex(empty.replace(" ", "")) ?? [])?
+    assert file.document.is_object() && file.document.len() == 0
+    let wrong = old.clone()
+    wrong[30] ^= 1
+    assert code(wrong) == .Some(.BadChecksum)
+    wrong = old.clone()
+    wrong[3] = 'X'
+    assert code(wrong) == .Some(.BadMagic)
+    wrong = old.clone()
+    wrong.push(0)
+    assert code(wrong) == .Some(.TrailingBytes)
+    old.truncate(old.len() - 1)
+    assert code(old) == .Some(.Truncated)
+}
+
+test "a figure file with two keys or none is refused" {
+    let key = "{\"objects\":[{\"unique_id\":3,\"figure_type_id\":1}]}"
+    for keys in ["", "$key,$key", "{}"] {
+        assert code(packed("STKZ", "{\"figure_types\":[],\"keyframes\":[$keys]}", [], 1)) == .Some(.BadValue)
+    }
+}
+
+fn survives(b: Vec<u8>) -> bool {
+    match (try bm.pivot.decode_native(b)) {
+        .Ok(got) => bm.check.compile(got.scene, got.assets).model.is_some(),
+        .Err(_) => true,
+    }
+}
+
+test "damaged files never trap" {
+    verify.property(seed: 42, trials: 500) { mut t =>
+        // The sums stop most damage to a container, so the text and the sections are damaged before it is made.
+        let w = Writer { arrays: std.bytes.Bytes.new(), media: [] }
+        let text = std.bytes.of_str(w.document(document(mut t)))
+        let arrays = w.arrays.view_of().to_vec()
+        let whole = t.pick(3) == 0
+        for _ in 0..1 + t.pick(4) {
+            if t.pick(3) == 0 && !arrays.is_empty() {
+                let at = t.pick(arrays.len())
+                arrays[at] = [0u8, 127u8, 255u8, t.pick(256).to_u8()][t.pick(4)]
+                continue
+            }
+            let at = t.pick(text.len())
+            // Digits stay digits often, so that the numbers and not the grammar go wrong.
+            text[at] = if text[at] >= '0' && text[at] <= '9' { '0' + t.pick(10).to_u8() } else if whole { t.pick(128).to_u8() } else { text[at] }
+        }
+        let words = std.text.from_utf8_slice(text) catch { std.Malformed { .. } => return true }
+        let b = packed("STYK", words, [arrays, w.media], 0)
+        if whole {
+            let at = t.pick(b.len())
+            if t.pick(2) == 0 { b[at] = t.pick(256).to_u8() } else { b.truncate(at) }
+        }
+        survives(b)
+    }
+}
+
+test "damaged zstd containers and random bytes never trap" {
+    verify.property(seed: 43, trials: 500) { mut t =>
+        let b = arm()
+        for _ in 0..1 + t.pick(3) { b[t.pick(b.len())] = t.pick(256).to_u8() }
+        let junk: Vec<u8> = [t.pick(256).to_u8() for _ in 0..t.pick(200)]
+        survives(b) && survives(junk)
+    }
+}
+
+test "numbers too large for a float are refused, wherever they stand" {
+    for field in ["\"angles\":[1e999,0,0,0,0,0,0,0,0,0,0,0]", "\"root_x\":1e999", "\"root_y\":-1e999", "\"scale\":1e39"] {
+        let text = "{\"figure_types\":[],\"keyframes\":[{\"objects\":[{\"unique_id\":3,\"figure_type_id\":1,$field}]}]}"
+        assert (field.clone(), code(std.bytes.of_str(text))) == (field.clone(), .Some(.BadValue))
+    }
+    let camera = "{\"figure_types\":[],\"keyframes\":[{\"objects\":[],\"camera\":{\"angle\":1e999}}]}"
+    assert code(std.bytes.of_str(camera)) == .Some(.BadValue)
+}

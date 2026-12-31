@@ -1,0 +1,218 @@
+/// The scene's JSON Schema in parts, so that a reader takes only what it needs. A part names the
+/// definitions inside it (`$ref`) and brings each of them once (`$defs`).
+namespace bm.schema
+
+priv struct Type { name: str, schema: std.json.Value }
+
+priv fn one<T: std.JsonSchema>(name: str) -> Type {
+    Type { name: name.clone(), schema: bm.beats.describe(std.JsonSchema.json_schema<T>()) }
+}
+
+priv fn field(v: std.json.Value, name: str) -> std.json.Value {
+    if v.get_view(name) is .Some(x) { x.to_owned() } else { .Null }
+}
+
+/// An object schema with the properties `kept` picks, as it changes them.
+priv fn picked(schema: std.json.Value, about: str, needs: str, kept: (str, std.json.Value) -> Option<std.json.Value>) -> std.json.Value {
+    let fields: Vec<(str, std.json.Value)> = []
+    if field(schema, "properties") is .Object { keys, values } {
+        for i in 0..keys.len() { if kept(keys[i], values[i]) is .Some(v) { fields.push((keys[i].clone(), v.clone())) } }
+    }
+    let must = std.buf.new<std.json.Value>()
+    for w in needs.split(" ") { if !w.is_empty() { must.push(.Str(w.clone())) } }
+    object([
+        ("type", .Str("object")), ("description", .Str(about.clone())), ("properties", object(move fields)),
+        ("required", .List { items: move must }), ("additionalProperties", .Bool(false)),
+    ])
+}
+
+/// A pack holds lists of a scene, and a line on what it is.
+priv fn pack(scene: std.json.Value) -> std.json.Value {
+    let lists: Vec<str> = ["use", "beats", "assets", "rigs", "folders", "layers", "paths", "motions"]
+    let p = picked(scene, "A file that scenes and other packs use: any of the lists of a scene", "", { name, v =>
+        if lists.contains(name) { .Some(v.clone()) } else { .None }
+    })
+    let .Object { keys, values } = field(p, "properties") else { return p }
+    let fields: Vec<(str, std.json.Value)> = [("about", object([("type", .Str("string"))]))]
+    for i in 0..keys.len() { fields.push((keys[i].clone(), values[i].clone())) }
+    let .Object { keys: names, values: parts } = p else { return p }
+    let out: Vec<(str, std.json.Value)> = []
+    for i in 0..names.len() { out.push((names[i].clone(), if names[i] == "properties" { object(fields.clone()) } else { parts[i].clone() })) }
+    object(move out)
+}
+
+/// A rig that starts as another one, with the short form of what it changes.
+priv fn variant(rig: std.json.Value) -> std.json.Value {
+    picked(rig, "A rig that starts as another one and says what differs. New members of a list are written as in Rig.", "id extends", { name, v =>
+        if name == "id" || name == "extends" || name == "scale" || name == "palette" { return .Some(v.clone()) }
+        let .Some(.List { items }) = v.get_view("anyOf") else { return .None }
+        if items.len() == 2 && items[1].get_view("additionalProperties").is_some() { .Some(items[1].clone()) } else { .None }
+    })
+}
+
+/// Every definition that a scene is made of. The plain word lists stay where they are used.
+priv fn types() -> Vec<Type> {
+    // A scene and a rig have more fields in a file than after the merge of what they use.
+    let whole = bm.spec.schema()
+    let rig = field(field(field(whole, "properties"), "rigs"), "items")
+    [
+        Type { name: "Pack", schema: pack(whole) }, Type { name: "Variant", schema: variant(rig) },
+        Type { name: "Use", schema: field(field(whole, "properties"), "use") }, Type { name: "Rig", schema: rig },
+        Type { name: "Scene", schema: whole }, one<bm.spec.Canvas>("Canvas"), one<bm.spec.Asset>("Asset"),
+        one<bm.spec.Folder>("Folder"), one<bm.spec.Layer>("Layer"), one<bm.spec.Parallax>("Parallax"),
+        one<bm.spec.Path>("Path"), one<bm.spec.Paint>("Paint"), one<bm.spec.Stop>("Stop"),
+        one<bm.spec.Perspective>("Perspective"), one<bm.spec.Bone>("Bone"), one<bm.spec.Range>("Range"),
+        one<bm.spec.Slot>("Slot"), one<bm.spec.View>("View"), one<bm.spec.Skin>("Skin"), one<bm.spec.Part>("Part"),
+        one<bm.spec.Attachment>("Attachment"), one<bm.spec.ShapePart>("ShapePart"), one<bm.spec.Crop>("Crop"),
+        one<bm.spec.Weight>("Weight"), one<bm.spec.Stroke>("Stroke"), one<bm.spec.Brush>("Brush"),
+        one<bm.spec.Expression>("Expression"), one<bm.spec.Ik>("Ik"), one<bm.spec.Lock>("Lock"),
+        one<bm.spec.Connector>("Connector"), one<bm.spec.Spring>("Spring"), one<bm.spec.Clip>("Clip"),
+        one<bm.spec.Actor>("Actor"), one<bm.spec.Attach>("Attach"), one<bm.spec.Key>("Key"),
+        one<bm.spec.BonePose>("BonePose"), one<bm.spec.SlotPose>("SlotPose"), one<bm.spec.IkPose>("IkPose"),
+        one<bm.spec.PathPose>("PathPose"), one<bm.spec.Roles>("Roles"), one<bm.spec.Action>("Action"), one<bm.spec.Ground>("Ground"), one<bm.spec.Play>("Play"), one<bm.spec.Contact>("Contact"),
+        one<bm.spec.Camera>("Camera"), one<bm.spec.CameraKey>("CameraKey"), one<bm.spec.Follow>("Follow"),
+        one<bm.spec.FollowTarget>("FollowTarget"), one<bm.spec.Motion>("Motion"), one<bm.spec.ShotEnd>("ShotEnd"),
+        one<bm.spec.ShotTrack>("ShotTrack"), one<bm.spec.Shot>("Shot"), one<bm.spec.Wind>("Wind"),
+        one<bm.spec.WindKey>("WindKey"), one<bm.spec.Effect>("Effect"), one<bm.spec.Target>("Target"),
+        one<bm.spec.EffectKind>("EffectKind"), one<bm.spec.Emitter>("Emitter"), one<bm.spec.Filter>("Filter"),
+    ]
+}
+
+/// The `type` words of a definition that has several forms.
+priv fn forms(schema: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(.List { items }) = schema.get_view("oneOf") else { return out }
+    for i in 0..items.len() {
+        if form_of(items[i]) is .Some(word) { out.push(word) }
+    }
+    out
+}
+
+priv fn form_of(item: std.json.Value) -> Option<str> {
+    let .Some(properties) = item.get_view("properties") else { return .None }
+    let .Some(tag) = properties.get_view("type") else { return .None }
+    let .Some(word) = tag.get_view("const") else { return .None }
+    word.as_str()
+}
+
+/// The names that `part` takes. One form of a definition is `Attachment.mesh`.
+pub fn names() -> Vec<str> {
+    let out: Vec<str> = []
+    for t in types() {
+        out.push(t.name.clone())
+        for f in forms(t.schema) { out.push("${t.name}.$f") }
+    }
+    out
+}
+
+/// Definitions by what they say, to find them again inside others.
+priv struct Book { types: Vec<Type>, index: Map<str, u64>, used: Vec<u64> }
+
+/// What a schema says without the words around it, and whether it also takes null.
+priv struct Core { schema: std.json.Value, around: Vec<(str, std.json.Value)>, null: bool }
+
+priv fn core(schema: std.json.Value) -> Option<Core> {
+    let .Object { keys, values } = schema else { return .None }
+    let out = Core { schema: .Null, around: [], null: false }
+    let names = std.buf.new<str>()
+    let kept = std.buf.new<std.json.Value>()
+    let shape = false
+    for i in 0..keys.len() {
+        if keys[i] == "default" || keys[i] == "description" {
+            out.around.push((keys[i].clone(), values[i].clone()))
+            continue
+        }
+        if keys[i] == "properties" || keys[i] == "oneOf" { shape = true }
+        names.push(keys[i].clone())
+        if keys[i] == "type" && values[i] is .List { items } && items.len() == 2 && items[1].as_str() == .Some("null") {
+            out.null = true
+            kept.push(items[0].clone())
+            continue
+        }
+        kept.push(values[i].clone())
+    }
+    if !shape { return .None }
+    out.schema = .Object { keys: move names, values: move kept }
+    .Some(move out)
+}
+
+priv fn object(move fields: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for (k, v) in move fields {
+        keys.push(k)
+        values.push(v)
+    }
+    .Object { keys: move keys, values: move values }
+}
+
+/// The same schema with `$ref` in place of every definition that has a name.
+priv fn Book.refer(mut b: Book, schema: std.json.Value) -> std.json.Value {
+    if core(schema) is .Some(c) {
+        if b.index.lookup(c.schema.encode()) is .Some(i) {
+            if !b.used.contains(i) { b.used.push(i) }
+            let ref = object([("$$ref", .Str("#/$$defs/${b.types[i].name}"))])
+            let fields: Vec<(str, std.json.Value)> = []
+            if c.null {
+                let either = std.buf.new<std.json.Value>()
+                either.push(move ref)
+                either.push(object([("type", .Str("null"))]))
+                fields.push(("anyOf", .List { items: move either }))
+            } else { fields.push(("$$ref", .Str("#/$$defs/${b.types[i].name}"))) }
+            for (k, v) in c.around { fields.push((k.clone(), v.clone())) }
+            return object(move fields)
+        }
+    }
+    b.inside(schema)
+}
+
+/// `refer` for all that a schema holds, but not for itself.
+priv fn Book.inside(mut b: Book, schema: std.json.Value) -> std.json.Value {
+    match schema {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(b.refer(items[i])) }
+            .List { items: move out }
+        }
+        .Object { keys, values } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() { out.push(b.refer(values[i])) }
+            .Object { keys: keys.clone(), values: move out }
+        }
+        _ => schema.clone(),
+    }
+}
+
+/// One definition with all that it needs, or `.None` for a name that `names` does not list.
+pub fn part(name: str) -> Option<std.json.Value> {
+    let words = name.split(".")
+    let b = Book { types: types(), index: Map.new(), used: [] }
+    let found: Option<u64> = .None
+    for i in 0..b.types.len() {
+        if core(b.types[i].schema) is .Some(c) { b.index.insert(c.schema.encode(), i) }
+        if b.types[i].name == words[0] { found = .Some(i) }
+    }
+    let .Some(at) = found else { return .None }
+    let own = b.types[at].schema.clone()
+    if words.len() > 1 {
+        let .Some(.List { items }) = own.get_view("oneOf") else { return .None }
+        let form: Option<std.json.Value> = .None
+        for i in 0..items.len() { if form_of(items[i]) == .Some(words[1].clone()) { form = .Some(items[i].clone()) } }
+        let .Some(f) = move form else { return .None }
+        if words.len() > 2 { return .None }
+        own = f
+    }
+    let body = b.inside(own)
+    let .Object { keys, values } = body else { return .None }
+    let fields: Vec<(str, std.json.Value)> = [("title", .Str(name.clone()))]
+    for i in 0..keys.len() { fields.push((keys[i].clone(), values[i].clone())) }
+    let defs: Vec<(str, std.json.Value)> = []
+    let next: u64 = 0
+    while next < b.used.len() {
+        let t = b.types[b.used[next]].schema.clone()
+        defs.push((b.types[b.used[next]].name.clone(), b.inside(t)))
+        next += 1
+    }
+    if !defs.is_empty() { fields.push(("$$defs", object(move defs))) }
+    .Some(object(move fields))
+}
