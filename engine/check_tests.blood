@@ -1,0 +1,124 @@
+namespace bm.check_tests
+
+/// A valid scene with `rig` and `scene` spliced into it.
+fn scene(rig: str, extra: str) -> str {
+    "{\"canvas\":{\"width\":200,\"height\":100},\"duration\":20,\"layers\":[{\"id\":\"main\"}],\"rigs\":[{\"id\":\"r\"$rig}]$extra}"
+}
+
+const BONES: str = ",\"bones\":[{\"id\":\"arm_l\",\"parent\":\"hip\",\"length\":10},{\"id\":\"hip\",\"length\":20}]"
+const SKIN: str = ",\"slots\":[{\"id\":\"s\",\"bone\":\"hip\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#102030\"}}]}]"
+
+fn actor(keys: str) -> str { ",\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"main\",\"keys\":[$keys]}]" }
+
+fn run(text: str) -> bm.check.Compiled fails { std.json.Bad } {
+    bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+}
+
+/// The codes and paths of the errors, one per line.
+fn errors(text: str) -> str fails { std.json.Bad } {
+    let lines = [
+        "${n.code.text()} ${n.path}" for n in run(text)?.notes if n.level is .Error
+    ]
+    std.text.join(lines, "\n")
+}
+
+test "a valid scene compiles with parents first" {
+    let c = run(scene("$BONES$SKIN", actor("{\"t\":0,\"x\":5,\"bones\":{\"arm_l\":{\"angle\":90}}}")))?
+    assert c.notes.is_empty()
+    let .Some(m) = c.model else { assert false; return }
+    assert m.rigs[0].bone_names == ["hip", "arm_l"]
+    assert m.rigs[0].bones[1].parent == 0
+    assert m.actors[0].channels.len() == 2
+    assert m.actors[0].channels[1].prop == .BoneAngle && m.actors[0].channels[1].target == 1
+}
+
+test "an unknown bone gives a pointer and the nearest name" {
+    let c = run(scene("$BONES$SKIN", actor("{\"t\":0},{\"t\":3,\"bones\":{\"arm_1\":{\"angle\":9}}}")))?
+    assert c.model is .None
+    assert c.notes.len() == 1
+    assert c.notes[0].code == .UnknownRef
+    assert c.notes[0].path == "/actors/0/keys/1/bones/arm_1"
+    assert c.notes[0].hint == "did you mean \"arm_l\"?"
+}
+
+test "all problems are reported at once" {
+    let got = errors(scene("$BONES$SKIN",
+        actor("{\"t\":5,\"x\":2e9,\"tint\":\"red\"},{\"t\":5,\"x\":1},{\"t\":4,\"opacity\":2}")))?
+    assert got == "out_of_range /actors/0/keys/0/x\nbad_color /actors/0/keys/0/tint\nduplicate_key /actors/0/keys/1/x\nkey_order /actors/0/keys/2/t\nout_of_range /actors/0/keys/2/opacity"
+}
+
+test "a bone cycle is found" {
+    let got = errors(scene(",\"bones\":[{\"id\":\"a\",\"parent\":\"b\"},{\"id\":\"b\",\"parent\":\"a\"}]", ""))?
+    assert got == "cycle /rigs/0/bones/0/parent"
+}
+
+test "an attach cycle is found" {
+    let two = ",\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"main\",\"attach\":{\"actor\":\"y\"}},{\"id\":\"y\",\"rig\":\"r\",\"layer\":\"main\",\"attach\":{\"actor\":\"x\"}}]"
+    assert errors(scene("$BONES$SKIN", two))?.contains("cycle /actors/0/attach/actor")
+}
+
+test "attachments must be in the default skin" {
+    let got = errors(scene("$BONES$SKIN", actor("{\"t\":0,\"slots\":{\"s\":{\"attachment\":\"b\"}}}")))?
+    assert got == "missing_attachment /actors/0/keys/0/slots/s/attachment"
+    assert errors(scene("$BONES$SKIN", actor("{\"t\":0,\"slots\":{\"s\":{\"attachment\":\"\"}}},{\"t\":1,\"slots\":{\"s\":{\"attachment\":\"@auto\"}}}")))? == ""
+}
+
+test "chains are checked for length and overlap" {
+    let got = errors(scene("$BONES$SKIN,\"ik\":[{\"id\":\"a\",\"tip\":\"arm_l\"},{\"id\":\"b\",\"tip\":\"hip\",\"length\":1},{\"id\":\"c\",\"tip\":\"hip\",\"length\":3}]", ""))?
+    assert got == "ik_overlap /rigs/0/ik/1/tip\nik_chain_too_long /rigs/0/ik/2/length\nik_overlap /rigs/0/ik/2/tip"
+}
+
+test "limits and stretch ranges must be in order" {
+    let got = errors(scene(",\"bones\":[{\"id\":\"a\",\"limit\":{\"min\":9,\"max\":1},\"stretch\":{\"min\":2,\"max\":1}}]$SKIN", ""))?
+    assert got.contains("bad_limit /rigs/0/bones/0/stretch") && got.contains("bad_limit /rigs/0/bones/0/limit")
+}
+
+test "mesh weights must add to one" {
+    let mesh = "$BONES,\"slots\":[{\"id\":\"s\",\"bone\":\"hip\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"m\",\"shape\":{\"type\":\"mesh\",\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"vertices\":[[0,0],[1,0],[0,1]],\"triangles\":[[0,1,2]],\"weights\":[[],[{\"bone\":\"hip\",\"weight\":0.5}],[{\"bone\":\"hip\",\"weight\":0.4},{\"bone\":\"arm_l\",\"weight\":0.6}]]}}]}]"
+    assert errors(scene(mesh, ""))? == "bad_weights /rigs/0/skins/0/parts/0/shape/weights/1"
+}
+
+test "canvas and format limits" {
+    let big = "{\"bm\":2,\"canvas\":{\"width\":16384,\"height\":16384,\"fps\":0},\"duration\":0}"
+    assert errors(big)? == "out_of_range /bm\nout_of_range /canvas/fps\nout_of_range /canvas\nout_of_range /duration"
+}
+
+test "an unread asset is an error and an empty scene a warning" {
+    let c = run("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":1,\"assets\":[{\"id\":\"i\",\"type\":\"image\",\"path\":\"a.png\"}]}")?
+    assert c.notes.len() == 2 && c.notes[0].code == .BadAsset && c.notes[1].code == .EmptyScene
+    assert c.notes[1].level is .Warning
+}
+
+test "every preset compiles" {
+    let kinds: Vec<str> = []
+    for s in ["fireball", "cartoon", "electric", "dust"] { kinds.push("{\"type\":\"explosion\",\"style\":\"$s\"}") }
+    for s in ["fire", "electric", "ice", "shadow"] { kinds.push("{\"type\":\"aura\",\"style\":\"$s\"}") }
+    for s in ["energy", "laser", "lightning"] { kinds.push("{\"type\":\"beam\",\"style\":\"$s\",\"aim\":{\"x\":50}}") }
+    for s in ["soft", "cartoon", "dust"] { kinds.push("{\"type\":\"smoke\",\"style\":\"$s\"}") }
+    for k in kinds {
+        let e = ",\"effects\":[{\"id\":\"e\",\"duration\":9,\"layer\":\"main\",\"target\":{\"x\":5},\"kind\":$k}]"
+        assert errors(scene("$BONES$SKIN", e))? == ""
+    }
+}
+
+test "path grammar" {
+    let good = ["M0 0L1,1", "m-1-1.5.5e1 3z", "M0 0a1 1 0 011 1 2 2 0 1 0 3 3", " M 1 2 3 4 Z M5 5h1v-1", "M0,0C1 1,2 2,3 3S4 4 5 5q1 1 2 2t3 3"]
+    for d in good { assert bm.path.first_error(d) is .None }
+    let bad: Vec<(str, u64)> = [
+        ("", 0), ("L1 1", 0), ("M0 0L1", 6), ("M0 0 L 1 x", 9), ("M0 0Z5", 5), ("M0 0a1 1 0 2 1 1 1", 11),
+        ("M0 0,", 4), ("M1e 0", 1), ("M0 0 1", 6),
+    ]
+    for (d, at) in bad { assert bm.path.first_error(d) == .Some(at) }
+}
+
+test "mesh outlines drop shared edges and keep holes" {
+    let quad: Vec<bm.model.Tri> = [bm.model.Tri { a: 0, b: 1, c: 2 }, bm.model.Tri { a: 0, b: 2, c: 3 }]
+    let loops = bm.check.outline_loops(quad)
+    assert loops.len() == 1 && loops[0].len() == 4
+}
+
+test "edit distance" {
+    assert bm.check.edit_distance("arm_l", "arm_1", 3) == 1
+    assert bm.check.edit_distance("kitten", "sitting", 3) == 3
+    assert bm.check.edit_distance("a", "bcdef", 3) == 4
+}

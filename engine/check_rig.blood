@@ -1,0 +1,591 @@
+namespace bm.check
+
+/// The names of one rig, by index in its model.
+priv struct RigNames {
+    bones: Names
+    slots: Names
+    skins: Names
+    expressions: Names
+    iks: Names
+    clips: Names
+    palette: Names
+    attachments: Names
+}
+
+priv fn part_key(slot: u32, name: u32) -> u64 { (slot.to_u64() << 32) | name.to_u64() }
+
+/// The shape of attachment `name` on `slot` must be in the default skin, which every lookup ends at.
+pub fn Notes.attachment(
+    mut n: Notes, rig: bm.model.Rig, rn: RigNames, slot: u32, name: str, at: str, field: str,
+) -> u32 {
+    if name.is_empty() { return bm.model.NAME_NONE }
+    if rn.attachments.index.lookup(name) is .Some(i) {
+        if rig.default_skin.to_u64() < rig.skins.len() &&
+            rig.skins[rig.default_skin.to_u64()].parts.contains(part_key(slot, i)) { return i }
+    }
+    let on = Names.new()
+    if rig.default_skin.to_u64() < rig.skins.len() {
+        for p in rig.parts {
+            if p.slot == slot && rig.skins[rig.default_skin.to_u64()].parts.contains(part_key(slot, p.name)) {
+                let _ = on.intern(rn.attachments.list[p.name.to_u64()])
+            }
+        }
+    }
+    let near = on.near(name)
+    n.err(.MissingAttachment, "$at/$field",
+        "slot \"${rn.slots.list[slot.to_u64()]}\" has no attachment \"$name\" in the default skin",
+        "$near (a shape with no parts shows nothing)")
+    bm.model.NAME_NONE
+}
+
+// ---- bones ----
+
+priv fn bones(mut n: Notes, r: bm.spec.Rig, mut rn: RigNames, at: str) -> Vec<bm.model.BoneRest> {
+    let first = Names.new()
+    if r.bones.is_empty() { n.err(.OutOfRange, "$at/bones", "a rig needs one bone or more") }
+    if r.bones.len() > MAX_BONES {
+        n.err(.OutOfRange, "$at/bones", "a rig can have $MAX_BONES bones, not ${r.bones.len()}")
+        return []
+    }
+    for i in 0..r.bones.len() {
+        if r.bones[i].id == "root" { n.err(.DuplicateId, "$at/bones/$i/id", "\"root\" names the actor root") }
+        let _ = first.add(r.bones[i].id, mut n, "$at/bones/$i")
+    }
+    let parents: Vec<i32> = []
+    for i in 0..r.bones.len() {
+        let p: i32 = -1
+        if r.bones[i].parent is .Some(id) {
+            if n.find(first, id, "bone", "$at/bones/$i", "parent") is .Some(k) { p = k.to_i32() }
+        }
+        parents.push(p)
+    }
+    let order: Vec<u32> = []
+    match parents_first(parents) {
+        .Ok(o) => { order = o.clone() }
+        .Err(i) => {
+            n.err(.Cycle, "$at/bones/$i/parent", "bone \"${r.bones[i].id}\" is its own ancestor")
+            return []
+        }
+    }
+    let place: Vec<u32> = Vec.filled(order.len(), 0)
+    for i in 0..order.len() { place[order[i].to_u64()] = i.to_u32() }
+    let out: Vec<bm.model.BoneRest> = []
+    for o in order {
+        let i = o.to_u64()
+        let b = r.bones[i]
+        let here = "$at/bones/$i"
+        let _ = rn.bones.intern(b.id)
+        let length = n.len(b.length, here, "length")
+        let s = b.stretch ?? bm.spec.Range {}
+        let lo = n.range(s.min, 0.0, 10.0, here, "stretch/min")
+        let hi = n.range(s.max, 0.0, 10.0, here, "stretch/max")
+        if lo > hi { n.err(.BadLimit, "$here/stretch", "min is more than max") }
+        let l = b.limit ?? bm.spec.Range { min: -1000000.0, max: 1000000.0 }
+        let turn_lo = n.angle(l.min, here, "limit/min")
+        let turn_hi = n.angle(l.max, here, "limit/max")
+        if turn_lo > turn_hi { n.err(.BadLimit, "$here/limit", "min is more than max") }
+        out.push(bm.model.BoneRest {
+            parent: if parents[i] < 0 { -1 } else { place[parents[i].to_u64()].to_i32() },
+            x: n.coord(b.x, here, "x"), y: n.coord(b.y, here, "y"), z: n.coord(b.z, here, "z"),
+            length, angle: n.angle(b.angle, here, "angle"), bend: n.angle(b.bend, here, "bend"),
+            yaw: n.angle(b.yaw, here, "yaw"), pitch: n.angle(b.pitch, here, "pitch"),
+            min_length: bm.num.Len.check(bm.num.min(length * lo, 100000.0)) ?? 0.0,
+            max_length: bm.num.Len.check(bm.num.min(length * hi, 100000.0)) ?? 0.0,
+            min_angle: turn_lo, max_angle: turn_hi, inherit: b.inherit_angle, fixed: b.fixed,
+        })
+    }
+    out
+}
+
+// ---- attachments ----
+
+priv fn points(mut n: Notes, list: Vec<Vec<f64>>, at: str, field: str) -> Vec<bm.num.Vec2> {
+    let out: Vec<bm.num.Vec2> = []
+    for i in 0..list.len() {
+        if list[i].len() != 2 {
+            n.err(.OutOfRange, "$at/$field/$i", "write [x, y]")
+            out.push(bm.num.vec2(0.0, 0.0))
+            continue
+        }
+        let x = n.coord(list[i][0], "$at/$field/$i", "0")
+        let y = n.coord(list[i][1], "$at/$field/$i", "1")
+        out.push(bm.num.vec2(x, y))
+    }
+    out
+}
+
+/// Chains the edges that only one triangle uses into closed loops.
+pub fn outline_loops(triangles: Vec<bm.model.Tri>) -> Vec<Vec<u32>> {
+    let edges: Set<u64> = Set.new()
+    for t in triangles {
+        let _ = edges.insert(part_key(t.a, t.b))
+        let _ = edges.insert(part_key(t.b, t.c))
+        let _ = edges.insert(part_key(t.c, t.a))
+    }
+    // The ends of the edges that leave each vertex.
+    let next: Map<u32, Vec<u32>> = Map.new()
+    let starts: Vec<u32> = []
+    for t in triangles {
+        for (a, b) in [(t.a, t.b), (t.b, t.c), (t.c, t.a)] {
+            if edges.contains(part_key(b, a)) { continue }
+            let ends: Vec<u32> = next.lookup(a) ?? []
+            ends.push(b)
+            next.insert(a, move ends)
+            starts.push(a)
+        }
+    }
+    let loops: Vec<Vec<u32>> = []
+    for s in starts {
+        let run: Vec<u32> = []
+        let at = s
+        while true {
+            let ends: Vec<u32> = next.lookup(at) ?? []
+            if ends.is_empty() { break }
+            let end = ends[ends.len() - 1]
+            ends.truncate(ends.len() - 1)
+            next.insert(at, move ends)
+            run.push(at)
+            at = end
+        }
+        if run.len() >= 3 { loops.push(move run) }
+    }
+    loops
+}
+
+priv fn mesh(
+    mut n: Notes, scope: Scope, rn: RigNames, slot_bone: u32, at: str, image: Option<str>,
+    fill: Option<bm.model.Paint>, vertices: Vec<Vec<f64>>, uvs: Vec<Vec<f64>>, triangles: Vec<Vec<i64>>,
+    weights: Vec<Vec<bm.spec.Weight>>,
+) -> bm.model.Mesh {
+    let img: i32 = -1
+    let size = bm.num.vec2(1.0, 1.0)
+    if image is .Some(id) {
+        if n.find(scope.images, id, "image", at, "asset") is .Some(i) {
+            img = i.to_i32()
+            size = scope.sizes[i.to_u64()]
+        }
+        if uvs.len() != vertices.len() {
+            n.err(.OutOfRange, "$at/uvs", "there are ${uvs.len()} uvs for ${vertices.len()} vertices")
+        }
+    } else if fill is .None {
+        n.err(.OutOfRange, at.clone(), "a mesh needs an asset or a fill")
+    }
+    let vs = points(mut n, vertices, at, "vertices")
+    if vs.len() > 200000 { n.err(.OutOfRange, "$at/vertices", "a mesh can have 200000 vertices") }
+    let tex: Vec<bm.num.Vec2> = []
+    if img >= 0 {
+        for uv in points(mut n, uvs, at, "uvs") { tex.push(bm.num.vec2(uv.x * size.x, uv.y * size.y)) }
+    }
+    let tris: Vec<bm.model.Tri> = []
+    for i in 0..triangles.len() {
+        let t = triangles[i]
+        let ok = t.len() == 3
+        for k in t { ok = ok && k >= 0 && k < vs.len().to_i64() }
+        if !ok || t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+            n.err(.OutOfRange, "$at/triangles/$i", "write three different vertex numbers below ${vs.len()}")
+            continue
+        }
+        let a = vs[t[0].to_u64()]
+        let b = vs[t[1].to_u64()]
+        let c = vs[t[2].to_u64()]
+        // One winding for all, so shared edges cancel and holes stay holes.
+        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+        let (p, q) = if area < 0.0 { (t[2], t[1]) } else { (t[1], t[2]) }
+        tris.push(bm.model.Tri { a: t[0].to_u32(), b: p.to_u32(), c: q.to_u32() })
+    }
+    if !weights.is_empty() && weights.len() != vs.len() {
+        n.err(.BadWeights, "$at/weights", "there are ${weights.len()} weight lists for ${vs.len()} vertices")
+    }
+    let first: Vec<u32> = [0]
+    let influences: Vec<bm.model.Influence> = []
+    for i in 0..vs.len() {
+        if i < weights.len() && !weights[i].is_empty() {
+            let list = weights[i]
+            let sum: f64 = 0.0
+            for w in list { sum += w.weight }
+            if list.len() > 4 { n.err(.BadWeights, "$at/weights/$i", "a vertex can have 4 weights") }
+            if !(sum > 0.999 && sum < 1.001) {
+                n.err(.BadWeights, "$at/weights/$i", "the weights add to $sum, not 1")
+            }
+            for k in 0..list.len() {
+                let here = "$at/weights/$i/$k"
+                let bone = n.find(rn.bones, list[k].bone, "bone", here, "bone") ?? 0
+                let w: f64 = n.unit(list[k].weight, here, "weight")
+                let even = bm.num.unit(bm.num.div_or(w, sum, 0.0))
+                influences.push(bm.model.Influence { bone, weight: bm.num.Unit.check(even) ?? 0.0 })
+            }
+        } else {
+            influences.push(bm.model.Influence { bone: slot_bone, weight: 1.0 })
+        }
+        first.push(influences.len().to_u32())
+    }
+    let outline = outline_loops(tris)
+    bm.model.Mesh { image: img, fill: fill.clone(), vertices: vs, uvs: tex, triangles: tris, first, influences, outline }
+}
+
+priv fn brush_ok(mut n: Notes, b: bm.spec.Brush, at: str) {
+    let unit_fields = [
+        (b.opacity, "opacity"), (b.flow, "flow"), (b.hardness, "hardness"), (b.size_jitter, "size_jitter"),
+        (b.opacity_jitter, "opacity_jitter"), (b.angle_jitter, "angle_jitter"), (b.texture, "texture"),
+    ]
+    for (v, name) in unit_fields { let _ = n.unit(v, at, name) }
+    let _ = n.range(b.size, 0.5, 8192.0, at, "size")
+    let _ = n.range(b.size_curve, 0.1, 4.0, at, "size_curve")
+    let _ = n.range(b.opacity_curve, 0.1, 4.0, at, "opacity_curve")
+    let _ = n.range(b.stabilization, 0.0, 0.95, at, "stabilization")
+    let _ = n.range(b.spacing, 0.01, 1.0, at, "spacing")
+    let _ = n.range(b.roundness, 0.05, 1.0, at, "roundness")
+    let _ = n.angle(b.angle, at, "angle")
+    let _ = n.range(b.scatter, 0.0, 4.0, at, "scatter")
+    let _ = n.range(b.taper_in, 0.0, 100000.0, at, "taper_in")
+    let _ = n.range(b.taper_out, 0.0, 100000.0, at, "taper_out")
+    let _ = n.range(b.grain_scale, 0.05, 64.0, at, "grain_scale")
+    let _ = n.seed(b.seed, at)
+    if !b.pressure_curve.is_empty() && b.pressure_curve.len() != 4 {
+        n.err(.OutOfRange, "$at/pressure_curve", "write [x1, y1, x2, y2]")
+    }
+    for i in 0..b.pressure_curve.len() { let _ = n.unit(b.pressure_curve[i], at, "pressure_curve/$i") }
+    if b.blend is .Smudge {
+        n.err(.OutOfRange, "$at/blend", "a smudge edits pixels that exist, which a stroke cannot do")
+    }
+}
+
+priv fn text_shape(
+    mut n: Notes, scope: Scope, at: str, asset: str, content: str, size: f64, align: bm.spec.Align,
+) -> svg.PathBuf {
+    let _ = n.range(size, 0.1, 10000.0, at, "size")
+    let .Some(f) = n.find(scope.fonts, asset, "font", at, "asset") else { return svg.path_buf_new(0) }
+    let px = bm.num.clamp(size, 0.1, 10000.0)
+    bm.textlayout.layout(scope.font_bytes[f.to_u64()], content, px, align) catch {
+        bm.textlayout.Error.UnsupportedFont => {
+            n.err(.UnsupportedFont, "$at/asset", "\"$asset\" has no TrueType outlines", "use a .ttf font")
+            svg.path_buf_new(0)
+        }
+        bm.textlayout.Error.BadFont => {
+            if !scope.font_bytes[f.to_u64()].is_empty() {
+                n.err(.BadAsset, "$at/asset", "\"$asset\" is not a readable font", "use a .ttf font")
+            }
+            svg.path_buf_new(0)
+        }
+    }
+}
+
+priv fn local(mut n: Notes, x: f64, y: f64, rotation: f64, sx: f64, sy: f64, at: str) -> svg.Transform {
+    let tx = n.coord(x, at, "x")
+    let ty = n.coord(y, at, "y")
+    let turn = n.angle(rotation, at, "rotation")
+    let kx = n.gain(sx, at, "scale_x")
+    let ky = n.gain(sy, at, "scale_y")
+    let (s, c) = (std.f64.sin(turn), std.f64.cos(turn))
+    svg.Transform { a: c * kx, b: s * kx, c: -s * ky, d: c * ky, e: tx, f: ty }
+}
+
+priv fn attachment(
+    mut n: Notes, scope: Scope, rn: RigNames, slot: u32, slot_bone: u32, a: bm.spec.Attachment, at: str,
+) -> bm.model.Attachment {
+    match a {
+        .Capsule { width, color, cap } => bm.model.Attachment.Capsule {
+            width: n.len(width, at, "width"), color: n.color(color, rn.palette, at, "color"), cap: cap_of(cap),
+        },
+        .Disc { mode, width, color } => bm.model.Attachment.Disc {
+            mode, width: n.len(width, at, "width"), color: n.color(color, rn.palette, at, "color"),
+        },
+        .Shape { x, y, rotation, scale_x, scale_y, parts } => {
+            let tf = local(mut n, x, y, rotation, scale_x, scale_y, at)
+            let out: Vec<bm.model.ShapePart> = []
+            for i in 0..parts.len() {
+                let p = parts[i]
+                let here = "$at/parts/$i"
+                out.push(bm.model.ShapePart {
+                    path: n.path(p.d, here, "d"),
+                    fill: n.maybe_paint(p.fill, rn.palette, here, "fill"),
+                    stroke: n.maybe_paint(p.stroke, rn.palette, here, "stroke"),
+                    width: n.len(p.stroke_width, here, "stroke_width"),
+                    cap: cap_of(p.cap), join: join_of(p.join), rule: rule_of(p.rule),
+                })
+            }
+            bm.model.Attachment.Shape { tf, parts: out }
+        }
+        .Sprite { asset, crop, x, y, rotation, scale_x, scale_y, pivot_x, pivot_y, filter } => {
+            let tf = local(mut n, x, y, rotation, scale_x, scale_y, at)
+            let image = n.find(scope.images, asset, "image", at, "asset") ?? 0
+            let size = if image.to_u64() < scope.sizes.len() { scope.sizes[image.to_u64()] } else { bm.num.vec2(1.0, 1.0) }
+            let c = crop ?? bm.spec.Crop { x: 0, y: 0, width: size.x.to_i64(), height: size.y.to_i64() }
+            if c.x < 0 || c.y < 0 || c.width < 1 || c.height < 1 || c.x > size.x.to_i64() - c.width ||
+                c.y > size.y.to_i64() - c.height {
+                n.err(.OutOfRange, "$at/region", "the region leaves the ${size.x} by ${size.y} image")
+            }
+            let px = n.gain(pivot_x, at, "pivot_x") * bm.num.clamp(c.width.to_f64(), 0.0, 100000.0)
+            let py = n.gain(pivot_y, at, "pivot_y") * bm.num.clamp(c.height.to_f64(), 0.0, 100000.0)
+            bm.model.Attachment.Sprite {
+                image, x: c.x.to_u32(), y: c.y.to_u32(), width: c.width.to_u32(), height: c.height.to_u32(),
+                tf: svg.tf_mul(tf, svg.tf_translate(-px, -py)), nearest: filter is .Nearest,
+            }
+        }
+        .Span { asset, ax, ay, bx, by, mirror, filter } => {
+            let image = n.find(scope.images, asset, "image", at, "asset") ?? 0
+            let p = bm.num.vec2(n.coord(ax, at, "ax"), n.coord(ay, at, "ay"))
+            let q = bm.num.vec2(n.coord(bx, at, "bx"), n.coord(by, at, "by"))
+            if p.dist(q) < 0.000001 { n.err(.OutOfRange, at.clone(), "the two image points are the same") }
+            bm.model.Attachment.Span { image, a: p, b: q, mirror, nearest: filter is .Nearest }
+        }
+        .Mesh { asset, fill, vertices, uvs, triangles, weights } => {
+            let paint = n.maybe_paint(fill, rn.palette, at, "fill")
+            bm.model.Attachment.Mesh(mesh(mut n, scope, rn, slot_bone, at, asset, paint, vertices, uvs, triangles, weights))
+        }
+        .Polygon { bones, fill, rule } => {
+            let out: Vec<i32> = []
+            for i in 0..bones.len() {
+                if bones[i] == "root" { out.push(-1); continue }
+                out.push((n.find(rn.bones, bones[i], "bone", "$at/bones", "$i") ?? 0).to_i32())
+            }
+            bm.model.Attachment.Polygon { bones: out, fill: n.paint(fill, rn.palette, "$at/fill"), rule: rule_of(rule) }
+        }
+        .Text { asset, text, size, align, x, y, rotation, fill, stroke, stroke_width } => {
+            let tf = local(mut n, x, y, rotation, 1.0, 1.0, at)
+            let part = bm.model.ShapePart {
+                path: text_shape(mut n, scope, at, asset, text, size, align),
+                fill: .Some(n.paint(fill, rn.palette, "$at/fill")),
+                stroke: n.maybe_paint(stroke, rn.palette, at, "stroke"),
+                width: n.len(stroke_width, at, "stroke_width"), cap: .Round, join: .Round, rule: .NonZero,
+            }
+            bm.model.Attachment.Shape { tf, parts: [move part] }
+        }
+        .Brush { strokes } => {
+            let out: Vec<bm.model.BrushStroke> = []
+            for i in 0..strokes.len() {
+                let s = strokes[i]
+                let here = "$at/strokes/$i"
+                brush_ok(mut n, s.brush, "$here/brush")
+                let ps: Vec<bm.num.Vec2> = []
+                let pressure: Vec<bm.num.Unit> = []
+                for k in 0..s.points.len() {
+                    let p = s.points[k]
+                    let there = "$here/points/$k"
+                    if p.len() != 2 && p.len() != 3 { n.err(.OutOfRange, there.clone(), "write [x, y, pressure]"); continue }
+                    ps.push(bm.num.vec2(n.coord(p[0], there, "0"), n.coord(p[1], there, "1")))
+                    pressure.push(if p.len() == 3 { n.unit(p[2], there, "2") } else { 1.0 })
+                }
+                let color = n.color(s.brush.color, rn.palette, "$here/brush", "color")
+                out.push(bm.model.BrushStroke { points: ps, pressure, brush: s.brush.clone(), color })
+            }
+            bm.model.Attachment.Brush { strokes: out }
+        }
+        .Clip { d, until } => {
+            let end = n.find(rn.slots, until, "slot", at, "until") ?? slot
+            if end < slot { n.err(.OutOfRange, "$at/until", "slot \"$until\" is before the clip") }
+            bm.model.Attachment.Clip { path: n.path(d, at, "d"), until: end }
+        }
+        .Point { x, y, rotation } => bm.model.Attachment.Point {
+            x: n.coord(x, at, "x"), y: n.coord(y, at, "y"), rotation: n.angle(rotation, at, "rotation"),
+        },
+    }
+}
+
+priv fn cap_of(c: bm.spec.Cap) -> svg.LineCap {
+    match c { .Butt => .Butt, .Round => .Round, .Square => .Square }
+}
+priv fn join_of(j: bm.spec.Join) -> svg.LineJoin {
+    match j { .Miter => .Miter, .Round => .Round, .Bevel => .Bevel }
+}
+priv fn rule_of(r: bm.spec.Rule) -> svg.FillRule {
+    match r { .Nonzero => .NonZero, .Evenodd => .EvenOdd }
+}
+
+// ---- the rig ----
+
+priv fn iks(mut n: Notes, r: bm.spec.Rig, mut rn: RigNames, bones: Vec<bm.model.BoneRest>, at: str) -> Vec<bm.model.Ik> {
+    let out: Vec<bm.model.Ik> = []
+    let owner: Vec<i32> = Vec.filled(bones.len(), -1)
+    for i in 0..r.ik.len() {
+        let k = r.ik[i]
+        let here = "$at/ik/$i"
+        let _ = rn.iks.add(k.id, mut n, here)
+        if k.bend < -1 || k.bend > 1 { n.err(.OutOfRange, "$here/bend", "bend is -1, 0 or 1") }
+        let chain: Vec<u32> = []
+        let foot: i32 = -1
+        if n.find(rn.bones, k.tip, "bone", here, "tip") is .Some(tip) {
+            if k.length < 1 || k.length > MAX_CHAIN.to_i64() {
+                n.err(.IkChainTooLong, "$here/length", "a chain has 1 to $MAX_CHAIN bones, not ${k.length}")
+            } else {
+                let b = tip.to_i32()
+                while b >= 0 && chain.len().to_i64() < k.length {
+                    chain.push(b.to_u32())
+                    b = bones[b.to_u64()].parent
+                }
+                if chain.len().to_i64() < k.length {
+                    n.err(.IkChainTooLong, "$here/length",
+                        "only ${chain.len()} bones lead from the root to \"${k.tip}\", not ${k.length}")
+                }
+                chain.reverse()
+                for c in chain {
+                    let c64 = c.to_u64()
+                    if owner[c64] >= 0 {
+                        n.err(.IkOverlap, "$here/tip",
+                            "bone \"${rn.bones.list[c64]}\" is already in chain \"${r.ik[owner[c64].to_u64()].id}\"")
+                        break
+                    }
+                    owner[c64] = i.to_i32()
+                }
+            }
+            if k.foot is .Some(id) {
+                if n.find(rn.bones, id, "bone", here, "foot") is .Some(f) {
+                    foot = f.to_i32()
+                    if bones[f.to_u64()].parent != tip.to_i32() {
+                        n.err(.OutOfRange, "$here/foot", "bone \"$id\" is not a child of \"${k.tip}\"")
+                    }
+                }
+            }
+        }
+        out.push(bm.model.Ik { chain, side: k.bend.to_i32(), stretch: k.stretch, foot })
+    }
+    out
+}
+
+priv fn under(bones: Vec<bm.model.BoneRest>, bone: u32, ancestor: u32) -> bool {
+    let b = bone.to_i32()
+    while b >= 0 {
+        if b == ancestor.to_i32() { return true }
+        b = bones[b.to_u64()].parent
+    }
+    false
+}
+
+priv fn bone_add(mut n: Notes, bone: u32, p: bm.spec.BonePose, at: str) -> bm.model.BoneAdd {
+    bm.model.BoneAdd {
+        bone, x: n.coord(p.x ?? 0.0, at, "x"), y: n.coord(p.y ?? 0.0, at, "y"), z: n.coord(p.z ?? 0.0, at, "z"),
+        length: n.coord(p.length ?? 0.0, at, "length"), angle: n.angle(p.angle ?? 0.0, at, "angle"),
+        bend: n.angle(p.bend ?? 0.0, at, "bend"), yaw: n.angle(p.yaw ?? 0.0, at, "yaw"),
+        pitch: n.angle(p.pitch ?? 0.0, at, "pitch"),
+    }
+}
+
+priv fn compile_rig(mut n: Notes, r: bm.spec.Rig, scope: Scope, at: str) -> (bm.model.Rig, RigNames) {
+    let rn = RigNames {
+        bones: Names.new(), slots: Names.new(), skins: Names.new(), expressions: Names.new(), iks: Names.new(),
+        clips: Names.new(), palette: Names.new(), attachments: Names.new(),
+    }
+    let _ = rn.attachments.intern("")
+    let _ = rn.attachments.intern("@auto")
+    let palette: Vec<u32> = []
+    for id in r.palette.keys_view() {
+        let _ = rn.palette.intern(id)
+        palette.push(n.rgba(r.palette.lookup(id) ?? "", "$at/palette", esc(id)))
+    }
+    let persp = r.perspective ?? bm.spec.Perspective { strength: 0.0 }
+    let rig = bm.model.Rig {
+        id: r.id.clone(), bones: bones(mut n, r, mut rn, at), bone_names: [], slots: [], slot_names: [], names: [],
+        parts: [], skins: [], skin_names: [], default_skin: 0, skin_sets: [], expressions: [],
+        expression_names: [], iks: [], ik_names: [], locks: [], connectors: [], clips: [], palette,
+        by_depth: r.sort is .Depth, strength: n.unit(persp.strength, at, "perspective/strength"),
+        distance: bm.num.Len.check(n.range(persp.distance, 10.0, 100000.0, at, "perspective/distance")) ?? 600.0,
+    }
+    for i in 0..r.slots.len() {
+        let s = r.slots[i]
+        let here = "$at/slots/$i"
+        let _ = rn.slots.add(s.id, mut n, here)
+        rig.slots.push(bm.model.Slot {
+            bone: n.find(rn.bones, s.bone, "bone", here, "bone") ?? 0, name: 0, z: n.coord(s.z, here, "z"),
+            opacity: n.unit(s.opacity, here, "opacity"),
+            tint: if s.tint is .Some(t) { n.rgba(t, here, "tint") } else { 0xffffff00 },
+            blend: s.blend, views: [],
+        })
+    }
+    if rig.bones.is_empty() { return (rig, rn) }
+    skins(mut n, r, scope, mut rn, mut rig, at)
+    for i in 0..r.slots.len() {
+        let s = r.slots[i]
+        let here = "$at/slots/$i"
+        rig.slots[i].name = n.attachment(rig, rn, i.to_u32(), s.attachment ?? "", here, "attachment")
+        for k in 0..s.views.len() {
+            let v = s.views[k]
+            let there = "$here/views/$k"
+            let name = n.attachment(rig, rn, i.to_u32(), v.attachment, there, "attachment")
+            let view = bm.model.View { lo: n.angle(v.lo, there, "from"), hi: n.angle(v.hi, there, "to"), name }
+            rig.slots[i].views.push(view)
+        }
+    }
+    for i in 0..r.expressions.len() {
+        let e = r.expressions[i]
+        let here = "$at/expressions/$i"
+        let _ = rn.expressions.add(e.id, mut n, here)
+        let out = bm.model.Expression { slots: [], bones: [] }
+        for id in e.slots.keys_view() {
+            let .Some(slot) = n.find(rn.slots, id, "slot", "$here/slots", esc(id)) else { continue }
+            let name = n.attachment(rig, rn, slot, e.slots.lookup(id) ?? "", "$here/slots", esc(id))
+            out.slots.push(bm.model.SlotName { slot, name })
+        }
+        for id in e.bones.keys_view() {
+            let .Some(bone) = n.find(rn.bones, id, "bone", "$here/bones", esc(id)) else { continue }
+            let pose = e.bones.lookup(id) ?? bm.spec.BonePose {}
+            out.bones.push(bone_add(mut n, bone, pose, "$here/bones/${esc(id)}"))
+        }
+        rig.expressions.push(move out)
+    }
+    rig.iks = iks(mut n, r, mut rn, rig.bones, at)
+    for i in 0..r.locks.len() {
+        let l = r.locks[i]
+        let here = "$at/locks/$i"
+        let bone = n.find(rn.bones, l.bone, "bone", here, "bone") ?? 0
+        rig.locks.push(bm.model.Lock { bone, world: l.space is .World, angle: n.angle(l.angle, here, "angle") })
+    }
+    for i in 0..r.connectors.len() {
+        let c = r.connectors[i]
+        let here = "$at/connectors/$i"
+        let bone = n.find(rn.bones, c.bone, "bone", here, "bone") ?? 0
+        let a = n.find(rn.bones, c.start, "bone", here, "from") ?? bone
+        let b = n.find(rn.bones, c.end, "bone", here, "to") ?? bone
+        if n.errors == 0 && (under(rig.bones, a, bone) || under(rig.bones, b, bone)) {
+            n.err(.Cycle, here.clone(), "connector \"${c.bone}\" spans a bone that hangs from it")
+        }
+        rig.connectors.push(bm.model.Connector { bone, from_bone: a, to_bone: b })
+    }
+    for id in r.poses.keys_view() {
+        let pose = r.poses.lookup(id) ?? Map.new()
+        for b in pose.keys_view() { let _ = n.find(rn.bones, b, "bone", "$at/poses/${esc(id)}", esc(b)) }
+    }
+    for i in 0..r.clips.len() {
+        let c = r.clips[i]
+        let here = "$at/clips/$i"
+        let _ = rn.clips.add(c.id, mut n, here)
+        let duration = n.ticks(c.duration, here, "duration")
+        let channels = compile_keys(mut n, c.keys, r, scope, mut rn, mut rig, here)
+        rig.clips.push(bm.model.Clip { duration, channels })
+    }
+    rig.bone_names = rn.bones.list.clone()
+    rig.slot_names = rn.slots.list.clone()
+    rig.names = rn.attachments.list.clone()
+    rig.skin_names = rn.skins.list.clone()
+    rig.expression_names = rn.expressions.list.clone()
+    rig.ik_names = rn.iks.list.clone()
+    (rig, rn)
+}
+
+priv fn skins(mut n: Notes, r: bm.spec.Rig, scope: Scope, mut rn: RigNames, mut rig: bm.model.Rig, at: str) {
+    for i in 0..r.skins.len() {
+        let s = r.skins[i]
+        let _ = rn.skins.add(s.id, mut n, "$at/skins/$i")
+        let table: Map<u64, u32> = Map.new()
+        for k in 0..s.parts.len() {
+            let p = s.parts[k]
+            let here = "$at/skins/$i/parts/$k"
+            if p.name.is_empty() || p.name.starts_with("@") {
+                n.err(.DuplicateId, "$here/name", "\"${p.name}\" cannot name an attachment")
+            }
+            let .Some(slot) = n.find(rn.slots, p.slot, "slot", here, "slot") else { continue }
+            let name = rn.attachments.intern(p.name)
+            if table.contains(part_key(slot, name)) {
+                n.err(.DuplicateId, "$here/name", "slot \"${p.slot}\" already has \"${p.name}\" in this skin")
+            }
+            let bone = rig.slots[slot.to_u64()].bone
+            let shape = attachment(mut n, scope, rn, slot, bone, p.shape, "$here/shape")
+            table.insert(part_key(slot, name), rig.parts.len().to_u32())
+            rig.parts.push(bm.model.Part { slot, name, follow: p.follow_stretch, attachment: move shape })
+        }
+        rig.skins.push(bm.model.Skin { parts: move table })
+    }
+    if rn.skins.index.lookup("default") is .Some(d) { rig.default_skin = d } else {
+        n.err(.UnknownRef, "$at/skins", "a rig needs a skin with the id \"default\"")
+        rig.default_skin = rig.skins.len().to_u32()
+    }
+}

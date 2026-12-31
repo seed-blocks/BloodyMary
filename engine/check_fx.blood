@@ -1,0 +1,174 @@
+namespace bm.check
+
+priv fn target(
+    mut n: Notes, t: bm.spec.Target, s: bm.spec.Scene, scope: Scope, rigs: Vec<bm.model.Rig>, names: Vec<RigNames>,
+    at: str,
+) -> bm.model.Target {
+    let out = bm.model.Target {
+        actor: -1, bone: -1, slot: -1, name: 0, x: n.coord(t.x, at, "x"), y: n.coord(t.y, at, "y"),
+    }
+    let .Some(id) = t.actor else {
+        if t.bone.is_some() || t.point.is_some() { n.err(.OutOfRange, at.clone(), "a bone or point needs an actor") }
+        return out
+    }
+    let .Some(a) = n.find(scope.actors, id, "actor", at, "actor") else { return out }
+    out.actor = a.to_i32()
+    let .Some(r) = scope.rigs.index.lookup(s.actors[a.to_u64()].rig) else { return out }
+    if t.bone.is_some() && t.point.is_some() { n.err(.OutOfRange, at.clone(), "name a bone or a point, not both") }
+    if t.bone is .Some(b) {
+        if n.find(names[r.to_u64()].bones, b, "bone", at, "bone") is .Some(k) { out.bone = k.to_i32() }
+    }
+    if t.point is .Some(p) {
+        let (slot, name) = point_ref(mut n, rigs[r.to_u64()], names[r.to_u64()], p, at)
+        out.slot = slot
+        out.name = name
+    }
+    out
+}
+
+priv fn pair(mut n: Notes, v: Vec<f64>, lo: f64, hi: f64, at: str, field: str) -> (f64, f64) {
+    if v.len() != 2 {
+        n.err(.OutOfRange, "$at/$field", "write two numbers")
+        return (lo, lo)
+    }
+    let a = n.range(v[0], lo, hi, at, "$field/0")
+    let b = n.range(v[1], lo, hi, at, "$field/1")
+    (a, b)
+}
+
+priv fn emitter(mut n: Notes, e: bm.spec.Emitter, length: bm.num.Coord, at: str) -> bm.model.Emitter {
+    let (life0, life1) = pair(mut n, e.life, 1.0, 10000.0, at, "life")
+    let (speed0, speed1) = pair(mut n, e.speed, -1000.0, 1000.0, at, "speed")
+    let (size0, size1) = pair(mut n, e.size, 0.0, 10000.0, at, "size")
+    let colors: Vec<u32> = []
+    for i in 0..e.colors.len() { colors.push(n.rgba(e.colors[i], "$at/colors", "$i")) }
+    if colors.is_empty() { colors.push(0xffffffff) }
+    let span = n.range(e.duration ?? length, 0.0, MAX_TICKS, at, "duration")
+    bm.model.Emitter {
+        burst: bm.num.Len.check(n.range(e.burst, 0.0, 65536.0, at, "burst")) ?? 0.0,
+        rate: bm.num.Len.check(n.range(e.rate, 0.0, 65536.0, at, "rate")) ?? 0.0,
+        delay: n.len(e.delay, at, "delay"), duration: bm.num.Coord.check(span) ?? length,
+        life0: bm.num.Len.check(life0) ?? 1.0, life1: bm.num.Len.check(life1) ?? 1.0,
+        speed0: bm.num.Gain.check(speed0) ?? 0.0, speed1: bm.num.Gain.check(speed1) ?? 0.0,
+        direction: n.angle(e.direction, at, "direction"),
+        spread: bm.num.Rad.check(bm.num.rad(n.range(e.spread, 0.0, 360.0, at, "spread"))) ?? 0.0,
+        gravity: n.gain(e.gravity, at, "gravity"), drag: n.unit(e.drag, at, "drag"),
+        size0: bm.num.Len.check(size0) ?? 0.0, size1: bm.num.Len.check(size1) ?? 0.0, colors,
+        opacity: n.unit(e.opacity, at, "opacity"), look: e.look, blend: e.blend,
+        turbulence: n.gain(e.turbulence, at, "turbulence"), bones: e.source is .Bones,
+        outline: if e.outline is .Some(c) { n.rgba(c, at, "outline") } else { 0 },
+    }
+}
+
+priv fn filter(mut n: Notes, f: bm.spec.Filter, at: str) -> bm.model.Filter {
+    match f {
+        .Blur { radius } => bm.model.Filter.Blur { radius: radius_of(mut n, radius, at) },
+        .Glow { color, radius, intensity, spread, falloff, blend } => bm.model.Filter.Glow {
+            color: n.rgba(color, at, "color"), radius: radius_of(mut n, radius, at),
+            intensity: bm.num.Gain.check(n.range(intensity, 0.0, 3.0, at, "intensity")) ?? 0.0,
+            spread: bm.num.Len.check(n.range(spread, 0.0, 64.0, at, "spread")) ?? 0.0,
+            falloff: bm.num.Gain.check(n.range(falloff, 0.2, 4.0, at, "falloff")) ?? 1.0, blend,
+        },
+        .Shadow { color, radius, offset_x, offset_y, opacity, spread } => bm.model.Filter.Shadow {
+            color: n.rgba(color, at, "color"), radius: radius_of(mut n, radius, at),
+            dx: bm.num.Coord.check(n.range(offset_x, -256.0, 256.0, at, "offset_x")) ?? 0.0,
+            dy: bm.num.Coord.check(n.range(offset_y, -256.0, 256.0, at, "offset_y")) ?? 0.0,
+            opacity: n.unit(opacity, at, "opacity"),
+            spread: bm.num.Len.check(n.range(spread, 0.0, 64.0, at, "spread")) ?? 0.0,
+        },
+        .Outline { color, width, opacity } => bm.model.Filter.Outline {
+            color: n.rgba(color, at, "color"),
+            width: bm.num.Len.check(n.range(width, 0.0, 64.0, at, "width")) ?? 0.0,
+            opacity: n.unit(opacity, at, "opacity"),
+        },
+        .Tint { color, mix, blend } => bm.model.Filter.Tint {
+            color: n.rgba(color, at, "color"), mix: n.unit(mix, at, "mix"), blend,
+        },
+    }
+}
+
+priv fn radius_of(mut n: Notes, r: f64, at: str) -> bm.num.Len {
+    bm.num.Len.check(n.range(r, 0.0, 128.0, at, "radius")) ?? 0.0
+}
+
+/// The ranges of the preset numbers (`rig.md` 6).
+priv fn preset_ranges(mut n: Notes, k: bm.spec.EffectKind, at: str) {
+    match k {
+        .Explosion { size, intensity, density, debris, smoke, .. } => {
+            let _ = n.range(size, 0.2, 5.0, at, "size")
+            let _ = n.range(intensity, 0.0, 3.0, at, "intensity")
+            let _ = n.range(density, 0.1, 4.0, at, "density")
+            let _ = n.range(debris, 0.0, 4.0, at, "debris")
+            let _ = n.range(smoke, 0.0, 4.0, at, "smoke")
+        }
+        .Aura { size, intensity, density, turbulence, .. } => {
+            let _ = n.range(size, 0.2, 3.0, at, "size")
+            let _ = n.range(intensity, 0.0, 3.0, at, "intensity")
+            let _ = n.range(density, 0.1, 4.0, at, "density")
+            let _ = n.range(turbulence, 0.0, 3.0, at, "turbulence")
+        }
+        .Beam { sparks, .. } => { let _ = n.range(sparks, 0.0, 4.0, at, "sparks") }
+        .Smoke { amount, size, opacity, rise, direction, wind, life, spread, growth, turbulence, .. } => {
+            let _ = n.range(amount, 0.0, 60.0, at, "amount")
+            let _ = n.range(size ?? 24.0, 2.0, 400.0, at, "size")
+            let _ = n.unit(opacity ?? 1.0, at, "opacity")
+            let _ = n.range(rise, -6.0, 12.0, at, "rise")
+            let _ = n.angle(direction, at, "direction")
+            let _ = n.range(wind, -10.0, 10.0, at, "wind")
+            let _ = n.range(life, 4.0, 400.0, at, "life")
+            let _ = n.range(spread, 0.0, 360.0, at, "spread")
+            let _ = n.range(growth, 0.2, 8.0, at, "growth")
+            let _ = n.range(turbulence, 0.0, 4.0, at, "turbulence")
+        }
+        _ => {}
+    }
+}
+
+priv fn compile_effects(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, rigs: Vec<bm.model.Rig>, names: Vec<RigNames>,
+) -> Vec<bm.model.Effect> {
+    let out: Vec<bm.model.Effect> = []
+    let ids = Names.new()
+    for i in 0..s.effects.len() {
+        let e = s.effects[i]
+        let at = "/effects/$i"
+        let _ = ids.add(e.id, mut n, at)
+        let duration = n.ticks(e.duration, at, "duration")
+        let where_at = target(mut n, e.target, s, scope, rigs, names, "$at/target")
+        let kind = "$at/kind"
+        let before = n.errors
+        let tint: u32 = 0
+        match e.kind {
+            .Explosion { color, .. } | .Aura { color, .. } | .Beam { color, .. } | .Smoke { color, .. } => {
+                tint = if color is .Some(c) { n.rgba(c, kind, "color") } else { bm.fx.default_color(e.kind) }
+            }
+            _ => {}
+        }
+        preset_ranges(mut n, e.kind, kind)
+        let emitters: Vec<bm.model.Emitter> = []
+        let beam: Option<bm.model.Beam> = .None
+        let fil: Option<bm.model.Filter> = .None
+        // A preset made from numbers out of range would only repeat the same notes.
+        let list: Vec<bm.spec.Emitter> = if n.errors > before { [] } else { bm.fx.emitters(e.kind, tint) }
+        for k in 0..list.len() { emitters.push(emitter(mut n, list[k], duration, "$kind/emitters/$k")) }
+        match e.kind {
+            .Beam { style, width, charge, travel, wobble, aim, .. } => {
+                beam = .Some(bm.model.Beam {
+                    style, color: tint, width: bm.num.Len.check(n.range(width, 1.0, 200.0, kind, "width")) ?? 1.0,
+                    charge: bm.num.Len.check(n.range(charge, 0.0, 120.0, kind, "charge")) ?? 0.0,
+                    travel: bm.num.Len.check(n.range(travel, 1.0, 60.0, kind, "travel")) ?? 1.0,
+                    wobble: bm.num.Gain.check(n.range(wobble, 0.0, 3.0, kind, "wobble")) ?? 0.0,
+                    aim: target(mut n, aim, s, scope, rigs, names, "$kind/aim"),
+                })
+            }
+            .Filter { filter: f } => { fil = .Some(filter(mut n, f, "$kind/filter")) }
+            _ => { if bm.fx.halo(e.kind, tint) is .Some(f) { fil = .Some(filter(mut n, f, kind)) } }
+        }
+        out.push(bm.model.Effect {
+            id: e.id.clone(), start: n.tick(e.start, at, "start"), duration, target: where_at,
+            layer: n.find(scope.layers, e.layer, "layer", at, "layer") ?? 0, behind: e.place is .Behind,
+            seed: n.seed(e.seed, at), emitters, beam, filter: fil,
+        })
+    }
+    out
+}

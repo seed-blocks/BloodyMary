@@ -1,0 +1,157 @@
+/// Effect presets. Each is a table of ordinary emitters, the same data a scene can write itself.
+namespace bm.fx
+
+pub fn default_color(k: bm.spec.EffectKind) -> u32 {
+    match k {
+        .Explosion { .. } => 0xff8a2aff,
+        .Aura { .. } => 0xffc93cff,
+        .Beam { .. } => 0x4fd2ffff,
+        .Smoke { .. } => 0x8a8794ff,
+        _ => 0xffffffff,
+    }
+}
+
+priv fn hex2(mut out: str, v: u32) {
+    let digits = "0123456789abcdef"
+    let hi = (v >> 4 & 15).to_u64()
+    let lo = (v & 15).to_u64()
+    out.push(digits[hi..hi + 1])
+    out.push(digits[lo..lo + 1])
+}
+
+/// `0xRRGGBBAA` as `#rrggbbaa`.
+pub fn color_text(c: u32) -> str {
+    let out = "#"
+    hex2(mut out, c >> 24)
+    hex2(mut out, c >> 16 & 255)
+    hex2(mut out, c >> 8 & 255)
+    hex2(mut out, c & 255)
+    out
+}
+
+/// `c` moved toward white for `k > 0` or black for `k < 0`.
+priv fn tone(c: u32, k: f64) -> str {
+    let end: f64 = if k > 0.0 { 255.0 } else { 0.0 }
+    let out: u32 = 0
+    for shift in [24u32, 16u32, 8u32] {
+        let v = (c >> shift & 255).to_f64()
+        out |= bm.num.lerp(v, end, bm.num.abs(k)).round().to_u32() << shift
+    }
+    color_text(out | (c & 255))
+}
+
+priv fn puffs(
+    look: bm.spec.Look, n: f64, life: (f64, f64), speed: (f64, f64), size: (f64, f64), move colors: Vec<str>,
+) -> bm.spec.Emitter {
+    bm.spec.Emitter {
+        burst: n.round(), life: [life.0, life.1], speed: [speed.0, speed.1], size: [size.0, size.1], colors, look,
+    }
+}
+
+priv fn explosion(
+    style: bm.spec.ExplosionStyle, c: u32, s: f64, intensity: f64, density: f64, debris: f64, smoke: f64,
+) -> Vec<bm.spec.Emitter> {
+    let o = bm.num.min(intensity, 1.0)
+    let d = density
+    let v = s * bm.num.max(1.0, bm.num.sqrt0(intensity))
+    let hot = tone(c, 0.75)
+    let own = color_text(c)
+    let dark = tone(c, -0.55)
+    match style {
+        .Fireball => [
+            bm.spec.Emitter { opacity: 0.5 * o, delay: 6.0, drag: 0.05, direction: -90.0, spread: 200.0,
+                ..puffs(.Puff, 14.0 * d * smoke, (55.0, 90.0), (0.5 * v, 2.0 * v), (50.0 * s, 130.0 * s),
+                    ["#4a4348", "#77727a"]) },
+            bm.spec.Emitter { opacity: o, drag: 0.2,
+                ..puffs(.Puff, 16.0 * d, (20.0, 34.0), (2.5 * v, 7.0 * v), (40.0 * s, 90.0 * s),
+                    [hot.clone(), own.clone(), dark.clone()]) },
+            bm.spec.Emitter { opacity: o, blend: .Add,
+                ..puffs(.Disc, 1.0, (6.0, 6.0), (0.0, 0.0), (20.0 * s, 190.0 * s), [hot.clone()]) },
+            bm.spec.Emitter { opacity: o, delay: 1.0,
+                ..puffs(.Ring, 1.0, (10.0, 10.0), (0.0, 0.0), (20.0 * s, 220.0 * s), [hot.clone()]) },
+            bm.spec.Emitter { opacity: o, gravity: 0.35 * s,
+                ..puffs(.Shard, 9.0 * d * debris, (40.0, 60.0), (6.0 * v, 14.0 * v), (8.0 * s, 6.0 * s),
+                    ["#3b3436"]) },
+            bm.spec.Emitter { opacity: o, gravity: 0.3 * s,
+                ..puffs(.Streak, 26.0 * d * debris, (12.0, 24.0), (10.0 * v, 20.0 * v), (5.0 * s, s),
+                    [hot, own]) },
+        ],
+        .Cartoon => [
+            bm.spec.Emitter { opacity: o,
+                ..puffs(.Ring, 1.0, (8.0, 8.0), (0.0, 0.0), (30.0 * s, 200.0 * s), [hot.clone()]) },
+            bm.spec.Emitter { opacity: o, drag: 0.15, outline: .Some(tone(c, -0.75)),
+                ..puffs(.Disc, 10.0 * d, (14.0, 22.0), (3.0 * v, 8.0 * v), (50.0 * s, 0.0),
+                    [hot.clone(), own.clone()]) },
+            bm.spec.Emitter { opacity: o,
+                ..puffs(.Streak, 12.0 * d * debris, (8.0, 14.0), (14.0 * v, 20.0 * v), (8.0 * s, 2.0 * s), [own]) },
+        ],
+        .Electric => [
+            bm.spec.Emitter { opacity: o, blend: .Add,
+                ..puffs(.Disc, 1.0, (4.0, 4.0), (0.0, 0.0), (30.0 * s, 140.0 * s), [hot.clone()]) },
+            bm.spec.Emitter { opacity: o,
+                ..puffs(.Bolt, 8.0 * d, (6.0, 10.0), (0.0, 0.0), (90.0 * s, 140.0 * s), [hot.clone(), own.clone()]) },
+            bm.spec.Emitter { opacity: o, blend: .Add,
+                ..puffs(.Streak, 20.0 * d * debris, (8.0, 16.0), (8.0 * v, 16.0 * v), (3.0 * s, s), [hot, own]) },
+        ],
+        .Dust => [
+            bm.spec.Emitter { opacity: 0.6 * o, drag: 0.18, direction: -90.0, spread: 170.0,
+                ..puffs(.Puff, 18.0 * d, (24.0, 44.0), (2.0 * v, 6.0 * v), (24.0 * s, 80.0 * s),
+                    [tone(c, 0.35), own]) },
+        ],
+    }
+}
+
+priv fn aura(style: bm.spec.AuraStyle, c: u32, s: f64, intensity: f64, density: f64, turb: f64) -> Vec<bm.spec.Emitter> {
+    let base = match style {
+        .Fire => bm.spec.Emitter { blend: .Add, spread: 40.0,
+            ..puffs(.Puff, 0.0, (14.0, 26.0), (1.0, 3.0), (26.0 * s, 4.0 * s), [tone(c, 0.6), color_text(c), tone(c, -0.5)]) },
+        .Electric => puffs(.Bolt, 0.0, (3.0, 6.0), (0.0, 0.0), (30.0 * s, 50.0 * s), [tone(c, 0.8), color_text(c)]),
+        .Ice => puffs(.Shard, 0.0, (20.0, 36.0), (0.4, 1.2), (5.0 * s, 2.0 * s), [tone(c, 0.8), color_text(c)]),
+        .Shadow => bm.spec.Emitter { spread: 60.0,
+            ..puffs(.Puff, 0.0, (18.0, 32.0), (0.6, 2.0), (30.0 * s, 10.0 * s), [color_text(c), tone(c, -0.6)]) },
+    }
+    let rate: f64 = match style { .Fire | .Shadow => 4.0, .Electric => 0.6, .Ice => 1.5 }
+    [bm.spec.Emitter { rate: rate * density, source: .Bones, turbulence: turb, opacity: bm.num.min(1.0, 0.7 * intensity), ..base }]
+}
+
+/// The emitters of an effect of colour `c`. A beam's are the sparks at its tip.
+pub fn emitters(k: bm.spec.EffectKind, c: u32) -> Vec<bm.spec.Emitter> {
+    match k {
+        .Explosion { style, size, intensity, density, debris, smoke, .. } =>
+            explosion(style, c, size, intensity, density, debris, smoke),
+        .Aura { style, size, intensity, density, turbulence, .. } =>
+            aura(style, c, size, intensity, density, turbulence),
+        .Beam { sparks, .. } => [bm.spec.Emitter { rate: 1.5 * sparks, blend: .Add, gravity: 0.2,
+            ..puffs(.Streak, 0.0, (6.0, 14.0), (3.0, 9.0), (3.0, 1.0), [tone(c, 0.7), color_text(c)]) }],
+        .Smoke { style, amount, size, opacity, rise, direction, wind, life, spread, growth, turbulence, .. } => {
+            let px = size ?? (if style is .Dust { 14.0 } else { 24.0 })
+            let a = bm.num.rad(direction)
+            let vx = rise * std.f64.cos(a) + wind
+            let vy = rise * std.f64.sin(a)
+            let v = bm.num.hypot(vx, vy)
+            let dark = if style is .Cartoon { Option.Some(tone(c, -0.6)) } else { Option<str>.None }
+            [bm.spec.Emitter {
+                rate: amount, direction: bm.num.deg(std.f64.atan2(vy, vx)), spread, turbulence,
+                opacity: (opacity ?? 1.0) * (if style is .Dust { 0.5 } else { 1.0 }), outline: dark,
+                ..puffs(if style is .Cartoon { .Disc } else { .Puff }, 0.0, (life * 0.7, life * 1.3),
+                    (v * 0.7, v * 1.3), (px, px * growth), [tone(c, 0.25), color_text(c)])
+            }]
+        }
+        .Emitter { emitters } => emitters.clone(),
+        .Filter { .. } => [],
+    }
+}
+
+/// The glow that belongs to an aura.
+pub fn halo(k: bm.spec.EffectKind, c: u32) -> Option<bm.spec.Filter> {
+    match k {
+        .Aura { style, intensity, .. } => {
+            let radius: f64 = match style { .Fire => 18.0, .Electric => 10.0, .Ice => 14.0, .Shadow => return .None }
+            .Some(bm.spec.Filter.Glow {
+                color: color_text(c), radius, intensity: bm.num.min(3.0, 0.8 * intensity), spread: 0.0, falloff: 1.0,
+                blend: .Normal,
+            })
+        }
+        _ => .None,
+    }
+}

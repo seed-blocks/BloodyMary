@@ -1,0 +1,79 @@
+/// Text as filled outlines: one path for the whole block, baseline of line one at y = 0.
+namespace bm.textlayout
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Error { UnsupportedFont, BadFont }
+
+priv struct Pen { path: svg.PathBuf, scale: f64, x: f64, y: f64 }
+
+priv fn Pen.px(p: Pen, x: f32) -> f64 { p.x + x.to_f64() * p.scale }
+priv fn Pen.py(p: Pen, y: f32) -> f64 { p.y - y.to_f64() * p.scale }
+
+impl text.font.OutlineSink for Pen {
+    fn move_to(mut sink: Pen, x: f32, y: f32) {
+        let px = sink.px(x)
+        let py = sink.py(y)
+        sink.path.move_to(px, py)
+    }
+    fn line_to(mut sink: Pen, x: f32, y: f32) {
+        let px = sink.px(x)
+        let py = sink.py(y)
+        sink.path.line_to(px, py)
+    }
+    fn quad_to(mut sink: Pen, cx: f32, cy: f32, x: f32, y: f32) {
+        let ax = sink.px(cx)
+        let ay = sink.py(cy)
+        let px = sink.px(x)
+        let py = sink.py(y)
+        sink.path.quad_to(ax, ay, px, py)
+    }
+    fn cubic_to(mut sink: Pen, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        let ax = sink.px(c1x)
+        let ay = sink.py(c1y)
+        let bx = sink.px(c2x)
+        let by = sink.py(c2y)
+        let px = sink.px(x)
+        let py = sink.py(y)
+        sink.path.cubic_to(ax, ay, bx, by, px, py)
+    }
+    fn close(mut sink: Pen) { sink.path.close() }
+}
+
+priv fn width(face: text.font.Face, line: str, scale: f64) -> f64 {
+    let w: f64 = 0.0
+    let last: Option<text.font.GlyphId> = .None
+    for c in line.chars() {
+        let scalar: u32 = c
+        let g = face.glyph_id(scalar) ?? text.font.GlyphId.NOTDEF
+        if last is .Some(l) { w += face.kern_advance(l, g).to_f64() * scale }
+        w += face.advance_width(g).to_f64() * scale
+        last = .Some(g)
+    }
+    w
+}
+
+/// Lays out `text`, with `\n` between lines, at `size` pixels per em.
+pub fn layout(font: [u8], content: str, size: f64, align: bm.spec.Align) -> svg.PathBuf fails { Error } {
+    let face = text.font.Face.from_bytes(font) catch { _ => fail .BadFont }
+    if !(face.outline_format() is .TrueType) { fail .UnsupportedFont }
+    let metrics = face.line_metrics(size.to_f32()) catch { _ => fail .BadFont }
+    let scale = size / face.metrics().units_per_em.to_f64()
+    let step = (metrics.ascent - metrics.descent + metrics.line_gap).to_f64()
+    let pen = Pen { path: svg.path_buf_new(64), scale, x: 0.0, y: 0.0 }
+    let scratch = text.font.Scratch.new()
+    for line in content.split("\n") {
+        let w = width(face, line, scale)
+        pen.x = match align { .Left => 0.0, .Center => -w / 2.0, .Right => -w }
+        let last: Option<text.font.GlyphId> = .None
+        for c in line.chars() {
+            let scalar: u32 = c
+            let g = face.glyph_id(scalar) ?? text.font.GlyphId.NOTDEF
+            if last is .Some(l) { pen.x += face.kern_advance(l, g).to_f64() * scale }
+            face.outline_into(g, mut scratch, mut pen) catch { _ => fail .BadFont }
+            pen.x += face.advance_width(g).to_f64() * scale
+            last = .Some(g)
+        }
+        pen.y += step
+    }
+    pen.path
+}

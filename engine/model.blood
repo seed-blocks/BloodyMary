@@ -1,0 +1,367 @@
+/// The compiled scene. Every name is an index and every number is in range.
+/// Only `bm.check.compile` makes one, so evaluation has no failure path.
+namespace bm.model
+
+/// Packed `0xRRGGBBAA`, or entry `name` of the actor's palette when `name >= 0`.
+@derive(Copy, std.Eq)
+pub struct Color { rgba: u32, name: i32 = -1 }
+
+@derive(Copy)
+pub struct Stop { at: bm.num.Unit, color: Color }
+
+pub enum Paint {
+    Solid { color: Color }
+    Linear { x1: bm.num.Coord, y1: bm.num.Coord, x2: bm.num.Coord, y2: bm.num.Coord, stops: Vec<Stop> }
+    Radial { cx: bm.num.Coord, cy: bm.num.Coord, r: bm.num.Len, stops: Vec<Stop> }
+}
+
+pub struct ShapePart {
+    path: svg.PathBuf
+    fill: Option<Paint>
+    stroke: Option<Paint>
+    width: bm.num.Len
+    cap: svg.LineCap
+    join: svg.LineJoin
+    rule: svg.FillRule
+}
+
+@derive(Copy)
+pub struct Influence { bone: u32, weight: bm.num.Unit }
+
+@derive(Copy)
+pub struct Tri { a: u32, b: u32, c: u32 }
+
+pub struct Mesh {
+    /// Index into `Model.images`, or -1.
+    image: i32
+    fill: Option<Paint>
+    vertices: Vec<bm.num.Vec2>
+    /// Texture coordinates in image pixels.
+    uvs: Vec<bm.num.Vec2>
+    triangles: Vec<Tri>
+    /// Vertex `i` uses `influences[first[i]..first[i + 1]]`.
+    first: Vec<u32>
+    influences: Vec<Influence>
+    /// Closed loops of the edges that only one triangle uses.
+    outline: Vec<Vec<u32>>
+}
+
+pub struct BrushStroke {
+    points: Vec<bm.num.Vec2>
+    pressure: Vec<bm.num.Unit>
+    /// Checked settings. `color` below replaces the text one.
+    brush: bm.spec.Brush
+    color: Color
+}
+
+pub enum Attachment {
+    Capsule { width: bm.num.Len, color: Color, cap: svg.LineCap }
+    Disc { mode: bm.spec.DiscMode, width: bm.num.Len, color: Color }
+    Shape { tf: svg.Transform, parts: Vec<ShapePart> }
+    /// `tf` maps image pixels to bone space.
+    Sprite { image: u32, x: u32, y: u32, width: u32, height: u32, tf: svg.Transform, nearest: bool }
+    Span { image: u32, a: bm.num.Vec2, b: bm.num.Vec2, mirror: bool, nearest: bool }
+    Mesh { mesh: Mesh }
+    /// Corners are bone tips, or the actor root for -1.
+    Polygon { bones: Vec<i32>, fill: Paint, rule: svg.FillRule }
+    Brush { strokes: Vec<BrushStroke> }
+    Clip { path: svg.PathBuf, until: u32 }
+    Point { x: bm.num.Coord, y: bm.num.Coord, rotation: bm.num.Rad }
+}
+
+pub struct Part { slot: u32, name: u32, follow: bool, attachment: Attachment }
+
+@derive(Copy)
+pub struct BoneRest {
+    parent: i32
+    x: bm.num.Coord
+    y: bm.num.Coord
+    z: bm.num.Coord
+    length: bm.num.Len
+    angle: bm.num.Rad
+    bend: bm.num.Rad
+    yaw: bm.num.Rad
+    pitch: bm.num.Rad
+    min_length: bm.num.Len
+    max_length: bm.num.Len
+    min_angle: bm.num.Rad
+    max_angle: bm.num.Rad
+    inherit: bool
+    fixed: bool
+}
+
+@derive(Copy)
+pub struct View { lo: bm.num.Rad, hi: bm.num.Rad, name: u32 }
+
+pub struct Slot {
+    bone: u32
+    name: u32
+    z: bm.num.Coord
+    opacity: bm.num.Unit
+    tint: u32
+    blend: bm.spec.Blend
+    views: Vec<View>
+}
+
+/// `parts` maps `slot << 32 | attachment name` to an index into `Rig.parts`.
+pub struct Skin { parts: Map<u64, u32> }
+
+@derive(Copy)
+pub struct BoneAdd {
+    bone: u32
+    x: bm.num.Coord
+    y: bm.num.Coord
+    z: bm.num.Coord
+    length: bm.num.Coord
+    angle: bm.num.Rad
+    bend: bm.num.Rad
+    yaw: bm.num.Rad
+    pitch: bm.num.Rad
+}
+
+@derive(Copy)
+pub struct SlotName { slot: u32, name: u32 }
+
+pub struct Expression { slots: Vec<SlotName>, bones: Vec<BoneAdd> }
+
+/// `chain` runs from the base bone to the tip bone.
+pub struct Ik { chain: Vec<u32>, side: i32, stretch: bool, foot: i32 }
+
+@derive(Copy)
+pub struct Lock { bone: u32, world: bool, angle: bm.num.Rad }
+
+@derive(Copy)
+pub struct Connector { bone: u32, from_bone: u32, to_bone: u32 }
+
+/// What a channel drives. The target index is a bone, slot, IK or nothing.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Prop {
+    X, Y, Rotation, Scale, FlipX, FlipY, Opacity, Tint, Z, Visible, Skins, Expression,
+    Path, PathAt, PathOrient,
+    BoneAngle, BoneLength, BoneBend, BoneX, BoneY, BoneZ, BoneYaw, BonePitch,
+    SlotName, SlotZ, SlotOpacity, SlotTint, SlotWidth,
+    IkX, IkY, IkRotation, IkMix, IkSpace,
+    CameraX, CameraY, CameraSpan, CameraAngle
+}
+
+@derive(Copy, std.Eq)
+pub enum Kind { Number, Angle, Color, Step }
+
+pub fn Prop.kind(p: Prop) -> Kind {
+    match p {
+        .Rotation | .BoneAngle | .BoneBend | .BoneYaw | .BonePitch | .IkRotation | .CameraAngle => .Angle,
+        .Tint | .SlotTint => .Color,
+        .FlipX | .FlipY | .Visible | .Skins | .Expression | .Path | .PathOrient | .SlotName | .IkSpace => .Step,
+        _ => .Number,
+    }
+}
+
+@derive(Copy)
+pub struct Curve { x1: bm.num.Unit = 0.42, y1: bm.num.Unit = 0.0, x2: bm.num.Unit = 0.58, y2: bm.num.Unit = 1.0 }
+
+@derive(Copy)
+pub struct ChannelKey {
+    t: bm.num.Coord
+    v: bm.num.Val
+    ease: bm.spec.Ease = .Linear
+    exact: bool = false
+    curve: Curve = Curve {}
+}
+
+/// The only animation storage. Keys are strictly increasing in `t`.
+pub struct Channel { prop: Prop, target: u32, keys: Vec<ChannelKey> }
+
+pub struct Clip { duration: bm.num.Coord, channels: Vec<Channel> }
+
+pub struct Rig {
+    id: str
+    bones: Vec<BoneRest>
+    bone_names: Vec<str>
+    slots: Vec<Slot>
+    slot_names: Vec<str>
+    /// Interned attachment names. Entry 0 is `""` and entry 1 is `"@auto"`.
+    names: Vec<str>
+    parts: Vec<Part>
+    skins: Vec<Skin>
+    skin_names: Vec<str>
+    default_skin: u32
+    /// Skin lists that `Prop.Skins` values name.
+    skin_sets: Vec<Vec<u32>>
+    expressions: Vec<Expression>
+    expression_names: Vec<str>
+    iks: Vec<Ik>
+    ik_names: Vec<str>
+    locks: Vec<Lock>
+    connectors: Vec<Connector>
+    clips: Vec<Clip>
+    palette: Vec<u32>
+    by_depth: bool
+    strength: bm.num.Unit
+    distance: bm.num.Len
+}
+
+pub const NAME_NONE: u32 = 0
+pub const NAME_AUTO: u32 = 1
+
+@derive(Copy)
+pub struct Attach {
+    actor: u32
+    /// The bone whose tip holds the child, or -1 for the root.
+    bone: i32
+    /// The slot of a point attachment, or -1, and its name.
+    slot: i32
+    name: u32
+    rotation: bool
+    scale: bool
+    /// Draw the child directly below this slot of the parent, or -1.
+    under: i32
+}
+
+@derive(Copy)
+pub struct Play {
+    clip: u32
+    start: bm.num.Coord
+    end: bm.num.Coord
+    speed: bm.num.Gain
+    mode: bm.spec.PlayMode
+    weight: bm.num.Unit
+    fade_in: bm.num.Len
+    fade_out: bm.num.Len
+}
+
+pub struct Actor {
+    id: str
+    rig: u32
+    layer: u32
+    skins: u32
+    palette: Vec<u32>
+    attach: Option<Attach>
+    channels: Vec<Channel>
+    plays: Vec<Play>
+}
+
+pub struct Layer {
+    id: str
+    visible: bool
+    opacity: bm.num.Unit
+    blend: bm.spec.Blend
+    parallax_x: bm.num.Gain
+    parallax_y: bm.num.Gain
+}
+
+/// `file` is the source as read, kept for exact export. `pixels` is premultiplied RGBA.
+pub struct Image { id: str, width: u32, height: u32, pixels: Vec<u8>, file: Vec<u8> }
+
+@derive(Copy)
+pub struct FollowTarget { actor: u32, weight: bm.num.Unit }
+
+pub struct Follow { targets: Vec<FollowTarget>, start: bm.num.Coord, duration: bm.num.Coord, p: bm.spec.Follow }
+
+@derive(Copy)
+pub struct Motion {
+    kind: bm.spec.MotionKind
+    start: bm.num.Coord
+    duration: bm.num.Coord
+    strength: bm.num.Gain
+    move_x: bm.num.Len
+    move_y: bm.num.Len
+    roll: bm.num.Rad
+    zoom: bm.num.Gain
+    frequency: bm.num.Gain
+    roughness: bm.num.Unit
+    direction: bm.num.Rad
+    recovery: bm.num.Gain
+    phase: bm.num.Rad
+    fade_in: bm.num.Len
+    fade_out: bm.num.Len
+    seed: u32
+}
+
+pub struct Camera { channels: Vec<Channel>, follows: Vec<Follow>, motions: Vec<Motion> }
+
+/// A place on the canvas, or relative to a bone tip or point of an actor.
+@derive(Copy)
+pub struct Target { actor: i32, bone: i32, slot: i32, name: u32, x: bm.num.Coord, y: bm.num.Coord }
+
+pub struct Emitter {
+    burst: bm.num.Len
+    rate: bm.num.Len
+    delay: bm.num.Len
+    duration: bm.num.Coord
+    life0: bm.num.Len
+    life1: bm.num.Len
+    speed0: bm.num.Gain
+    speed1: bm.num.Gain
+    direction: bm.num.Rad
+    spread: bm.num.Rad
+    gravity: bm.num.Gain
+    drag: bm.num.Unit
+    size0: bm.num.Len
+    size1: bm.num.Len
+    colors: Vec<u32>
+    opacity: bm.num.Unit
+    look: bm.spec.Look
+    blend: bm.spec.Blend
+    turbulence: bm.num.Gain
+    bones: bool
+    /// Packed colour of a dark edge, or 0.
+    outline: u32
+}
+
+@derive(Copy)
+pub struct Beam {
+    style: bm.spec.BeamStyle
+    color: u32
+    width: bm.num.Len
+    charge: bm.num.Len
+    travel: bm.num.Len
+    wobble: bm.num.Gain
+    aim: Target
+}
+
+@derive(Copy)
+pub enum Filter {
+    Blur { radius: bm.num.Len }
+    Glow {
+        color: u32, radius: bm.num.Len, intensity: bm.num.Gain, spread: bm.num.Len, falloff: bm.num.Gain,
+        blend: bm.spec.Blend
+    }
+    Shadow {
+        color: u32, radius: bm.num.Len, dx: bm.num.Coord, dy: bm.num.Coord, opacity: bm.num.Unit,
+        spread: bm.num.Len
+    }
+    Outline { color: u32, width: bm.num.Len, opacity: bm.num.Unit }
+    Tint { color: u32, mix: bm.num.Unit, blend: bm.spec.Blend }
+}
+
+pub struct Effect {
+    id: str
+    start: bm.num.Coord
+    duration: bm.num.Coord
+    target: Target
+    layer: u32
+    behind: bool
+    seed: u32
+    emitters: Vec<Emitter>
+    beam: Option<Beam>
+    filter: Option<Filter>
+}
+
+pub struct MotionPath { id: str, path: svg.PathBuf }
+
+pub struct Model {
+    width: u32
+    height: u32
+    fps: u32
+    duration: u32
+    background: Option<Paint>
+    images: Vec<Image>
+    rigs: Vec<Rig>
+    layers: Vec<Layer>
+    paths: Vec<MotionPath>
+    actors: Vec<Actor>
+    /// Actor indexes with every parent before its children.
+    order: Vec<u32>
+    camera: Camera
+    effects: Vec<Effect>
+}

@@ -1,0 +1,389 @@
+namespace bm.check
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct ChannelId { prop: bm.model.Prop, target: u32 }
+
+priv struct Track { channels: Vec<bm.model.Channel>, index: Map<ChannelId, u32> }
+
+/// What a key's timing says about each value it holds.
+@derive(Copy)
+priv struct Timing { t: bm.num.Coord, ease: bm.spec.Ease, exact: bool, curve: bm.model.Curve }
+
+@derive(Copy)
+priv enum Unit { Coord, Len, Gain, Scale, One, Angle }
+
+priv fn Track.new() -> Track { Track { channels: [], index: Map.new() } }
+
+priv fn Track.put(
+    mut k: Track, mut n: Notes, prop: bm.model.Prop, target: u32, w: Timing, v: f64, at: str, field: str,
+) {
+    let key = bm.model.ChannelKey {
+        t: w.t, v: bm.num.Val.check(v) ?? 0.0, ease: w.ease, exact: w.exact, curve: w.curve,
+    }
+    let id = ChannelId { prop, target }
+    if k.index.lookup(id) is .Some(i) {
+        let last = k.channels[i.to_u64()].keys[k.channels[i.to_u64()].keys.len() - 1].t
+        let now: f64 = w.t
+        if last == now { n.err(.DuplicateKey, "$at/$field", "$field already has a key at tick $now") }
+        if last >= now { return }
+        k.channels[i.to_u64()].keys.push(key)
+        return
+    }
+    k.index.insert(id, k.channels.len().to_u32())
+    k.channels.push(bm.model.Channel { prop, target, keys: [key] })
+}
+
+priv fn Track.opt(
+    mut k: Track, mut n: Notes, prop: bm.model.Prop, target: u32, w: Timing, x: Option<f64>, u: Unit, at: str,
+    field: str,
+) {
+    let .Some(v) = x else { return }
+    let r: f64 = match u {
+        .Coord => n.coord(v, at, field),
+        .Len => n.len(v, at, field),
+        .Gain => n.gain(v, at, field),
+        .Scale => n.range(v, 0.0, 1000.0, at, field),
+        .One => n.unit(v, at, field),
+        .Angle => n.angle(v, at, field),
+    }
+    k.put(mut n, prop, target, w, r, at, field)
+}
+
+priv fn Track.flag(
+    mut k: Track, mut n: Notes, prop: bm.model.Prop, w: Timing, x: Option<bool>, at: str, field: str,
+) {
+    if x is .Some(b) { k.put(mut n, prop, 0, w, if b { 1.0 } else { 0.0 }, at, field) }
+}
+
+pub fn Notes.timing(
+    mut n: Notes, t: i64, ease: bm.spec.Ease, curve: Vec<f64>, turn: bm.spec.Turn, at: str,
+) -> Timing {
+    let c = bm.model.Curve {}
+    if !curve.is_empty() {
+        if curve.len() != 4 || !(ease is .Bezier) {
+            n.err(.OutOfRange, "$at/curve", "a curve is [x1, y1, x2, y2] with \"ease\": \"bezier\"")
+        } else {
+            c = bm.model.Curve {
+                x1: n.unit(curve[0], at, "curve/0"), y1: n.unit(curve[1], at, "curve/1"),
+                x2: n.unit(curve[2], at, "curve/2"), y2: n.unit(curve[3], at, "curve/3"),
+            }
+        }
+    }
+    Timing { t: n.tick(t, at, "t"), ease, exact: turn is .Exact, curve: c }
+}
+
+priv fn Track.bone(
+    mut k: Track, mut n: Notes, rig: bm.model.Rig, bone: u32, w: Timing, p: bm.spec.BonePose, at: str,
+) {
+    let rest = rig.bones[bone.to_u64()]
+    if p.length is .Some(v) {
+        let fixed: f64 = rest.length
+        if v != fixed && rest.min_length == rest.max_length {
+            n.warn(.BadLimit, "$at/length", "this bone cannot stretch, so its length stays $fixed",
+                "give the bone a stretch range")
+        }
+    }
+    k.opt(mut n, .BoneAngle, bone, w, p.angle, .Angle, at, "angle")
+    k.opt(mut n, .BoneLength, bone, w, p.length, .Len, at, "length")
+    k.opt(mut n, .BoneBend, bone, w, p.bend, .Angle, at, "bend")
+    k.opt(mut n, .BoneX, bone, w, p.x, .Coord, at, "x")
+    k.opt(mut n, .BoneY, bone, w, p.y, .Coord, at, "y")
+    k.opt(mut n, .BoneZ, bone, w, p.z, .Coord, at, "z")
+    k.opt(mut n, .BoneYaw, bone, w, p.yaw, .Angle, at, "yaw")
+    k.opt(mut n, .BonePitch, bone, w, p.pitch, .Angle, at, "pitch")
+}
+
+/// `a`, with the values that `b` states in place of its own.
+priv fn over(a: bm.spec.BonePose, b: bm.spec.BonePose) -> bm.spec.BonePose {
+    bm.spec.BonePose {
+        angle: if b.angle.is_some() { b.angle } else { a.angle },
+        length: if b.length.is_some() { b.length } else { a.length },
+        bend: if b.bend.is_some() { b.bend } else { a.bend },
+        x: if b.x.is_some() { b.x } else { a.x },
+        y: if b.y.is_some() { b.y } else { a.y },
+        z: if b.z.is_some() { b.z } else { a.z },
+        yaw: if b.yaw.is_some() { b.yaw } else { a.yaw },
+        pitch: if b.pitch.is_some() { b.pitch } else { a.pitch },
+    }
+}
+
+/// The index of a skin list in the rig, added when it is new.
+priv fn skin_set(mut n: Notes, rn: RigNames, mut rig: bm.model.Rig, skins: Vec<str>, at: str) -> u32 {
+    let set: Vec<u32> = []
+    for i in 0..skins.len() {
+        if n.find(rn.skins, skins[i], "skin", "$at/skins", "$i") is .Some(s) { set.push(s) }
+    }
+    for i in 0..rig.skin_sets.len() { if rig.skin_sets[i] == set { return i.to_u32() } }
+    rig.skin_sets.push(move set)
+    (rig.skin_sets.len() - 1).to_u32()
+}
+
+/// Expands sparse keys, and the named poses in them, into one channel per property.
+priv fn compile_keys(
+    mut n: Notes, keys: Vec<bm.spec.Key>, r: bm.spec.Rig, scope: Scope, mut rn: RigNames,
+    mut rig: bm.model.Rig, base: str,
+) -> Vec<bm.model.Channel> {
+    let k = Track.new()
+    let last: i64 = -1
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let at = "$base/keys/$i"
+        if key.t < last { n.err(.KeyOrder, "$at/t", "tick ${key.t} comes after tick $last", "sort the keys by t") }
+        last = key.t
+        let w = n.timing(key.t, key.ease, key.curve, key.turn, at)
+        k.opt(mut n, .X, 0, w, key.x, .Coord, at, "x")
+        k.opt(mut n, .Y, 0, w, key.y, .Coord, at, "y")
+        k.opt(mut n, .Rotation, 0, w, key.rotation, .Angle, at, "rotation")
+        k.opt(mut n, .Scale, 0, w, key.scale, .Scale, at, "scale")
+        k.opt(mut n, .Opacity, 0, w, key.opacity, .One, at, "opacity")
+        k.opt(mut n, .Z, 0, w, key.z, .Coord, at, "z")
+        k.flag(mut n, .FlipX, w, key.flip_x, at, "flip_x")
+        k.flag(mut n, .FlipY, w, key.flip_y, at, "flip_y")
+        k.flag(mut n, .Visible, w, key.visible, at, "visible")
+        if key.tint is .Some(c) {
+            let v = n.rgba(c, at, "tint").to_f64()
+            k.put(mut n, .Tint, 0, w, v, at, "tint")
+        }
+        if key.skins is .Some(list) {
+            let set = skin_set(mut n, rn, mut rig, list, at)
+            k.put(mut n, .Skins, 0, w, set.to_f64(), at, "skins")
+        }
+        if key.expression is .Some(id) {
+            let e: f64 = -1.0
+            if !id.is_empty() {
+                if n.find(rn.expressions, id, "expression", at, "expression") is .Some(x) { e = x.to_f64() }
+            }
+            k.put(mut n, .Expression, 0, w, e, at, "expression")
+        }
+        if key.path is .Some(p) {
+            let here = "$at/path"
+            let id = n.find(scope.paths, p.id, "path", here, "id") ?? 0
+            k.put(mut n, .Path, 0, w, id.to_f64(), here, "id")
+            let along = n.unit(p.at, here, "at")
+            k.put(mut n, .PathAt, 0, w, along, here, "at")
+            k.put(mut n, .PathOrient, 0, w, if p.orient { 1.0 } else { 0.0 }, here, "orient")
+        }
+        let posed: Map<str, bm.spec.BonePose> = Map.new()
+        if key.pose is .Some(id) {
+            if r.poses.lookup(id) is .Some(p) { posed = p.clone() } else {
+                let known = Names.new()
+                for x in r.poses.keys_view() { let _ = known.intern(x) }
+                let _ = n.find(known, id, "pose", at, "pose")
+            }
+        }
+        for id in posed.keys_view() {
+            let .Some(bone) = rn.bones.index.lookup(id) else { continue }
+            let own = key.bones.lookup(id) ?? bm.spec.BonePose {}
+            k.bone(mut n, rig, bone, w, over(posed.lookup(id) ?? own, own), "$at/bones/${esc(id)}")
+        }
+        for id in key.bones.keys_view() {
+            if posed.contains(id) { continue }
+            let .Some(bone) = n.find(rn.bones, id, "bone", "$at/bones", esc(id)) else { continue }
+            k.bone(mut n, rig, bone, w, key.bones.lookup(id) ?? bm.spec.BonePose {}, "$at/bones/${esc(id)}")
+        }
+        for id in key.slots.keys_view() {
+            let .Some(slot) = n.find(rn.slots, id, "slot", "$at/slots", esc(id)) else { continue }
+            let p = key.slots.lookup(id) ?? bm.spec.SlotPose {}
+            let here = "$at/slots/${esc(id)}"
+            if p.attachment is .Some(a) {
+                let name = if a == "@auto" { bm.model.NAME_AUTO } else {
+                    n.attachment(rig, rn, slot, a, here, "attachment")
+                }
+                k.put(mut n, .SlotName, slot, w, name.to_f64(), here, "attachment")
+            }
+            k.opt(mut n, .SlotZ, slot, w, p.z, .Coord, here, "z")
+            k.opt(mut n, .SlotOpacity, slot, w, p.opacity, .One, here, "opacity")
+            k.opt(mut n, .SlotWidth, slot, w, p.width, .Scale, here, "width")
+            if p.tint is .Some(c) {
+                let v = n.rgba(c, here, "tint").to_f64()
+                k.put(mut n, .SlotTint, slot, w, v, here, "tint")
+            }
+        }
+        for id in key.ik.keys_view() {
+            let .Some(ik) = n.find(rn.iks, id, "ik chain", "$at/ik", esc(id)) else { continue }
+            let p = key.ik.lookup(id) ?? bm.spec.IkPose {}
+            let here = "$at/ik/${esc(id)}"
+            k.opt(mut n, .IkX, ik, w, p.x, .Coord, here, "x")
+            k.opt(mut n, .IkY, ik, w, p.y, .Coord, here, "y")
+            k.opt(mut n, .IkRotation, ik, w, p.rotation, .Angle, here, "rotation")
+            k.opt(mut n, .IkMix, ik, w, p.mix, .One, here, "mix")
+            if p.space is .Some(s) {
+                k.put(mut n, .IkSpace, ik, w, if s is .Actor { 1.0 } else { 0.0 }, here, "space")
+            }
+        }
+    }
+    k.channels
+}
+
+/// The slot and name of a `point` attachment.
+priv fn point_ref(mut n: Notes, rig: bm.model.Rig, rn: RigNames, id: str, at: str) -> (i32, u32) {
+    let known = Names.new()
+    for p in rig.parts {
+        if p.attachment is .Point { .. } {
+            if rn.attachments.list[p.name.to_u64()] == id { return (p.slot.to_i32(), p.name) }
+            let _ = known.intern(rn.attachments.list[p.name.to_u64()])
+        }
+    }
+    let _ = n.find(known, id, "point", at, "point")
+    (-1, 0)
+}
+
+priv fn compile_actors(
+    mut n: Notes, s: bm.spec.Scene, mut scope: Scope, mut rigs: Vec<bm.model.Rig>, mut names: Vec<RigNames>,
+) -> (Vec<bm.model.Actor>, Vec<u32>) {
+    for i in 0..s.actors.len() { let _ = scope.actors.add(s.actors[i].id, mut n, "/actors/$i") }
+    let parents: Vec<i32> = []
+    let actor_rig: Vec<Option<u32>> = []
+    for i in 0..s.actors.len() {
+        actor_rig.push(n.find(scope.rigs, s.actors[i].rig, "rig", "/actors/$i", "rig"))
+        let p: i32 = -1
+        if s.actors[i].attach is .Some(a) {
+            if n.find(scope.actors, a.actor, "actor", "/actors/$i/attach", "actor") is .Some(k) { p = k.to_i32() }
+        }
+        parents.push(p)
+    }
+    let order: Vec<u32> = []
+    match parents_first(parents) {
+        .Ok(o) => { order = o.clone() }
+        .Err(i) => n.err(.Cycle, "/actors/$i/attach/actor", "actor \"${s.actors[i].id}\" is attached to itself"),
+    }
+    let out: Vec<bm.model.Actor> = []
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        let at = "/actors/$i"
+        let layer = n.find(scope.layers, a.layer, "layer", at, "layer") ?? 0
+        let .Some(rig) = actor_rig[i] else { continue }
+        let g = rig.to_u64()
+        // Reported on the rig already, and nothing here can be resolved without bones.
+        if rigs[g].bones.is_empty() { continue }
+        let palette = rigs[g].palette.clone()
+        for id in a.palette.keys_view() {
+            let c = n.rgba(a.palette.lookup(id) ?? "", "$at/palette", esc(id))
+            if n.find(names[g].palette, id, "palette colour", "$at/palette", esc(id)) is .Some(k) {
+                palette[k.to_u64()] = c
+            }
+        }
+        let set = skin_set(mut n, names[g], mut rigs[g], a.skins, at)
+        let attach: Option<bm.model.Attach> = .None
+        if a.attach is .Some(t) {
+            let here = "$at/attach"
+            if parents[i] >= 0 && actor_rig[parents[i].to_u64()] is .Some(pr) {
+                let pg = pr.to_u64()
+                let bone: i32 = -1
+                let point: (i32, u32) = (-1, 0)
+                if t.bone.is_some() && t.point.is_some() {
+                    n.err(.OutOfRange, here.clone(), "name a bone or a point, not both")
+                }
+                if t.bone is .Some(id) { bone = (n.find(names[pg].bones, id, "bone", here, "bone") ?? 0).to_i32() }
+                if t.point is .Some(id) { point = point_ref(mut n, rigs[pg], names[pg], id, here) }
+                let below: i32 = -1
+                if t.under is .Some(id) {
+                    if n.find(names[pg].slots, id, "slot", here, "under") is .Some(u) { below = u.to_i32() }
+                }
+                attach = .Some(bm.model.Attach {
+                    actor: parents[i].to_u32(), bone, slot: point.0, name: point.1, rotation: t.inherit_rotation,
+                    scale: t.inherit_scale, under: below,
+                })
+            }
+        }
+        let channels = compile_keys(mut n, a.keys, s.rigs[g], scope, mut names[g], mut rigs[g], at)
+        let plays: Vec<bm.model.Play> = []
+        for k in 0..a.play.len() {
+            let p = a.play[k]
+            let here = "$at/play/$k"
+            let clip = n.find(names[g].clips, p.clip, "clip", here, "clip") ?? 0
+            let start = n.tick(p.start, here, "start")
+            let end: f64 = 1000000.0
+            if p.duration is .Some(d) { end = bm.num.min(end, start + n.ticks(d, here, "duration")) }
+            plays.push(bm.model.Play {
+                clip, start, end: bm.num.Coord.check(end) ?? start, speed: n.gain(p.speed, here, "speed"),
+                mode: p.mode, weight: n.unit(p.weight, here, "weight"), fade_in: n.len(p.fade_in, here, "fade_in"),
+                fade_out: n.len(p.fade_out, here, "fade_out"),
+            })
+        }
+        out.push(bm.model.Actor { id: a.id.clone(), rig, layer, skins: set, palette, attach, channels, plays })
+    }
+    (out, order)
+}
+
+// ---- camera ----
+
+priv fn compile_camera(mut n: Notes, s: bm.spec.Scene, scope: Scope) -> bm.model.Camera {
+    let out = bm.model.Camera { channels: [], follows: [], motions: [] }
+    let .Some(c) = s.camera else { return out }
+    let k = Track.new()
+    let last: i64 = -1
+    for i in 0..c.keys.len() {
+        let key = c.keys[i]
+        let at = "/camera/keys/$i"
+        if key.t < last { n.err(.KeyOrder, "$at/t", "tick ${key.t} comes after tick $last", "sort the keys by t") }
+        last = key.t
+        let w = n.timing(key.t, key.ease, key.curve, key.turn, at)
+        k.opt(mut n, .CameraX, 0, w, key.x, .Coord, at, "x")
+        k.opt(mut n, .CameraY, 0, w, key.y, .Coord, at, "y")
+        k.opt(mut n, .CameraAngle, 0, w, key.angle, .Angle, at, "angle")
+        if key.zoom is .Some(z) {
+            let span = 1.0 / n.range(z, 0.01, 1000.0, at, "zoom")
+            k.put(mut n, .CameraSpan, 0, w, span, at, "zoom")
+        }
+    }
+    out.channels = k.channels
+    for i in 0..c.follow.len() {
+        let f = c.follow[i]
+        let at = "/camera/follow/$i"
+        let targets: Vec<bm.model.FollowTarget> = []
+        if f.targets.is_empty() || f.targets.len() > 16 {
+            n.err(.OutOfRange, "$at/targets", "a follow has 1 to 16 targets")
+        }
+        for t in 0..f.targets.len() {
+            let here = "$at/targets/$t"
+            let actor = n.find(scope.actors, f.targets[t].actor, "actor", here, "actor") ?? 0
+            targets.push(bm.model.FollowTarget { actor, weight: n.unit(f.targets[t].weight, here, "weight") })
+        }
+        let checks: Vec<(f64, f64, f64, str)> = [
+            (f.strength, 0.0, 2.0, "strength"), (f.follow_x, 0.0, 1.0, "follow_x"), (f.follow_y, 0.0, 1.0, "follow_y"),
+            (f.offset_x, -4000.0, 4000.0, "offset_x"), (f.offset_y, -4000.0, 4000.0, "offset_y"),
+            (f.lag, 0.0, 240.0, "lag"), (f.dead_zone, 0.0, 0.9, "dead_zone"), (f.look_ahead, 0.0, 120.0, "look_ahead"),
+            (f.zoom_fit, 0.0, 1.0, "zoom_fit"), (f.padding, 0.0, 0.45, "padding"), (f.max_zoom, 1.0, 20.0, "max_zoom"),
+            (f.fade_in, 0.0, 100000.0, "fade_in"), (f.fade_out, 0.0, 100000.0, "fade_out"),
+        ]
+        for (v, lo, hi, name) in checks { let _ = n.range(v, lo, hi, at, name) }
+        let duration = n.ticks(f.duration, at, "duration")
+        if duration > 100000.0 { n.err(.OutOfRange, "$at/duration", "a follow lasts 100000 ticks at most") }
+        out.follows.push(bm.model.Follow { targets, start: n.tick(f.start, at, "start"), duration, p: f.clone() })
+    }
+    for i in 0..c.motion.len() { out.motions.push(motion(mut n, c.motion[i], "/camera/motion/$i")) }
+    out
+}
+
+/// Move x, move y, roll, zoom, frequency, fade in and fade out by type (`timeline.md` 4.3).
+priv fn motion_defaults(k: bm.spec.MotionKind) -> (f64, f64, f64, f64, f64, f64, f64) {
+    match k {
+        .Shake => (12.0, 12.0, 1.0, 0.0, 8.0, 2.0, 4.0),
+        .Handheld => (3.0, 2.0, 0.3, 0.0, 0.7, 2.0, 4.0),
+        .Wobble => (5.0, 2.0, 2.0, 0.0, 1.5, 2.0, 4.0),
+        .Impact => (18.0, 18.0, 1.5, 0.04, 6.0, 0.0, 0.0),
+        .Pulse => (0.0, 0.0, 0.0, 0.08, 8.0, 0.0, 0.0),
+    }
+}
+
+priv fn motion(mut n: Notes, m: bm.spec.Motion, at: str) -> bm.model.Motion {
+    let (mx, my, roll, zoom, freq, fin, fout) = motion_defaults(m.kind)
+    let length: i64 = if m.kind is .Impact { 12 } else { 24 }
+    let deg = n.range(m.roll ?? roll, 0.0, 90.0, at, "roll")
+    bm.model.Motion {
+        kind: m.kind, start: n.tick(m.start, at, "start"), duration: n.ticks(m.duration ?? length, at, "duration"),
+        strength: bm.num.Gain.check(n.range(m.strength ?? 1.0, 0.0, 2.0, at, "strength")) ?? 1.0,
+        move_x: bm.num.Len.check(n.range(m.move_x ?? mx, 0.0, 2000.0, at, "move_x")) ?? 0.0,
+        move_y: bm.num.Len.check(n.range(m.move_y ?? my, 0.0, 2000.0, at, "move_y")) ?? 0.0,
+        roll: bm.num.Rad.check(bm.num.rad(deg)) ?? 0.0,
+        zoom: bm.num.Gain.check(n.range(m.zoom ?? zoom, -0.8, 4.0, at, "zoom")) ?? 0.0,
+        frequency: bm.num.Gain.check(n.range(m.frequency ?? freq, 0.05, 60.0, at, "frequency")) ?? 1.0,
+        roughness: n.unit(m.roughness ?? 0.5, at, "roughness"),
+        direction: n.angle(m.direction ?? 0.0, at, "direction"),
+        recovery: bm.num.Gain.check(n.range(m.recovery ?? 5.0, 0.1, 20.0, at, "recovery")) ?? 5.0,
+        phase: n.angle(m.phase ?? 0.0, at, "phase"),
+        fade_in: n.len(m.fade_in ?? fin, at, "fade_in"), fade_out: n.len(m.fade_out ?? fout, at, "fade_out"),
+        seed: n.seed(m.seed, at),
+    }
+}

@@ -1,0 +1,199 @@
+/// Path data: a strict grammar check, flattening and travel by arc length.
+namespace bm.path
+
+/// Longer data could pass the command limit of `svg.parse_path_d`, which cuts silently.
+pub const MAX_BYTES: u64 = 1000000
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn spaces(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && is_space(d[i]) { i += 1 }
+    i
+}
+
+/// Skips spaces and at most one comma.
+priv fn separator(d: [u8], from: u64) -> u64 {
+    let i = spaces(d, from)
+    if i < d.len() && d[i] == ',' { spaces(d, i + 1) } else { i }
+}
+
+/// The end of the number at `from`, or `.None` when there is none.
+priv fn number(d: [u8], from: u64) -> Option<u64> {
+    let i = from
+    if i < d.len() && (d[i] == '-' || d[i] == '+') { i += 1 }
+    let digits: u64 = 0
+    while i < d.len() && is_digit(d[i]) { i += 1; digits += 1 }
+    if i < d.len() && d[i] == '.' {
+        i += 1
+        while i < d.len() && is_digit(d[i]) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return .None }
+    if i < d.len() && (d[i] == 'e' || d[i] == 'E') {
+        let j = i + 1
+        if j < d.len() && (d[j] == '-' || d[j] == '+') { j += 1 }
+        let start = j
+        while j < d.len() && is_digit(d[j]) { j += 1 }
+        if j == start { return .None }
+        i = j
+    }
+    .Some(i)
+}
+
+/// Numbers one repetition of a command takes, or `.None` for a byte that is no command.
+priv fn arity(c: u8) -> Option<u64> {
+    match c {
+        'M' | 'm' | 'L' | 'l' | 'T' | 't' => .Some(2),
+        'H' | 'h' | 'V' | 'v' => .Some(1),
+        'C' | 'c' => .Some(6),
+        'S' | 's' | 'Q' | 'q' => .Some(4),
+        'A' | 'a' => .Some(7),
+        'Z' | 'z' => .Some(0),
+        _ => .None,
+    }
+}
+
+/// The byte offset of the first error in SVG path data, or `.None` when it is valid.
+/// `svg.parse_path_d` keeps the valid start of a malformed path and says nothing.
+pub fn first_error(d: [u8]) -> Option<u64> {
+    if d.len() > MAX_BYTES { return .Some(MAX_BYTES) }
+    let i = spaces(d, 0)
+    if i == d.len() { return .Some(i) }
+    if d[i] != 'M' && d[i] != 'm' { return .Some(i) }
+    while i < d.len() {
+        let c = d[i]
+        let .Some(n) = arity(c) else { return .Some(i) }
+        i = spaces(d, i + 1)
+        if n == 0 { continue }
+        let more = true
+        while more {
+            for k in 0..n {
+                if k > 0 { i = separator(d, i) }
+                if n == 7 && (k == 3 || k == 4) {
+                    if i >= d.len() || (d[i] != '0' && d[i] != '1') { return .Some(i) }
+                    i += 1
+                } else {
+                    let .Some(end) = number(d, i) else { return .Some(i) }
+                    i = end
+                }
+            }
+            let next = separator(d, i)
+            more = next < d.len() && (is_digit(d[next]) || d[next] == '-' || d[next] == '+' || d[next] == '.')
+            if more { i = next } else { i = spaces(d, i) }
+        }
+    }
+    .None
+}
+
+/// Parses data that `first_error` accepts.
+pub fn parse(d: [u8]) -> Result<svg.PathBuf, u64> {
+    if first_error(d) is .Some(at) { return .Err(at) }
+    let out = svg.path_buf_new(16)
+    svg.parse_path_d(d, svg.Span { start: 0, end: d.len() }, mut out)
+    for c in out.cmds {
+        let ok = match c {
+            .Move { x, y } | .Line { x, y } => in_range(x) && in_range(y),
+            .Quad { cx, cy, x, y } => in_range(cx) && in_range(cy) && in_range(x) && in_range(y),
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => in_range(c1x) && in_range(c1y) && in_range(c2x) &&
+                in_range(c2y) && in_range(x) && in_range(y),
+            .Close => true,
+        }
+        if !ok { return .Err(0) }
+    }
+    .Ok(out)
+}
+
+priv fn in_range(v: f64) -> bool { v >= -1000000.0 && v <= 1000000.0 }
+
+/// Polylines of a path, with the travel length at each point. A jump between subpaths adds no length.
+pub struct Table { points: Vec<bm.num.Vec2>, at: Vec<f64> }
+
+@derive(Copy)
+pub struct Place { x: f64, y: f64, angle: f64 }
+
+priv fn push(mut t: Table, p: bm.num.Vec2, jump: bool) {
+    let n = t.points.len()
+    let run = if n == 0 { 0.0 } else if jump { t.at[n - 1] } else { t.at[n - 1] + t.points[n - 1].dist(p) }
+    t.points.push(p)
+    t.at.push(run)
+}
+
+/// Pieces that keep a curve with second differences up to `bend` within `tol`.
+priv fn pieces(bend: f64, tol: f64) -> u64 {
+    let n = bm.num.sqrt0(bend / (8.0 * tol)).ceil()
+    bm.num.clamp(n, 1.0, 1000.0).to_u64()
+}
+
+pub fn cubic_at(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let u = 1.0 - t
+    u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+}
+
+pub fn flatten(path: svg.PathBuf, tol: f64) -> Table {
+    let t = Table { points: [], at: [] }
+    let start = bm.num.vec2(0.0, 0.0)
+    let p = start
+    for cmd in path.cmds {
+        match cmd {
+            .Move { x, y } => {
+                start = bm.num.vec2(x, y)
+                p = start
+                push(mut t, p, true)
+            }
+            .Line { x, y } => {
+                p = bm.num.vec2(x, y)
+                push(mut t, p, false)
+            }
+            .Quad { cx, cy, x, y } => {
+                let bend = 2.0 * bm.num.hypot(p.x - 2.0 * cx + x, p.y - 2.0 * cy + y)
+                let n = pieces(bend, tol)
+                for i in 1..=n {
+                    let k = i.to_f64() / n.to_f64()
+                    let u = 1.0 - k
+                    let qx = u * u * p.x + 2.0 * u * k * cx + k * k * x
+                    let qy = u * u * p.y + 2.0 * u * k * cy + k * k * y
+                    push(mut t, bm.num.vec2(qx, qy), false)
+                }
+                p = bm.num.vec2(x, y)
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let b1 = bm.num.hypot(p.x - 2.0 * c1x + c2x, p.y - 2.0 * c1y + c2y)
+                let b2 = bm.num.hypot(c1x - 2.0 * c2x + x, c1y - 2.0 * c2y + y)
+                let n = pieces(6.0 * bm.num.max(b1, b2), tol)
+                for i in 1..=n {
+                    let k = i.to_f64() / n.to_f64()
+                    push(mut t, bm.num.vec2(cubic_at(p.x, c1x, c2x, x, k), cubic_at(p.y, c1y, c2y, y, k)), false)
+                }
+                p = bm.num.vec2(x, y)
+            }
+            .Close => {
+                p = start
+                push(mut t, p, false)
+            }
+        }
+    }
+    t
+}
+
+/// The place `at` (0 to 1) of the way along. A path without length is its first point, angle 0.
+pub fn Table.sample(t: Table, at: f64) -> Place {
+    let n = t.points.len()
+    if n == 0 { return Place { x: 0.0, y: 0.0, angle: 0.0 } }
+    let total = t.at[n - 1]
+    if total <= 0.0 { return Place { x: t.points[0].x, y: t.points[0].y, angle: 0.0 } }
+    let want = bm.num.unit(at) * total
+    // The first point past the wanted length, so the piece before it has length.
+    let lo: u64 = 1
+    let hi = n - 1
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t.at[mid] > want { hi = mid } else { lo = mid + 1 }
+    }
+    while lo > 1 && t.at[lo] <= t.at[lo - 1] { lo -= 1 }
+    let a = t.points[lo - 1]
+    let b = t.points[lo]
+    let k = bm.num.unit(bm.num.div_or(want - t.at[lo - 1], t.at[lo] - t.at[lo - 1], 0.0))
+    let p = a.lerp(b, k)
+    Place { x: p.x, y: p.y, angle: std.f64.atan2(b.y - a.y, b.x - a.x) }
+}

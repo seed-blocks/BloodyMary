@@ -1,0 +1,419 @@
+/// The one gate from a scene file to a model. Every refined value and every index is made here,
+/// and every problem is reported, not only the first.
+namespace bm.check
+
+pub const MAX_BONES: u64 = 1024
+pub const MAX_CHAIN: u64 = 64
+pub const MAX_TICKS: f64 = 1000000.0
+pub const MAX_SIDE: i64 = 16384
+pub const MAX_PIXELS: i64 = 67108864
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Level { Error, Warning }
+
+@derive(Copy, std.Eq, std.Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum Code {
+    UnknownRef, DuplicateId, Cycle, OutOfRange, MissingAttachment, BadPath, BadColor, BadWeights, BadLimit,
+    IkChainTooLong, IkOverlap, KeyOrder, DuplicateKey, BadAsset, UnsupportedFont, EmptyScene,
+    Rasterized, Dropped
+}
+
+pub fn Code.text(c: Code) -> str { std.json.encode(c).replace("\"", "") }
+
+/// One finding. `path` is a JSON pointer into the scene.
+@derive(std.Json, std.Show, std.Eq)
+pub struct Note { level: Level, code: Code, path: str, message: str, hint: str }
+
+/// The bytes of each asset file, by asset id.
+pub struct Assets { files: Map<str, Vec<u8>> }
+
+pub fn Assets.none() -> Assets { Assets { files: Map.new() } }
+
+pub struct Compiled { model: Option<bm.model.Model>, notes: Vec<Note> }
+
+// ---- notes ----
+
+pub struct Notes { items: Vec<Note>, errors: u64 }
+
+pub fn Notes.err(mut n: Notes, code: Code, move path: str, move message: str, move hint: str = "") {
+    n.errors += 1
+    n.items.push(Note { level: .Error, code, path, message, hint })
+}
+
+pub fn Notes.warn(mut n: Notes, code: Code, move path: str, move message: str, move hint: str = "") {
+    n.items.push(Note { level: .Warning, code, path, message, hint })
+}
+
+/// `x` when it is in `[lo, hi]`; otherwise a note and `lo`. A NaN is never in range.
+pub fn Notes.range(mut n: Notes, x: f64, lo: f64, hi: f64, at: str, field: str) -> f64 {
+    if x >= lo && x <= hi { return x }
+    n.err(.OutOfRange, "$at/$field", "$field is $x, outside $lo to $hi")
+    lo
+}
+
+pub fn Notes.coord(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Coord {
+    bm.num.Coord.check(n.range(x, -1000000.0, 1000000.0, at, field)) ?? 0.0
+}
+pub fn Notes.len(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Len {
+    bm.num.Len.check(n.range(x, 0.0, 100000.0, at, field)) ?? 0.0
+}
+pub fn Notes.gain(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Gain {
+    bm.num.Gain.check(n.range(x, -1000.0, 1000.0, at, field)) ?? 0.0
+}
+pub fn Notes.unit(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Unit {
+    bm.num.Unit.check(n.range(x, 0.0, 1.0, at, field)) ?? 0.0
+}
+/// Degrees in, radians out.
+pub fn Notes.angle(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Rad {
+    bm.num.Rad.check(bm.num.rad(n.range(x, -1000000.0, 1000000.0, at, field))) ?? 0.0
+}
+/// A tick in the scene's limits.
+pub fn Notes.tick(mut n: Notes, x: i64, at: str, field: str) -> bm.num.Coord {
+    bm.num.Coord.check(n.range(x.to_f64(), 0.0, MAX_TICKS, at, field)) ?? 0.0
+}
+pub fn Notes.ticks(mut n: Notes, x: i64, at: str, field: str) -> bm.num.Coord {
+    bm.num.Coord.check(n.range(x.to_f64(), 1.0, MAX_TICKS, at, field)) ?? 1.0
+}
+pub fn Notes.seed(mut n: Notes, x: i64, at: str) -> u32 {
+    n.range(x.to_f64(), 0.0, 2147483647.0, at, "seed").to_u32()
+}
+
+/// A JSON pointer segment.
+priv fn esc(s: str) -> str { s.replace("~", "~0").replace("/", "~1") }
+
+// ---- names ----
+
+pub struct Names { index: Map<str, u32>, list: Vec<str> }
+
+pub fn Names.new() -> Names { Names { index: Map.new(), list: [] } }
+
+/// Adds a name and answers its index. A second use of a name is an error, but keeps its place.
+pub fn Names.add(mut s: Names, id: str, mut n: Notes, at: str) -> u32 {
+    let i = s.list.len().to_u32()
+    if id.is_empty() {
+        n.err(.DuplicateId, "$at/id", "the id is empty")
+    } else if s.index.contains(id) {
+        n.err(.DuplicateId, "$at/id", "the id \"$id\" is already used")
+    } else {
+        s.index.insert(id.clone(), i)
+    }
+    s.list.push(id.clone())
+    i
+}
+
+/// The index of `id`, added when it is new.
+pub fn Names.intern(mut s: Names, id: str) -> u32 {
+    if s.index.lookup(id) is .Some(i) { return i }
+    let i = s.list.len().to_u32()
+    s.index.insert(id.clone(), i)
+    s.list.push(id.clone())
+    i
+}
+
+/// Single-letter edits from `a` to `b`, or `cap + 1` when there are more than `cap`.
+pub fn edit_distance(a: [u8], b: [u8], cap: u64) -> u64 {
+    if a.len() > b.len() + cap || b.len() > a.len() + cap { return cap + 1 }
+    let row: Vec<u64> = [j for j in 0..b.len() + 1]
+    for i in 0..a.len() {
+        let corner = row[0]
+        row[0] = i + 1
+        for j in 0..b.len() {
+            let above = row[j + 1]
+            let swap = if a[i] == b[j] { corner } else { corner + 1 }
+            row[j + 1] = std.num.min(swap, std.num.min(above, row[j]) + 1)
+            corner = above
+        }
+    }
+    std.num.min(row[b.len()], cap + 1)
+}
+
+pub fn Names.near(s: Names, id: str) -> str {
+    let best: u64 = 4
+    let found: u64 = 0
+    for i in 0..s.list.len() {
+        let d = edit_distance(id, s.list[i], 3)
+        if d < best { best = d; found = i }
+    }
+    if best < 4 { return "did you mean \"${s.list[found]}\"?" }
+    if s.list.is_empty() { return "none are defined" }
+    if s.list.len() <= 12 { return "defined: ${std.text.join(s.list, ", ")}" }
+    ""
+}
+
+pub fn Notes.find(mut n: Notes, names: Names, id: str, what: str, at: str, field: str) -> Option<u32> {
+    if names.index.lookup(id) is .Some(i) { return .Some(i) }
+    n.err(.UnknownRef, "$at/$field", "there is no $what \"$id\"", names.near(id))
+    .None
+}
+
+// ---- colours and paint ----
+
+priv fn hex(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    if c >= 'a' && c <= 'f' { return .Some((c - 'a').to_u32() + 10) }
+    if c >= 'A' && c <= 'F' { return .Some((c - 'A').to_u32() + 10) }
+    .None
+}
+
+/// `#rrggbb` or `#rrggbbaa` as `0xRRGGBBAA`.
+pub fn parse_color(s: str) -> Option<u32> {
+    if s.len() != 7 && s.len() != 9 { return .None }
+    if s.byte(0) != '#' { return .None }
+    let v: u32 = 0
+    for i in 1..s.len() {
+        let .Some(d) = hex(s.byte(i)) else { return .None }
+        v = (v << 4) | d
+    }
+    .Some(if s.len() == 7 { (v << 8) | 255 } else { v })
+}
+
+pub fn Notes.rgba(mut n: Notes, s: str, at: str, field: str) -> u32 {
+    if parse_color(s) is .Some(v) { return v }
+    n.err(.BadColor, "$at/$field", "\"$s\" is not a colour", "write #rrggbb or #rrggbbaa")
+    255
+}
+
+pub fn Notes.color(mut n: Notes, s: str, palette: Names, at: str, field: str) -> bm.model.Color {
+    if s.starts_with("$") {
+        let id = s[1..].clone()
+        if palette.index.lookup(id) is .Some(i) { return bm.model.Color { rgba: 255, name: i.to_i32() } }
+        n.err(.UnknownRef, "$at/$field", "there is no palette colour \"$id\"", palette.near(id))
+        return bm.model.Color { rgba: 255 }
+    }
+    bm.model.Color { rgba: n.rgba(s, at, field) }
+}
+
+pub fn Notes.stops(mut n: Notes, stops: Vec<bm.spec.Stop>, palette: Names, at: str) -> Vec<bm.model.Stop> {
+    let out: Vec<bm.model.Stop> = []
+    if stops.len() < 2 { n.err(.OutOfRange, "$at/stops", "a gradient needs two or more stops") }
+    let last: f64 = 0.0
+    for i in 0..stops.len() {
+        let here = "$at/stops/$i"
+        let k: f64 = n.unit(stops[i].at, here, "at")
+        if k < last { n.err(.OutOfRange, "$here/at", "stops must not go backwards") }
+        last = k
+        out.push(bm.model.Stop { at: bm.num.Unit.check(k) ?? 0.0, color: n.color(stops[i].color, palette, here, "color") })
+    }
+    out
+}
+
+pub fn Notes.paint(mut n: Notes, p: bm.spec.Paint, palette: Names, at: str) -> bm.model.Paint {
+    match p {
+        .Solid { color } => bm.model.Paint.Solid { color: n.color(color, palette, at, "color") },
+        .Linear { x1, y1, x2, y2, stops } => {
+            let a = n.coord(x1, at, "x1")
+            let b = n.coord(y1, at, "y1")
+            let c = n.coord(x2, at, "x2")
+            let d = n.coord(y2, at, "y2")
+            bm.model.Paint.Linear { x1: a, y1: b, x2: c, y2: d, stops: n.stops(stops, palette, at) }
+        }
+        .Radial { cx, cy, r, stops } => {
+            let a = n.coord(cx, at, "cx")
+            let b = n.coord(cy, at, "cy")
+            let c = n.len(r, at, "r")
+            bm.model.Paint.Radial { cx: a, cy: b, r: c, stops: n.stops(stops, palette, at) }
+        }
+    }
+}
+
+pub fn Notes.maybe_paint(
+    mut n: Notes, p: Option<bm.spec.Paint>, palette: Names, at: str, field: str,
+) -> Option<bm.model.Paint> {
+    match p {
+        .Some(v) => .Some(n.paint(v, palette, "$at/$field")),
+        .None => .None,
+    }
+}
+
+pub fn Notes.path(mut n: Notes, d: str, at: str, field: str) -> svg.PathBuf {
+    match bm.path.parse(d) {
+        .Ok(p) => p,
+        .Err(e) => {
+            n.err(.BadPath, "$at/$field", "the path data is wrong at byte $e",
+                "the commands are M L H V C S Q T A Z, and coordinates stay within 1000000")
+            svg.path_buf_new(0)
+        }
+    }
+}
+
+// ---- the scene ----
+
+priv struct Scope {
+    images: Names
+    /// Index into the spec's assets for each font.
+    fonts: Names
+    font_bytes: Vec<Vec<u8>>
+    sizes: Vec<bm.num.Vec2>
+    layers: Names
+    paths: Names
+    rigs: Names
+    actors: Names
+}
+
+/// An order with every parent before its children that keeps the given order where it can.
+/// `.Err` is an item on a cycle.
+pub fn parents_first(parents: Vec<i32>) -> Result<Vec<u32>, u64> {
+    let n = parents.len()
+    let done = Vec.filled(n, false)
+    let out: Vec<u32> = []
+    let climb: Vec<u64> = []
+    for i in 0..n {
+        climb.clear()
+        let at = i
+        while !done[at] {
+            climb.push(at)
+            // A path longer than the list has met an item twice.
+            if climb.len() > n { return .Err(i) }
+            if parents[at] < 0 { break }
+            at = parents[at].to_u64()
+        }
+        let k = climb.len()
+        while k > 0 {
+            k -= 1
+            done[climb[k]] = true
+            out.push(climb[k].to_u32())
+        }
+    }
+    .Ok(out)
+}
+
+priv fn premultiply(mut px: Vec<u8>) {
+    let i: u64 = 0
+    while i + 3 < px.len() {
+        let a = px[i + 3].to_u32()
+        if a < 255 {
+            for k in 0..3 { px[i + k] = ((px[i + k].to_u32() * a + 127) / 255).to_u8() }
+        }
+        i += 4
+    }
+}
+
+priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) -> Vec<bm.model.Image> {
+    let out: Vec<bm.model.Image> = []
+    let seen = Names.new()
+    for i in 0..s.assets.len() {
+        let a = s.assets[i]
+        let at = "/assets/$i"
+        let _ = seen.add(a.id, mut n, at)
+        let bytes: Vec<u8> = files.files.lookup(a.id) ?? []
+        if bytes.is_empty() {
+            n.err(.BadAsset, "$at/path", "the file \"${a.path}\" was not read",
+                "the path is relative to the scene file")
+        }
+        match a.kind {
+            .Font => {
+                let _ = scope.fonts.intern(a.id)
+                scope.font_bytes.push(move bytes)
+            }
+            .Image => {
+                let _ = scope.images.intern(a.id)
+                let w: u32 = 1
+                let h: u32 = 1
+                let pixels: Vec<u8> = Vec.filled(4, 0)
+                if !bytes.is_empty() {
+                    let caps = image.Caps { max_pixels: MAX_PIXELS.to_u64() }
+                    match (try image.decode(bytes, caps)) {
+                        .Ok(img) => {
+                            w = img.w
+                            h = img.h
+                            pixels = img.pixels.clone()
+                            premultiply(mut pixels)
+                        }
+                        .Err(e) => n.err(.BadAsset, "$at/path", "\"${a.path}\" is not a readable image: $e",
+                            "use PNG, JPEG, GIF or WebP"),
+                    }
+                }
+                scope.sizes.push(bm.num.vec2(w.to_f64(), h.to_f64()))
+                out.push(bm.model.Image { id: a.id.clone(), width: w, height: h, pixels, file: move bytes })
+            }
+        }
+    }
+    out
+}
+
+priv fn layers(mut n: Notes, s: bm.spec.Scene, mut scope: Scope) -> Vec<bm.model.Layer> {
+    let folders = Names.new()
+    for i in 0..s.folders.len() {
+        let at = "/folders/$i"
+        let _ = folders.add(s.folders[i].id, mut n, at)
+        let _ = n.unit(s.folders[i].opacity, at, "opacity")
+    }
+    let out: Vec<bm.model.Layer> = []
+    for i in 0..s.layers.len() {
+        let l = s.layers[i]
+        let at = "/layers/$i"
+        let _ = scope.layers.add(l.id, mut n, at)
+        let visible = l.visible
+        let opacity: f64 = n.unit(l.opacity, at, "opacity")
+        if l.folder is .Some(id) {
+            if n.find(folders, id, "folder", at, "folder") is .Some(f) {
+                let folder = s.folders[f.to_u64()]
+                visible = visible && folder.visible
+                opacity *= bm.num.unit(folder.opacity)
+            }
+        }
+        let p = l.parallax ?? bm.spec.Parallax {}
+        let px = n.gain(p.x, at, "parallax/x")
+        let py = n.gain(p.y, at, "parallax/y")
+        out.push(bm.model.Layer {
+            id: l.id.clone(), visible, opacity: bm.num.Unit.check(bm.num.unit(opacity)) ?? 1.0, blend: l.blend,
+            parallax_x: px, parallax_y: py,
+        })
+    }
+    out
+}
+
+priv fn check_canvas(mut n: Notes, c: bm.spec.Canvas) {
+    let max = MAX_SIDE.to_f64()
+    let _ = n.range(c.width.to_f64(), 1.0, max, "/canvas", "width")
+    let _ = n.range(c.height.to_f64(), 1.0, max, "/canvas", "height")
+    let _ = n.range(c.fps.to_f64(), 1.0, 240.0, "/canvas", "fps")
+    if c.width >= 1 && c.width <= MAX_SIDE && c.height >= 1 && c.height <= MAX_SIDE &&
+        c.width * c.height > MAX_PIXELS {
+        n.err(.OutOfRange, "/canvas", "the canvas has more than $MAX_PIXELS pixels")
+    }
+}
+
+/// Checks a scene and builds its model. The model is absent when any note is an error.
+pub fn compile(s: bm.spec.Scene, files: Assets) -> Compiled {
+    let n = Notes { items: [], errors: 0 }
+    if s.bm != 1 { n.err(.OutOfRange, "/bm", "this version reads scene format 1, not ${s.bm}") }
+    check_canvas(mut n, s.canvas)
+    let duration = n.ticks(s.duration, "", "duration")
+    let scope = Scope {
+        images: Names.new(), fonts: Names.new(), font_bytes: [], sizes: [], layers: Names.new(),
+        paths: Names.new(), rigs: Names.new(), actors: Names.new(),
+    }
+    let background = n.maybe_paint(s.canvas.background, Names.new(), "/canvas", "background")
+    let images = assets(mut n, s, files, mut scope)
+    let model_layers = layers(mut n, s, mut scope)
+    let paths: Vec<bm.model.MotionPath> = []
+    for i in 0..s.paths.len() {
+        let at = "/paths/$i"
+        let _ = scope.paths.add(s.paths[i].id, mut n, at)
+        paths.push(bm.model.MotionPath { id: s.paths[i].id.clone(), path: n.path(s.paths[i].d, at, "d") })
+    }
+    let rigs: Vec<bm.model.Rig> = []
+    let names: Vec<RigNames> = []
+    for i in 0..s.rigs.len() {
+        let _ = scope.rigs.add(s.rigs[i].id, mut n, "/rigs/$i")
+        let (r, rn) = compile_rig(mut n, s.rigs[i], scope, "/rigs/$i")
+        rigs.push(move r)
+        names.push(move rn)
+    }
+    let (actors, order) = compile_actors(mut n, s, mut scope, mut rigs, mut names)
+    let camera = compile_camera(mut n, s, scope)
+    let effects = compile_effects(mut n, s, scope, rigs, names)
+    if s.actors.is_empty() && s.effects.is_empty() {
+        n.warn(.EmptyScene, "", "the scene has no actors and no effects, so every frame is only background")
+    }
+    if n.errors > 0 { return Compiled { model: .None, notes: n.items } }
+    let model = bm.model.Model {
+        width: s.canvas.width.to_u32(), height: s.canvas.height.to_u32(), fps: s.canvas.fps.to_u32(),
+        duration: duration.to_u32(), background, images, rigs, layers: model_layers, paths, actors, order,
+        camera, effects,
+    }
+    Compiled { model: .Some(model), notes: n.items }
+}
