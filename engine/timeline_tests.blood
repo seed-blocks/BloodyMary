@@ -1,0 +1,203 @@
+namespace bm.timeline_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+fn ease(e: bm.spec.Ease, t: f64) -> f64 { bm.ease.progress(e, bm.model.Curve {}, t) }
+
+test "easing vectors 1 to 6" {
+    assert near(bm.ease.bezier(0.0, 1.0, 0.0, 1.0, 0.125), 0.875, 0.0000001)
+    assert near(ease(.In, 0.5), 0.3153568125725393, 0.0000001)
+    assert near(ease(.Out, 0.5), 0.6846431874274608, 0.0000001)
+    assert near(ease(.InOut, 0.25), 0.1291619310473198, 0.0000001)
+    assert near(ease(.Bezier, 0.25), 0.1291619310473198, 0.0000001)
+    assert ease(.Hold, 0.999999) == 0.0
+    let all: Vec<bm.spec.Ease> = [.Linear, .Hold, .In, .Out, .InOut, .Auto, .Pivot, .Bezier]
+    for e in all {
+        assert ease(e, -1.0) == 0.0 && ease(e, 2.0) == 1.0
+        let last: f64 = 0.0
+        for i in 0..=100 {
+            let v = ease(e, i.to_f64() / 100.0)
+            assert v >= last
+            last = v
+        }
+    }
+}
+
+test "auto without neighbours is a smooth step, vector 45" {
+    assert near(bm.ease.auto(0.0, 100.0, 10.0, 0.25, .None, .None), 15.625, 0.000000001)
+}
+
+test "auto keeps its slope through a rising key and rests at a peak" {
+    let up = channel(.X, [(0.0, 0.0), (10.0, 10.0), (20.0, 20.0), (30.0, 0.0)], .Auto)
+    let d = at(up, 10.01) - at(up, 9.99)
+    assert near(d / 0.02, 1.0, 0.01)
+    assert near((at(up, 20.0) - at(up, 19.99)) / 0.01, 0.0, 0.01)
+}
+
+test "pivot is linear alone and exact on a straight run" {
+    let two = channel(.X, [(0.0, 0.0), (10.0, 5.0)], .Pivot)
+    assert at(two, 5.0) == 2.5
+    let run = channel(.X, [(0.0, 0.0), (10.0, 10.0), (20.0, 20.0), (30.0, 30.0)], .Pivot)
+    assert near(at(run, 13.0), 13.0, 0.000000001)
+}
+
+fn channel(prop: bm.model.Prop, keys: Vec<(f64, f64)>, ease: bm.spec.Ease) -> bm.model.Channel {
+    let out: Vec<bm.model.ChannelKey> = []
+    for k in keys { out.push(bm.model.ChannelKey { t: bm.num.Coord(k.0), v: bm.num.Val(k.1), ease }) }
+    bm.model.Channel { prop, target: 0, keys: out }
+}
+
+fn at(c: bm.model.Channel, t: f64) -> f64 { bm.channel.sample(c, t) ?? -999.0 }
+
+test "a channel is silent before its first key and holds after its last" {
+    let c = channel(.X, [(5.0, 1.0), (10.0, 3.0)], .Linear)
+    assert bm.channel.sample(c, 4.9) is .None
+    assert at(c, 5.0) == 1.0 && at(c, 7.5) == 2.0 && at(c, 10.0) == 3.0 && at(c, 99.0) == 3.0
+}
+
+test "angles take the short way unless told to be exact" {
+    let c = channel(.BoneAngle, [(0.0, 3.0), (10.0, -3.0)], .Linear)
+    assert near(at(c, 5.0), bm.num.PI, 0.000001)
+    let spin = channel(.Rotation, [(0.0, 0.0), (10.0, 4.0 * bm.num.PI)], .Linear)
+    assert near(at(spin, 2.5), 0.0, 0.000001)
+    spin.keys[0] = bm.model.ChannelKey { exact: true, ..spin.keys[0] }
+    assert near(at(spin, 2.5), bm.num.PI, 0.000001)
+}
+
+test "colours truncate per byte and borrow from a side without mix" {
+    let c = channel(.Tint, [(0.0, 4294967040.0), (10.0, 255.0)], .Linear)
+    // From no mix to full black: the colour is black at once and only the mix grows.
+    assert at(c, 5.0) == 127.0
+    let d = channel(.Tint, [(0.0, 255.0), (10.0, 4294967295.0)], .Auto)
+    assert at(d, 5.0).to_u32() == 0x808080ff
+}
+
+// ---- camera ----
+
+test "camera transform vectors 33 and 34" {
+    let v = bm.camera.View { x: 400.0, y: 225.0, span: 0.5, angle: 0.0 }
+    let a = v.transform(800.0, 450.0).apply(500.0, 225.0)
+    assert near(a.x, 600.0, 0.000001) && near(a.y, 225.0, 0.000001)
+    let r = bm.camera.View { x: 320.0, y: 240.0, span: 1.0, angle: -bm.num.PI / 2.0 }
+    let b = r.transform(640.0, 480.0).apply(420.0, 240.0)
+    assert near(b.x, 320.0, 0.000001) && near(b.y, 340.0, 0.000001)
+}
+
+test "parallax vectors 23 to 25" {
+    assert bm.camera.parallax(0.25, 150.0, 50.0) == 75.0
+    assert bm.camera.parallax(2.0, 150.0, 0.0) == -150.0
+    assert bm.camera.parallax(0.5, 60.0, 0.0) == 30.0
+}
+
+fn walker(camera: str, speed: u64) -> bm.eval.Prepared fails { std.json.Bad } {
+    let end = speed * 60
+    let text = "{\"canvas\":{\"width\":960,\"height\":540},\"duration\":61,\"layers\":[{\"id\":\"l\"},{\"id\":\"far\",\"parallax\":{\"x\":0.5,\"y\":0.5}}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"x\":-10,\"length\":20}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"c\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"c\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":480,\"y\":270},{\"t\":60,\"x\":${480 + end}}]}],\"camera\":$camera}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return walker(camera, speed)? }
+    bm.eval.prepare(move m)
+}
+
+/// Where the walking figure is on screen.
+fn seen(p: bm.eval.Prepared, t: f64) -> bm.num.Vec2 {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let q = bm.eval.layer_transform(p, f, 0).apply(f.actors[0].world.e, f.actors[0].world.f)
+    bm.num.vec2(q.x, q.y)
+}
+
+fn follow(more: str) -> str {
+    "{\"follow\":[{\"targets\":[{\"actor\":\"x\"}],\"duration\":61,\"fade_in\":0,\"fade_out\":0$more}]}"
+}
+
+test "camera follow vectors 18 to 22" {
+    let rigid = walker(follow(",\"lag\":0"), 20)?
+    for t in [0.0f64, 7.0, 15.0, 29.0, 45.0] {
+        let q = seen(rigid, t)
+        assert near(q.x, 480.0, 2.0) && near(q.y, 270.0, 2.0)
+    }
+    let left = walker(follow(",\"lag\":0,\"offset_x\":-120"), 20)?
+    assert near(seen(left, 20.0).x, 360.0, 2.0)
+    let ahead = walker(follow(",\"lag\":0,\"look_ahead\":5"), 20)?
+    assert near(seen(ahead, 10.0).x, 380.0, 2.0)
+    let slow = walker(follow(",\"lag\":10"), 0)?
+    assert near(seen(slow, 20.0).x, 480.0, 0.001)
+    let still = walker(follow(",\"lag\":0,\"dead_zone\":0.5"), 0)?
+    assert near(seen(still, 30.0).x, 480.0, 0.001)
+    let loose = walker(follow(",\"lag\":0,\"dead_zone\":0.5"), 20)?
+    assert near(seen(loose, 30.0).x, 480.0 + 240.0, 2.0)
+}
+
+test "a lagging follow falls behind and catches up" {
+    // Walks for 30 ticks, then stands.
+    let p = walker(follow(",\"lag\":10"), 20)?
+    assert seen(p, 20.0).x > 500.0
+    let steps = p.follows[0]
+    assert steps.len() == 61
+    // A spring behind a steady walk keeps a gap near speed times lag.
+    assert near(seen(p, 60.0).x - 480.0, 200.0, 25.0)
+}
+
+test "shakes end cleanly, vectors 26 and 27" {
+    let p = walker("{\"motion\":[{\"type\":\"shake\",\"start\":10,\"duration\":40}]}", 0)?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 50.0, mut f)
+    assert f.view.x == 480.0 && f.view.y == 270.0 && f.view.angle == 0.0 && f.view.span == 1.0
+    bm.eval.frame(p, 22.0, mut f)
+    assert f.view.x != 480.0 && f.calm.x == 480.0
+    // Parallax answers to the calm camera, so both layers shake alike.
+    let a = bm.eval.layer_transform(p, f, 0)
+    let b = bm.eval.layer_transform(p, f, 1)
+    assert a.e == b.e && a.f == b.f
+}
+
+test "camera zoom runs straight in one over zoom" {
+    let p = walker("{\"keys\":[{\"t\":0,\"zoom\":1},{\"t\":10,\"zoom\":2}]}", 0)?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 5.0, mut f)
+    assert near(f.view.span, 0.75, 0.000001)
+}
+
+// ---- clips, choice and paths ----
+
+fn play(mode: bm.spec.PlayMode, speed: f64) -> bm.model.Play {
+    bm.model.Play {
+        clip: 0, start: bm.num.Coord(10.0), end: bm.num.Coord(1000.0), speed: bm.num.Gain(speed), mode,
+        weight: bm.num.Unit(1.0), fade_in: bm.num.Len(0.0), fade_out: bm.num.Len(0.0),
+    }
+}
+
+fn time(p: bm.model.Play, t: f64) -> f64 { if bm.eval.play_at(p, 8.0, t) is .Some(r) { r.0 } else { -1.0 } }
+
+test "play time loops, holds and ends" {
+    assert time(play(.Loop, 1.0), 9.0) == -1.0
+    assert time(play(.Loop, 2.0), 15.0) == 2.0 && time(play(.Loop, -1.0), 11.0) == 7.0
+    assert time(play(.Hold, 10.0), 20.0) == 7.0
+    assert time(play(.Once, 1.0), 17.0) == 7.0 && time(play(.Once, 1.0), 18.0) == -1.0
+}
+
+test "motion paths move by length, and a point path stands still" {
+    let .Ok(d) = bm.path.parse("M0 0 L30 0 L30 10") else { assert false; return }
+    let t = bm.path.flatten(d, 0.1)
+    let a = t.sample(0.5)
+    assert a.x == 20.0 && a.y == 0.0 && a.angle == 0.0
+    let b = t.sample(1.0)
+    assert b.x == 30.0 && b.y == 10.0 && near(b.angle, bm.num.PI / 2.0, 0.000001)
+    let .Ok(z) = bm.path.parse("M7 8 L7 8") else { assert false; return }
+    let c = bm.path.flatten(z, 0.1).sample(0.7)
+    assert c.x == 7.0 && c.y == 8.0 && c.angle == 0.0
+}
+
+test "a slot takes its key, then the expression, then a view, then its default" {
+    let slot = bm.model.Slot {
+        bone: 0, name: 2, z: bm.num.Coord(0.0), opacity: bm.num.Unit(1.0), tint: 0, blend: .Normal,
+        views: [bm.model.View { lo: bm.num.Rad(1.0), hi: bm.num.Rad(-1.0), name: 3 }],
+    }
+    let e = bm.model.Expression { slots: [bm.model.SlotName { slot: 0, name: 4 }], bones: [] }
+    let list: Vec<bm.model.Expression> = [e]
+    assert bm.eval.choose(5, slot, 0, list.get_view(0), 3.0).0 == 5
+    assert bm.eval.choose(0, slot, 0, list.get_view(0), 3.0).0 == 0
+    assert bm.eval.choose(1, slot, 0, list.get_view(0), 3.0).0 == 4
+    assert bm.eval.choose(1, slot, 1, list.get_view(0), 3.0).0 == 3
+    assert bm.eval.choose(1, slot, 1, .None, -3.0).0 == 3
+    assert bm.eval.choose(1, slot, 1, .None, 0.0).0 == 2
+}
