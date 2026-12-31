@@ -7,8 +7,9 @@ namespace bm.act
 
 /// Longest acting of one actor.
 const MAX_TICKS: f64 = 20000.0
-/// Most ticks of trips that one actor can plan, with what later actions cut off.
+/// Most ticks of actions that one actor, and a whole scene, can plan, with what later actions cut off.
 const MAX_PLANNED: f64 = 60000.0
+const MAX_SCENE: f64 = 240000.0
 /// The end of a rest that the next action ends.
 const UNTIL_NEXT: f64 = 1.0e9
 
@@ -267,8 +268,9 @@ priv struct Stage {
     armed: bool
     /// The tick for which the actor was read and placed before its actions began.
     ready: f64
-    /// Ticks of trips planned so far.
+    /// Ticks of actions planned so far, by this actor and by those before it.
     planned: f64
+    before: f64
     /// When the last action that somebody asked for took each group. A rest in between changes nothing.
     began: Vec<f64>
     x_in: Ease
@@ -462,6 +464,15 @@ priv fn Stage.trip_now(s: Stage, t: f64) -> i64 {
     -1
 }
 
+/// Counts `ticks` more of acting, or says that it is too much.
+priv fn Stage.charge(mut s: Stage, ticks: f64, mut n: bm.check.Notes, at: str) -> bool {
+    s.planned += ticks
+    if s.planned <= MAX_PLANNED && s.before + s.planned <= MAX_SCENE { return true }
+    let (who, most) = if s.planned > MAX_PLANNED { ("this actor", MAX_PLANNED) } else { ("the scene", MAX_SCENE) }
+    n.err(.OutOfRange, at.clone(), "the actions of $who come to more than $most ticks", "leave out actions that others cut off")
+    false
+}
+
 /// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into.
 priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
     let c = Common.of(a)
@@ -550,11 +561,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
             n.err(.OutOfRange, at.clone(), "this move ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
             return t
         }
-        s.planned += bm.num.max(ticks, (c.duration ?? 0).to_f64())
-        if s.planned > MAX_PLANNED {
-            n.err(.OutOfRange, at.clone(), "the moves of this actor come to more than $MAX_PLANNED ticks", "leave out moves that others cut off")
-            return t
-        }
+        if !s.charge(bm.num.max(ticks, (c.duration ?? 0).to_f64()), mut n, at) { return t }
         run.trip = plan(set, to, c.duration, gait(style), speed, lean, energy, path, flows, from)
         run.end = (t + run.trip.length()).ceil()
         // The trip that it takes over does not come back when this one ends.
@@ -568,6 +575,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         run.kind = .Idle
         run.rank = -1
         run.end = t + (if c.duration is .Some(d) { d.to_f64() } else { (60.0 * run.pace).round() })
+        if !s.charge(run.end - t, mut n, at) { return t }
         if trip >= 0 { run.claims = upper(run.claims) }
         let end = run.end
         s.runs.push(run)
@@ -636,6 +644,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
     }
     run.end = t + bm.num.max(1.0, (run.script.end() * run.pace).round())
     if run.end > MAX_TICKS { n.err(.OutOfRange, at.clone(), "this action ends after tick $MAX_TICKS, the most that one actor can act"); return t }
+    if !s.charge(run.end - t, mut n, at) { return t }
     if run.claims[LEG_F] {
         run.front = stands(s, run, true)
         run.back = stands(s, run, false)
@@ -1090,7 +1099,7 @@ priv fn Out.rest(mut o: Out, _: f64) {
 
 /// Writes the keys of one actor's actions. Values are checked already.
 pub fn write(
-    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, at: str,
+    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, at: str,
 ) -> Written {
     let out = Written { channels: [], freezes: [], sneaks: [] }
     let .Some(roles) = rig.roles else { return out }
@@ -1099,7 +1108,7 @@ pub fn write(
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
         outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
-        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, planned: 0.0, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
+        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, planned: 0.0, before: planned, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
@@ -1140,6 +1149,7 @@ pub fn write(
         if n.errors > before { return out }
         if list[i] is .Move { style, .. } && style is .Sneak { out.sneaks.push(bm.model.Span { start: t, end: ends }) }
     }
+    planned += s.planned
     let stop: f64 = 0.0
     for r in s.runs { stop = bm.num.max(stop, r.end) }
     while t <= (if settle && s.ready >= 0.0 { last } else { bm.num.min(stop, last) }) {
