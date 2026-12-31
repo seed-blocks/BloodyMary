@@ -3,7 +3,10 @@ export const URL = "https://bloodymary.dev";
 export const title = "BloodyMary: an animation engine for AI agents, written in Blood";
 export const what = "BloodyMary is an animation engine for AI agents, written in Blood. One JSON file goes in, and a film comes out.";
 export const blood = "https://github.com/anomalyco/blood";
-export const sponsor = { name: "Vois Studio", url: "https://vois.so" };
+export const owner = { name: "Seed Blocks", legal: "Seed Blocks Pty Ltd", url: "https://seedblocks.com", email: "hello@seedblocks.com" };
+export const voices = { name: "Vois Studio", url: "https://vois.so" };
+export const copyright = `Copyright 2026 ${owner.legal}.`;
+export const license = { url: "https://polyformproject.org/licenses/noncommercial/1.0.0", text: "Free for noncommercial use. Commercial use needs a licence:" };
 export const install = "npx skills add bloodymary.dev";
 
 /** What an agent can read here, in the order in which it should. */
