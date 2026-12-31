@@ -152,10 +152,17 @@ RECIPES = sorted(p.stem for p in (SKILL / "recipes").glob("*.json"))
 LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} | {name: f"the recipe {name}" for name in RECIPES}
 
 
+RUN = """bm check scene.json                             # every mistake with its place
+bm critique scene.json --full --strips look     # what a viewer would notice; look at the pictures
+bm render scene.json -o still.png --frame 48    # one moment as a picture
+bm render scene.json -o {film}               # {why}"""
+
+
 class Chapter:
     """One text of the skill, as a page and as clean Markdown. Collects its scenes, pictures and the lines of the index."""
 
     def __init__(self, name, text, base):
+        self.ran = name == "start"  # which says it at length
         self.name, self.scenes, self.pictures, self.checks = name, {}, {}, []
         lines = text.rstrip("\n").split("\n")
         self.title = lines[0].lstrip("# ").strip()
@@ -188,7 +195,7 @@ class Chapter:
                 end = lines.index("```", i)
                 code = "\n".join(lines[i:end])
                 i = end + 1
-                caption = scene = ""
+                caption = scene = after = ""
                 if lang == "json":
                     json.loads(code)  # valid as it stands
                     whole = put(attempt, code) if attempt else code
@@ -202,12 +209,19 @@ class Chapter:
                             scene = self.scene(str(len(self.scenes) + 1), whole)
                         else:
                             caption = "A whole scene. Save it as `scene.json`."
+                            if not self.ran:  # once on a page: what to do with it
+                                self.ran = True
+                                clear = "place" not in json.loads(code) and "background" not in json.loads(code)["canvas"]
+                                after = RUN.format(film="film.webm" if clear else "film.mp4", why="the film; WebM keeps it transparent" if clear else "the film with its sound")
                 page.append(block(code, lang, caption, scene))
                 twin += [f"```{lang}", code, "```"] + ([f"({caption or 'Part of a scene.'} The whole scene around it: {URL}{scene})"] if scene else [])
                 if clip:
                     page.append("")
                     twin.append("")
                     self.picture(f"{name}-{sum(k.startswith(name) for k in self.pictures) + 1}", json.loads(whole), clip, page, twin, ROOT)
+                if after:
+                    page += ["", block(after, "sh"), ""]
+                    twin += ["", "```sh", after, "```", ""]
                 attempt = why = clip = None
             elif line.startswith("|") and i < len(lines) and re.match(r"\|[-| ]+\|$", lines[i]):
                 rows = [line]
@@ -576,6 +590,9 @@ def write(bm):
     for part, lines in parts.items():
         save(PUBLIC / f"fields/{part}.md", f"# {part}\n\nPart of {URL}/docs/fields.md, where the signs are explained. Anchors: {URL}/docs/fields/#{part}.FIELD\n\n" + "\n".join(lines).strip() + "\n")
 
+    for name, meaning, cure, group in codes_page((REFS / "notes.md").read_text())[1]:
+        save(PUBLIC / f"codes/{name}.md", f"# {name}\n\nOne of the {group[0].lower() + group[1:]}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**What to do:** {links(cure, TWIN)}.\n")
+
     front = ["# Documentation of BloodyMary (`bm`)", "", "Read it first to find the page you need: every page of the documentation, with one line on when to read it.", "",
              "`bm` turns one JSON scene into a film. There is no public download yet; [start.md](start.md) says what to do then. New here? Begin with [start.md](start.md).", ""]
     for title, names in SECTIONS:
@@ -584,7 +601,7 @@ def write(bm):
         front.append("")
     front += ["## For machines", "", f"- Every page is also Markdown: the same address with `.md` instead of the last `/`, or ask for `Accept: text/markdown`.",
               f"- [index.json]({URL}/docs/index.json): {len(index)} entries, one for each page, feature, field, code, command, tool and recipe, with `feature`, `words`, `page`, `anchor` and `example`.",
-              f"- [One file for each part of a scene]({URL}/docs/fields.md), such as [Key]({URL}/docs/fields/Key.md).",
+              f"- One small file for each part of a scene, such as [Key]({URL}/docs/fields/Key.md), and for each code, such as [text_brief]({URL}/docs/codes/text_brief.md).",
               f"- [llms.txt]({URL}/llms.txt), [everything in one file]({URL}/llms-full.txt), [JSON Schema]({URL}/schema.json).", ""]
     home = Chapter("index", "\n".join(front), SKILL)
     save(PAGES / "index.md", f"---\ntitle: Documentation\ndescription: \"How to make a film with bm: every page, with one line on when to read it.\"\n---\n\n{home.body}\n")
@@ -646,7 +663,7 @@ def draw(bm):
                 if kind == "still":
                     run(bm, "render", str(source), "-o", f"{work}/a.png", "--frame", str(frame))
                 else:
-                    run(bm, "render", str(source), "-o", f"{work}/a.mp4", "--quality", "14")
+                    run(bm, "render", str(source), "-o", f"{work}/a.mp4", "--quality", "14", "--jobs", "4")
                     run("ffmpeg", "-v", "error", "-y", "-i", f"{work}/a.mp4", "-vf", f"scale={wide}:{high}:flags=lanczos", "-c:v", "libx264", "-preset", "slower", "-crf", "27", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-ac", "1", "-movflags", "+faststart", str(MEDIA / f"{key}.mp4"))
                     long = float(run("ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", f"{work}/a.mp4"))
                     run("ffmpeg", "-v", "error", "-y", "-ss", f"{long * .72:.2f}", "-i", f"{work}/a.mp4", "-frames:v", "1", f"{work}/a.png")
@@ -659,7 +676,7 @@ def draw(bm):
 
     todo = [(k, p) for k, p in asked.items() if made.get(k) != mark(p) or not (MEDIA / f"{k}.webp").exists()]
     wrong = []
-    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:  # each render takes several cores by itself
         for key, failed in pool.map(one, todo):
             print(key, failed or "")
             wrong += [key] if failed else []
@@ -693,7 +710,7 @@ def prove(folder, bm):
         return f"{name}: " + "; ".join(f"{n['path']} {n['message']}" for n in said.get("notes", []) if n["level"] == "error") + (said.get("message") or "")
 
     asked = [c for chapter in chapters.values() for c in chapter.checks]
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
         wrong += [w for w in pool.map(check, asked) if w]
 
     # every link and anchor of the built pages and of the Markdown twins

@@ -34,7 +34,7 @@ Agents made the same films with and without `bm`, and other agents judged them b
 - Captions stand at the bottom and cannot be moved.
 - `push`, `pull` and `carry` move the figure, not the thing.
 - Single words of a line have no time of their own. Make one line for each thing that something waits for.
-- Fonts need TrueType outlines. The built-in ones have Latin letters only.
+- Fonts need TrueType outlines. The built-in ones have Latin letters, no Greek, Cyrillic, Arabic or Asian ones and no emoji.
 - Files for Stick Nodes have not been confirmed by its app, and no file made by StykAnimate itself has been tried.
 - A scene may look different after an update of `bm`, until version 1.0. Keep the `bm` that made a film.
 

@@ -140,7 +140,7 @@ A command writes all its files or none. When it fails, the files that were there
 | `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
 | `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
 | `slouch` | the line from hip to head leans over 20 degrees in a walk, nearly all the time that the figure stands, or by 22 to 48 degrees for 1.6 s while it stands; a deeper lean counts as a bow | bring the spine angles closer to upright |
-| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 12 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
+| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 12 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings. For a `cast` figure that is old, sad or sneaking the bend is meant: leave the warning |
 | `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
 | `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on, or in the middle of a turn | loop a clip that breathes, or add a blink; give the thing its next key |
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
@@ -182,7 +182,7 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 | `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something, or on another text | move it, or raise its layer or `z` |
 | `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
 | `caption_lost` | a spoken line has no text, or its text leaves over half a second before the voice, though other lines have one | show the text as long as the line, or set `captions: true` |
-| `text_brief` | shorter than 0.25 s and a second for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
+| `text_brief` | shorter than 0.25 s plus 1 s for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
 | `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
 | `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
 | `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |

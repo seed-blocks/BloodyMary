@@ -36,7 +36,7 @@ An ease stands on the key where the move **begins** and rules until the next key
 
 ## Files, fonts, paint
 
-- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters only. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
+- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
 - Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*taste*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.

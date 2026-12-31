@@ -14,7 +14,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 | a list | `count` with `n`, then `present` toward the words | the line |
 | not knowing, giving up | `shrug` | 1 s |
 | no | `shake_head`, stronger with `stop` | 1 s |
-| shock | `gasp`, `face` `surprise` 0.8 | 1 s before anything else moves |
+| shock | `gasp`, `face` `surprise` 0.8. `gasp` lifts both hands to the face: with a thing in the hand take the `face` alone, or `stare` | 1 s before anything else moves |
 | failure, shame | `facepalm`, then `mood` `sad` | 1.5 s |
 | victory | `cheer`, `"pose": "@triumph"` | 1.5 s |
 | thought | `think`, `gaze` away from us, then back at the answer | 1.5 to 2 s |

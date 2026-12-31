@@ -146,12 +146,12 @@ Read on: [basics.md](basics.md), [setup.md#which-output](setup.md#which-output)
 ## lower_third
 
 <!-- clip recipes/lower_third.json: A green plate slides in at the lower left. The name Dana Reyes and her job rise on it, and later all of it leaves. -->
-A name for somebody in a filmed video. It has no background, so `.webm` keeps it transparent.
+A name for somebody in a filmed video. It has no background, so `.webm` keeps it transparent. Premiere and Final Cut do not read that: give them ProRes or PNG frames ([setup.md](setup.md#which-output)). For a broadcaster or a business it needs a [licence](licence.md).
 
 Change first:
 
 1. the two texts
-2. the width of the plate (`H820` in `d`), so that the longer text fits
+2. the width of the plate (`H820` in `d`), so that the longer text fits: `bm pose scene.json --frame 60` prints the `bounds` of each actor
 3. the beat `out`: when it leaves
 4. the colours of the owner
 

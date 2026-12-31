@@ -25,6 +25,7 @@ Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](
 | `whoosh` | something large passes or a card flies in; start it 6 ticks before |
 | `riser`, `sub_drop` | the 1 to 2 s before a reveal; the moment itself |
 | `boom`, `hit` | an explosion or a title that lands; a blow |
+| `hit` twice, `pitch` -6, 6 ticks apart | a knock at a door |
 | `pop`, `click` | a small thing appears; a button |
 | `chime`, `magic` | success, a logo; a transformation |
 | `sword`, `cloth`, `step` | only when `auto` does not hear them already |

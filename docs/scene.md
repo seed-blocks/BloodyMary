@@ -40,7 +40,7 @@ An ease stands on the key where the move **begins** and rules until the next key
 
 ## Files, fonts, paint
 
-- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters only. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
+- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
 - Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*taste*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.
@@ -196,7 +196,7 @@ The looks, on one and the same figure:
 - **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`, or in one of the library; `style` is `title`, `plain`, `party` or `shout`.
 - **`chart`**: bars that grow: `{"title", "values", "labels", "base", "prefix", "start", "each", "x", "y", "width", "height"}`. With a `base`, a counter shows the sum and each bar names its gain; `unit` says what plain numbers in `labels` count (`Year`). `start` can be a list with one tick for each of the first bars, and they are the actors `bar_0`, `bar_1` to point at.
 
-- **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. They have the Latin letters.
+- **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. What they hold: [basics.md](#files-fonts-paint).
 
 `examples/studio` has eight films made this way, each in fewer than 60 lines.
 
@@ -250,7 +250,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 | a list | `count` with `n`, then `present` toward the words | the line |
 | not knowing, giving up | `shrug` | 1 s |
 | no | `shake_head`, stronger with `stop` | 1 s |
-| shock | `gasp`, `face` `surprise` 0.8 | 1 s before anything else moves |
+| shock | `gasp`, `face` `surprise` 0.8. `gasp` lifts both hands to the face: with a thing in the hand take the `face` alone, or `stare` | 1 s before anything else moves |
 | failure, shame | `facepalm`, then `mood` `sad` | 1.5 s |
 | victory | `cheer`, `"pose": "@triumph"` | 1.5 s |
 | thought | `think`, `gaze` away from us, then back at the answer | 1.5 to 2 s |
@@ -873,6 +873,7 @@ Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](
 | `whoosh` | something large passes or a card flies in; start it 6 ticks before |
 | `riser`, `sub_drop` | the 1 to 2 s before a reveal; the moment itself |
 | `boom`, `hit` | an explosion or a title that lands; a blow |
+| `hit` twice, `pitch` -6, 6 ticks apart | a knock at a door |
 | `pop`, `click` | a small thing appears; a button |
 | `chime`, `magic` | success, a logo; a transformation |
 | `sword`, `cloth`, `step` | only when `auto` does not hear them already |
@@ -1324,7 +1325,7 @@ A command writes all its files or none. When it fails, the files that were there
 | `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
 | `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
 | `slouch` | the line from hip to head leans over 20 degrees in a walk, nearly all the time that the figure stands, or by 22 to 48 degrees for 1.6 s while it stands; a deeper lean counts as a bow | bring the spine angles closer to upright |
-| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 12 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
+| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 12 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings. For a `cast` figure that is old, sad or sneaking the bend is meant: leave the warning |
 | `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
 | `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on, or in the middle of a turn | loop a clip that breathes, or add a blink; give the thing its next key |
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
@@ -1366,7 +1367,7 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 | `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something, or on another text | move it, or raise its layer or `z` |
 | `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
 | `caption_lost` | a spoken line has no text, or its text leaves over half a second before the voice, though other lines have one | show the text as long as the line, or set `captions: true` |
-| `text_brief` | shorter than 0.25 s and a second for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
+| `text_brief` | shorter than 0.25 s plus 1 s for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
 | `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
 | `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
 | `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |
@@ -1420,7 +1421,7 @@ ffmpeg -framerate 30 -i frames/%04d.png -c:v prores_ks -pix_fmt yuva444p10le ove
 ffmpeg -i film.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overlay" -c:a copy out.mp4
 ```
 
-In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.
+`-framerate` is the `fps` of the scene. In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.
 
 ## The commands in order
 

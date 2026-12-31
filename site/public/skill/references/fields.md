@@ -1433,7 +1433,7 @@ A window on a line, in shares of its length. `offset` moves it along, and over t
 - **from** number `= 0.0`, 0 to 1 [share]: of the line's length
 - **to** number `= 1.0`, 0 to 1 [share]: of the line's length
 - **offset** number `= 0.0`, -1e6 to 1e6 [share]: moves the window along
-- **each** true/false `= false` [ticks]: Every subpath at the same time, instead of one after the other.
+- **each** true/false `= false` [yes/no]: Every subpath at the same time, instead of one after the other.
 
 ## TrimPose
 

@@ -2,7 +2,7 @@
 
 Read it when numbers should tell something: bars that grow, a line that draws itself, a large number that counts up.
 
-Contents: [The scene](#the-scene) · [Which way](#which-way) · [Change it](#change-it) · [What goes wrong](#what-goes-wrong)
+Contents: [The scene](#the-scene) · [A counter with a bar](#a-counter-with-a-bar) · [Which way](#which-way) · [Change it](#change-it) · [What goes wrong](#what-goes-wrong)
 
 Write the sentence that the numbers prove, and make it the title: *We bake three times as many loaves as on Monday.*
 
@@ -20,13 +20,43 @@ Write the sentence that the numbers prove, and make it the title: *We bake three
 }
 ```
 
+## A counter with a bar
+
+A number that runs is a text with `count` in place of `text`; the bar is a thick line that draws itself by `trim`. Both have the same start, length and ease, so they arrive together. Here the bar fills to 0.8, because the goal is 60,250.
+
+<!-- clip: Under the headline RAISED SO FAR a number runs up to €48,200 while a red bar below it fills to four fifths. -->
+```json
+{
+  "canvas": {"width": 1080, "height": 1080, "fps": 30, "background": {"type": "solid", "color": "#10241f"}},
+  "duration": 150,
+  "assets": [{"id": "font", "type": "font", "path": "lib:poster"}],
+  "layers": [{"id": "main"}],
+  "rigs": [{
+    "id": "board",
+    "bones": [{"id": "head", "x": 540, "y": 330}, {"id": "sum", "x": 540, "y": 600}, {"id": "bar", "x": 140, "y": 740}],
+    "slots": [
+      {"id": "head", "bone": "head", "shape": {"type": "text", "asset": "font", "text": "RAISED SO FAR", "size": 110, "align": "center", "fill": {"type": "solid", "color": "#f3ead9"}}},
+      {"id": "sum", "bone": "sum", "shape": {"type": "text", "asset": "font", "size": 210, "align": "center", "fill": {"type": "solid", "color": "#ffd166"},
+        "count": {"from": 0, "to": 48200, "group": ",", "prefix": "€", "start": 15, "duration": 80, "ease": "out"}}},
+      {"id": "track", "bone": "bar", "shape": {"type": "shape", "parts": [{"d": "M0 0 H800", "stroke": {"type": "solid", "color": "#2c4a42"}, "stroke_width": 60}]}},
+      {"id": "fill", "bone": "bar", "shape": {"type": "shape", "parts": [{"d": "M0 0 H800", "stroke": {"type": "solid", "color": "#e2583e"}, "stroke_width": 60}]}}]
+  }],
+  "actors": [{"id": "board", "rig": "board", "layer": "main", "keys": [
+    {"t": 0, "x": 0, "y": 0, "slots": {"fill": {"trim": {"to": 0}}}},
+    {"t": 15, "ease": "out", "slots": {"fill": {"trim": {"to": 0}}}},
+    {"t": 95, "slots": {"fill": {"trim": {"to": 0.8}}}}]}],
+  "camera": {"shots": [{"start": 0, "to": {"zoom": 1.04}}]},
+  "audio": {"auto": true, "music": {"mood": "calm", "volume": 0.6}, "sounds": [{"start": 95, "type": "chime"}]}
+}
+```
+
 ## Which way
 
 | You need | Take |
 |---|---|
 | 3 to 8 bars, quickly | `chart` on the scene, as above |
 | each number on its bar, one bar in another colour, gridlines, a line | strokes with `trim`: the recipe [chart_bars](recipes.md#chart_bars) |
-| one large number | a text with `count`: [graphics.md](graphics.md#moving-text) |
+| one large number that runs, a bar for progress | [a counter with a bar](#a-counter-with-a-bar) |
 | somebody who explains the chart | an actor with `lines` beside it; the actor is framed so that the chart has room |
 
 `start` is the tick of the first bar and `each` the distance to the next. `x`, `y`, `width` and `height` place the card; without them it stands on the right, with room for a speaker on the left. Every field: [fields.md](fields.md#chart).

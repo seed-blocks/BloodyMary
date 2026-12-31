@@ -108,6 +108,7 @@ field.addEventListener("input", find);
 box.addEventListener("click", (e) => { if (e.target === box) box.close(); });
 field.addEventListener("keydown", (e) => {
   if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); step(e.key === "ArrowDown" ? 1 : -1); }
+  if (e.key === "Escape") { e.preventDefault(); box.close(); } // by itself the first one only empties the field
   if (e.key === "Enter") { e.preventDefault(); list.children[Math.max(at, 0)]?.querySelector("a").click(); }
 });
 addEventListener("keydown", (e) => {
