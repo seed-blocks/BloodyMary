@@ -1,0 +1,129 @@
+namespace bm.cost_tests
+
+/// Steps in a list of drawing: its items and their path commands.
+pub fn steps(list: Vec<bm.draw.Item>) -> f64 {
+    let sum: f64 = 0.0
+    for i in list {
+        sum += 1.0 + (match i {
+            .Fill { path, .. } | .Stroke { path, .. } => path.cmds.len().to_f64(),
+            .Mesh { points, .. } => points.len().to_f64(),
+            .Push(g) => {
+                let n: f64 = 0.0
+                for c in g.clips { n += 1.0 + c.path.cmds.len().to_f64() }
+                n
+            }
+            _ => 0.0,
+        })
+    }
+    sum
+}
+
+/// The most canvases that a list has open at once. Both sides of a matte are open until it is laid on.
+fn open(list: Vec<bm.draw.Item>) -> u64 {
+    let (now, most) = (0u64, 0u64)
+    let sides: Vec<u64> = []
+    for i in list {
+        match i {
+            .Push(_) => { sides.push(1); now += 1 }
+            .Mask { .. } => { sides.push(2); now += 1 }
+            .Masked => { now += 1 }
+            .Pop => { now -= (try sides.pop()).ok() ?? 0 }
+            _ => {}
+        }
+        most = std.num.max(most, now)
+    }
+    most
+}
+
+/// A random scene, in which an echo follows one actor and copies of it hold another.
+fn scene(mut t: std.Tape) -> str {
+    let s = bm.motion_tests.scene(mut t)
+    let more = "{\"id\":\"tucked\",\"rig\":\"r\",\"layer\":\"n\",\"attach\":{\"actor\":\"a\",\"under\":\"x\"},\"repeat\":{\"count\":${1 + t.pick(3)},\"x\":9,\"delay\":${t.pick(2)}}}"
+    let echo = "{\"id\":\"trail\",\"start\":0,\"duration\":100,\"layer\":\"n\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\",\"copies\":${1 + t.pick(3)},\"every\":2}}"
+    s.replace("\"actors\":[", "\"actors\":[$more,").replace("\"effects\":[", "\"effects\":[$echo,")
+}
+
+test "sampled: no frame draws more or opens more canvases than was counted" {
+    verify.property(seed: 41, trials: 60) { mut t =>
+        let s = scene(mut t)
+        let at = t.pick(1000).to_f64() / 10.0
+        let c = bm.stage_tests.compiled(s) catch { std.json.Bad { .. } => return false }
+        // Some of them are too much, and are refused for that alone.
+        let .Some(m) = move c.model else { return c.notes.any({ n => n.message.contains("million steps") }) }
+        let p = bm.eval.prepare(move m)
+        let list = bm.stage_tests.items(p, at)
+        steps(list) <= bm.cost.frame(p.model).steps && open(list) <= bm.cost.sheets(p.model)
+    }
+}
+
+test "sampled: a liquid never measures more distances than was counted" {
+    verify.property(seed: 5, trials: 12) { mut t =>
+        let n = 1 + t.pick(3000)
+        let size = 20.0 + t.pick(4000).to_f64()
+        let edges: Vec<bm.liquid.Edge> = []
+        for i in 0..n {
+            let (a, b) = (bm.num.vec2(t.pick(1000).to_f64() / 1000.0 * size, 0.0), bm.num.vec2(t.pick(1000).to_f64() / 1000.0 * size, size))
+            edges.push(if i % 2 == 0 { bm.liquid.Edge { a, b } } else { bm.liquid.Edge { a: b, b: a } })
+        }
+        let l = bm.model.Liquid {
+            fill: .Solid { color: bm.model.Color { rgba: 255 } }, threshold: 1.0, smoothing: bm.num.Unit.check(t.pick(100).to_f64() / 100.0) ?? 0.0,
+            bones: 0.0, slots: [], rim: .None, surface: .None,
+        }
+        let seen = bm.camera.Box { valid: true, x0: 0.0, y0: 0.0, x1: size, y1: size }
+        let made = bm.liquid.outline(l, [], [bm.liquid.Body { edges, radius: 0.0, parts: [svg.FillRule.EvenOdd] }], false, bm.liquid.Moment { t: 0.0, age: 0.0, splashes: [] }, seen, 1.0)
+        let places = bm.liquid.MAX_PLACES
+        made.path.cmds.len().to_f64() <= 2.0 * bm.liquid.MAX_LINE && made.work <= 2.0 * (bm.num.min(bm.liquid.MAX_FIELD, n.to_f64() * places) + 8.0 * places)
+    }
+}
+
+/// Where a scene is refused for its cost, or "" when it is not.
+fn refused(s: str) -> str fails { std.json.Bad } {
+    let c = bm.stage_tests.compiled(s)?
+    if c.model.is_some() || c.notes.len() != 1 || !c.notes[0].message.contains("million steps") { return "" }
+    c.notes[0].path.clone()
+}
+
+test "copies of nothing in copies of nothing are counted, and no product runs over" {
+    let list: Vec<str> = []
+    for i in 0..30 {
+        let on = if i == 0 { "" } else { ",\"attach\":{\"actor\":\"a${i - 1}\",\"under\":\"s\"}" }
+        list.push("{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l\"$on,\"repeat\":{\"count\":4096}}")
+        if i != 2 && i != 29 { continue }
+        let s = "{\"canvas\":{\"width\":8,\"height\":8},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\"}],\"skins\":[{\"id\":\"default\"}]}],\"actors\":[${std.text.join(list, ",")}]}"
+        assert refused(s)?.starts_with("/actors/")
+    }
+}
+
+fn dashed(length: i64, count: i64) -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0H$length\",\"stroke\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"dash\":[1,1]}]}}]", ",\"repeat\":{\"count\":$count}")
+}
+
+test "dashes count in every copy" {
+    assert refused(dashed(19000, 4096))? == "/actors/0"
+    assert refused(dashed(19000, 4))? == "" && refused(dashed(20, 4096))? == ""
+}
+
+/// A liquid on a shape of `n` lines, each across the whole picture.
+fn web(n: u64) -> str {
+    let d = "M0 0"
+    for i in 0..n { d = "${d}L${i % 7} ${(i % 2) * 2160}L3840 ${i % 9}" }
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}}]}}]", "",
+        ",\"effects\":[{\"id\":\"e\",\"start\":0,\"duration\":9,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"liquid\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"slots\":[\"s\",\"s\"]}}]").replace("\"width\":120,\"height\":80", "\"width\":3840,\"height\":2160")
+}
+
+test "a slot named twice in a liquid is one, and more edges than can be measured are refused" {
+    let p = bm.stage_tests.ready(web(500))?
+    assert p.model.effects[0].liquid is .Some(l) && l.slots.len() == 1
+    let c = bm.stage_tests.compiled(web(11000))?
+    assert c.model is .None && c.notes[0].path == "/effects/0/kind/slots"
+}
+
+test "echoes draw all copies again, and are counted so" {
+    let d = "M0 0"
+    for i in 0..500u64 { d = "${d}H${i % 9}" }
+    let fill = "{\"type\":\"solid\",\"color\":\"#ffffff\"}"
+    let p = bm.stage_tests.ready(bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",\"fill\":$fill}]}}]",
+        ",\"repeat\":{\"count\":3,\"x\":9},\"keys\":[{\"t\":0,\"x\":0},{\"t\":99,\"x\":99}]", ",\"effects\":[{\"id\":\"e\",\"start\":0,\"duration\":99,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\",\"copies\":10,\"every\":2}}]"))?
+    let drawn = steps(bm.stage_tests.items(p, 60.0))
+    assert drawn > 33.0 * 500.0 && drawn <= bm.cost.frame(p.model).steps
+}
