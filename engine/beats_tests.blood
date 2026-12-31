@@ -91,3 +91,96 @@ test "beats too far away are refused, not bent" {
     let got = bm.beats.read("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":\"a-b+1\",\"beats\":{\"a\":1000000000001,\"b\":1000000000000},\"layers\":[{\"id\":\"l\"}]}")?
     assert got.scene.is_none() && got.notes[0].path == "/beats/a"
 }
+
+/// Two starters, whose actions and first keys are given, with `extra` after them.
+fn fight(first: str, second: str, extra: str) -> bm.beats.Read fails { bm.beats.Malformed } {
+    let whole = std.json.Value.parse(bm.spec.write(bm.preset.humanoid())) catch { _ => fail bm.beats.Malformed { message: "" } }
+    let .Some(rigs) = whole.get_view("rigs") else { fail bm.beats.Malformed { message: "" } }
+    bm.beats.read("{\"canvas\":{\"width\":900,\"height\":600,\"fps\":24},\"duration\":200,\"layers\":[{\"id\":\"l\"}],\"rigs\":${rigs.encode()},\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",$first},{\"id\":\"b\",\"rig\":\"humanoid\",\"layer\":\"l\",$second}]$extra}")?
+}
+
+fn compiled(got: bm.beats.Read) -> Option<bm.model.Model> {
+    for n in got.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(s) = got.scene else { return .None }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    if c.model is .Some(m) { return .Some(m.clone()) }
+    .None
+}
+
+fn moment(m: bm.model.Model, name: str) -> i64 {
+    for x in m.moments { if x.name == name { return x.tick } }
+    -1
+}
+
+const PLACE: str = "\"keys\":[{\"t\":0,\"x\":300,\"y\":500}]"
+
+test "the moments of an action can time anything" {
+    let cut = "$PLACE,\"actions\":[{\"type\":\"move\",\"to\":500,\"id\":\"go\"},{\"type\":\"slash\",\"id\":\"cut\",\"stop\":5}]"
+    let react = "\"keys\":[{\"t\":0,\"x\":640,\"y\":500},{\"t\":\"cut.contact+2\",\"opacity\":0.5}],\"actions\":[{\"type\":\"hit\",\"id\":\"ouch\",\"start\":\"cut.contact\"},{\"type\":\"jump\",\"id\":\"up\"}]"
+    let burst = ",\"beats\":{\"boom\":\"cut.contact+1\"},\"effects\":[{\"id\":\"e\",\"start\":\"boom\",\"duration\":\"cut.end-cut.start\",\"layer\":\"l\",\"target\":{\"x\":1,\"y\":1},\"kind\":{\"type\":\"smoke\"}}]"
+    let got = fight(cut, react, burst)?
+    let .Some(s) = got.scene else { assert false; return }
+    let .Some(m) = compiled(got) else { assert false; return }
+    let (go, start, contact, end) = (moment(m, "go.arrive"), moment(m, "cut.start"), moment(m, "cut.contact"), moment(m, "cut.end"))
+    assert go == start && start < moment(m, "cut.wind") && moment(m, "cut.wind") < contact
+    // What comes after the stop is late by it.
+    assert 0.0 + m.actors[0].freezes[0].start == contact.to_f64() && end - contact > 5
+    assert s.effects[0].start == contact + 1 && s.effects[0].duration == end - start
+    assert s.actors[1].keys[1].t == contact + 2 && bm.act.Common.of(s.actors[1].actions[0]).start == .Some(contact)
+    let (off, top, down) = (moment(m, "up.takeoff"), moment(m, "up.apex"), moment(m, "up.land"))
+    assert moment(m, "ouch.end") == moment(m, "up.start") && off < top && top < down && down < moment(m, "up.end")
+}
+
+test "a moment of the screen is turned to the clock of the actor that uses it" {
+    let late = "$PLACE,\"actions\":[{\"type\":\"freeze\",\"start\":3,\"duration\":10},{\"type\":\"crouch\",\"id\":\"duck\",\"start\":\"cut.contact\"}]"
+    let got = fight("$PLACE,\"actions\":[{\"type\":\"punch\",\"id\":\"cut\",\"start\":30}]", late, "")?
+    let .Some(m) = compiled(got) else { assert false; return }
+    // It starts as the punch lands, although its own clock is ten ticks behind.
+    assert moment(m, "duck.start") == moment(m, "cut.contact")
+}
+
+test "a moment that waits for itself is a cycle, and an unknown one gets the nearest name" {
+    let own = fight("$PLACE,\"actions\":[{\"type\":\"punch\",\"id\":\"cut\",\"start\":\"cut.contact\"}]", PLACE, "")?
+    assert own.scene.is_none() && own.notes[0].code == .Cycle && own.notes[0].path == "/actors/0/actions/0/start"
+    let ring = fight("$PLACE,\"actions\":[{\"type\":\"punch\",\"id\":\"one\",\"start\":\"two.end\"}]", "$PLACE,\"actions\":[{\"type\":\"punch\",\"id\":\"two\",\"start\":\"one.end\"}]", "")?
+    assert ring.scene.is_none() && ring.notes[0].code == .Cycle
+    let typo = fight("$PLACE,\"actions\":[{\"type\":\"punch\",\"id\":\"cut\"},{\"type\":\"kick\",\"start\":\"cut.contakt\"}]", PLACE, "")?
+    assert typo.scene.is_none() && typo.notes[0].code == .UnknownRef && typo.notes[0].hint.contains("cut.contact")
+}
+
+test "the moments of a resized figure are those it is shown with" {
+    for dog in [false, true] {
+        let rig = if dog { bm.preset.animal_rig("dog") ?? bm.preset.humanoid_rig() } else { bm.preset.humanoid_rig() }
+        rig.scale = .Some(if dog { 2.0f64 } else { 0.5 })
+        let base = bm.spec.Scene { canvas: bm.spec.Canvas { width: 900, height: 400 }, duration: 400, layers: [bm.spec.Layer { id: "l" }], rigs: [rig.clone()] }
+        base.actors.push(bm.spec.Actor {
+            id: "a", rig: rig.id.clone(), layer: "l", actions: [bm.spec.Action.Move { id: .Some("go"), to: 600.0 }],
+        })
+        let c = bm.check.compile(base, bm.check.Assets.none())
+        let .Some(m) = c.model else { assert false; return }
+        let known = bm.beats.moments(base)
+        for x in m.moments {
+            for y in known.list { if y.name == x.name { assert y.tick == .Some(x.tick) } }
+        }
+        assert m.moments.len() > 0 && known.list.len() == m.moments.len()
+    }
+}
+
+test "actions and spoken lines can stand on each other, but not share a name" {
+    let base = bm.spec.Scene { canvas: bm.spec.Canvas { width: 900, height: 400 }, duration: 400, layers: [bm.spec.Layer { id: "l" }], rigs: [bm.preset.humanoid_rig()] }
+    base.actors.push(bm.spec.Actor { id: "a", rig: "humanoid", layer: "l" })
+    let actions = "[{\"id\":\"cut\",\"type\":\"slash\",\"start\":\"hello.end+5\"}]"
+    let lines = "[{\"id\":\"hello\",\"text\":\"Now then.\",\"start\":10},{\"id\":\"ouch\",\"text\":\"Ouch!\",\"start\":\"cut.contact+2\"}]"
+    let text = bm.spec.write(base).replace("\"layer\":\"l\"", "\"layer\":\"l\",\"actions\":$actions").replace("\"duration\":400", "\"duration\":400,\"lines\":$lines")
+    let got = bm.beats.read(text)?
+    assert got.notes.is_empty()
+    let .Some(s) = got.scene else { assert false; return }
+    let start = bm.act.Common.of(s.actors[0].actions[0]).start ?? -1
+    let hit: i64 = 0
+    for x in bm.beats.moments(s).list { if x.name == "cut.contact" { hit = x.tick ?? 0 } }
+    assert start > 15 && hit > start && s.lines[1].start == .Some(hit + 2)
+    // With one name for both, `cut.end` could be either.
+    let same = bm.beats.read(text.replace("\"id\":\"ouch\"", "\"id\":\"cut\""))?
+    assert same.notes.len() == 1 && same.notes[0].code is .DuplicateId && same.notes[0].path == "/lines/1/id"
+}

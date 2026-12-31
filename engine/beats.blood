@@ -26,7 +26,25 @@ priv enum Term { Beat { name: str, minus: bool }, Ticks { n: i64 } }
 
 priv enum Fault { Form, Far, Unknown { name: str }, Silent }
 
-priv struct Beats { names: bm.check.Names, values: Vec<Option<i64>> }
+/// `screen` says of each beat whether it is a tick of the screen, because it stands on a moment.
+priv struct Beats { names: bm.check.Names, values: Vec<Option<i64>>, screen: Vec<bool>, clocks: Vec<Vec<bm.model.Freeze>> }
+
+/// Stands in for a tick that waits for a moment nobody has worked out yet.
+pub const WAITING: i64 = -4000000000000
+
+/// The most rounds in which moments may stand on each other.
+const ROUNDS: u64 = 40
+
+/// A moment that something in the scene names. `tick` counts on the screen, and is absent while what
+/// it stands on is still `WAITING`.
+pub struct Moment { name: str, tick: Option<i64> }
+
+/// What a scene says about time by itself: its moments, and the freezes on each actor's own clock.
+/// `scene` is missing when the scene has faults of its own, which `bm.check.compile` reports.
+pub struct Moments { list: Vec<Moment>, clocks: Vec<Vec<bm.model.Freeze>>, sound: bool }
+
+/// The moments of actions. Lines are worked out in `spoken`, since they need no rehearsal.
+pub fn moments(s: bm.spec.Scene) -> Moments { bm.check.rehearse(s) }
 
 priv fn word(c: u8) -> bool {
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '_'
@@ -52,10 +70,10 @@ pub fn is_tick(field: str) -> bool { among(TICKS, field) }
 /// Whether the members of a field are named by the scene, so that none of them is a tick.
 pub fn is_named(field: str) -> bool { among(NAMED, field) }
 
-/// The beats that a tick stands on.
+/// The beats that a tick stands on, without the moments of actions and lines.
 pub fn names_in(tick: str) -> Vec<str> {
     let out: Vec<str> = []
-    for x in terms(tick) ?? [] { if x is .Beat { name, .. } { out.push(name.clone()) } }
+    for x in terms(tick) ?? [] { if x is .Beat { name, .. } && is_name(name) { out.push(name.clone()) } }
     out
 }
 
@@ -136,13 +154,38 @@ priv fn note(b: Beats, f: Fault, text: str, move path: str, mut n: bm.check.Note
     }
 }
 
+/// Whether a sum is a moment of the screen, and not a length of time between two.
+priv fn Beats.on_screen(b: Beats, list: Vec<Term>) -> bool {
+    let many: i64 = 0
+    for x in list {
+        if x is .Beat { name, minus } && b.names.index.lookup(name) is .Some(i) && b.screen[i.to_u64()] { many += if minus { -1 } else { 1 } }
+    }
+    many == 1
+}
+
+/// Says which moment of a sum never comes, because it waits for what stands on it.
+priv fn waits_for(b: Beats, list: Vec<Term>, at: str, mut n: bm.check.Notes) {
+    for x in list {
+        if x is .Beat { name, .. } && !is_name(name) && b.names.index.lookup(name) is .Some(i) && b.values[i.to_u64()].is_none() {
+            n.err(.Cycle, at.clone(), "\"$name\" waits for its own action, or for one that comes after this")
+            return
+        }
+    }
+}
+
 /// Reads the beats, which can stand on each other, in an order that has each after those it needs.
-priv fn gather(v: std.json.Value, takes: bm.voice.Takes, mut n: bm.check.Notes) -> Beats {
-    let b = Beats { names: bm.check.Names.new(), values: [] }
-    let sums: Vec<Vec<Term>> = []
+priv fn gather(v: std.json.Value, known: Moments, takes: bm.voice.Takes, mut n: bm.check.Notes) -> Beats {
+    let b = Beats { names: bm.check.Names.new(), values: [], screen: [], clocks: known.clocks.clone() }
+    for m in known.list {
+        if b.names.index.contains(m.name) { continue }
+        let _ = b.names.intern(m.name)
+        b.values.push(m.tick)
+        b.screen.push(true)
+    }
+    let sums: Vec<Vec<Term>> = [[] for _ in b.values]
     if v.get_view("beats") is .Some(.Object { keys, values }) { named(keys, values, mut b, mut sums, mut n) }
     let first = sums.len()
-    spoken(v, takes, mut b, mut sums)
+    spoken(v, takes, mut b, mut sums, mut n)
     work_out(mut b, sums, first, mut n)
     b
 }
@@ -167,12 +210,13 @@ priv fn named(keys: buf<str>, values: buf<std.json.Value>, mut b: Beats, mut sum
             }
         }
         b.values.push(value)
+        b.screen.push(false)
         sums.push(move sum)
     }
 }
 
 /// The start and the end of each spoken line. A line without a start follows the one before it, as `bm.voice.spans` has it.
-priv fn spoken(v: std.json.Value, takes: bm.voice.Takes, mut b: Beats, mut sums: Vec<Vec<Term>>) {
+priv fn spoken(v: std.json.Value, takes: bm.voice.Takes, mut b: Beats, mut sums: Vec<Vec<Term>>, mut n: bm.check.Notes) {
     let .Some(.List { items }) = v.get_view("lines") else { return }
     let fps: i64 = 24
     if v.get_view("canvas") is .Some(c) && c.get_view("fps") is .Some(f) { fps = f.as_i64() ?? 24 }
@@ -182,6 +226,10 @@ priv fn spoken(v: std.json.Value, takes: bm.voice.Takes, mut b: Beats, mut sums:
         let id = wants[i].id
         // A name that is wrong or taken has a note when the scene is checked.
         if !is_name(id) || b.names.index.contains(id) { continue }
+        if b.names.index.contains("$id.end") {
+            n.err(.DuplicateId, "/lines/$i/id", "an action has the id \"$id\" too, so \"$id.end\" could be either", "give one of them another id")
+            continue
+        }
         let (value, sum): (Option<i64>, Vec<Term>) = (.None, [])
         if items[i].get_view("start") is .Some(s) && !(s is .Null) {
             value = s.as_i64()
@@ -194,9 +242,12 @@ priv fn spoken(v: std.json.Value, takes: bm.voice.Takes, mut b: Beats, mut sums:
         } else { value = .Some(0) }
         let _ = b.names.intern(id)
         b.values.push(value)
+        // Lines are heard on the screen's time.
+        b.screen.push(true)
         sums.push(move sum)
         let _ = b.names.intern("$id.end")
         b.values.push(.None)
+        b.screen.push(true)
         let long = bm.voice.ticks(takes.length(wants[i]).0, bm.num.clamp(fps.to_f64(), 1.0, 240.0))
         sums.push([.Beat { name: id.clone(), minus: false }, .Ticks { n: long }])
         before = .Some(id.clone())
@@ -235,9 +286,11 @@ priv fn work_out(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check
                 Fault.Far => note(b, .Far, b.names.list[i], "/beats/${bm.check.esc(b.names.list[i])}", mut n),
                 Fault.Form => sum = .None,
                 Fault.Unknown { .. } => sum = .None,
-                Fault.Silent => sum = .None,
+                // `put` has the notes on the text of a line.
+                Fault.Silent => if i < first { waits_for(b, sums[i], b.pointer(i, first), mut n) },
             }
             b.values[i] = sum
+            if i < first { b.screen[i] = b.on_screen(sums[i]) }
         }
         for k in wakes[i] {
             waits[k] -= 1
@@ -270,13 +323,13 @@ priv fn work_out(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check
 
 /// A copy of `v` with numbers in place of beats. `count` grows by one for each. A path is built only
 /// for a note, from the inside out.
-priv fn put(v: std.json.Value, b: Beats, root: bool, named: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+priv fn put(v: std.json.Value, b: Beats, root: bool, named: bool, clock: i64, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
     match v {
         .List { items } => {
             let out = std.buf.new<std.json.Value>()
             for i in 0..items.len() {
                 let before = n.items.len()
-                out.push(put(items[i], b, false, false, mut count, mut n))
+                out.push(put(items[i], b, false, false, clock, mut count, mut n))
                 for k in before..n.items.len() { n.items[k].path = "/$i${n.items[k].path}" }
             }
             .List(move out)
@@ -287,9 +340,18 @@ priv fn put(v: std.json.Value, b: Beats, root: bool, named: bool, mut count: u64
                 let before = n.items.len()
                 if !named && among(TICKS, keys[i]) && values[i] is .Str { value: s } {
                     count += 1
-                    out.push(std.json.Value.from_i64(tick(b, s, mut n)))
+                    out.push(std.json.Value.from_i64(tick(b, s, keys[i], clock, mut n)))
+                } else if root && keys[i] == "actors" && values[i] is .List { items } {
+                    // Each actor has a clock of its own, which its freezes stop.
+                    let actors = std.buf.new<std.json.Value>()
+                    for k in 0..items.len() {
+                        let first = n.items.len()
+                        actors.push(put(items[k], b, false, false, k.to_i64(), mut count, mut n))
+                        for m in first..n.items.len() { n.items[m].path = "/$k${n.items[m].path}" }
+                    }
+                    out.push(.List(move actors))
                 } else if root && keys[i] == "beats" { out.push(settled(values[i], b, mut count)) } else {
-                    out.push(put(values[i], b, false, among(NAMED, keys[i]), mut count, mut n))
+                    out.push(put(values[i], b, false, among(NAMED, keys[i]), clock, mut count, mut n))
                 }
                 for k in before..n.items.len() { n.items[k].path = "/${bm.check.esc(keys[i])}${n.items[k].path}" }
             }
@@ -312,10 +374,23 @@ priv fn settled(v: std.json.Value, b: Beats, mut count: u64) -> std.json.Value {
     .Object { keys: keys.clone(), values: move out }
 }
 
-/// The number that `text` stands for, or a note and 0.
-priv fn tick(b: Beats, text: str, mut n: bm.check.Notes) -> i64 {
+/// The number that `text` stands for, or a note and 0. On the clock of actor `clock`, a moment of the
+/// screen is what that clock shows then.
+priv fn tick(b: Beats, text: str, field: str, clock: i64, mut n: bm.check.Notes) -> i64 {
     let .Some(list) = terms(text) else { note(b, .Form, text, "", mut n); return 0 }
-    b.sum(list) catch { f => { note(b, f, text, "", mut n); 0 } }
+    let sum: Option<i64> = .None
+    try { sum = .Some(b.sum(list)?) } catch {
+        Fault.Silent => { waits_for(b, list, "", mut n); return WAITING }
+        Fault.Unknown { name } => {
+            note(b, .Unknown { name }, text, "", mut n)
+            return WAITING
+        }
+        Fault.Far => note(b, .Far, text, "", mut n),
+        Fault.Form => note(b, .Form, text, "", mut n),
+    }
+    let v = sum ?? 0
+    if clock < 0 || clock.to_u64() >= b.clocks.len() || (field != "t" && field != "start") || !b.on_screen(list) { return v }
+    bm.model.own_time(b.clocks[clock.to_u64()], v.to_f64()).round().to_i64()
 }
 
 /// A scene that uses no beat in its ticks, though it may name some.
@@ -348,14 +423,66 @@ pub fn read_with(text: str, takes: bm.voice.Takes) -> Read fails { Malformed } {
     if n.errors == 0 && count == 0 { fail Malformed { message: why } }
     decoded(ticked, move n)?
 }
+
+/// Whether some tick or beat names a moment such as `cut.contact`.
+priv fn uses_moments(v: std.json.Value, tick: bool) -> bool {
+    match v {
+        .Str { value } => tick && value.contains("."),
+        .List { items } => { for i in 0..items.len() { if uses_moments(items[i], false) { return true } }; false }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "beats" && values[i] is .Object { values: sums, .. } {
+                    for k in 0..sums.len() { if uses_moments(sums[k], true) { return true } }
+                } else if uses_moments(values[i], among(TICKS, keys[i])) { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+priv fn same(a: Moments, b: Moments) -> bool {
+    if a.list.len() != b.list.len() || a.clocks.len() != b.clocks.len() { return false }
+    for i in 0..a.list.len() { if a.list[i].name != b.list[i].name || a.list[i].tick != b.list[i].tick { return false } }
+    for i in 0..a.clocks.len() {
+        if a.clocks[i].len() != b.clocks[i].len() { return false }
+        for k in 0..a.clocks[i].len() {
+            if a.clocks[i][k].start != b.clocks[i][k].start || a.clocks[i][k].ticks != b.clocks[i][k].ticks { return false }
+        }
+    }
+    true
+}
+
 /// A copy of a scene, or of a part of one that holds its beats, with a number for each tick.
 pub fn settle(v: std.json.Value, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
     settle_with(v, bm.voice.Takes.none(), mut count, mut n)
 }
 
+/// Moments can stand on others, so the scene is played through until no moment changes any more.
 priv fn settle_with(v: std.json.Value, takes: bm.voice.Takes, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
-    let b = gather(v, takes, mut n)
-    put(v, b, true, false, mut count, mut n)
+    let known = Moments { list: [], clocks: [], sound: true }
+    let steady = !uses_moments(v, false)
+    let round: u64 = 0
+    while !steady && round < ROUNDS {
+        round += 1
+        let quiet = bm.check.Notes { items: [], errors: 0 }
+        let ignored: u64 = 0
+        let b = gather(v, known, takes, mut quiet)
+        let ticked = put(v, b, true, false, -1, mut ignored, mut quiet)
+        let .Ok(scene) = move (try std.json.decode<bm.spec.Scene>(ticked.encode())) else { break }
+        let next = moments(scene)
+        // Its own faults come first, and are reported when it is compiled.
+        if !next.sound { known = Moments { sound: false, ..next }; break }
+        steady = same(known, next)
+        known = next
+    }
+    let b = gather(v, known, takes, mut n)
+    if known.sound && !steady && round == ROUNDS {
+        n.err(.Cycle, "/actors", "the moments of actions stand on each other in a circle", "give one of them a start in ticks")
+    }
+    if known.sound { return put(v, b, true, false, -1, mut count, mut n) }
+    let quiet = bm.check.Notes { items: [], errors: 0 }
+    put(v, b, true, false, -1, mut count, mut quiet)
 }
 
 /// Reads a scene that is JSON already, with its beats turned into ticks.
