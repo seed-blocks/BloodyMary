@@ -1,0 +1,150 @@
+/// What agents read without a network: the map of all features, the skill, and where both are.
+namespace bmcli.guide
+
+/// How an agent with a network gets the skill. The help, the skill and the site say it from here.
+pub const INSTALL: str = "npx skills add bloodymary.dev"
+const NAME: str = "bloodymary"
+/// Remembers what was written, so that a later `bm` can tell its own old files from those that somebody changed.
+const RECORD: str = ".bm-skill.json"
+
+/// The help of `bm` itself: first of all the way to the skill, and under the commands where agents keep it.
+pub fn help(text: str) -> str {
+    let halves = text.trim_end().split("\n\nUsage:")
+    if halves.len() != 2 { return text.clone() }
+    "${halves[0]}\n\n${first()}\n\nUsage:${halves[1]}\n\n${foot()}"
+}
+
+/// The pointer that the help, a call without arguments and the site begin with.
+priv fn first() -> str { "READ THIS FIRST: use the AI agent skill for bm. It says what bm can do, how to write it and what looks good.
+  $INSTALL    installs it for every agent that it finds
+  bm skill                         prints it, without a network (`bm skill --install DIR` writes all of it)" }
+
+/// What stands under the list of commands in `bm --help`.
+pub fn foot() -> str {
+    "For every agent:
+  bm features               everything that a scene can do, one line each; add a word to search
+  bm skill                  how to work with bm; `bm skill references/camera.md` prints one of its files
+  bm skill --install DIR    writes the whole skill, without a network. DIR is where you keep skills:
+                            ~/.claude/skills (Claude Code), ~/.agents/skills (Codex, Cursor, Gemini CLI, omp
+                            and others), or .agents/skills in a project
+  bm mcp                    these commands as MCP tools"
+}
+
+priv fn page(path: str) -> Option<str> {
+    for f in bmcli.book.FILES { if f.path == path { return .Some(f.text.clone()) } }
+    .None
+}
+
+/// The map without the hidden scenes that its snippets are tested in.
+priv fn map() -> Vec<str> {
+    let text = page("references/features.md") ?? ""
+    let out: Vec<str> = []
+    for l in text.split("\n") {
+        if l.starts_with("<!--") { continue }
+        if l.is_empty() && !out.is_empty() && out[out.len() - 1].is_empty() { continue }
+        out.push(l.clone())
+    }
+    out
+}
+
+pub fn features(a: bmcli.Features) needs { std.sys.Stdio } fails { bmcli.Failure } { bmcli.command.say(find(a.word)?)? }
+
+/// The map, or its lines with all the words, each group under its heading, and the fields of the part of that name.
+pub fn find(word: Option<str>) -> str fails { bmcli.Failure } {
+    let .Some(text) = word else { return std.text.join(map(), "\n").trim_end() }
+    let asked: Vec<str> = [w.lower() for w in text.split(" ") if !w.is_empty()]
+    let out: Vec<str> = []
+    let head = ""
+    let said = ""
+    for l in map() {
+        if l.starts_with("#") { head = l.clone(); continue }
+        if !l.starts_with("| ") || l.starts_with("| Feature") || l.starts_with("| I want |") || l.starts_with("| Command |") { continue }
+        let low = l.lower()
+        if asked.all({ w => low.contains(w) }) {
+            if head != said { out.push("$head\n"); said = head.clone() }
+            out.push(l.clone())
+        }
+    }
+    let fields = page("references/fields.md") ?? ""
+    let name = text.trim().lower()
+    let inside: Vec<str> = []
+    for part in fields.split("\n## ") {
+        let title = part.split("\n")[0].clone()
+        let low = title.lower()
+        if low == name || low.ends_with(".$name") { out.push("\n## ${part.trim_end()}"); continue }
+        if name.contains(" ") { continue }
+        for l in part.split("\n") {
+            if l.lower().starts_with("- **$name**") { inside.push("- $title: ${l.strip_prefix("- ") ?? l}") }
+        }
+    }
+    if !inside.is_empty() { out.push("\n## Fields named $name\n"); for l in inside { out.push(l.clone()) } }
+    if !out.is_empty() { return std.text.join(out, "\n").trim() }
+    let near = nearest(name)
+    fail bmcli.failure(bmcli.INVALID, "not_found", "no feature with \"$text\"${if near.is_empty() { "" } else { "; there is ${std.text.join(near, ", ")}" }}. `bm features` prints them all")
+}
+
+/// The words of a text, one for each time it stands there: letters, digits and `_`.
+pub fn words(text: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(text)
+    let plain: Vec<u8> = [if x >= 97 && x <= 122 || x >= 65 && x <= 90 || x >= 48 && x <= 57 || x == 95 { x } else { 32u8 } for x in bytes]
+    let line = std.text.from_utf8_slice(plain) ?? ""
+    [w.clone() for w in line.split(" ") if !w.is_empty()]
+}
+
+/// The words of the map that differ from `name` by two letters at most.
+priv fn nearest(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for word in words(std.text.join(map(), "\n").lower()) {
+        if word.len() > 3 && !out.contains(word) && bm.check.edit_distance(std.bytes.of_str(name), std.bytes.of_str(word), 2) < 3 { out.push(word.clone()) }
+    }
+    out.truncate(4)
+    out
+}
+
+/// The record of files as they were written.
+pub fn record(files: Vec<(str, str)>) -> str {
+    let all: Map<str, str> = Map.new()
+    for (path, text) in files { all.insert(path.clone(), bmcli.library.hash(std.bytes.of_str(text))) }
+    std.json.encode(all)
+}
+
+priv fn written(path: str) -> Map<str, str> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    let kept: Option<Map<str, str>> = try std.json.decode<Map<str, str>>(text ?? "{}")
+    kept ?? Map.new()
+}
+
+pub fn skill(a: bmcli.Skill) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let .Some(dir) = a.install else {
+        let name = a.file ?? "SKILL.md"
+        let .Some(text) = page(name) else {
+            fail bmcli.failure(bmcli.USAGE, "usage", "the skill has no \"$name\"; it has ${std.text.join([f.path.clone() for f in bmcli.book.FILES], ", ")}")
+        }
+        bmcli.command.say(text.trim_end())?
+        return
+    }
+    let target = if (std.path.file_name(dir) ?? "") == NAME { dir.clone() } else { std.path.join(dir, NAME) }
+    let kept = written(std.path.join(target, RECORD))
+    let changed: Vec<str> = []
+    for f in bmcli.book.FILES {
+        let path = std.path.join(target, f.path)
+        let there = try std.sys.Fs.read(path)
+        if there is .Ok(bytes) {
+            if bytes != std.bytes.of_str(f.text) && (kept.get(f.path) ?? "") != bmcli.library.hash(bytes) { changed.push(f.path.clone()) }
+        } else if there is .Err(e) && !(e.kind is .NotFound) {
+            fail bmcli.failure(bmcli.IO, "io", "could not read $path: $e")
+        }
+    }
+    if !changed.is_empty() && !a.force {
+        fail bmcli.failure(bmcli.IO, "changed", "nothing was written: in $target somebody changed ${std.text.join(changed, ", ")}. --force writes over them")
+    }
+    bmcli.publish.all({ mut b =>
+        for f in bmcli.book.FILES {
+            let path = std.path.join(target, f.path)
+            b.folder(bmcli.library.folder_of(path))?
+            b.put(path, std.bytes.of_str(f.text))?
+        }
+        b.put(std.path.join(target, RECORD), std.bytes.of_str(record([(f.path.clone(), f.text.clone()) for f in bmcli.book.FILES])))?
+    })?
+    bmcli.command.say("wrote the skill with ${bmcli.book.FILES.len()} files to $target")?
+}

@@ -1,0 +1,162 @@
+"""Writes what is generated from the skill, which is the one home of the documentation:
+
+  skills/bloodymary/references/fields.md   every field, from the schema, tools/fields.txt and the answers of `bm check`
+  docs/scene.md, docs/features.md          the references in one file, and the map
+  cli/book.blood                           the skill inside the binary
+
+  python3 tools/docs.py [BM]           BM is the binary to ask, out/bm by default
+  python3 tools/docs.py --book         only the last two; needs no binary
+"""
+
+import json
+import pathlib
+import re
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+sys.dont_write_bytecode = True
+import ranges  # noqa: E402
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SKILL = ROOT / "skills/bloodymary"
+REFS = SKILL / "references"
+GUIDE = ["basics", "studio", "characters", "actions", "animals", "camera", "graphics", "effects", "sound", "rigs", "notes", "setup"]
+SHOWN = {"Paint", "Attachment", "Action", "EffectKind", "Filter", "Form"}  # their variants are listed one by one
+EVERY_ACTION = ("id", "start", "duration", "intensity")
+
+
+def meanings():
+    table = {}
+    for line in (ROOT / "tools/fields.txt").read_text().splitlines():
+        if line and not line.startswith("#"):
+            key, unit, text = [c.strip() for c in line.split(" | ", 2)]
+            table[key] = (unit, text)
+    return table
+
+
+def number(x):
+    return f"{x:g}" if abs(x) < 1e6 else {1e6: "1e6", -1e6: "-1e6"}.get(x, f"{x:.0f}")
+
+
+def kind(shape):
+    if "$ref" in shape:
+        return shape["$ref"].split("/")[-1]
+    if "enum" in shape:
+        return " ".join(str(v) for v in shape["enum"])
+    options = [o for o in shape.get("anyOf", shape.get("oneOf", [])) if o.get("type") != "null"]
+    if options:
+        return " or ".join(dict.fromkeys(kind(o) for o in options))
+    kinds = shape.get("type", "any")
+    kinds = [k for k in (kinds if isinstance(kinds, list) else [kinds]) if k != "null"]
+    if kinds == ["array"]:
+        return f"[{kind(shape.get('items', {}))}]"
+    if kinds == ["object"]:
+        inner = shape.get("additionalProperties")
+        return "{name: " + kind(inner) + "}" if isinstance(inner, dict) else "object"
+    if "string" in kinds and "integer" in kinds:
+        return "tick"
+    return "/".join({"boolean": "true/false", "string": "text"}.get(k, k) for k in kinds)
+
+
+def fields(bm):
+    scenes = [p for p in (ROOT / "examples").rglob("*.json") if p.name not in ("joints.json",) and "emberfall" not in p.parts and p.stat().st_size < 700_000]
+    scenes += [*(SKILL / "recipes").glob("*.json"), ROOT / "tools/probe.json"]
+    tries = []
+    for n, scene in enumerate(snippets(REFS / "features.md")):
+        path = ROOT / f".try_{n}.json"
+        path.write_text(scene)
+        tries.append(path)
+    try:
+        schema, found, unasked, silent = ranges.find(bm, tries + scenes)
+    finally:
+        for path in tries:
+            path.unlink()
+    known, missing, used = meanings(), [], set()
+    out = ["# Every field of a scene", "",
+           "Written by `tools/docs.py` from the schema and from what `bm check` answers; do not change it by hand. `bm features NAME` prints one part of it.", "",
+           "Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.", ""]
+    names = [n for n in schema.names if n not in SHOWN]
+    out += ["Parts: " + " ".join(f"`{n}`" for n in names), ""]
+    for name in names:
+        part = schema.parts[name]
+        out += [f"## {name}", ""]
+        if part.get("description"):
+            out += [" ".join(part["description"].split()), ""]
+        if name.startswith("Action.") and name != "Action.move":
+            rest = [f for f in part["properties"] if f not in EVERY_ACTION + ("type",)]
+            out.append("`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times)" + (", and:" if rest else "."))
+        for field, shape in part.get("properties", {}).items():
+            if field == "type" and "const" in shape or name.startswith("Action.") and name != "Action.move" and field in EVERY_ACTION:
+                continue
+            key = next((k for k in (f"{name}.{field}", f"{name.split('.')[0]}.{field}", f"*.{field}") if k in known), None)
+            used.add(key)
+            unit, text = known.get(key, ("-", "-"))
+            said = " ".join((shape.get("description") or "").split())
+            text = said or ("" if text == "-" else text)
+            if not text:
+                missing.append(f"{name}.{field}")
+            limits = next((f for f in [shape, *shape.get("anyOf", [])] if "minimum" in f), {})
+            low_high = found.get((name, field)) or ((limits["minimum"], limits["maximum"]) if limits.get("maximum") is not None else None)
+            default = shape.get("default")
+            line = f"- **{field}**{'!' if field in part.get('required', []) else ''} {kind(shape)}"
+            line += f" `= {json.dumps(default)}`" if default is not None else ""
+            line += f", {number(low_high[0])} to {number(low_high[1])}" if low_high else ""
+            line += f" [{unit}]" if unit != "-" else ""
+            out.append(line + (f": {text}" if text else ""))
+        out.append("")
+    (REFS / "fields.md").write_text("\n".join(out).rstrip() + "\n")
+    print(f"{len(found)} ranges; {len(unasked)} fields that no scene holds; {len(silent)} without a range")
+    print("unasked:", " ".join(sorted(f"{a}.{b}" for a, b in unasked if a not in SHOWN)))
+    print("silent:", " ".join(sorted(f"{a}.{b}" for a, b in silent)))
+    print("unused meanings:", " ".join(sorted(k for k in known if k not in used)))
+    if missing:
+        sys.exit("no meaning, add it to tools/fields.txt: " + " ".join(missing))
+
+
+def snippets(path):
+    """Every snippet of the map in the scene of the `try` comment above it."""
+    scene, found = None, []
+    for line in path.read_text().splitlines():
+        if line.startswith("<!-- try "):
+            scene = line[len("<!-- try "):-len(" -->")]
+        elif line.startswith("#"):
+            scene = None
+        elif scene and line.startswith("| ") and not line.startswith("| Feature"):
+            found.append(scene.replace("@", line.strip("|").split(" | ")[1].strip().strip("`"), 1))
+    return found
+
+
+def guide():
+    parts = ["# Writing scenes for `bm`\n\nWritten by `tools/docs.py` from `skills/bloodymary/references/`; change it there. The map of all features is `docs/features.md`, every field is in `skills/bloodymary/references/fields.md`.\n"]
+    for name in GUIDE:
+        text = (REFS / f"{name}.md").read_text()
+        parts.append(re.sub(r"(?m)^<!-- try .* -->\n", "", text))
+    whole = "\n".join(p.strip() + "\n" for p in parts)
+    whole = re.sub(r"\((%s)\.md(#[^)]*)\)" % "|".join(GUIDE), r"(\2)", whole)
+    (ROOT / "docs/scene.md").write_text(whole)
+    (ROOT / "docs/features.md").write_text((REFS / "features.md").read_text())
+
+
+def literal(text):
+    return json.dumps(text, ensure_ascii=False).replace("$", "$$")
+
+
+def book():
+    files = sorted(p for p in SKILL.rglob("*") if p.is_file() and "evals" not in p.parts and "__pycache__" not in p.parts and p.name != ".DS_Store")
+    rows = "\n".join(f"    File {{ path: {literal(p.relative_to(SKILL).as_posix())}, text: {literal(p.read_text())} }}," for p in files)
+    (ROOT / "cli/book.blood").write_text(f"""/// The skill inside the binary. Written by tools/docs.py from skills/bloodymary; do not change it by hand.
+namespace bmcli.book
+
+pub struct File {{ path: str, text: str }}
+
+pub const FILES: [File; {len(files)}] = [
+{rows}
+]
+""")
+
+
+if __name__ == "__main__":
+    if "--book" not in sys.argv:
+        fields(sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "out/bm"))
+    guide()
+    book()

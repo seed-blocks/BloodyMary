@@ -1,151 +1,119 @@
-# Characters, gestures, fights, animals
+# People: gestures, faces, holding on
 
-Contents: [Make one](#make-one) · [Move](#move) · [Gestures](#gestures) · [Face, gaze, mood, hands](#face-gaze-mood-hands) · [Props](#props) · [Fights](#fights) · [Animals](#animals) · [Moments](#moments) · [A figure from a picture](#a-figure-from-a-picture) · [Rigs of your own](#rigs-of-your-own)
+Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Hanging one actor on another](#hanging-one-actor-on-another) · [Feet that do not slide](#feet-that-do-not-slide)
 
-## Make one
+## Decide
 
+| They should show | Take | Hold |
+|---|---|---|
+| greeting | `wave` with `"hand": "b"` when they face us, since the near hand crosses the face | about 1.5 s |
+| explaining | `talk` for the line, and one clear gesture at its main word | the line |
+| "this here" | `point` with `at`, bound to the word: `"start": "price+4"` | to the end of the line |
+| a list | `count` with `n`, then `present` toward the words | the line |
+| not knowing, giving up | `shrug` | 1 s |
+| no | `shake_head`, stronger with `stop` | 1 s |
+| shock | `gasp`, `face` `surprise` 0.8 | 1 s before anything else moves |
+| failure, shame | `facepalm`, then `mood` `sad` | 1.5 s |
+| victory | `cheer`, `"pose": "@triumph"` | 1.5 s |
+| thought | `think`, `gaze` away from us, then back at the answer | 1.5 to 2 s |
+
+- **One gesture for a sentence.** A gesture on every word looks nervous.
+- **The face first, then the hands, then the words.** Key `face` and `gaze` 4 to 8 ticks before the gesture and the line they belong to (*taste*, and how people do it).
+- **`joy` 0.3 to 0.4 while somebody talks.** From about 0.6 on it is an open grin, also in the pauses. With no feeling at all a silent face stares: give it 0.2.
+- **`gaze` always.** `{"camera": true}` for whoever talks to us, the other person in a dialogue, the thing they point at.
+- **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the film is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
+- **Puppets.** 23 of those votes said that figures moved like puppets, or that limbs, hands and hair broke. What helps: `move` and actions instead of keys for single bones; no arm that hangs still while the other one talks; feet on the ground or a real `jump`; look at every strip of a fast move and shorten what breaks.
+- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
+- A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to us.
+
+### Which mood, which pose
+
+- `mood` is for a whole scene, `face` for a moment. `proud` for a winner or a boss, `tired` after work, `sad` for a loss, `happy` for a stroll, `angry` before a fight, `scared` in the dark, `sneaky` with the style `sneak`, `drunk` for comedy only. Begin with an `amount` of 0.6.
+- A pose with `@` is for a figure that is seen in it for a second or more, blended in over 8 to 12 ticks with `inout`. To stand: `stand`, `contrapposto` (at ease), `hero` (strong), `ready` (about to act), `lean_wall`, `relax`. To sit or lie: `sit_chair` (needs a chair of its height), `sit_floor`, `lie`, `slump` (given up). To speak without words: `think`, `cross_arms` (no), `hands_on_hips` (well?), `shrug`, `present`, `point`, `wave`, `salute`, `bow`, `facepalm`, `phone`. Large feelings: `triumph`, `star`, `dance`, `cower`, `pray`, `kneel`, `kneel_both`. In the middle of an action, for a still or a freeze: `run`, `walk`, `jump`, `land`, `lunge`, `crouch`, `sneak`, `fall`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `stretch`.
+- For something that should be seen as a movement take the action of that name, not the pose.
+- `hands`: `grip` for a thing that is held, `fist` for anger, `open` for explaining, `flat` for stop or a table, `point` with `point`, `thumb_up`, `peace`, `three`, `four` as signs (hold 1 s, near the face), `claw` for monsters, `relaxed` for the rest.
+
+## Colours of `lib:humanoid`
+
+`skin skinshade skinline lid blush blushline`, `hair hairlight hairdark brow`, `iris irisdark`, jacket `top sleeve shade trim`, `shirt`, `scarf scarfshade`, `pants pantshade`, `shoe shoetoe shoeline sole`, `mouth tongue lip ink white whiteshade`. Change a colour together with its shades, or the shading looks dirty. The skin `short` is short hair.
+
+## Acting with the face, hands and body
+
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"bob","rig":"humanoid","layer":"main","keys":[{"t":0,"x":900,"y":600}]},{"id":"a","rig":"humanoid","layer":"main",@}]} -->
 ```json
-"place": {"name": "room", "time": "night"}, "look": "soft3d",
-"actors": [{"id": "ana", "cast": {"as": "teacher", "seed": 3, "hair": "bun"}, "keys": [{"t": 0, "face": {"joy": 0.5}}]},
-           {"id": "rex", "cast": "beagle", "size": 300, "ahead": 20, "keys": [{"t": 0, "x": -80}], "actions": [{"type": "move", "to": 700, "style": "trot"}, {"type": "sit"}]}]
+"keys": [
+  {"t": 0, "x": 300, "y": 500, "mood": {"type": "tired", "amount": 0.6}, "gaze": {"actor": "bob"}},
+  {"t": 40, "face": {"joy": 0}},
+  {"t": 50, "face": {"joy": 0.8, "surprise": 0.3}, "hands": {"f": "open"}},
+  {"t": 90, "ease": "inout", "pose": "@hero", "gaze": {"camera": true}}
+]
 ```
 
-- `cast` draws somebody from a kind and a seed; `docs/scene.md`, The short way, lists kinds, hair, clothes, builds, places, looks and shots. Keep the seed to have the same person in the next film.
-- Whoever talks to us and stays is built from the front (`"view": "front"`), close when alone. `"view": "side"` for profile.
-- `"prop": "chair"` makes an actor a thing, `"holds": "book"` puts one in the hand, and `ahead` starts an actor in the middle of what it does.
-- A ball, a cup, a hat in the air: `"flights"` on the thing and the shot `flight`; `examples/studio/trick.json` has a flick, a volley and a goal.
-- Shots in one line: `{"type": "two", "on": ["ana", "rex"]}`, `close`, `push_in`, `follow`, `eyes`, `impact`, `slow`.
+- **`face`** mixes `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk` and `focus`, each 0 to 1, and `closed` shuts the eyes. The parts move and the mouth changes its curve; the eyes start, then the brows, then the mouth. One that is not stated keeps its value, so write `"joy": 0` to end it.
+- **`gaze`** is `{"actor"}`, `{"x", "y"}` or `{"camera": true}`. The eyes leap first, then the head turns, then the chest. `"head": 0` moves the eyes alone, and `{}` ends it, which also saves work in a long scene. The head can look back over its shoulder.
+- A face blinks, darts its eyes and breathes by itself. `"alive": false` stops that, and no `freeze` holds a blink.
+- **`mood`** is `proud`, `tired`, `sad`, `happy`, `angry`, `scared`, `sneaky` or `drunk`. It changes posture and face from its key on, over time when a later key has another amount, and the pace and swing of every `move` that starts under it.
+- **`hands`** sets the front (`f`) and back (`b`) hand to `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace` or `claw`; the starter also has `three` and `four`.
+- **`pose`** with an `@` takes a pose of the library, on any rig with `roles`: `stand`, `hero`, `contrapposto`, `ready`, `lunge`, `crouch`, `fall`, `sit_floor`, `sit_chair`, `lean_wall`, `slump`, `triumph`, `think`, `cross_arms`, `hands_on_hips`, `salute`, `bow`, `kneel`, `kneel_both`, `pray`, `point`, `wave`, `shrug`, `run`, `walk`, `jump`, `land`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `cower`, `sneak`, `stretch`, `relax`, `lie`, `star`, `dance`, `present`, `phone`, `facepalm`. `"mirror": true` swaps the sides. They blend like your own poses. A mistyped name lists the near one.
 
-The older way, for a figure whose every part you want to change:
+A gesture is an action. While a `move` runs, only the upper body acts and the feet go on. Give it a `start` inside the move.
 
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
 ```json
-"use": ["lib:humanoid"],
-"rigs": [{"id": "ana", "extends": "humanoid", "scale": 2.3, "bones": {"head": {"scale": 1.1}},
-          "palette": {"top": "#2a9d8f", "sleeve": "#2a9d8f", "shade": "#1f7a70", "trim": "#14524b", "sole": "#2a9d8f"}}],
-"actors": [{"id": "ana", "rig": "ana", "layer": "main", "skins": ["short"], "keys": [{"t": 0, "x": 500, "y": 900}]}]
+"actions": [{"type": "move", "to": 700}, {"type": "wave", "start": 14}, {"type": "sit", "start": 90}, {"type": "talk", "duration": 96}]
 ```
 
-- Palette names of `humanoid`: `skin skinshade skinline lid blush blushline`, `hair hairlight hairdark brow`, `iris irisdark`, jacket `top sleeve shade trim`, `shirt`, `scarf scarfshade`, `pants pantshade`, `shoe shoetoe shoeline sole`, `mouth tongue lip ink white whiteshade`. Change a colour with its shades, or the shading looks dirty.
-- The skin `short` is short hair; without it there is a ponytail. `scale` on the head bone and the rig makes children (rig 0.6, head 1.45) and giants.
-- `bm new humanoid --look mint|noir|rose` writes the whole 100 KB rig in other colours. Keep it as a pack or `bm lib add` it, never inside the scene.
-- To keep a character for later videos, put its `use`, `assets` and `rigs` into `ana.json` and run `bm lib add ana.json`. Then every scene in the folder says `"use": ["lib:ana"]`. `--global` keeps it for all folders.
-
-## Move
-
-```json
-"actions": [{"type": "move", "start": 0, "to": 700},
-            {"type": "wave", "start": 14},
-            {"type": "move", "to": 1500, "style": "run"},
-            {"type": "jump", "to_x": 1800, "height": 160, "air": "tuck"}]
-```
-
-`style`: `walk run sneak march sprint`. Feet are planted for you. Prefer `move` to the clips `walk` and `run`, which slide unless the actor goes at their speed. `"face": "right"` walks backwards to the left, and `path` follows uneven ground. Also: `dash {to}`, `land`, `crouch`, `fall`, `get_up`, `idle`, `freeze`. A walk covers about 1.5 leg lengths a second (a leg is 134 px at scale 1), so 1000 px at scale 2 takes nearly 3 s; set `duration` when it must be shorter, or let the figure start in the picture.
-
-## Gestures
-
-They go on top of a `move` when their `start` lies inside it.
-
-| | |
+| Actions | |
 |---|---|
-| `wave point beckon` | `hand` `f` (near) or `b`; `point` takes `at`: `{"actor": "card"}` or `{"x", "y"}` |
-| `nod shake_head look` | `look` needs `at` |
-| `shrug stop clap think facepalm salute present cross_arms hands_on_hips pray plead` | `duration` holds them |
-| `count` | `n` 1 to 5 fingers |
-| `talk phone type` | go on for `duration`; `talk` beats time with the hands |
-| `laugh cry gasp tremble` | bring their face along |
-| `bow cheer push pull throw catch drink carry` | whole body |
-| `sit kneel lean pose` | stay until the next move; the seat is 0.45 leg lengths behind and half a leg high |
+| `wave`, `point`, `beckon` | `hand` is `f` or `b`; `point` takes `at`: `{"actor"}` or `{"x", "y"}` |
+| `nod`, `shake_head`, `look` | `look` needs `at` and goes back after its `duration` |
+| `shrug`, `stop`, `clap`, `think`, `facepalm`, `salute`, `present`, `cross_arms`, `hands_on_hips`, `pray`, `plead` | `duration` is how long it is held or repeated |
+| `count` | `n` 1 to 5 on the fingers |
+| `talk`, `phone`, `type` | go on for `duration`; `talk` beats time with hands and head and moves a mouth that has no voice |
+| `laugh`, `cry`, `gasp`, `tremble` | bring their face with them |
+| `bow`, `cheer`, `push`, `pull`, `throw`, `catch`, `drink`, `carry` | `throw` takes `to` and lets go 16 ticks in at 24 a second; `catch` closes after 13 |
+| `sit`, `kneel`, `lean`, `pose` | stay until the next move or whole-body action. The seat is 0.45 leg lengths behind and half a leg high. `lean` takes `on`, a place for the hand; `pose` takes `name` and `mirror` |
 
-`intensity` 0 to 2 sets the size. For someone who explains, alternate `talk` with one clear gesture for each sentence, and bind it: `{"type": "point", "start": "price+4", "at": {"actor": "card"}}`. A gesture on every word looks nervous.
+`intensity` 0 to 2 sets how large all of this is. A key of your own for a hand, the face or the gaze, from the start of a gesture on, stays through the rest of that gesture.
 
-Who faces the camera should `wave` with `"hand": "b"`: the near hand crosses in front of the face.
+A rig of your own names its parts for this, as slots:
 
-## Face, gaze, mood, hands
-
-In the actor's `keys`; they blend over time and stay until changed.
-
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"v","extends":"humanoid",@}],"actors":[{"id":"a","rig":"v","layer":"main","keys":[{"t":0,"face":{"joy":0.5}}]}]} -->
 ```json
-{"t": "hello", "gaze": {"camera": true}, "face": {"joy": 0.7}},
-{"t": "problem", "face": {"joy": 0, "fear": 0.4}, "gaze": {"actor": "card"}, "hands": {"f": "open"}},
-{"t": 90, "ease": "inout", "pose": "@hero", "mood": {"type": "proud", "amount": 0.6}}
+"face": {"head": "face", "brow_l": "brow_l", "brow_r": "brow_r", "eye_l": "eye_l", "eye_r": "eye_r", "pupil_l": "pupil_l", "pupil_r": "pupil_r",
+         "lid_l": {"upper": "lid_l", "lower": "under_l"}, "lid_r": {"upper": "lid_r", "lower": "under_r"}, "mouth": "mouth", "nose": "nose"},
+"hands": {"f": "fingers_l", "b": "fingers_r"}
 ```
 
-- `face`: `joy sad anger fear surprise disgust smirk focus closed`, 0 to 1. Write `"joy": 0` to end one. From about 0.6 on, `joy` is an open grin, also in the pauses of speech: use 0.3 to 0.4 while someone talks. With no feeling at all a silent face stares; give it a little.
-- `gaze`: `{"actor"}`, `{"x","y"}`, `{"camera": true}`, `{}` to end. Whoever talks to the viewer needs `camera`.
-- `mood`: `proud tired sad happy angry scared sneaky drunk`; it also changes the walk.
-- `hands`: `open relaxed fist point grip flat thumb_up peace claw three four`.
-- Poses with `@`: `stand hero contrapposto ready lunge crouch fall sit_floor sit_chair lean_wall slump triumph think cross_arms hands_on_hips salute bow kneel kneel_both pray point wave shrug run walk jump land throw punch guard kick push pull reach_up cower sneak stretch relax lie star dance present phone facepalm`; `"mirror": true` swaps sides.
+Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the bone whose `yaw` turns the head; put eyes, brows and mouth on bones of their own in front of it (`z`), and they stay on the face as it turns. Brows and pupils move as they are. For the rest, draw the form of a feeling as a part of the same slot, named `joy`, `sad` and so on, with the same path commands as the default part; a lid closes toward its part `closed`. A mouth for speech has the parts `rest`, `a`, `e`, `i`, `o`, `u`, `m`, `f` and `l`.
 
-Blinks, breath and eye darts happen by themselves.
+`examples/acting.json` is a minute of all this.
 
-## Props
+## Hanging one actor on another
 
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"sword","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90 H0 Z","fill":{"type":"solid","color":"#ffffff"}}]}}]}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},@]} -->
 ```json
-{"id": "cup", "rig": "cup", "layer": "main", "attach": {"actor": "ana", "point": "hand_l", "under": "fingers_l"}}
+{"id": "sword", "rig": "sword", "layer": "main",
+ "attach": {"actor": "hero", "point": "hand_l", "under": "fingers_l"}}
 ```
 
-`hand_l` is the near hand (`f`), `hand_r` the far one; `head_top` takes a hat. Draw the prop along +x from its grip. Set `hands: {"f": "grip"}`. The child scales with its parent.
+`under` draws the sword just below that slot of the hero, so it sits between palm and fingers. A `point` must be in the parent's `default` skin. The child follows position, turn, mirror and scale unless you switch the last two off.
 
-## Fights
+## Feet that do not slide
 
-`"fight": {"between": ["kai", "ren"], "blows": [..]}` works out distances, timing, stops and camera; `bm new fight` shows it. Written by hand, a blow lands with:
+Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 8.054 pixels a tick, and its `run` 25.53. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
-1. **Distance.** Fists and kicks reach 135 to 140 px x scale (a leg is 134), a sword adds its own length. Closer than 100 px x scale the bodies run into each other, and a `jump` with `flip` needs clear air: go over the other one with `height`, never through. `dash` to the right distance first; `x` counts from hip to hip. Then measure each blow, because a gap shows most in the frozen frame:
-   `python3 $S/scripts/moment.py scene.json jab.contact ash/hand_l bo/chest` prints the tick and the gap. Under 50 px x scale it lands. Look at a still of that tick too.
-   At the contact, `slash` `across` and `thrust` have the blade in the chest; `down` has already passed to the hip, and `up` stands over the head. `across`, `heavy` is the one to finish with.
-2. **One clock.** Give each blow an `id`. The victim reacts at its contact: `{"type": "hit", "start": "jab.contact"}`, and `block` 6 ticks before it.
-3. **Weight.** `"stop": 3, "stops": ["bo"]` freezes both for a moment, 2 for a jab and 6 for the last blow. Add `camera.motion` `impact` and one effect at the same moment, and save the largest for the end. Put the effect at the point of contact and keep it smaller than the body (`size` 0.4 to 0.7): a burst over both figures hides the very blow it should sell.
-4. **Rhythm.** Do not trade evenly: wait, two quick blows, wait, the big one. Change sides at least once. Hold the last pose for 1 to 2 seconds.
-5. **Shots.** A close-up of the eyes or the blade before the exchange and one before the finish (`camera.shots`, `zoom` 2.5 on the head) makes it a film. Keep heads inside the frame on the wide ones.
+### Contacts
 
-`punch {hand}`, `kick {foot}`, `slam`, `slash {direction down|up|across, hand, heavy}`, `thrust`, `block`, `draw`, `sheathe`, `hit {from, force}`, `fall`, `get_up`, `jump {air: "flip"}`.
+A contact pins the end of an IK chain to a place for a while, whatever the keys say. It goes on the actor:
 
-## Animals
-
-`bm new dog -o scene.json` writes a whole scene. In a scene of your own an animal is one line, with its height in pixels, the seed that keeps it the same, and colours if you want others:
-
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"t","extends":"humanoid","bones":[{"id":"forearm","parent":"chest","length":40}]}],"actors":[{"id":"titan","rig":"t","layer":"main","keys":[{"t":0,"x":600,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
 ```json
-"actors": [{"id": "rex", "cast": {"as": "dog", "seed": 3, "palette": {"coat": "#8d99ae", "dark": "#5c677d"}}, "size": 300,
-            "keys": [{"t": 0, "x": -100}], "actions": [{"type": "move", "to": 640, "style": "gallop"}, {"type": "sit"}]}]
+"contacts": [{"ik": "foot_l", "start": 10, "duration": 40,
+              "target": {"actor": "titan", "bone": "forearm", "x": -20, "y": -5}}]
 ```
 
-Kinds: `dog cat horse fox wolf bird spider`, and breeds such as `beagle husky corgi tabby ginger bay pinto`; `docs/scene.md`, The short way, lists all.
-
-- `move` with `style` `walk trot canter gallop stalk bound`; a bird has `walk hop` and `fly {to, height, glide}`; a spider `walk run`. In leg lengths a second: walk 1.75, trot 4.1, canter 5, gallop 9. For a run that slows down, write two or three moves in a row: gallop, trot, then `sit`.
-- `sit lie get_up jump pounce look {at} bark {times} howl sniff shake scratch stretch eat idle peck`. `sit` and `lie` keep their posture.
-- **For a cute one** cast a `puppy`. Try a few seeds with `--frame`.
-- They face right; a `move` to the left turns them. Dogs, cats, foxes and wolves look at us with the key `"gaze": {"camera": true}`, and `face` works on them too. Horses, birds and spiders have no face for that: `look` at a point, or cut to a closer shot.
-- **Barks and howls make no sound by themselves.** Footfalls do. Bring a sound file as a `track` at `bark.start`, or tell the owner that it is missing.
-- Colours of dogs, cats, foxes, wolves and horses: `coat dark light muzzle ear inner paw`. A name that the animal does not have changes nothing and gives no note, so look at a still.
-
-## Moments
-
-`"id": "cut"` on an action names `cut.start`, `cut.end` and, by kind, `wind`, `contact`, `settle`, `takeoff`, `apex`, `land`, `arrive`. Ticks from the start to the contact at 24 fps: punch 10, kick 10, thrust 14, slash 18, heavy slash 24, slam 31, fall 13, jump lands at 27. `throw` lets go at 16.
-
-## A figure from a picture
-
-`bm rig ana.png --joints ana.json -o ana_scene.json` turns one whole figure on a transparent background into a rig that takes the actions above. (Builds without `rig` in `bm --help` cannot: use a `sprite`.) Look at the picture and write where the joints are, in its pixels; `_l` is the near side:
-
-```json
-{"id": "ana", "height": 300, "joints": {
-  "hip": [320, 690], "neck": [320, 300], "crown": [326, 52],
-  "shoulder_l": [222, 352], "elbow_l": [120, 496], "wrist_l": [64, 656], "shoulder_r": [418, 352], "elbow_r": [520, 496], "wrist_r": [576, 656],
-  "thigh_l": [270, 715], "knee_l": [259, 915], "ankle_l": [250, 1130], "toe_l": [320, 1175],
-  "thigh_r": [372, 715], "knee_r": [385, 905], "ankle_r": [392, 1112], "toe_r": [462, 1152]}}
-```
-
-The picture needs arms and legs held away from the body with clear pixels between, and the whole trunk in sight: nothing is painted behind an arm that lies on it. When you order the picture from an image model, ask for exactly that, in a relaxed A pose on a plain ground, and cut the ground away.
-
-## Rigs of your own
-
-Only for things that no starter covers: a robot, a mascot, a machine. A bone starts at its parent's tip and its `angle` counts from the parent; slots hang on bones, back to front; the skin `default` holds a part for each name.
-
-```json
-{"id": "lamp", "bones": [{"id": "arm", "angle": -60, "length": 200}, {"id": "head", "parent": "arm", "angle": 100, "length": 90}],
- "slots": [{"id": "arm", "bone": "arm", "attachment": "a"}, {"id": "head", "bone": "head", "attachment": "a"}],
- "skins": [{"id": "default", "parts": [
-   {"slot": "arm", "name": "a", "shape": {"type": "capsule", "width": 18, "color": "#264653"}},
-   {"slot": "head", "name": "a", "shape": {"type": "shape", "parts": [{"d": "M0 -20 L90 -60 V60 L0 20 Z", "fill": {"type": "solid", "color": "#e9c46a"}}]}}]}]}
-```
-
-`capsule` lines, `shape` SVG paths, `sprite` images, `text`. Hair, scarves and ropes: `"springs": [{"id": "s", "bones": ["s1", "s2", "s3"], "stiffness": 0.2}]`, and `wind` on the scene. With `roles` the rig takes every action above; see `bm schema --part Roles`.
+- The place moves with the other actor's `bone` or `point`. `x, y` run along and across it and scale with that actor. Without an `actor` they are a place on the canvas.
+- Without a `target`, the end stays where it is on the canvas at `start`. Use that to plant a foot.
+- `fade_in` and `fade_out` are 2 ticks. `fade_in` counts only with a `target`. `"rotation": false` lets the chain's `foot` turn freely; otherwise it keeps the turn it had at `start`, counted from the target.
+- A place out of reach is not held. `bm pose` shows the gap as the chain's `error`.

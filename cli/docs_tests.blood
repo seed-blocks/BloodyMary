@@ -1,0 +1,368 @@
+namespace bmcli.docs_tests
+
+const REFS: str = "skills/bloodymary/references"
+
+priv fn words(text: str) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for w in bmcli.guide.words(text) { out.insert(w.clone()) }
+    out
+}
+
+/// `text` with the first `@` replaced.
+priv fn put(text: str, snippet: str) -> str {
+    let parts = text.split("@")
+    if parts.len() < 2 { return text.clone() }
+    let rest = std.text.join([parts[i].clone() for i in 1..parts.len()], "@")
+    "${parts[0]}$snippet$rest"
+}
+
+/// The map without its hidden scenes, which would name words for it.
+priv fn shown(text: str) -> str {
+    std.text.join([l.clone() for l in text.split("\n") if !l.starts_with("<!--")], "\n")
+}
+
+/// Every word that a scene can choose from: the values of enums, and the `type` of variants.
+priv fn choices(v: std.json.Value, mut out: Set<str>) {
+    if v.get_view("enum") is .Some(.List { items }) {
+        for i in 0..items.len() { let x = items[i]; if x.as_str() is .Some(s) { out.insert(s) } }
+    }
+    if v.get_view("const") is .Some(x) && x.as_str() is .Some(s) { out.insert(s) }
+    match v {
+        .Object { values, .. } => { for i in 0..values.len() { choices(values[i], mut out) } }
+        .List { items } => { for i in 0..items.len() { choices(items[i], mut out) } }
+        _ => {}
+    }
+}
+
+/// What a text says must be checked: a snippet, and the scene that a hidden comment puts it into.
+struct Try { line: u64, snippet: str, scene: str }
+
+/// The snippets of the tables, and the blocks of JSON. `<!-- try SCENE -->` holds `@` where the snippet goes, for the
+/// table or block under it. `<!-- shown: WHY -->` is for a block that no scene can hold. Any other block is a whole scene.
+priv fn tries(text: str) -> Vec<Try> {
+    let out: Vec<Try> = []
+    let scene: Option<str> = .None
+    let skip = false
+    let block: Vec<str> = []
+    let inside = false
+    let n: u64 = 0
+    for l in text.split("\n") {
+        n += 1
+        if inside {
+            if l != "```" { block.push(l.clone()); continue }
+            let body = std.text.join(block, "\n")
+            if !skip { out.push(Try { line: n, snippet: body.clone(), scene: if scene is .Some(s) { put(s, body) } else { body } }) }
+            inside = false
+            scene = .None
+            skip = false
+        } else if l == "```json" {
+            inside = true
+            block = []
+        } else if l.starts_with("<!-- try ") {
+            scene = .Some((l.strip_prefix("<!-- try ") ?? "").strip_suffix(" -->") ?? "")
+        } else if l.starts_with("<!-- shown: ") {
+            skip = true
+        } else if l.starts_with("#") {
+            scene = .None
+        } else if l.starts_with("| ") && !l.starts_with("| Feature") && scene is .Some(s) {
+            let cells: Vec<str> = l.split(" | ")
+            let snippet = cells[1].replace("`", "")
+            out.push(Try { line: n, snippet: snippet.clone(), scene: put(s, snippet) })
+        }
+    }
+    out
+}
+
+/// The errors of a scene that lies in the repository, without those of a missing recording.
+priv fn errors(scene: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let r = bmcli.library.open_text("try.json", scene, .None) catch { e => return [e.message] }
+    [n.message.clone() for n in bmcli.command.checked(r).notes if n.level == .Error]
+}
+
+struct Path { names: Vec<str>, about: str, flags: Vec<str> }
+
+/// Every command with its one line and its flags, from what its `--help` prints.
+priv fn commands() -> Vec<Path> {
+    let out: Vec<Path> = []
+    below([], mut out)
+    out
+}
+
+priv fn below(names: Vec<str>, mut out: Vec<Path>) {
+    let args = names.clone()
+    args.push("--help")
+    let .Err(u) = try cli.parse<bmcli.Command>(args) else { return }
+    let part = ""
+    for l in u.message.split("\n") {
+        if !l.starts_with(" ") && !l.is_empty() { part = l.clone(); continue }
+        let said: Vec<str> = [w.clone() for w in l.split(" ") if !w.is_empty()]
+        if said.is_empty() { continue }
+        if part == "Commands:" && l.starts_with("  ") && !l.starts_with("   ") && said[0] != "help" {
+            let more = names.clone()
+            more.push(said[0].clone())
+            let about = std.text.join([said[i].clone() for i in 1..said.len()], " ")
+            let at = out.len()
+            out.push(Path { names: more.clone(), about, flags: [] })
+            let known = out.len()
+            below(more, mut out)
+            // A command that only holds others has no flags of its own to tell.
+            if out.len() == known { out[at].flags = flags(more) }
+        }
+    }
+}
+
+priv fn flags(names: Vec<str>) -> Vec<str> {
+    let args = names.clone()
+    args.push("--help")
+    let .Err(u) = try cli.parse<bmcli.Command>(args) else { return [] }
+    let out: Vec<str> = []
+    for l in u.message.split("\n") {
+        for w in l.split(" ") {
+            if w.is_empty() { continue }
+            if w.starts_with("--") && l.trim().starts_with("-") { out.push(w.strip_prefix("--") ?? ""); break }
+        }
+    }
+    out
+}
+
+@timeout(ms: 180000)
+test "the map names every value that a scene can choose, and every command and flag" {
+    provide { std.sys.SystemFs } {
+        let said = words(shown(std.sys.Fs.read_text("$REFS/features.md")?))
+        let all: Set<str> = Set.new()
+        choices(bm.spec.schema(), mut all)
+        for name in bm.preset.kinds() { all.insert(name.clone()) }
+        let missing: Vec<str> = [w.clone() for w in all.items_view() if !w.is_empty() && !said.contains(w)]
+        let map = shown(std.sys.Fs.read_text("$REFS/features.md")?)
+        for path in commands() {
+            if !map.contains("`bm ${std.text.join(path.names, " ")}") { missing.push("bm ${std.text.join(path.names, " ")}") }
+            for f in path.flags { if !map.contains("--$f") && f != "help" && f != "version" && f != "out" { missing.push("--$f") } }
+        }
+        missing.sort()
+        assert missing == []
+    }
+}
+
+@timeout(ms: 180000)
+test "every example of the skill passes the check" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty } {
+        let bad: Vec<str> = []
+        for f in bmcli.book.FILES {
+            if !f.path.starts_with("references/") || f.path.ends_with("fields.md") { continue }
+            let found = tries(std.sys.Fs.read_text("skills/bloodymary/${f.path}")?)
+            if f.path.ends_with("features.md") { assert found.len() > 140 }
+            for t in found {
+                for e in errors(t.scene) { bad.push("${f.path}:${t.line}: $e") }
+            }
+        }
+        assert bad == []
+    }
+}
+
+/// The faults that `bm critique --full` finds in a recipe. Each has a test of its own, because looking at every frame takes a while.
+priv fn faults(name: str, frames: Option<str> = .None) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { std.Malformed } {
+    let path = "skills/bloodymary/recipes/$name.json"
+    bmcli.critique.critique(bmcli.Critique { scene: path.clone(), frames: frames.clone(), actor: .None, full: true, strips: .None, strict: false, json: false, lib: .None }) catch {
+        e => return ["$path: ${e.message}"]
+    }
+    [l.clone() for l in std.sys.Stdio.Capture.stdout_text()?.split("\n") if l.starts_with("fault")]
+}
+
+test "every recipe is judged below" {
+    provide { std.sys.SystemFs } {
+        let judged = std.sys.Fs.read_text("cli/docs_tests.blood")?
+        for name in std.sys.Fs.list("skills/bloodymary/recipes")? { assert judged.contains("faults(\"${name.name.strip_suffix(".json")?}\"") }
+    }
+}
+
+@timeout(ms: 180000)
+test "the recipe chart is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("chart")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe chart_bars is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("chart_bars")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe dialogue is without a fault, ticks 0:55" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("dialogue", .Some("0:55"))? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe dialogue is without a fault, ticks 55:110" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("dialogue", .Some("55:110"))? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe dialogue is without a fault, ticks 110:163" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("dialogue", .Some("110:163"))? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe dog is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("dog")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe fight is without a fault, ticks 0:84" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("fight", .Some("0:84"))? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe fight is without a fault, ticks 84:168" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("fight", .Some("84:168"))? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe fight is without a fault, ticks 168:250" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("fight", .Some("168:250"))? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe liquid is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("liquid")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe logo is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("logo")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe loop is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("loop")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe lower_third is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("lower_third")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe presenter is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("presenter")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe product is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("product")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe promo is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("promo")? == [] }
+}
+
+@timeout(ms: 180000)
+test "the recipe vertical is without a fault" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } { assert faults("vertical")? == [] }
+}
+
+test "the fields name every part and field of the schema" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("$REFS/fields.md")?
+        let missing: Vec<str> = []
+        for name in bm.schema.names() {
+            if name == "Paint" || name == "Attachment" || name == "Action" || name == "EffectKind" || name == "Filter" || name == "Form" { continue }
+            let halves = text.split("\n## $name\n")
+            if halves.len() != 2 { missing.push(name.clone()); continue }
+            let part = halves[1].split("\n## ")[0].clone()
+            let .Some(shape) = bm.schema.part(name) else { continue }
+            if shape.get_view("properties") is .Some(.Object { keys, .. }) {
+                for i in 0..keys.len() {
+                    let k = keys[i].clone()
+                    let shared = name.starts_with("Action.") && name != "Action.move" && (k == "id" || k == "start" || k == "duration" || k == "intensity")
+                    if k != "type" && !shared && !part.contains("- **$k**") { missing.push("$name.$k") }
+                }
+            }
+        }
+        assert missing == []
+    }
+}
+
+test "what is generated from the skill is fresh: run python3 tools/docs.py" {
+    provide { std.sys.SystemFs } {
+        let guide = words(std.sys.Fs.read_text("docs/scene.md")?)
+        assert std.sys.Fs.read_text("docs/features.md")? == std.sys.Fs.read_text("$REFS/features.md")?
+        for f in bmcli.book.FILES {
+            assert std.sys.Fs.read_text("skills/bloodymary/${f.path}")? == f.text
+        }
+        let files: Vec<str> = ["md", "basics", "studio", "characters", "actions", "animals", "camera", "graphics", "effects", "sound", "rigs", "notes", "setup"]
+        for name in ["basics", "studio", "characters", "actions", "animals", "camera", "graphics", "effects", "sound", "rigs", "notes", "setup"] {
+            let lost: Vec<str> = [w.clone() for w in words(shown(std.sys.Fs.read_text("$REFS/$name.md")?)).items_view() if !guide.contains(w) && !files.contains(w)]
+            assert lost == []
+        }
+        for name in std.sys.Fs.list(REFS)? { assert bmcli.book.FILES.any({ f => f.path == "references/${name.name}" }) }
+        for name in std.sys.Fs.list("skills/bloodymary/recipes")? { assert bmcli.book.FILES.any({ f => f.path == "recipes/${name.name}" }) }
+    }
+}
+
+priv fn asked(word: Option<str>) -> str fails { bmcli.Failure } {
+    bmcli.guide.find(word)?
+}
+
+@timeout(ms: 180000)
+test "bm features finds a line of the map by a word, and the fields of a part" {
+    provide { std.sys.Stdio.Capture } {
+        let whole = asked(.None)?
+        assert whole.contains("## I want to ...") && !whole.contains("<!--")
+        let bark = asked(.Some("BARK"))?
+        assert bark.contains("\"type\": \"bark\"") && !bark.contains("speed_lines")
+        let follow = asked(.Some("follow"))?
+        assert follow.contains("## Follow") && follow.contains("**dead_zone**") && follow.contains("0 to 0.95")
+        assert asked(.Some("dead_zone"))?.contains("Follow")
+        assert asked(.Some("wave hand"))?.contains("\"type\": \"wave\"")
+        let .Err(e) = try bmcli.guide.find(.Some("gallopp")) else { assert false; return }
+        assert e.exit == bmcli.INVALID && e.message.contains("gallop")
+    }
+}
+
+priv fn install(force: bool) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    bmcli.guide.skill(bmcli.Skill { file: .None, install: .Some("/agent/skills"), force, json: false })?
+}
+
+test "bm skill writes the skill, and leaves alone what somebody changed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        install(false)?
+        let entry = "/agent/skills/bloodymary/SKILL.md"
+        let whole = std.sys.Fs.read_text(entry)?
+        assert whole.starts_with("---\nname: bloodymary\n")
+        for f in bmcli.book.FILES { assert std.sys.Fs.read_text("/agent/skills/bloodymary/${f.path}")? == f.text }
+        install(false)?
+        std.sys.Fs.write(entry, std.bytes.of_str("mine"))?
+        let .Err(e) = try install(false) else { assert false; return }
+        assert e.exit == bmcli.IO && e.message.contains("SKILL.md") && e.message.contains("--force")
+        assert std.sys.Fs.read_text(entry)? == "mine"
+        install(true)?
+        assert std.sys.Fs.read_text(entry)? == whole
+    }
+}
+
+test "bm skill renews the files of an older bm that nobody changed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let args = bmcli.Skill { file: .None, install: .Some("/s/bloodymary"), force: false, json: false }
+        bmcli.guide.skill(args)?
+        std.sys.Fs.write("/s/bloodymary/SKILL.md", std.bytes.of_str("old"))?
+        std.sys.Fs.write("/s/bloodymary/.bm-skill.json", std.bytes.of_str(bmcli.guide.record([("SKILL.md", "old")])))?
+        bmcli.guide.skill(args)?
+        assert std.sys.Fs.read_text("/s/bloodymary/SKILL.md")? != "old"
+    }
+}
+
+@timeout(ms: 180000)
+test "the help opens with the skill, and says it for every kind of agent" {
+    let .Err(u) = try cli.parse<bmcli.Command>(["--help"]) else { assert false; return }
+    let text = bmcli.guide.help(u.message)
+    let parts = text.split("\nCommands:\n")
+    assert parts.len() == 2 && parts[0].contains("use the AI agent skill for bm") && parts[0].contains(bmcli.guide.INSTALL) && parts[0].contains("bm skill")
+}
+
+@timeout(ms: 180000)
+test "every command says what it is for, and the help says where the skill is" {
+    for path in commands() { assert !path.about.is_empty() }
+    let foot = bmcli.guide.foot()
+    assert foot.contains("bm skill --install") && foot.contains("bm features")
+    for agent in ["Claude Code", "Codex", "Cursor", "Gemini", "omp"] { assert foot.contains(agent) }
+}
