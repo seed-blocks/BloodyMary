@@ -987,6 +987,28 @@ test "a clip shown many times counts for all that it holds" {
     assert bm.sticknodes.decode(bm.sticknodes.write_project(p), "p.stknds")?.scene.actors.len() == 20002
 }
 
+test "a figure file stays within its reader's size limit" {
+    let corners = "\"b0\",\"b1\",\"b2\""
+    let p = chain(3, false, "\"slots\":[{\"id\":\"s\",\"bone\":\"b0\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"polygon\",\"bones\":[$corners],\"fill\":{\"type\":\"solid\",\"color\":\"#112233\"}}}]}]")?
+    // 850 slots like the first one, with 10000 corners each: 34 MB. Made here, as the text would be slow to read.
+    let part = p.model.rigs[0].parts[0].clone()
+    part.attachment = .Polygon { bones: [(i % 3).to_i32() for i in 0..10000], fill: .Solid { color: bm.model.Color { rgba: 255 } }, rule: .EvenOdd }
+    p.model.rigs[0].parts = []
+    let slot = p.model.rigs[0].slots[0].clone()
+    p.model.rigs[0].slots = []
+    for i in 0..850 {
+        part.slot = i.to_u32()
+        p.model.rigs[0].parts.push(part.clone())
+        p.model.rigs[0].slots.push(slot.clone())
+        p.model.rigs[0].skins[0].parts.insert((i << 32) | part.name.to_u64(), i.to_u32())
+    }
+    let low = bm.lower_nodes.nodes(p)
+    let f = bm.sticknodes.unwrap_figure(low.bytes)?.figure
+    // 838 of them at 40013 bytes and a node each fill the 32 MiB.
+    assert f.polyfills.len() > 830 && f.polyfills.len() < 850 && low.bytes.len() > 33000000
+    assert low.losses.len() == 1 && low.losses[0].message.contains("do not fit")
+}
+
 test "a file read, written and read again poses the same" {
     verify.property(seed: 10, trials: 60) { mut t =>
         let made = any_project(mut t, bm.sticknodes.LATEST)
