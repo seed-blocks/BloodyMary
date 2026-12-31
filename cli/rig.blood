@@ -6,13 +6,28 @@ namespace bmcli.rig
 pub struct Report { ok: bool, points: u64, triangles: u64, notes: Vec<bm.check.Note> }
 
 /// One picture from a file. `out` is the folder that the scene is written to, which its paths count from.
-priv fn picture(path: str, out: str, id: str, mut files: Map<str, Vec<u8>>) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
+priv fn picture(path: str, out: str) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
     let bytes = bmcli.command.read(path)?
     let img = image.decode(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
         e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
     }
-    files.insert(id.clone(), bytes)
     bm.figure.Picture { file: std.path.relative(out, path), width: img.w, height: img.h, pixels: img.pixels.clone() }
+}
+
+/// The most pixels that all pictures of a figure have together. They are in memory at the same time.
+const MOST: u64 = 268435456
+
+/// Adds up the sizes of the pictures, which takes only the start of each file.
+priv fn room(paths: Vec<str>) needs { std.sys.Fs } fails { bmcli.Failure } {
+    let sum: u64 = 0
+    for path in paths {
+        let bytes = bmcli.command.read(path)?
+        let h = image.inspect(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
+            e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
+        }
+        sum += h.w.to_u64() * h.h.to_u64()
+    }
+    if sum > MOST { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the ${paths.len()} pictures have $sum pixels together, and a figure can have $MOST; make them smaller") }
 }
 
 pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
@@ -22,8 +37,7 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     }
     let folder = std.path.parent(a.out) ?? ""
     let out = if folder.is_empty() { "." } else { folder }
-    let files: Map<str, Vec<u8>> = Map.new()
-    let pictures: Vec<bm.figure.Picture> = [picture(a.picture, out, j.id, mut files)?]
+    let paths: Vec<str> = [a.picture.clone()]
     let extra: Vec<(str, str)> = []
     let bones: Vec<str> = []
     for b in j.pictures.keys_view() { bones.push(b.clone()) }
@@ -31,15 +45,22 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
         let named: Map<str, str> = j.pictures.lookup(b) ?? Map.new()
         for name in named.keys_view() {
             if extra.len() >= bm.figure.MAX_PICTURES { fail bmcli.failure(bmcli.INVALID, "out_of_range", "a figure can have ${bm.figure.MAX_PICTURES} more pictures") }
-            pictures.push(picture(std.path.join(std.path.parent(a.joints) ?? "", named.lookup(name) ?? ""), out, bm.figure.asset_of(j, b, name), mut files)?)
+            paths.push(std.path.join(std.path.parent(a.joints) ?? "", named.lookup(name) ?? ""))
             extra.push((b.clone(), name.clone()))
         }
     }
+    room(paths)?
+    let pictures: Vec<bm.figure.Picture> = []
+    for path in paths { pictures.push(picture(path, out)?) }
     let made = bm.figure.make(j, pictures, extra)
     let .Some(scene) = made.scene else {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: made.notes.clone() }
     }
     // Chains, roles and groups that the caller wrote are checked as in any scene.
+    // The pictures have been read already, so one clear pixel stands for each.
+    let files: Map<str, Vec<u8>> = Map.new()
+    let dot = (try image.png_encode(image.Image { w: 1, h: 1, pixels: Vec.filled(4, 0) })).ok()
+    if dot is .Some(bytes) { for x in scene.assets { files.insert(x.id.clone(), bytes.clone()) } }
     let c = bm.check.compile(scene, bm.check.Assets { files })
     if c.model is .None {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "the rig of ${a.picture} does not pass the check", notes: c.notes.clone() }
