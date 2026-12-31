@@ -367,7 +367,13 @@ pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: bm.critique.Pile, mut c
         }
         // A sign that blinks by its own keys, again and again, is a sign that blinks. A strobe is not.
         let often: u64 = 0
-        for q in f.events { if q.who == e.who && q.what == e.what { often += q.times } }
+        // Several places that change at once are one time.
+        let times_at: Vec<u64> = []
+        for q in f.events {
+            if q.who != e.who || q.what != e.what || times_at.any({ t => t <= q.a + 2 && q.a <= t + 2 }) { continue }
+            times_at.push(q.a)
+            often += q.times
+        }
         let strobe = e.times >= 4 && (e.b - e.a) <= e.times * 2 + 1
         let meant = e.who >= 0 && often >= 3 && !strobe && !whole
         if meant { hint = "it does so $often times, so it seems to be meant; if not, remove the keys of `${e.what}`" }
@@ -599,7 +605,7 @@ pub struct Subject {
 }
 
 /// Gathers who is there to be judged.
-pub struct Cast { only: i32, fps: f64, figures: Vec<bool>, open: Vec<Subject>, done: Vec<Subject>, dropped: u64, away: Vec<(u32, i32, u64, u64)> }
+pub struct Cast { views: Vec<bm.camera.View> = [], only: i32, fps: f64, figures: Vec<bool>, open: Vec<Subject>, done: Vec<Subject>, dropped: u64, away: Vec<(u32, i32, u64, u64)> }
 
 /// Seconds that it takes to notice a text and read it: 25 characters a second.
 priv fn time_for(letters: u32) -> f64 { 0.25 + letters.to_f64() / 25.0 }
@@ -607,9 +613,22 @@ priv fn time_for(letters: u32) -> f64 { 0.25 + letters.to_f64() / 25.0 }
 /// `only` is the one actor that is asked about, or -1.
 pub fn Cast.new(p: bm.eval.Prepared, only: i32 = -1) -> Cast { Cast { only, fps: p.model.fps.to_f64(), figures: bm.critique.figures(p), open: [], done: [], dropped: 0, away: [] } }
 
+/// Whether the text of slot `k` lies under the same text of a later slot: its outline or shadow, and no text of its own.
+priv fn outlines(a: bm.eval.Actor, rig: bm.model.Rig, k: u64) -> bool {
+    let q = rig.parts[a.slots[k].part.to_u64()]
+    for j in k + 1..a.slots.len() {
+        let s = a.slots[j]
+        if s.part < 0 || !(s.opacity > 0.5) { continue }
+        let o = rig.parts[s.part.to_u64()]
+        if o.letters == q.letters && rig.slots[j].bone == rig.slots[k].bone && (o.name == q.name || rig.slots.len() == 2) { return true }
+    }
+    false
+}
+
 pub fn Cast.see(mut c: Cast, p: bm.eval.Prepared, frame: bm.eval.Frame) {
     let m = p.model
     let t = frame.tick.to_u64()
+    c.views.push(frame.calm)
     let (w, h) = (m.width.to_f64(), m.height.to_f64())
     for i in 0..m.actors.len() {
         let a = frame.actors[i]
@@ -638,7 +657,7 @@ pub fn Cast.see(mut c: Cast, p: bm.eval.Prepared, frame: bm.eval.Frame) {
             let s = a.slots[k]
             if s.part < 0 || !(s.opacity > 0.5) { continue }
             let q = rig.parts[s.part.to_u64()]
-            if q.letters == 0 { continue }
+            if q.letters == 0 || outlines(a, rig, k) { continue }
             texts += 1
             let settle: f64 = 0.0
             if q.attachment is .Text { text } {
@@ -714,6 +733,7 @@ pub fn crossed(p: bm.eval.Prepared, all: Vec<Subject>, whole: bool, mut out: bm.
         }
     }
     if !whole { return }
+    uncaptioned(m, all, mut out)
     for i in 0..m.actors.len() {
         let actor = m.actors[i]
         if !actor.id.starts_with("@") || actor.hidden { continue }
@@ -721,7 +741,7 @@ pub fn crossed(p: bm.eval.Prepared, all: Vec<Subject>, whole: bool, mut out: bm.
         for n in 0..rig.parts.len() {
             if rig.parts[n].letters == 0 { continue }
             let (shown, first, last) = (0u64, 0u64, 0u64)
-            for s in all { if s.actor.to_u64() == i && s.part == n.to_i32() { if shown == 0 { first = s.from }; shown += s.to - s.from; last = s.to } }
+            for s in all { if s.actor.to_u64() == i && s.part >= 0 && rig.parts[s.part.to_u64()].name == rig.parts[n].name { if shown == 0 { first = s.from }; shown += s.to - s.from; last = s.to } }
             let (long, need) = (shown.to_f64() / m.fps.to_f64(), time_for(rig.parts[n].letters))
             // One that shows once and too briefly is told by its own check.
             if long >= 0.5 * need || (shown > 0 && last - first == shown) { continue }
@@ -731,6 +751,67 @@ pub fn crossed(p: bm.eval.Prepared, all: Vec<Subject>, whole: bool, mut out: bm.
                 hint: "let the lines follow each other: start the second with `gap` after the first, or shorten one of them",
             })
         }
+    }
+}
+
+/// Whether two views show places so different that it takes a cut to go from one to the other.
+priv fn apart(m: bm.model.Model, a: bm.camera.View, b: bm.camera.View) -> bool {
+    let far = bm.num.max(bm.num.abs(a.x - b.x) / m.width.to_f64(), bm.num.abs(a.y - b.y) / m.height.to_f64())
+    let (small, large) = (bm.num.min(a.span, b.span), bm.num.max(a.span, b.span))
+    far > 0.4 * small || large > 1.4 * small
+}
+
+/// A shot so short that it flashes by, between two times of the same other shot.
+pub fn Cast.strays(c: Cast, m: bm.model.Model, from: u64, mut out: bm.critique.Pile) {
+    let most = std.num.max((m.fps.to_f64() / 8.0).to_u64(), 2)
+    let t: u64 = 1
+    while t < c.views.len() {
+        if !apart(m, c.views[t - 1], c.views[t]) { t += 1; continue }
+        let e = t + 1
+        while e < c.views.len() && e < t + most && !apart(m, c.views[t], c.views[e]) { e += 1 }
+        if e < c.views.len() && apart(m, c.views[t], c.views[e]) && !apart(m, c.views[t - 1], c.views[e]) {
+            out.put(bm.critique.Finding {
+                level: .Fault, code: .Flash, actor: "", part: "camera", from: from + t, to: from + e, value: (e - t).to_f64(), limit: most.to_f64(),
+                message: "the camera cuts to another place for ${e - t} tick${if e == t + 1 { "" } else { "s" }} and back, which flashes",
+                hint: "remove the camera keys at tick ${from + t}, or hold that shot for half a second or more",
+            })
+        }
+        t = e
+    }
+}
+
+/// Lines that are spoken without a caption, in a scene that gives captions to others by texts of its own.
+priv fn uncaptioned(m: bm.model.Model, all: Vec<Subject>, mut out: bm.critique.Pile) {
+    let .Some(a) = m.audio else { return }
+    if m.actors.any({ q => q.id.starts_with("@") }) { return }
+    let fps = m.fps.to_f64()
+    let near = 0.35 * fps
+    // Each line, with the ticks for which a text that began with it stays.
+    let lines: Vec<(u64, f64, f64, Option<f64>)> = []
+    let kept: u64 = 0
+    for i in 0..a.tracks.len() {
+        if !a.tracks[i].spoken { continue }
+        let (x, y, _) = bm.mix.seams(m, i)
+        if y <= x { continue }
+        let (from, to) = (x.to_f64() / bm.synth.SR * fps, y.to_f64() / bm.synth.SR * fps)
+        let best: Option<f64> = .None
+        for s in all {
+            if s.slot < 0 || bm.num.abs(s.from.to_f64() - from) > near { continue }
+            if best is .None || best is .Some(q) && s.to.to_f64() > q { best = .Some(s.to.to_f64()) }
+        }
+        if best is .Some(q) && q >= to - near { kept += 1 }
+        lines.push((i, from, to, best))
+    }
+    if kept == 0 || lines.len() < 2 { return }
+    for (i, from, to, best) in lines {
+        let gone = best ?? from
+        if gone > to - 0.5 * fps { continue }
+        let id = a.tracks[i].id
+        out.put(bm.critique.Finding {
+            level: .Fault, code: .CaptionLost, actor: "", part: id.clone(), from: gone.to_u64(), to: to.ceil().to_u64(), value: short((to - gone) / fps), limit: 0.5,
+            message: if best.is_some() { "the text that began with `$id` leaves ${short((to - gone) / fps)} s before the voice ends" } else { "`$id` is spoken without a text, though other lines have one" },
+            hint: "show its text from tick ${from.round().to_i64()} to ${to.round().to_i64()}, in a place of its own when two people speak at once, or set `captions: true`",
+        })
     }
 }
 
@@ -795,12 +876,19 @@ pub fn Subject.tick(s: Subject, k: u64) -> u64 {
 }
 
 /// Leaves only the subject in a frame, or all but it.
-pub fn Subject.part(s: Subject, mut frame: bm.eval.Frame, alone: bool) {
+pub fn Subject.part(s: Subject, m: bm.model.Model, mut frame: bm.eval.Frame, alone: bool) {
     for i in 0..frame.actors.len() {
+        let left: u64 = 0
         for k in 0..frame.actors[i].slots.len() {
             let own = i == s.actor.to_u64() && (s.slot < 0 || k.to_i32() == s.slot)
-            if own != alone { frame.actors[i].slots[k].part = -1 }
+            if own != alone {
+                frame.actors[i].slots[k].part = -1
+                frame.actors[i].slots[k].opacity = -1.0
+            }
+            if frame.actors[i].slots[k].part >= 0 { left += 1 }
         }
+        // Copies of an actor are drawn from its keys, whatever its slots say here. What hangs on it stays.
+        if left == 0 && !m.actors[i].repeat.is_empty() { frame.actors[i].opacity = -1.0 }
     }
 }
 
