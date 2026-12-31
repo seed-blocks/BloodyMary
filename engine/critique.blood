@@ -306,7 +306,7 @@ priv struct Tick {
 }
 
 /// Something that a contact of a leg stands on, and where it is.
-priv struct Support { place: bm.model.Target, leg: u64, at: svg.Transform }
+priv struct Support { place: bm.model.Target, at: svg.Transform }
 
 /// Where the ends of a foot would be now, had it stayed on its support since the last tick, and
 /// whether a contact holds it there.
@@ -323,8 +323,8 @@ priv struct Track {
     tips: Vec<bm.num.Vec2>
     feet: Vec<Foot>
     stays: Vec<Stay>
-    /// What the feet stood on at the last tick.
-    supports: Vec<Support>
+    /// What each foot stood on at the last tick: one thing at most, however many contacts it has.
+    supports: Vec<Option<Support>>
     turns: Vec<f64>
     /// How far each target is past what its chain reaches, or 0.
     past: Vec<f64>
@@ -351,46 +351,59 @@ priv fn stay(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) ->
     let legs = k.body.legs.len()
     if legs == 0 { return 0.0 }
     let m = p.model
-    let now: Vec<Support> = []
-    let held = Vec.filled(legs, false)
+    // The contact that wins on each leg. A later one gives way until it counts for more than half.
+    let wins: Vec<Option<bm.model.Contact>> = Vec.filled(legs, .None)
     for c in m.actors[index].contacts {
         let age = f.tick - c.start
         if age < 0.0 { break }
         if age >= c.duration { continue }
+        let fade_in: f64 = if c.place.is_some() { 0.0 + c.fade_in } else { 0.0 }
         for l in 0..legs {
             if k.body.legs[l].ik != c.ik.to_i32() { continue }
-            held[l] = (c.place.is_none() || age >= c.fade_in) && c.duration - age >= c.fade_out
-            let .Some(to) = c.place else { continue }
-            if to.actor < 0 { continue }
-            let i = to.actor.to_u64()
-            let at = bm.eval.place_of(m.rigs[m.actors[i].rig.to_u64()], f.actors[i], to.bone, to.slot, to.name)
-            now.push(Support { place: to, leg: l, at })
+            if wins[l].is_none() || bm.camera.fades(age, c.duration, fade_in, c.fade_out) >= 0.5 { wins[l] = .Some(c) }
         }
     }
     let row = k.ticks.len()
     let drift = if row > 0 { k.ticks[row - 1].drift } else { 0.0 }
-    // What stands still in the world needs no more than the last tick's place.
-    let ways: Vec<(u64, svg.Transform)> = []
-    for s in now {
-        for q in k.supports {
-            let same = q.place.actor == s.place.actor && q.place.bone == s.place.bone && q.place.slot == s.place.slot && q.place.name == s.place.name
+    let now: Vec<Option<Support>> = Vec.filled(legs, .None)
+    // How the support of each foot moved since the last tick.
+    let ways: Vec<Option<svg.Transform>> = Vec.filled(legs, .None)
+    let first: Option<u64> = .None
+    for l in 0..legs {
+        let .Some(c) = wins[l] else { continue }
+        let .Some(to) = c.place else { continue }
+        if to.actor < 0 { continue }
+        let i = to.actor.to_u64()
+        let at = bm.eval.place_of(m.rigs[m.actors[i].rig.to_u64()], f.actors[i], to.bone, to.slot, to.name)
+        now[l] = .Some(Support { place: to, at })
+        for old in k.supports {
+            let .Some(q) = old else { continue }
+            let same = q.place.actor == to.actor && q.place.bone == to.bone && q.place.slot == to.slot && q.place.name == to.name
             if !same { continue }
-            if q.at.invert() is .Some(back) { ways.push((s.leg, svg.tf_mul(s.at, back))) }
+            if q.at.invert() is .Some(back) {
+                ways[l] = .Some(svg.tf_mul(at, back))
+                if first.is_none() { first = .Some(l) }
+            }
             break
         }
     }
     for l in 0..legs {
         let g = k.feet[(if row > 0 { row - 1 } else { 0 }) * legs + l]
         let (ankle, toe) = (g.ankle, g.toe)
-        if !ways.is_empty() {
-            let way = ways[0].1
-            for w in ways { if w.0 == l { way = w.1 } }
+        // A free foot goes with the first that has a support. One that is held to the canvas does not.
+        let from: Option<u64> = if wins[l].is_none() { first } else { .Some(l) }
+        if from is .Some(j) && ways[j] is .Some(way) {
             let (u, v) = (way.apply(ankle.x, ankle.y), way.apply(toe.x, toe.y))
-            if l == ways[0].0 { drift += u.x - ankle.x }
+            if first is .Some(o) && o == l { drift += u.x - ankle.x }
             ankle = bm.num.vec2(u.x, u.y)
             toe = bm.num.vec2(v.x, v.y)
         }
-        k.stays.push(Stay { ankle, toe, held: held[l] })
+        let held = false
+        if wins[l] is .Some(c) {
+            let age = f.tick - c.start
+            held = (c.place.is_none() || age >= c.fade_in) && c.duration - age >= c.fade_out
+        }
+        k.stays.push(Stay { ankle, toe, held })
     }
     k.supports = now
     drift
