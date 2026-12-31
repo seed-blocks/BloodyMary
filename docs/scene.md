@@ -612,18 +612,18 @@ All but filters also take `time_scale` (0.05 to 8), `delay` (ticks to the first 
 |---|---|
 | `explosion` | `flash`, `ring`, `fireball` (its puffs, discs or bolts), `sparks` and `dust` (dust and smoke puffs), all true. `debris` and `smoke` are amounts |
 | `aura` | `flames`, `glow` and `trail` (false: particles go along with the actor), all true; `embers` and `dust`, false. `width` sizes the particles, `height` says how far they rise |
-| `beam` | `arcs` 3, the strands of `lightning` |
-| `smoke` | `amount` 3 puffs a tick, and `count` 0 more at once at the start |
+| `beam` | `arcs` 4, the strands of `lightning` |
+| `smoke` | `amount` 2.5 puffs a tick, and `count` 0 more at once at the start |
 
 In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `trail` works as for an aura. Particles start where the target is when they are born. An explosion stays where it went off.
 
 | Filter | Fields and defaults |
 |---|---|
-| `blur` | `radius` 4, `mode` `gaussian`, `directional` (with `angle`), `zoom` or `radial` (round `center_x`, `center_y`, shares of the canvas, 0.5; pixels half a canvas away move by `radius`) |
-| `glow` | `color`, `radius` 12, `intensity` 0.8, `spread` 0, `falloff` 1, `blend`, `mode` `outer`, `inner` or `both`, `source` `color` or `artwork` (the art's own colours), `core_mix` 0 toward `core_color` where the glow is strongest |
-| `shadow` | `color`, `radius` 8, `offset_x`, `offset_y` 8, `opacity` 0.5, `spread` 0, `mode` `outer` or `inner` |
-| `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
-| `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
+| `blur` | `radius` 5, `mode` `gaussian`, `directional` (with `angle`), `zoom` or `radial` (round `center_x`, `center_y`, shares of the canvas, 0.5; pixels half a canvas away move by `radius`) |
+| `glow` | `color`, `radius` 14, `intensity` 1, `spread` 0, `falloff` 1, `blend`, `mode` `outer`, `inner` or `both`, `source` `color` or `artwork` (the art's own colours), `core_mix` 0 toward `core_color` where the glow is strongest |
+| `shadow` | `color`, `radius` 10, `offset_x` 5, `offset_y` 10, `opacity` 0.4, `spread` 0, `mode` `outer` or `inner` |
+| `outline` | `color`, `width` 4, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
+| `tint` | `color`, `mix` 0.6, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
 
 ## Sound
 
