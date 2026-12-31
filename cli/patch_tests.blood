@@ -1,0 +1,24 @@
+namespace bmcli.patch
+
+fn steps(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+test "a patch that breaks the scene leaves the file as it was, and one that does not is written" {
+    provide { std.sys.MemFs } {
+        let before = "${std.json.encode_pretty(bm.preset.stick())}\n"
+        std.sys.Fs.write("/s.json", std.bytes.of_str(before))?
+        // The first step alone would be fine.
+        let bad = r#"[{"op":"replace","path":"/duration","value":30},{"op":"add","path":"/actors/0/rig","value":"nobody"}]"#
+        let refused = try change("/s.json", steps(bad), false)
+        assert refused is .Err(e) && e.exit == bmcli.INVALID && e.notes[0].path == "/actors/0/rig"
+        assert std.sys.Fs.read_text("/s.json")? == before
+        let lost = try change("/s.json", steps(r#"[{"op":"remove","path":"/nothing"}]"#), false)
+        assert lost is .Err(e) && e.error == "bad_patch" && e.message.starts_with("step 0")
+
+        let good = r#"[{"op":"replace","path":"/duration","value":30}]"#
+        let _ = change("/s.json", steps(good), true)?
+        assert std.sys.Fs.read_text("/s.json")? == before
+        let _ = change("/s.json", steps(good), false)?
+        let after = std.sys.Fs.read_text("/s.json")?
+        assert after != before && after.contains("\n") && bm.spec.parse(after)?.duration == 30
+    }
+}

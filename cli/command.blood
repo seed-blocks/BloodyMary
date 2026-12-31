@@ -24,12 +24,21 @@ pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { bmcli.Failure 
     }
 }
 
-/// Parses and compiles a scene file, with the assets it names next to it.
-pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
     let bytes = read(path)?
     let text = std.text.from_utf8_slice(bytes) catch {
         std.Malformed { at } => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path is not UTF-8 at byte $at")
     }
+    text.clone()
+}
+
+/// Parses and compiles a scene file, with the assets it names next to it.
+pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
+    compile_text(path, read_text(path)?)?
+}
+
+/// The same for the text that `path` holds or is about to hold.
+pub fn compile_text(path: str, text: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
     let got = bm.beats.read(text) catch { e => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path: ${e.message}") }
     let notes = got.notes.clone()
     let .Some(scene) = move got.scene else { return bm.check.Compiled { model: .None, notes } }
@@ -47,15 +56,17 @@ pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcl
 pub fn load(path: str) -> bm.eval.Prepared needs { std.sys.Fs } fails { bmcli.Failure } {
     let c = compile(path)?
     let notes = c.notes.clone()
-    let .Some(m) = move c.model else {
-        let n: u64 = 0
-        for x in notes { if x.level is .Error { n += 1 } }
-        fail bmcli.Failure {
-            exit: bmcli.INVALID, error: "invalid_scene", message: "$path has $n error${if n == 1 { "" } else { "s" }}",
-            notes,
-        }
-    }
+    let .Some(m) = move c.model else { fail invalid("$path has", move notes) }
     bm.eval.prepare(move m)
+}
+
+/// `what` says who has the errors, as in "a.json has".
+pub fn invalid(what: str, move notes: Vec<bm.check.Note>) -> bmcli.Failure {
+    let n: u64 = 0
+    for x in notes { if x.level is .Error { n += 1 } }
+    bmcli.Failure {
+        exit: bmcli.INVALID, error: "invalid_scene", message: "$what $n error${if n == 1 { "" } else { "s" }}", notes,
+    }
 }
 
 @derive(std.Json)

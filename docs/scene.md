@@ -123,6 +123,19 @@ Key the foot targets in world space, or use a clip with actor-space targets and 
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
+## Changing a scene
+
+`bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
+
+```json
+[
+  {"op": "replace", "path": "/actors/0/keys/1/bones/lower/angle", "value": -120},
+  {"op": "add", "path": "/actors/0/keys/-", "value": {"t": 30, "x": 160}}
+]
+```
+
+All steps are done or none. The file is written only when the result passes the check; otherwise the notes come back, with exit code 1, and the file stays as it was. `--dry-run` never writes.
+
 ## Notes from `bm check`
 
 | Code | Meaning |
