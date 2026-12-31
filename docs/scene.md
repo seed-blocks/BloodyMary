@@ -301,7 +301,7 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
 - A stated `start` is never moved. After a `fall` the figure gets up by itself in the time there is. If that is less than about a second, the next action starts from the ground, and a warning says when the figure would have been up.
 - One actor can act for 60,000 ticks and a scene for 240,000. Actions that others cut off count too.
-- Let a trip end before the figure turns back or falls. About one in a thousand random schedules that cut trips off still slides a foot or jolts a limb; `bm critique` finds it. Moving the start by a few ticks, or adding ticks to the turn, helps.
+- Let a trip end before the figure turns back or falls. About three in a thousand random schedules still slide or sink a foot, or jolt a limb; `bm critique` finds it. Moving the start by a few ticks, or adding ticks to the turn, helps.
 
 Ticks from the start of each action to its moments, at 24 frames a second, without `duration`. A dash changes with its distance and a jump with its height.
 
