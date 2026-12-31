@@ -945,3 +945,63 @@ test "many backgrounds take one walk over the keys" {
     let times: Vec<i64> = [k.t for k in s.actors[hidden].keys if k.visible.is_some()]
     assert times == [0, 499, 500]
 }
+
+/// A packed bitmap of 60 bytes that says it is 8192 by 8192, the largest image there may be.
+/// Its data stops short, which shows only while it is unpacked.
+const CLAIM: str = "424D 3C000000 00000000 3A000000 28000000 00200000 00200000 0100 0800 01000000 02000000 00000000 00000000 01000000 00000000 00000000 00FF"
+
+test "images that claim too many pixels in all are not unpacked" {
+    let d = walk(false, [(1, 0.0)])
+    d.figures[1].segments.push(bm.pivot.Segment { joint: 2, length: 20.0, primitive: .Image })
+    d.figures[1].ranks = [0, 1]
+    d.keys[0].objects[0].angles = [0.0, 0.0]
+    for _ in 0..4 { d.figures[1].images.push(bm.pivot.Picture { ax: 0, ay: 0, bx: 1, by: 0, bytes: hex(CLAIM) }) }
+    d.figures[1].images.push(bm.pivot.Picture { ax: 0, ay: 0, bx: 1, by: 0, bytes: png() })
+    assert bm.pivot.to_scene(d)?.notes.len() == 5
+}
+
+fn claiming(sprites: u64) -> Vec<u8> {
+    let list = std.text.join(["00FF0000 $CLAIM" for _ in 0..sprites], "")
+    let count = std.text.fmt_hex_u64(sprites, 2)
+    hex("04 $SIZE 01 0300 01 00 01 $ART 00 $count $list 01 61 01000000 0100 00 0000 2A000000")
+}
+
+test "old sprites that claim too many pixels in all are refused" {
+    assert code(claiming(4)) == .None
+    assert code(claiming(5)) == .Some(.TooLarge)
+}
+
+test "segments that share a long text are cheap" {
+    let list: Vec<bm.pivot.Segment> = []
+    for i in 0..1000 { list.push(bm.pivot.Segment { joint: (i + 1).to_u16(), length: 9.0, primitive: .Text }) }
+    let f = bm.pivot.Figure.new("t", list)
+    let blank = bm.pivot.Glyph { ops: [], points: [] }
+    f.texts = [bm.pivot.Text {
+        font: [], style: 0, align: 0, content: Vec.filled(1000000, 65), glyphs: [blank], places: [],
+    }]
+    let got = bm.pivot.to_scene(bm.pivot.figure_document(f))?
+    assert got.notes.len() == 991
+}
+
+test "a polygon on a bent segment is noted, and only then" {
+    let f = stick()
+    f.polygons = [bm.pivot.Polygon { ink: bm.pivot.Ink {}, joints: [0, 1] }]
+    f.ranks = [0, 1]
+    assert bm.pivot.to_scene(bm.pivot.figure_document(f.clone()))?.notes.is_empty()
+    f.segments[0].bend = 1.0
+    let got = bm.pivot.to_scene(bm.pivot.figure_document(f))?
+    assert got.notes.len() == 1 && got.notes[0].message.contains("straight")
+}
+
+test "tints of many polygons count towards the limit of keyed values" {
+    let d = walk(false, [])
+    d.figures[1].images = [bm.pivot.Picture { ax: 0, ay: 0, bx: 1, by: 0, bytes: png() }]
+    for i in 0..20000 {
+        d.figures[1].polygons.push(bm.pivot.Polygon { ink: bm.pivot.Ink {}, joints: [0, 1] })
+        d.figures[1].ranks.push((i + 1).to_u16())
+    }
+    let o = posed(1, 0.0)
+    o.color = 0xff000001
+    for _ in 0..401 { d.keys.push(bm.pivot.Keyframe { objects: [o.clone()], order: [0] }) }
+    match (try bm.pivot.to_scene(d)) { .Ok(_) => { assert false }, .Err(e) => { assert e.code is .CountLimit } }
+}
