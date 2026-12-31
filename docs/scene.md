@@ -10,7 +10,7 @@ bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
-bm pose scene.json --frames 0:240      # the same for each of these ticks, in one answer
+bm pose scene.json --frames 0:132      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -186,12 +186,12 @@ bm lib search "walk robot"
 bm lib show humanoid             # bones, slots, colours and clips, without the art
 bm lib add hero.json             # keeps each rig, motion, path and asset as its own item
 bm lib add city.json --name city/street --about "A street at night"   # the file as one item
-bm lib rm hero@1 && bm lib gc
+bm lib rm hero@1 && bm lib gc    # by the name that `add` printed: that of the rig, not of the file
 ```
 
 `lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. `gc` removes nothing when it meets something among the items that it cannot read. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
 
-`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
+`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send. The recordings of its `lines` go into `takes`, so it sounds the same and keeps its timing in any folder, and `bm voice` does not make them again.
 
 ## Rigs
 
@@ -269,7 +269,7 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 ```
 
 - `_l` is the near side and `_r` the far one. `thigh` is the joint at the hip. `chest`, `head` (where the skull sits on the neck) and `fingers_l`, `fingers_r` (the tips) are found from the others when you leave them out.
-- The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": ["./ana_scene.json"]}`.
+- The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": [{"from": "./ana_scene.json", "rigs": ["ana"]}]}` takes the figure without its layer.
 - `height` is the size in the scene. `"faces": "left"` turns a figure that looks left, because rigs face right. `points` (100 to 20000, 1500 when left out) is about how many points the mesh gets: more bend more finely and draw more slowly.
 - `pictures` are up to 32 pictures of the same size, 268 million pixels with the first one, in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
 - For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
@@ -356,8 +356,8 @@ One key states only what changes. Each property has its own track, so a key that
 
 ```json
 {"t": 12, "ease": "inout", "x": 400, "pose": "crouch", "expression": "angry",
- "bones": {"arm_l": {"angle": -40}},
- "slots": {"mouth": {"attachment": "open"}},
+ "bones": {"upper_arm_l": {"angle": -40}},
+ "slots": {"mouth": {"attachment": "a"}},
  "ik": {"foot_l": {"x": 380, "y": 640, "rotation": 0}}}
 ```
 
@@ -655,7 +655,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 "captions": true,
 "lines": [
   {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
-  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "cloned_mine", "volume": 1}
+  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
 ],
 "actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
 ```
@@ -793,7 +793,7 @@ It misses faults, so a report without any does not replace a look at the strips.
 
 ## Rendering
 
-The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
+The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4, WebM and sounds that are not WAV need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
 
 Two marks help you judge motion from one still (`.png` or `.jpg`):
 

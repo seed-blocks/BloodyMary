@@ -235,3 +235,47 @@ test "a refusal to make a paid line again does not make it free" {
         }
     }
 }
+
+test "a subscription with a charge that is not settled asks for nothing until it is" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-owes")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            put(dir, "status", "{\"access_mode\":\"subscription\",\"credit_reconciliation_required\":true}")?
+            assert attempt(dir, .None) == ("unsettled", 0)
+            put(dir, "status", "{\"access_mode\":\"subscription\",\"credit_reconciliation_required\":false}")?
+            assert attempt(dir, .None) == ("", 2)
+        }
+    }
+}
+
+test "a bundle holds the recordings of its lines, and nobody is asked for them again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-whole")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            assert attempt(dir, .None) == ("", 2)
+            std.sys.Fs.make_dir_all("$dir/far")?
+            bmcli.shelf.bundle(bmcli.Bundle { scene: "$dir/s.json", out: "$dir/far/s.json", json: false, lib: .None })?
+            let (here, there) = (bmcli.command.load("$dir/s.json", .None)?, bmcli.command.load("$dir/far/s.json", .None)?)
+            // A tick that waits for the end of a line, and all that is heard.
+            let (.Some(a), .Some(b)) = (here.model.wind.clone(), there.model.wind.clone()) else { assert false; return }
+            assert a.channels[0].keys[0].t == b.channels[0].keys[0].t
+            let (.Some(x), .Some(y)) = (bm.mix.render(here), bm.mix.render(there)) else { assert false; return }
+            assert bm.loudness.peak(y.sound) > 0.1 && x.sound.l == y.sound.l
+            bmcli.voice.voice(ask("$dir/far/s.json", false))?
+            assert asked(std.sys.Fs.read_text("$dir/log")?, "tts generate") == 2
+            // A bundle of the bundle, and a recording that was cut off on the way.
+            bmcli.shelf.bundle(bmcli.Bundle { scene: "$dir/far/s.json", out: "$dir/far/t.json", json: false, lib: .None })?
+            assert std.sys.Fs.read("$dir/far/t.json")? == std.sys.Fs.read("$dir/far/s.json")?
+            put(dir, "far/t.json", std.sys.Fs.read_text("$dir/far/t.json")?.replace("\"data\":\"UklG", "\"data\":\"AAAA"))?
+            let bad = try bmcli.command.load("$dir/far/t.json", .None)
+            let .Err(e) = bad else { assert false; return }
+            assert e.notes.any({ n => n.path == "/takes/0/data" })
+        }
+    }
+}

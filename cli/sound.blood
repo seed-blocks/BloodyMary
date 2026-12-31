@@ -33,12 +33,18 @@ pub fn write(a: bmcli.Render, p: bm.eval.Prepared, from: u64, to: u64) needs { s
     }
     let (i, j) = cut(p, from, to)
     bmcli.command.write(a.out, bm.wav.write(m.sound, bm.synth.RATE, i, j))?
+    // What is told is of the part that was written.
+    let part = bm.wav.Stereo { l: m.sound.l.view_of()[i..j].to_vec(), r: m.sound.r.view_of()[i..j].to_vec() }
+    let fps = p.model.fps.to_f64()
     for c in m.cues {
+        let end = c.tick + (c.order.length ?? bm.foley.natural(c.order.kind)) * fps
+        if c.tick >= to.to_f64() || end <= from.to_f64() { continue }
         let kind = std.json.encode(c.order.kind).replace("\"", "")
         bmcli.command.say("tick ${tenth(c.tick)}: $kind, volume ${(c.volume * 100.0).round() / 100.0}, pan ${(c.pan * 100.0).round() / 100.0}, ${std.json.encode("${c.why}").replace("\"", "").replace("Why.", "")}")?
     }
-    let level = if m.loudness <= -200.0 { if bm.loudness.peak(m.sound) > 0.0 { "too short or quiet to measure" } else { "silent" } } else { "${tenth(m.loudness)} LUFS" }
-    bmcli.command.say("${(j - i).to_f64() / bm.synth.SR} seconds, $level, peak ${tenth(20.0 * std.f64.log10(bm.num.max(bm.loudness.true_peak(m.sound), 0.000001)))} dBTP")?
+    let loudness = bm.loudness.lufs(part, 0, part.len()) ?? -200.0
+    let level = if loudness <= -200.0 { if bm.loudness.peak(part) > 0.0 { "too short or quiet to measure" } else { "silent" } } else { "${tenth(loudness)} LUFS" }
+    bmcli.command.say("${(j - i).to_f64() / bm.synth.SR} seconds, $level, peak ${tenth(20.0 * std.f64.log10(bm.num.max(bm.loudness.true_peak(part), 0.000001)))} dBTP")?
 }
 
 /// The mix of a video as a WAV file. `.None` when the scene is silent.
