@@ -333,3 +333,85 @@ pub fn skin(r: Frame, f: Frame, p: bm.num.Vec2) -> Vec3 {
     let o = f.m.apply(lx, ly, lz)
     Vec3 { x: f.start.x + o.x, y: f.start.y + o.y, z: f.start.z + o.z }
 }
+
+/// What a bone has done to the picture since it rested: `at + x * px + y * py` is where it carries the
+/// rest-pose point `p`. `turn` is its turn in the plane, and `kx` and `ky` are `x` and `y` without that turn.
+pub struct Carry { turn: f64, at: Vec3, x: Vec3, y: Vec3, kx: Vec3, ky: Vec3 }
+
+/// `v` after a turn in the drawing plane.
+pub fn Vec3.spin(v: Vec3, a: f64) -> Vec3 {
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Vec3 { x: c * v.x - s * v.y, y: s * v.x + c * v.y, z: v.z }
+}
+
+/// The carry of every bone. Turns count on from the parent's without a jump, so that a blend of two is
+/// between them: a joint with a limit has the turn that lies in it, and any other the shorter way round.
+pub fn carries(rig: bm.model.Rig, rest: Vec<Frame>, now: Vec<Frame>, mut out: Vec<Carry>) {
+    out.clear()
+    for i in 0..now.len() {
+        let (r, f) = (rest[i], now[i])
+        let k = bm.num.div_or(f.length, r.length, 1.0)
+        let whole = f.m.apply(r.m.x.x, r.m.y.x, r.m.z.x)
+        let y = f.m.apply(r.m.x.y * k, r.m.y.y, r.m.z.y)
+        let side = f.m.apply(r.m.x.y, r.m.y.y, r.m.z.y)
+        let x = f.m.apply(r.m.x.x * k, r.m.y.x, r.m.z.x)
+        let turn = std.f64.atan2(whole.y - side.x, whole.x + side.y)
+        let b = rig.bones[i]
+        if b.parent >= 0 {
+            let base = out[b.parent.to_u64()].turn
+            let mid: f64 = if b.inherit && b.max_angle - b.min_angle < bm.num.TAU { (b.min_angle + b.max_angle) / 2.0 - b.angle } else { 0.0 }
+            turn = base + mid + bm.num.wrap_pi(turn - base - mid)
+        }
+        let at = skin(r, f, bm.num.vec2(0.0, 0.0))
+        out.push(Carry { turn, at, x, y, kx: x.spin(-turn), ky: y.spin(-turn) })
+    }
+}
+
+/// The point that each vertex of a mesh turns about: the joints between the bones that share it, by how
+/// much both hold it. A vertex of one bone has itself.
+pub fn centres(rig: bm.model.Rig, rest: Vec<Frame>, mesh: bm.model.Mesh) -> Vec<bm.num.Vec2> {
+    let out: Vec<bm.num.Vec2> = Vec.with_capacity(mesh.vertices.len())
+    for v in 0..mesh.vertices.len() {
+        let (x, y, sum) = (0.0f64, 0.0f64, 0.0f64)
+        let (from, to) = (mesh.first[v].to_u64(), mesh.first[v + 1].to_u64())
+        for i in from..to {
+            let a = mesh.influences[i]
+            for k in from..to {
+                let b = mesh.influences[k]
+                if rig.bones[a.bone.to_u64()].parent != b.bone.to_i32() { continue }
+                let w = a.weight * b.weight
+                let joint = rest[a.bone.to_u64()].start
+                x += w * joint.x
+                y += w * joint.y
+                sum += w
+            }
+        }
+        out.push(if sum > 0.0001 { bm.num.vec2(x / sum, y / sum) } else { mesh.vertices[v] })
+    }
+    out
+}
+
+/// Vertex `v` of a mesh that keeps its volume. It turns by the blend of its bones' turns about `c`, which
+/// goes where the bones carry it. A plain blend of the places would pull the two sides of a bent joint together.
+pub fn turned(mesh: bm.model.Mesh, v: u64, c: bm.num.Vec2, carries: Vec<Carry>) -> Vec3 {
+    let p = mesh.vertices[v]
+    let (dx, dy) = (p.x - c.x, p.y - c.y)
+    let turn: f64 = 0.0
+    let arm = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let at = arm
+    for k in mesh.first[v].to_u64()..mesh.first[v + 1].to_u64() {
+        let w: f64 = mesh.influences[k].weight
+        let b = carries[mesh.influences[k].bone.to_u64()]
+        turn += w * b.turn
+        arm = Vec3 {
+            x: arm.x + w * (b.kx.x * dx + b.ky.x * dy), y: arm.y + w * (b.kx.y * dx + b.ky.y * dy),
+            z: arm.z + w * (b.kx.z * dx + b.ky.z * dy),
+        }
+        at = Vec3 {
+            x: at.x + w * (b.at.x + b.x.x * c.x + b.y.x * c.y), y: at.y + w * (b.at.y + b.x.y * c.x + b.y.y * c.y),
+            z: at.z + w * (b.at.z + b.x.z * c.x + b.y.z * c.y),
+        }
+    }
+    let o = arm.spin(turn)
+    Vec3 { x: at.x + o.x, y: at.y + o.y, z: at.z + o.z }
+}

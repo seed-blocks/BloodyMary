@@ -6,6 +6,8 @@ pub struct RigData {
     held: bm.pose.Held
     /// Rest frames, for mesh skinning.
     rest: Vec<bm.pose.Frame>
+    /// What the vertices of each part turn about. Empty for all but meshes that keep their volume.
+    centres: Vec<Vec<bm.num.Vec2>>
     /// The box of each part in its own space. Empty for parts that follow bones instead.
     boxes: Vec<bm.camera.Box>
     /// Controllers with the ones nearest the root first.
@@ -191,7 +193,9 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         let boxes: Vec<bm.camera.Box> = [part_box(p.attachment) for p in r.parts]
         let iks: Vec<u32> = [i.to_u32() for i in 0..r.iks.len()]
         iks.sort_by { a, b => r.iks[a.to_u64()].chain[0].cmp(r.iks[b.to_u64()].chain[0]) }
-        rigs.push(RigData { sweep: bm.spring.sweep(r, held), held, rest, boxes, iks })
+        let centres: Vec<Vec<bm.num.Vec2>> = []
+        for q in r.parts { centres.push(if q.attachment is .Mesh { mesh } && mesh.volume { bm.pose.centres(r, rest, mesh) } else { [] }) }
+        rigs.push(RigData { sweep: bm.spring.sweep(r, held), held, rest, centres, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
     let tucked: Vec<Vec<u32>> = [[] for _ in m.actors]
@@ -1020,10 +1024,9 @@ priv fn slot_bounds(
                 continue
             }
             .Mesh { mesh } => {
-                for v in 0..mesh.vertices.len() {
-                    let q = mesh_point(rig, data, a, mesh, v)
-                    out = out.add(q.x, q.y, 0.0)
-                }
+                let points: Vec<bm.num.Vec2> = Vec.with_capacity(mesh.vertices.len())
+                mesh_points(rig, data, a, n, mesh, mut points)
+                for q in points { out = out.add(q.x, q.y, 0.0) }
                 continue
             }
             .Polygon { bones, .. } => {
@@ -1107,8 +1110,23 @@ pub fn corner(rig: bm.model.Rig, a: Actor, bone: i32) -> bm.num.Vec2 {
     bm.num.vec2(c.x, c.y)
 }
 
-/// Vertex `v` of a mesh, blended over its bones, in canvas space.
-pub fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64) -> bm.num.Vec2 {
+/// Every vertex of the mesh that is part `n`, blended over its bones, in canvas space.
+pub fn mesh_points(rig: bm.model.Rig, data: RigData, a: Actor, n: u64, mesh: bm.model.Mesh, mut out: Vec<bm.num.Vec2>) {
+    if !mesh.volume {
+        for v in 0..mesh.vertices.len() { out.push(mesh_point(rig, data, a, mesh, v)) }
+        return
+    }
+    let carries: Vec<bm.pose.Carry> = Vec.with_capacity(a.bones.len())
+    bm.pose.carries(rig, data.rest, a.bones, mut carries)
+    for v in 0..mesh.vertices.len() {
+        let q = bm.pose.project(rig, bm.pose.turned(mesh, v, data.centres[n][v], carries))
+        let c = a.world.apply(q.x, q.y)
+        out.push(bm.num.vec2(c.x, c.y))
+    }
+}
+
+/// Vertex `v` of a mesh by plain blending of its places, in canvas space.
+priv fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64) -> bm.num.Vec2 {
     let sum = bm.pose.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     for k in mesh.first[v].to_u64()..mesh.first[v + 1].to_u64() {
         let w = mesh.influences[k]
