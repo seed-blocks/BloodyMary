@@ -715,15 +715,15 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `c
 | Code | Meaning | What to do |
 |---|---|---|
 | `foot_slide` | a foot moves along the ground, or along the support its contact names | move the actor at the clip's speed, or pin the foot with `contacts` |
-| `pop` | a part, or a thing without a skeleton, jumps, turns or changes its size in one tick, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
+| `pop` | a part, or a thing without a skeleton, jumps, turns or changes its size in one tick, or the body sinks and is back within a quarter of a second, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
 | `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
 | `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
-| `slouch` | the line from hip to head leans over 20 degrees in a walk, or nearly all the time that the figure stands | bring the spine angles closer to upright |
-| `bent_knees`, `stiff_legs` | the standing knee never gets nearly straight; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
+| `slouch` | the line from hip to head leans over 20 degrees in a walk, nearly all the time that the figure stands, or by 22 to 48 degrees for 1.6 s while it stands; a deeper lean counts as a bow | bring the spine angles closer to upright |
+| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 28 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
 | `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
-| `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on | loop a clip that breathes, or add a blink; give the thing its next key |
+| `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on, or in the middle of a turn | loop a clip that breathes, or add a blink; give the thing its next key |
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
-| `off_screen`, `tiny` | the camera misses the figure, its head or its feet, or a thing rests partly outside; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
+| `off_screen`, `tiny` | the camera misses the figure, its head or its feet, or a thing rests partly outside, or a close shot ends at the neck; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
 | `unread` | an attachment, expression or skin shows for under 3 ticks, or an eighth of a second below 24 fps | hold it longer |
 | `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
 | `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
@@ -755,11 +755,12 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks | remove the key that the hint names, or hold it for 4 ticks |
+| `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks; the camera cuts away and back | remove the key that the hint names, or hold it for 4 ticks |
 | `blank`, `still` | only the background shows; not one pixel changes for 2 s | bring something in, keep something alive, or cut the time |
 | `threads` | drops of a liquid that lie apart hang together for a moment | lower `smoothing` or raise `threshold` |
 | `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something, or on another text | move it, or raise its layer or `z` |
 | `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
+| `caption_lost` | a spoken line has no text, or its text leaves over half a second before the voice, though other lines have one | show the text as long as the line, or set `captions: true` |
 | `text_brief` | shorter than 0.25 s and a second for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
 | `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
 | `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
@@ -772,7 +773,7 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 
 **It measures defects, not taste.** It does not know whether a pose is strong, a joke lands or the music fits. No fault means that nothing broke, not that it is good.
 
-It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song; a mouth that is not a slot called `mouth` or the one of `speech`; two texts that share an actor and lie on each other; a short thin thread between drops, while a splash that parts can be told as `threads` without need; a figure that stands bent for less than three quarters of its time, since that may be a bow.
+It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song; a mouth that is not a slot called `mouth` or the one of `speech`; two texts that share an actor and lie on each other; threads that are drawn as shapes, not by a `liquid`, and short thin ones between drops, while a splash that parts can be told as `threads` without need; a blade or a hand that strikes something by keys, without a sound; a thing that changes only by `trim` for a tick, which is told as `flicker`; a slump under 1.6 s; two lips or sounds out of step by less than about 200 ms.
 
 ## Rendering
 

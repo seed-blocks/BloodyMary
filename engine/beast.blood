@@ -432,6 +432,8 @@ struct Stage {
     overs: Vec<Score>
     /// Per leg, how far its lowest bone is off the way it would take.
     held: Vec<f64>
+    /// How far the feet pulled the croup and the withers down on the last tick.
+    sunk: (f64, f64)
 }
 
 pub fn Stage.unit(s: Stage) -> f64 { s.body.leg * s.scale }
@@ -482,6 +484,10 @@ fn Stage.seat(s: Stage, rig: bm.model.Rig, mut at: Shown) -> Vec<bm.pose.Bone> {
         let (h, w) = (s.canvas(at, b.back), s.canvas(at, b.fore))
         floor = bm.num.vec2(b.ground + (s.ground(h.x) - s.ground(at.x)) / s.scale, b.ground + (s.ground(w.x) - s.ground(at.x)) / s.scale)
     }
+    // What a foot out of reach has pulled down comes up over some ticks once it lifts.
+    let ease = std.f64.pow(0.7, 24.0 / s.fps)
+    at.pose[CROUP] = bm.num.max(bm.num.min(0.2, at.pose[CROUP]), at.pose[CROUP] - ease * s.sunk.0)
+    if b.two { at.pose[WITHERS] = bm.num.max(bm.num.min(0.2, at.pose[WITHERS]), at.pose[WITHERS] - ease * s.sunk.1) }
     let v = b.trunk(rig, Pose.of(at.pose), floor)
     for _ in 0..3u64 {
         let f = frames(rig, v)
@@ -493,7 +499,7 @@ fn Stage.seat(s: Stage, rig: bm.model.Rig, mut at: Shown) -> Vec<bm.pose.Bone> {
             let dx = bm.num.abs(g.x - j.x)
             let high = bm.num.sqrt0(LONG * LONG * l.total * l.total - dx * dx)
             // A foot in the air may trail behind the leg's reach, and lets go as it rises.
-            let short = over(g.y - j.y - high - 5.0 * s.feet[i].lift / s.scale, 0.012 * b.leg)
+            let short = over(g.y - j.y - high - 2.5 * s.feet[i].lift / s.scale, 0.012 * b.leg)
             if l.hind { hind = bm.num.max(hind, short) } else { fore = bm.num.max(fore, short) }
         }
         if hind + fore < 0.0005 * b.leg { break }
@@ -538,7 +544,9 @@ fn Stage.write(mut s: Stage, t: f64, prop: bm.model.Prop, target: u32, v: f64, m
 
 /// Writes the keys of what is shown at `t`.
 fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
+    let (croup, withers) = (at.pose[CROUP], at.pose[WITHERS])
     let v = s.seat(rig, mut at)
+    s.sunk = (bm.num.max(0.0, croup - at.pose[CROUP]), bm.num.max(0.0, withers - at.pose[WITHERS]))
     let f = frames(rig, v)
     let m = s.body.parts
     let i: u64 = 0
@@ -755,7 +763,7 @@ pub fn write(
         body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(), outs: [], now: first,
         past: first, feet: Vec.filled(legs, Foot { x: 0.0, y: 0.0 }), face: 1.0, floor: 0.0, path: [], posture: .Stand,
         eases: Vec.filled(FIELDS, bm.act.Ease {}), slide: [bm.act.Ease {}, bm.act.Ease {}], drops: Vec.filled(legs, [bm.act.Ease {}, bm.act.Ease {}, bm.act.Ease {}, bm.act.Ease {}, bm.act.Ease {}]),
-        last: [], left: Left { x: 0.0, y: 0.0, feet: [], speed: [] }, root: bm.num.vec2(0.0, 0.0), fall: Fall {}, broken: false, seed: 1.0 + 7.3 * index.to_f64(), since: 0.0, overs: [], held: Vec.filled(legs, 0.0),
+        last: [], left: Left { x: 0.0, y: 0.0, feet: [], speed: [] }, root: bm.num.vec2(0.0, 0.0), fall: Fall {}, broken: false, seed: 1.0 + 7.3 * index.to_f64(), since: 0.0, overs: [], sunk: (0.0, 0.0), held: Vec.filled(legs, 0.0),
     }
     for x in list {
         if x is .Freeze { start, duration } {
@@ -816,7 +824,7 @@ pub fn write(
             // Feet that were on their way home may still be.
             s.leave(h, t, s.broken && t < since + 1.4 * s.fps)
         }
-        if before is .Some(b) && way is .Some((_, ticks)) {
+        if before is .Some(b) && way is .Some((_, ticks)) && bounds[i + 1] > t {
             let run = s.begin([b.lasts(ticks)], [0], t, NEVER, rig, actors, rigs, names, mut spent, mut n, "$at/$i")
             if n.errors > noted || !settle && !spent.on(heavy * run.length(t), mut n, "$at/$i") { return out }
             let whole = t + run.length(t)
@@ -851,7 +859,7 @@ pub fn write(
         }
         stop = bm.num.max(stop, t)
         let began = t
-        if way is .None && before is .Some(b) {
+        if way is .None && before is .Some(b) && t < stop {
             // There was no time for it, so the action begins with it.
             let ticks = (0.5 * s.whole(b)).ceil()
             n.warn(.OutOfRange, "$at/$i/start", "this starts while the animal still ${if s.posture is .Air { "flies" } else { "sits or lies" }}, so it begins with ${ticks.to_i64()} hurried ticks",

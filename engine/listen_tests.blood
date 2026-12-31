@@ -363,3 +363,71 @@ test "a mouth that starts before or after the voice, or moves in silence, is see
         assert speaker(seed, 0, false, true).any({ f => f.code is .Unheard && f.part == "hero" })
     }
 }
+
+@timeout(ms: 60000)
+test "a few clicks are no quiet film, and a wave that is cut below its top is clipped where it is cut" {
+    let clicks = ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":96,\"audio\":{\"auto\":false,\"sounds\":[{\"start\":16,\"type\":\"click\"},{\"start\":40,\"type\":\"click\"},{\"start\":70,\"type\":\"click\"}]}}", [], bm.voice.Takes.none())?
+    assert !heard(clicks).any({ f => f.code is .Loudness })
+    for seed in 0..3u64 {
+        let d = Dice.new(400 + seed)
+        let voice = talk(mut d, 4.0, 24000.0)
+        for cut in [false, true] {
+            let x = voice.clone()
+            // Between 1 and 2 seconds it is driven into a ceiling, and turned down afterwards.
+            if cut { for i in 24000..48000u64 { let v = x[i].to_f64() * 6.0; x[i] = (bm.num.clamp(v, -0.8, 0.8) * 0.3).to_f32() } }
+            let p = ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":96,\"assets\":[{\"id\":\"v\",\"type\":\"audio\",\"path\":\"v.wav\"}],\"audio\":{\"auto\":false,\"tracks\":[{\"id\":\"a1\",\"asset\":\"v\"}]}}", [("v", as_file(x, 24000))], bm.voice.Takes.none())?
+            let list = heard(p)
+            assert list.any({ f => f.code is .Clipped }) == cut
+            assert !cut || list.any({ f => f.code is .Clipped && f.from >= 23 && f.to <= 50 })
+        }
+    }
+}
+
+@timeout(ms: 60000)
+test "a sound half a second away from its blow still belongs to it" {
+    for (at, says) in [(21u64, "off_sync"), (30, ""), (39, "off_sync"), (75, "unheard")] {
+        let p = ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":96,\"layers\":[{\"id\":\"l\"}],\"effects\":[{\"id\":\"e\",\"layer\":\"l\",\"start\":30,\"duration\":10,\"target\":{\"x\":32,\"y\":32},\"kind\":{\"type\":\"explosion\",\"style\":\"fireball\"}}],\"audio\":{\"auto\":false,\"sounds\":[{\"start\":$at,\"type\":\"boom\"}]}}", [], bm.voice.Takes.none())?
+        assert codes(p) == says
+    }
+}
+
+/// Two recordings by one speaker with a short pause, and a mouth that is `off` ticks late for the second.
+priv fn two_lines(seed: u64, off: i64) -> Vec<bm.critique.Finding> {
+    let d = Dice.new(seed)
+    let s = bm.preset.humanoid()
+    s.actors[0].actions = []
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+    s.actors[0].say = []
+    s.assets = []
+    let all = bm.check.Assets.none()
+    let tracks: Vec<bm.spec.AudioTrack> = []
+    let at: i64 = 20
+    for k in 0..2i64 {
+        let voice = talk(mut d, 1.6, 24000.0)
+        // It begins and ends with a loud sound, so that the pause is as long as it is written.
+        let tone: Vec<f32> = [(0.35 * std.f64.sin(i.to_f64() * 0.06)).to_f32() for i in 0..2400u64]
+        let whole = tone.clone()
+        whole.append_move(move voice)
+        whole.append_move(move tone)
+        let long = whole.len().to_i64() * 24 / 24000
+        s.assets.push(bm.spec.Asset { id: "v$k", kind: .Audio, path: "v$k.wav" })
+        all.files.insert("v$k", as_file(whole, 24000))
+        tracks.push(bm.spec.AudioTrack { id: "a$k", asset: "v$k", start: at })
+        s.actors[0].say.push(bm.spec.Say { start: .Some(at + (if k == 1 { off } else { 0 })), text: .Some("one two three four five six seven"), duration: .Some(long) })
+        at += long + 11
+    }
+    s.duration = at + 30
+    s.audio = .Some(bm.spec.Audio { auto: false, tracks })
+    let c = bm.check.compile(s, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return [] }
+    heard(bm.eval.prepare(move m))
+}
+
+@timeout(ms: 90000)
+test "the second line of a talk has its own beginning" {
+    for seed in [31u64, 32, 33] {
+        assert !two_lines(seed, 0).any({ f => f.part == "hero" })
+        for off in [-9i64, 9] { assert two_lines(seed, off).any({ f => f.code is .OffSync && f.part == "hero" }) }
+    }
+}
