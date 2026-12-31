@@ -213,3 +213,33 @@ test "a creature with bones of its own needs no roles" {
     assert f.actors[0].bones[2].tip.x > f.actors[0].bones[0].start.x + 20.0
     assert q.model.rigs[0].roles.is_none()
 }
+
+test "an arm that swings forward leaves the sides of the trunk where they are" {
+    let .Some(scene) = bm.figure.make(std.json.decode<bm.figure.Joints>(JOINTS)?, [person(apart(), 0)], []).scene else { assert false; return }
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("figure", png(person(apart(), 0)))
+    let rest: f64 = 0.0
+    for b in scene.rigs[0].bones { if b.id == "upper_arm_l" { rest = b.angle } }
+    let bones: Map<str, bm.spec.BonePose> = Map.new()
+    bones.insert("upper_arm_l", bm.spec.BonePose { angle: .Some(rest - 100.0) })
+    scene.actors[0].keys.push(bm.spec.Key { t: 10, bones })
+    let q = ready(scene, files)
+    let rig = q.model.rigs[0]
+    let body = rig.slot_names.find_index { s => s == "body" } ?? 0
+    let n = rig.parts.find_index { p => p.slot.to_u64() == body } ?? 0
+    let .Mesh { mesh } = rig.parts[n].attachment else { assert false; return }
+    let f = bm.eval.Frame.new()
+    let (a, b): (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) = ([], [])
+    bm.eval.frame(q, 0.0, mut f)
+    bm.eval.mesh_points(rig, q.rigs[0], f.actors[0], n, mesh, mut a)
+    bm.eval.frame(q, 10.0, mut f)
+    bm.eval.mesh_points(rig, q.rigs[0], f.actors[0], n, mesh, mut b)
+    let seen: u64 = 0
+    for i in 0..a.len() {
+        // Between the armpit and the hip, 200 to 260 pixels down the picture.
+        if a[i].y < 538.0 - 304.0 || a[i].y > 538.0 - 244.0 { continue }
+        seen += 1
+        assert a[i].dist(b[i]) < 3.0
+    }
+    assert seen > 10
+}

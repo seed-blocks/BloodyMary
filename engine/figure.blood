@@ -85,6 +85,8 @@ priv struct Bone {
     also: Vec<(bm.num.Vec2, bm.num.Vec2)> = []
     /// It swings free of the trunk, so it should not touch it.
     free: bool = false
+    /// Part of an arm or a leg, or of what the caller moves by a chain.
+    limb: bool = false
 }
 
 priv struct Plan { bones: Vec<Bone>, ik: Vec<bm.spec.Ik>, roles: Option<bm.spec.Roles>, groups: Vec<Group> }
@@ -131,12 +133,12 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
         let k = bones.len().to_i32()
         // An arm swings forward and over the head, or a third of a turn back. The skin of a joint turns the way that
         // its limit allows, so the limit ends where an arm hardly ever is.
-        bones.push(Bone { id: "upper_arm_$s", parent: 2, a: spot(at, "shoulder_$s"), b: spot(at, "elbow_$s"), limit: .None, swing: .Some(bm.spec.Range { min: -230.0, max: 125.0 }) })
-        bones.push(Bone { id: "forearm_$s", parent: k, a: spot(at, "elbow_$s"), b: spot(at, "wrist_$s"), limit: .Some(bm.spec.Range { min: -155.0, max: 155.0 }), free: true })
-        bones.push(Bone { id: "hand_$s", parent: k + 1, a: spot(at, "wrist_$s"), b: spot(at, "fingers_$s"), limit: .None, free: true })
-        bones.push(Bone { id: "thigh_$s", parent: 0, a: spot(at, "thigh_$s"), b: spot(at, "knee_$s"), limit: .None, swing: .Some(bm.spec.Range { min: -195.0, max: 160.0 }) })
-        bones.push(Bone { id: "shin_$s", parent: k + 3, a: spot(at, "knee_$s"), b: spot(at, "ankle_$s"), limit: .Some(bm.spec.Range { min: 0.0, max: 150.0 }), free: true })
-        bones.push(Bone { id: "foot_$s", parent: k + 4, a: spot(at, "ankle_$s"), b: spot(at, "toe_$s"), limit: .None, free: true })
+        bones.push(Bone { id: "upper_arm_$s", parent: 2, a: spot(at, "shoulder_$s"), b: spot(at, "elbow_$s"), limit: .None, swing: .Some(bm.spec.Range { min: -230.0, max: 125.0 }), limb: true })
+        bones.push(Bone { id: "forearm_$s", parent: k, a: spot(at, "elbow_$s"), b: spot(at, "wrist_$s"), limit: .Some(bm.spec.Range { min: -155.0, max: 155.0 }), free: true, limb: true })
+        bones.push(Bone { id: "hand_$s", parent: k + 1, a: spot(at, "wrist_$s"), b: spot(at, "fingers_$s"), limit: .None, free: true, limb: true })
+        bones.push(Bone { id: "thigh_$s", parent: 0, a: spot(at, "thigh_$s"), b: spot(at, "knee_$s"), limit: .None, swing: .Some(bm.spec.Range { min: -195.0, max: 160.0 }), limb: true })
+        bones.push(Bone { id: "shin_$s", parent: k + 3, a: spot(at, "knee_$s"), b: spot(at, "ankle_$s"), limit: .Some(bm.spec.Range { min: 0.0, max: 150.0 }), free: true, limb: true })
+        bones.push(Bone { id: "foot_$s", parent: k + 4, a: spot(at, "ankle_$s"), b: spot(at, "toe_$s"), limit: .None, free: true, limb: true })
         ik.push(bm.spec.Ik { id: "hand_$s", tip: "forearm_$s", bend: 1, foot: .Some("hand_$s") })
         ik.push(bm.spec.Ik { id: "foot_$s", tip: "shin_$s", bend: -1, foot: .Some("foot_$s") })
     }
@@ -203,12 +205,14 @@ priv fn written(j: Joints, mut n: Log) -> Option<Plan> {
         let i = ids.lookup(k.tip) ?? continue
         for _ in 1..std.num.max(k.length, 1) {
             bones[i].free = true
+            bones[i].limb = true
             if bones[i].parent < 0 { break }
             i = bones[i].parent.to_u64()
         }
+        bones[i].limb = true
     }
     // What hangs on a free bone is free too, however long the line to it is.
-    for _ in 0..bones.len() { for i in 0..bones.len() { if bones[i].parent >= 0 && bones[bones[i].parent.to_u64()].free { bones[i].free = true } } }
+    for _ in 0..bones.len() { for i in 0..bones.len() { if bones[i].parent >= 0 && bones[bones[i].parent.to_u64()].free { bones[i].free = true; bones[i].limb = true } } }
     .Some(Plan { bones, ik: j.ik.clone(), roles: j.roles.clone(), groups: j.groups.clone() })
 }
 
@@ -523,14 +527,58 @@ priv fn onto(p: bm.num.Vec2, a: bm.num.Vec2, b: bm.num.Vec2) -> bm.num.Vec2 {
     a.lerp(b, bm.num.unit(bm.num.div_or((p.x - a.x) * dx + (p.y - a.y) * dy, dx * dx + dy * dy, 0.0)))
 }
 
+/// How far around a joint its two bones hold the figure together, as a part of how thick it is there.
+const JOINED: f64 = 2.0
+
+/// Whether the side `p q` lies between two bones that only lie against each other there: an arm at the side of
+/// the trunk below the shoulder. No warmth passes, and `parted` takes the mesh apart along it.
+priv fn Mask.apart(m: Mask, w: Web, bones: Vec<Bone>, near: Vec<u32>, p: u32, q: u32) -> bool {
+    let (i, k) = (near[p.to_u64()].to_u64(), near[q.to_u64()].to_u64())
+    if i == k || !(bones[i].limb || bones[k].limb) { return false }
+    let child = if bones[i].parent == k.to_i32() { i } else if bones[k].parent == i.to_i32() { k } else { return true }
+    let joint = bones[child].a
+    w.points[p.to_u64()].lerp(w.points[q.to_u64()], 0.5).dist(joint) > bm.num.max(m.depth(joint) * JOINED, w.pitch * 1.5)
+}
+
+/// Takes the mesh apart where bones only lie against each other. Both sides keep the triangles between them,
+/// so no line shows at rest. `from` gets the point that each point has its weights from.
+priv fn parted(m: Mask, w: Web, bones: Vec<Bone>, near: Vec<u32>, mut from: Vec<u32>) -> Web {
+    let out = Web { points: w.points.clone(), triangles: [], pitch: w.pitch }
+    for i in 0..w.points.len() { from.push(i.to_u32()) }
+    let twins: Map<u64, u32> = Map.new()
+    for (a, b, c) in w.triangles {
+        if !m.apart(w, bones, near, a, b) && !m.apart(w, bones, near, b, c) && !m.apart(w, bones, near, c, a) { out.triangles.push((a, b, c)); continue }
+        let made: Vec<(u32, u32, u32)> = []
+        for own in [a, b, c] {
+            let k: Vec<u32> = []
+            for v in [a, b, c] {
+                if v == own || !m.apart(w, bones, near, v, own) { k.push(v); continue }
+                // One twin for each point and bone, so that neighbours stay joined.
+                let key = (v.to_u64() << 32) | near[own.to_u64()].to_u64()
+                if twins.lookup(key) is .Some(t) { k.push(t); continue }
+                let t = out.points.len().to_u32()
+                out.points.push(w.points[v.to_u64()])
+                from.push(own)
+                twins.insert(key, t)
+                k.push(t)
+            }
+            let one = (k[0], k[1], k[2])
+            if !made.contains(one) { made.push(one) }
+        }
+        for t in made { out.triangles.push(t) }
+    }
+    out
+}
+
 /// Links between points, in rows: row `i` is `first[i]..first[i + 1]`.
 priv struct Links { first: Vec<u64>, to: Vec<u32>, by: Vec<f64>, whole: Vec<f64> }
 
-priv fn links(w: Web) -> Links {
+priv fn links(m: Mask, w: Web, bones: Vec<Bone>, near: Vec<u32>) -> Links {
     // Each side gets half the cotangent of the corner across from it, from each of its triangles.
     let sides: Map<u64, f64> = Map.new()
     for (a, b, c) in w.triangles {
         for (p, q, r) in [(a, b, c), (b, c, a), (c, a, b)] {
+            if m.apart(w, bones, near, p, q) { continue }
             let (x, y, z) = (w.points[p.to_u64()], w.points[q.to_u64()], w.points[r.to_u64()])
             let (ux, uy, vx, vy) = (x.x - z.x, x.y - z.y, y.x - z.x, y.y - z.y)
             let k = bm.num.clamp(bm.num.div_or(ux * vx + uy * vy, bm.num.abs(ux * vy - uy * vx), 6.0), 0.05, 6.0) / 2.0
@@ -585,7 +633,7 @@ priv fn heat(m: Mask, w: Web, bones: Vec<Bone>, tall: f64, mut near: Vec<u32>) -
         for b in 0..bones.len() { if away[b] <= least + 0.01 { warm[b][i] = 1.0 / count } }
         hold.push(0.866 * w.pitch * w.pitch / (reach * reach))
     }
-    let net = links(w)
+    let net = links(m, w, bones, near)
     let out: Vec<Vec<f64>> = []
     for b in 0..bones.len() { out.push(settle(net, hold, warm[b])) }
     out
@@ -686,7 +734,7 @@ priv fn touching(m: Mask, w: Web, bones: Vec<Bone>, near: Vec<u32>, mut n: Log) 
         let (k, x, y) = count.lookup(key) ?? (0, 0.0, 0.0)
         if k < 3 { continue }
         let (a, b) = (bones[key >> 32].id.clone(), bones[key & 0xffffffff].id.clone())
-        n.say(.Warning, .BadWeights, "", "$a and $b touch near ${(x / k.to_f64() * m.size).round()}, ${(y / k.to_f64() * m.size).round()}, so each will pull at the other when it moves",
+        n.say(.Warning, .BadWeights, "", "$a and $b touch near ${(x / k.to_f64() * m.size).round()}, ${(y / k.to_f64() * m.size).round()}, so they were taken apart there, and what one hides of the other is missing when it moves",
             "leave ${(SKIRT * 2.0 * m.size + 2.0).ceil()} clear pixels between them in the picture")
     }
 }
@@ -761,7 +809,10 @@ pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>) -> Made {
     let near: Vec<u32> = []
     let warmth = heat(m, net, plan.bones, (low - top).to_f64(), mut near)
     touching(m, net, plan.bones, near, mut n)
-    let weights = strongest(warmth, plan.bones)
+    let strong = strongest(warmth, plan.bones)
+    let from: Vec<u32> = []
+    net = parted(m, net, plan.bones, near, mut from)
+    let weights = [strong[i.to_u64()].clone() for i in from]
     // The figure stands on the ground, which is its lowest pixel, with its first bone over the origin.
     let k = j.height / (low - top).to_f64()
     let on = Ground { x: plan.bones[0].a.x, y: low.to_f64(), kx: if j.faces is .Left { -k } else { k }, ky: k }
