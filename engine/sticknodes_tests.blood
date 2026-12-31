@@ -585,6 +585,31 @@ test "bytes after a compressed figure are refused" {
     }
 }
 
+test "all kinds of assets share one limit" {
+    let p = bm.sticknodes.Project {}
+    for i in 0..10000 { p.sounds.push("$i") }
+    p.sprites = Vec.filled(10000, bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] })
+    assert (try bm.sticknodes.read_project(bm.sticknodes.write_project(p))).is_ok()
+    p.clips = [bm.sticknodes.Clip {}]
+    let over = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.read_project(over)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    // A movie clip file holds its clip as well.
+    let movie = bm.sticknodes.write_movie(p)
+    assert (try bm.sticknodes.read_movie(movie)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    p.sounds.truncate(9999)
+    assert (try bm.sticknodes.read_movie(bm.sticknodes.write_movie(p))).is_ok()
+}
+
+test "the members of all groups share one limit" {
+    let p = bm.sticknodes.Project { sprites: [bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] }] }
+    let group = bm.sticknodes.Sprite { group: true, members: Vec.filled(20000, 0) }
+    for _ in 0..50 { p.sprites.push(group.clone()) }
+    assert (try bm.sticknodes.read_project(bm.sticknodes.write_project(p))).is_ok()
+    p.sprites.push(move group)
+    let over = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.read_project(over)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+}
+
 /// Decodes to a scene that compiles, or is refused.
 fn sound(d: [u8], name: str) -> bool {
     match (try bm.sticknodes.decode(d, name)) { .Ok(i) => compiles(i), .Err(_) => true }

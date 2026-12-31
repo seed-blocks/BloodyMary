@@ -327,9 +327,8 @@ priv fn polygon(f: Figure, plan: Plan, k: u64, color: u32, mut lost: Losses, at:
 }
 
 /// One bone, one slot, and one picture for each sprite it can show.
-priv fn sprite_rig(p: Project, i: u64, id: str, at: str, mut lost: Losses) -> bm.spec.Rig {
+priv fn sprite_rig(p: Project, shown: Vec<i32>, i: u64, id: str, at: str, mut lost: Losses) -> bm.spec.Rig {
     let parts: Vec<bm.spec.Part> = []
-    let shown = members(p, i)
     if shown.len() < p.sprites[i].members.len() { lost.drop(at, "sprite groups inside groups are left out") }
     let seen: Set<i32> = Set.new()
     for m in shown {
@@ -347,6 +346,10 @@ priv fn sprite_rig(p: Project, i: u64, id: str, at: str, mut lost: Losses) -> bm
         skins: [bm.spec.Skin { id: "default", parts }],
     }
 }
+
+/// The pictures of every sprite, by sprite. Worked out once, because a group can have thousands and be on
+/// every frame.
+priv fn all_members(p: Project) -> Vec<Vec<i32>> { [members(p, i) for i in 0..p.sprites.len()] }
 
 /// The pictures that sprite `i` can show: itself, or the plain sprites of its group.
 priv fn members(p: Project, i: u64) -> Vec<i32> {
@@ -476,7 +479,7 @@ priv fn clip_shot(p: Project, i: Instance) -> Option<u64> {
 priv fn pivot(x: f64, size: f64) -> f64 { if x >= -1.0 && x <= 1.0 { x * size } else { x } }
 
 /// How instance `i`, written at `s`, looks.
-priv fn look(p: Project, plans: Vec<Plan>, t: Track, s: Spot, i: Instance, spins: bool, mut lost: Losses) -> Look {
+priv fn look(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, s: Spot, i: Instance, spins: bool, mut lost: Losses) -> Look {
     let out = Look { opacity: bm.num.unit(i.style.opacity) * s.dim, z: coord(s.z.to_f64()) }
     for k in 0..STYLE_FILTERS.len() {
         if (i.style.filters >> k.to_u32()) & 1 == 1 { lost.drop("/actors", "the ${STYLE_FILTERS[k]} style is left out") }
@@ -530,10 +533,10 @@ priv fn look(p: Project, plans: Vec<Plan>, t: Track, s: Spot, i: Instance, spins
         lost.drop("/actors", "sprites more than $MAX_ASPECT times as wide as high are narrowed")
         aspect = MAX_ASPECT
     }
-    let shown = members(p, i.asset.to_u64())
     let bone = BoneLook { length: SPRITE_BONE * aspect }
-    if !shown.is_empty() {
-        let m = shown[std.num.clamp(i.frame.to_i64(), 0, shown.len().to_i64() - 1).to_u64()]
+    if !groups[i.asset.to_u64()].is_empty() {
+        let n = groups[i.asset.to_u64()].len()
+        let m = groups[i.asset.to_u64()][std.num.clamp(i.frame.to_i64(), 0, n.to_i64() - 1).to_u64()]
         let pic = p.sprites[m.to_u64()]
         let (w, h) = (pic.width.to_f64(), pic.height.to_f64())
         if i.kind == 3 { out.member = m }
@@ -637,20 +640,20 @@ priv fn step_key(t: i64, l: Look, on: Diff, visible: Option<bool>) -> Option<bm.
 }
 
 /// How the thing of track `t` looks where it is seen for the `n`th time.
-priv fn look_at(p: Project, plans: Vec<Plan>, t: Track, n: u64, spins: bool, mut lost: Losses) -> Look {
+priv fn look_at(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, n: u64, spins: bool, mut lost: Losses) -> Look {
     let s = t.spots[n]
     let (shot, item) = (s.shot.to_u64(), s.item.to_u64())
-    if s.clip < 0 { return look(p, plans, t, s, p.frames[shot].items[item], spins, mut lost) }
-    look(p, plans, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
+    if s.clip < 0 { return look(p, plans, groups, t, s, p.frames[shot].items[item], spins, mut lost) }
+    look(p, plans, groups, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
 }
 
 priv fn keys(
-    p: Project, plans: Vec<Plan>, t: Track, w: Times, spins: bool, slots: Vec<bm.spec.Slot>, mut lost: Losses,
+    p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, w: Times, spins: bool, slots: Vec<bm.spec.Slot>, mut lost: Losses,
 ) -> Vec<bm.spec.Key> {
     // Looks are made one at a time and twice, because all of them together can take gigabytes.
-    let base = look_at(p, plans, t, 0, spins, mut lost)
+    let base = look_at(p, plans, groups, t, 0, spins, mut lost)
     let on = Diff { top: 0, bones: Vec.filled(base.bones.len(), 0), slots: Vec.filled(base.slots.len(), 0) }
-    for i in 1..t.spots.len() { on.add(look_at(p, plans, t, i, spins, mut lost), base) }
+    for i in 1..t.spots.len() { on.add(look_at(p, plans, groups, t, i, spins, mut lost), base) }
     // The first key also says what the rig does not.
     let first = on.clone()
     first.add(base, rest_look(plans, t))
@@ -662,7 +665,7 @@ priv fn keys(
         let f = t.spots[i].frame.to_u64()
         let here = f.to_i64()
         if i == 1 { first = on.clone() }
-        let l = look_at(p, plans, t, i, spins, mut lost)
+        let l = look_at(p, plans, groups, t, i, spins, mut lost)
         if i == 0 && f > 0 { out.push(bm.spec.Key { t: 0, ease: .Hold, visible: .Some(false) }) }
         let shown: Option<bool> = if f > 0 && last != here - 1 { .Some(true) } else { .None }
         if step_key(w.start[f], l, first, shown) is .Some(k) { out.push(k) }
@@ -742,6 +745,7 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
     }
     let files: Map<str, Vec<u8>> = Map.new()
     let sprite_rigs: Vec<u64> = []
+    let groups = all_members(p)
     for i in 0..p.sprites.len() {
         if !p.sprites[i].group {
             if png(p.sprites[i]) is .Some(bytes) {
@@ -750,7 +754,7 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
             }
         }
         let id = ids.make(short(p.sprites[i].name, mut lost), "sprite")
-        let rig = sprite_rig(p, i, id, "/rigs/${scene.rigs.len()}", mut lost)
+        let rig = sprite_rig(p, groups[i], i, id, "/rigs/${scene.rigs.len()}", mut lost)
         sprite_rigs.push(scene.rigs.len())
         scene.rigs.push(move rig)
     }
@@ -775,7 +779,7 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
     let names = Ids { used: Map.new() }
     for t in cast.tracks {
         let g = match t.kind { 0 => t.asset.to_u64(), 1 => clip_rig, _ => sprite_rigs[t.asset.to_u64()] }
-        let ks = keys(p, plans, t, w, spins, scene.rigs[g].slots, mut lost)
+        let ks = keys(p, plans, groups, t, w, spins, scene.rigs[g].slots, mut lost)
         let attach: Option<bm.spec.Attach> = .None
         if t.parent >= 0 {
             let o = t.parent.to_u64()
