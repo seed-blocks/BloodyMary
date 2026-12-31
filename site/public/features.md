@@ -315,7 +315,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 
 | Command | For | More |
 |---|---|---|
-| `bm new KIND -o scene.json` | a starter: `explainer`, `fight`, `story`, `promo`, `talk`, any recipe of the skill (`presenter`, `vertical`, `dialogue`, `creature`, `logo`, `product`, `chart`, `chart_bars`, `lower_third`, `loop`, `liquid`), anybody that `cast` knows, or `humanoid` (`--look` `ember`, `mint`, `noir`, `rose`), `stick`, `bird`, `spider` with the whole rig | setup |
+| `bm new KIND -o scene.json` | a starter: `explainer`, `fight`, `story`, `promo`, `talk`, any recipe of the skill (`presenter`, `vertical`, `dialogue`, `creature`, `logo`, `product`, `chart`, `chart_bars`, `lower_third`, `loop`, `liquid`), anyone that `cast` knows, or `humanoid` (`--look` `ember`, `mint`, `noir`, `rose`), `stick`, `bird`, `spider` with the whole rig | setup |
 | `bm features WORD` | this map, or the lines and fields with a word | setup |
 | `bm skill --install DIR` | the skill with all its files; `--force` also over files that you changed | setup |
 | `bm check scene.json --json` | every error with its place | notes |

@@ -129,7 +129,7 @@ export const groups = [
     text: "A drawing, a photograph cut out, or what a picture model painted for you. One flat picture is enough.",
     highlights: [
       { id: "turn", clip: "turn", title: "Turns round, from flat drawings", text: "Five drawings go in: front, quarter, side, the other quarter and back. Out comes a figure that turns, steps round with its feet and looks at whom it likes.",
-        ask: "Here is my character, drawn from five sides. Let it turn round once.", lines: [["actors/mary/keys"], ["rigs/mary/turnaround", ["views", "mirror"]]], docs: "sprites" },
+        ask: "Here is my character, drawn from five sides. Let it turn its back to us, and round again.", lines: [["actors/mary/keys"], ["rigs/mary/turnaround", ["views", "mirror"]]], docs: "sprites" },
       { id: "rig", clip: "rig", title: "One picture learns to walk", text: "Mark the joints. The engine cuts her apart, puts bones in, and gives springs to the hair and the scarf.",
         ask: "Here is a picture of a figure. Find the joints, rig it and let it walk.", command: "bm rig figure.png --joints joints.json -o figure.json", docs: "rigs" },
       { id: "cut-out", clip: "chair", title: "The green goes, the chair stays", text: "Takes the flat colour behind a picture away, also between the legs, and leaves no green rim.",

@@ -115,7 +115,7 @@ A command writes all of its files or none. If it fails, existing files stay as t
 | `too_long` | 2 | the answer would be too large | ask for fewer ticks, or for one `actor` |
 | `io` | 3 | a file or folder could not be read or written | check the path and the permissions; `bm` does not create folders |
 | `input_is_output` | 3 | the output would overwrite a file that the command reads | choose another output |
-| `changed` | 3 | `bm skill --install` found files that somebody has edited | `--force` overwrites them |
+| `changed` | 3 | `bm skill --install` found files that someone has edited | `--force` overwrites them |
 | `linked` | 3 | a library folder is a symbolic link | use the real folder |
 | `mcp` | 3 | the MCP server lost its input or output | restart it |
 | `encoder` | 4 | `ffmpeg` is missing or reported an error | read its output in the message; `ffmpeg -version` shows whether it is installed |

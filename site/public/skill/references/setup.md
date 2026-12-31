@@ -6,15 +6,16 @@ Contents: [Install](#install) · [Output formats](#output-formats) · [Commands]
 
 ## Install
 
-`bm --version` proves that it is there. If not, https://bloodymary.dev/llms.txt says how to get it. `bm` is one file without dependencies. MP4, WebM and sounds that are not WAV, such as an MP3 track, also need `ffmpeg` on the `PATH`; stills, GIF, APNG and SVG of a scene do not. Spoken lines need [Vois Studio](https://vois.so); see `sound.md`. If `bm` cannot be installed, say so and use another tool; do not write a scene that nobody can render.
+Run `bm --version` to check whether `bm` is installed. If it is not, https://bloodymary.dev/llms.txt says how to get it. `bm` is a single file without dependencies. Some features need other programs:
 
-The licence is a modified MIT. Making films with `bm` is free, for commercial purposes too. An application that contains or runs `bm` and is offered for commercial purposes needs a commercial licence from Seed Blocks Pty Ltd: hello@seedblocks.com.
+- **`ffmpeg`** on the `PATH` for MP4, WebM and any sound file that is not WAV, such as an MP3 track. Stills, GIF, APNG and SVG work without it.
+- **[Vois Studio](https://vois.so)** for spoken lines: see `sound.md`.
 
-`bm features WORD` finds a feature or the fields of a part; `bm skill` prints this skill, and `bm skill --install DIR` writes all of it into the folder where your agent keeps its skills. Both work without a network. `npx skills add bloodymary.dev` does the same from the site.
+If you cannot get `bm`, say so and use another tool. Do not write a scene that nobody can render.
 
-The skills folder can be a symbolic link. `bm skill --install` refuses links at `bloodymary` or along any path it writes inside it, even with `--force`.
+To install the skill, run `npx skills add bloodymary.dev`. Without a network, `bm skill` prints it, and `bm skill --install DIR` writes it into the folder where your agent keeps its skills. `bm features WORD` looks up a feature or the fields of a part.
 
-An update replaces only files that still match the hashes in `.bm-skill.json`. Keep this record. Use `--force` only if you want to replace changed or untracked files and the record itself.
+`bm` is free, and your films are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
 
 ## Output formats
 

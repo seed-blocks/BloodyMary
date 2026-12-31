@@ -10,7 +10,7 @@ Contents: [Where to start](#where-to-start) · [Effect types](#effect-types) · 
 |---|---|---|
 | a blow to be felt | the shot `impact`, not an explosion | `camera.md` |
 | something blows up | `explosion` `fireball`; `cartoon` for jokes, `dust` for a fall, `electric` for machines | `size` 0.5 to 1 beside a person, 24 to 40 ticks |
-| power around somebody | `aura` | `intensity` 0.6 to 1; `embers` for fire |
+| power around someone | `aura` | `intensity` 0.6 to 1; `embers` for fire |
 | a ray | `beam` with `aim` at the target | `charge` 12, `travel` 4 to 6, an explosion of `size` 0.4 where it lands |
 | fire smoke, steam, breath | `smoke` `soft` | `amount` 1 to 3, `opacity` 0.3 to 0.5 |
 | snow, petals, rain, sparks, dust in light | `emitter` | below |

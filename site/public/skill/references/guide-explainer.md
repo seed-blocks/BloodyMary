@@ -8,7 +8,7 @@ Write the script first and read it aloud. Spoken English runs at about 2.5 words
 
 ## The scene
 
-<!-- clip: A scientist in a white coat talks to us, shakes her head and opens her arm toward the words Same moon, then Other light. -->
+<!-- clip: A scientist in a white coat talks to the viewer, shakes her head and opens her arm toward the words Same moon, then Other light. -->
 ```json
 {
   "canvas": {"width": 1920, "height": 1080, "fps": 24},

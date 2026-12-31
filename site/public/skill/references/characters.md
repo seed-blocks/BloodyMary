@@ -8,7 +8,7 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 
 | They should show | Take | Hold |
 |---|---|---|
-| greeting | `wave` with `"hand": "b"` when they face us, since the near hand crosses the face | about 1.5 s |
+| greeting | `wave` with `"hand": "b"` when they face the viewer, since the near hand crosses the face | about 1.5 s |
 | explaining | `talk` for the line, and one clear gesture at its main word | the line |
 | "this here" | `point` with `at`, bound to the word: `"start": "price+4"` | to the end of the line |
 | a list | `count` with `n`, then `present` toward the words | the line |
@@ -20,13 +20,13 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 | thought | `think`, `gaze` away from us, then back at the answer | 1.5 to 2 s |
 
 - **One gesture for a sentence.** A gesture on every word looks nervous.
-- **The face first, then the hands, then the words.** Key `face` and `gaze` 4 to 8 ticks before the gesture and the line they belong to (*taste*, and how people do it).
-- **`joy` 0.3 to 0.4 while somebody talks.** From about 0.6 on it is an open grin, also in the pauses. With no feeling at all a silent face stares: give it 0.2.
-- **`gaze` always.** `{"camera": true}` for whoever talks to us, the other person in a dialogue, the thing they point at.
+- **The face first, then the hands, then the words.** Key `face` and `gaze` 4 to 8 ticks before the gesture and the line they belong to (*our preference*, and how people do it).
+- **`joy` 0.3 to 0.4 while someone talks.** From about 0.6 on it is an open grin, also in the pauses. With no feeling at all a silent face stares: give it 0.2.
+- **`gaze` always.** `{"camera": true}` for whoever talks to the viewer, the other person in a dialogue, the thing they point at.
 - **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the film is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
 - **Puppets.** 23 of those votes said that figures moved like puppets, or that limbs, hands and hair broke. What helps: `move` and actions instead of keys for single bones; no arm that hangs still while the other one talks; feet on the ground or a real `jump`; look at every strip of a fast move and shorten what breaks.
-- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for a picture model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
-- A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to us.
+- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for an image model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
+- A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to the viewer.
 
 ### Moods and poses
 
@@ -42,7 +42,7 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 | Action | Use |
 |---|---|
 | `reach` | `at` a place, with `busy` for work there (cutting, painting) or `take` for a thing; `"give": "boy"` hands over what is held |
-| `read stare` | reads what is in the hand; stops and looks at us |
+| `read stare` | reads what is in the hand; stops and looks at the viewer |
 | `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
 
 ### The key moment
@@ -60,7 +60,7 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 ## Acting with the face, hands and body
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":140,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"bob","rig":"humanoid","layer":"main","keys":[{"t":0,"x":900,"y":600}]},{"id":"a","rig":"humanoid","layer":"main",@}]} -->
-<!-- clip: A tired figure looks at somebody, brightens up, opens a hand and ends in a hero pose. -->
+<!-- clip: A tired figure looks at someone, brightens up, opens a hand and ends in a hero pose. -->
 ```json
 {
   "keys": [
