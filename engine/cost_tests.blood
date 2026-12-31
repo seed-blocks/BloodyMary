@@ -147,9 +147,14 @@ fn wet(start: i64, drops: i64) -> str {
     "{\"id\":\"w$start$drops\",\"start\":$start,\"duration\":5,\"layer\":\"m\",\"target\":{\"x\":60,\"y\":40},\"kind\":{\"type\":\"liquid\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}$emitters}}"
 }
 
+fn burst(start: i64) -> str {
+    "{\"id\":\"b$start\",\"start\":$start,\"duration\":5,\"layer\":\"m\",\"target\":{\"x\":60,\"y\":40},\"kind\":{\"type\":\"emitter\",\"emitters\":[{\"burst\":65536,\"life\":[5,5],\"size\":[1,1]}]}}"
+}
+
 /// A scene with these effects on a layer that is the matte of another.
-fn show(list: Vec<str>) -> str {
-    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":200,\"layers\":[{\"id\":\"m\"},{\"id\":\"l\",\"matte\":{\"by\":\"m\"}}],\"effects\":[${std.text.join(list, ",")}]}"
+fn show(list: Vec<str>, matte: bool = true) -> str {
+    let by = if matte { ",\"matte\":{\"by\":\"m\"}" } else { "" }
+    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":200,\"layers\":[{\"id\":\"m\"},{\"id\":\"l\"$by}],\"effects\":[${std.text.join(list, ",")}]}"
 }
 
 test "sampled: no morph draws more dashes than was counted" {
@@ -173,6 +178,35 @@ test "sampled: no morph draws more dashes than was counted" {
     }
 }
 
+/// What the check would count for a scene, whether it is too much or not.
+fn added(s: str) -> Option<f64> {
+    let c = bm.stage_tests.compiled(s) catch { std.json.Bad { .. } => return .None }
+    if c.model is .Some(m) { return .Some(bm.cost.frame(m).extra) }
+    if c.notes.any({ n => n.message.contains("million steps") }) { .Some(bm.cost.MAX_EXTRA) } else { .None }
+}
+
 test "effects that are never seen together do not add up in a matte" {
     assert refused(show([wet(i * 6, 0) for i in 0..30i64]))? == ""
+}
+
+test "a crowd at one time does not hide liquids at another" {
+    let list: Vec<str> = [burst(0)]
+    for i in 0..9i64 { list.push(wet(20 + i, 790 + i)) }
+    assert refused(show(list, false))?.starts_with("/effects/")
+}
+
+test "sampled: what copies and liquids add never shrinks when a scene gets more effects" {
+    verify.property(seed: 9, trials: 60) { mut t =>
+        // Often a crowd that is gone before the rest begins, which is what is left out below.
+        let list: Vec<str> = if t.pick(2) == 0 { [burst(0)] } else { [] }
+        for i in 1..2 + t.pick(8) {
+            let start = t.pick(30).to_i64() * 9 + i.to_i64()
+            list.push(match t.pick(3) { 0 => burst(start), 1 => wet(start, 1 + t.pick(200).to_i64()), _ => wet(start, 0) })
+        }
+        let matte = t.pick(2) == 0
+        let gone = if t.pick(2) == 0 { 0 } else { t.pick(list.len()) }
+        let less = [list[i].clone() for i in 0..list.len() if i != gone]
+        let (a, b) = (added(show(list, matte)) ?? -1.0, added(show(less, matte)) ?? -1.0)
+        b >= 0.0 && b <= a
+    }
 }
