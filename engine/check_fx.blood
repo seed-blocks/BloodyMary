@@ -61,30 +61,38 @@ priv fn emitter(mut n: Notes, e: bm.spec.Emitter, length: bm.num.Coord, at: str)
 }
 
 priv fn filter(mut n: Notes, f: bm.spec.Filter, at: str) -> bm.model.Filter {
-    match f {
-        .Blur { radius } => bm.model.Filter.Blur { radius: radius_of(mut n, radius, at) },
-        .Glow { color, radius, intensity, spread, falloff, blend } => bm.model.Filter.Glow {
+    let look = match f {
+        .Blur { radius, mode, angle, center_x, center_y } => bm.model.FilterLook.Blur {
+            radius: radius_of(mut n, radius, at), mode, angle: n.angle(angle, at, "angle"),
+            cx: bm.num.Gain.check(n.range(center_x, -1.0, 2.0, at, "center_x")) ?? 0.5,
+            cy: bm.num.Gain.check(n.range(center_y, -1.0, 2.0, at, "center_y")) ?? 0.5,
+        },
+        .Glow { color, radius, intensity, spread, falloff, blend, mode, core_color, core_mix, source } => bm.model.FilterLook.Glow {
             color: n.rgba(color, at, "color"), radius: radius_of(mut n, radius, at),
             intensity: bm.num.Gain.check(n.range(intensity, 0.0, 3.0, at, "intensity")) ?? 0.0,
             spread: bm.num.Len.check(n.range(spread, 0.0, 64.0, at, "spread")) ?? 0.0,
-            falloff: bm.num.Gain.check(n.range(falloff, 0.2, 4.0, at, "falloff")) ?? 1.0, blend,
+            falloff: bm.num.Gain.check(n.range(falloff, 0.2, 4.0, at, "falloff")) ?? 1.0, blend, mode,
+            core: n.rgba(core_color, at, "core_color"), core_mix: n.unit(core_mix, at, "core_mix"),
+            artwork: source is .Artwork,
         },
-        .Shadow { color, radius, offset_x, offset_y, opacity, spread } => bm.model.Filter.Shadow {
+        .Shadow { color, radius, offset_x, offset_y, opacity, spread, mode } => bm.model.FilterLook.Shadow {
             color: n.rgba(color, at, "color"), radius: radius_of(mut n, radius, at),
             dx: bm.num.Coord.check(n.range(offset_x, -256.0, 256.0, at, "offset_x")) ?? 0.0,
             dy: bm.num.Coord.check(n.range(offset_y, -256.0, 256.0, at, "offset_y")) ?? 0.0,
             opacity: n.unit(opacity, at, "opacity"),
-            spread: bm.num.Len.check(n.range(spread, 0.0, 64.0, at, "spread")) ?? 0.0,
+            spread: bm.num.Len.check(n.range(spread, 0.0, 64.0, at, "spread")) ?? 0.0, inner: mode is .Inner,
         },
-        .Outline { color, width, opacity } => bm.model.Filter.Outline {
+        .Outline { color, width, opacity, mode, rounded, only, softness } => bm.model.FilterLook.Outline {
             color: n.rgba(color, at, "color"),
             width: bm.num.Len.check(n.range(width, 0.0, 64.0, at, "width")) ?? 0.0,
-            opacity: n.unit(opacity, at, "opacity"),
+            opacity: n.unit(opacity, at, "opacity"), mode, rounded, only,
+            softness: bm.num.Len.check(n.range(softness, 0.0, 64.0, at, "softness")) ?? 0.0,
         },
-        .Tint { color, mix, blend } => bm.model.Filter.Tint {
+        .Tint { color, mix, blend } => bm.model.FilterLook.Tint {
             color: n.rgba(color, at, "color"), mix: n.unit(mix, at, "mix"), blend,
         },
     }
+    bm.model.Filter { look }
 }
 
 priv fn radius_of(mut n: Notes, r: f64, at: str) -> bm.num.Len {
@@ -167,7 +175,9 @@ priv fn compile_effects(
         out.push(bm.model.Effect {
             id: e.id.clone(), start: n.tick(e.start, at, "start"), duration, target: where_at,
             layer: n.find(scope.layers, e.layer, "layer", at, "layer") ?? 0, behind: e.place is .Behind,
-            seed: n.seed(e.seed, at), emitters, beam, filter: fil,
+            seed: n.seed(e.seed, at), strength: n.unit(e.strength, at, "strength"),
+            fade_in: n.len(e.fade_in, at, "fade_in"), fade_out: n.len(e.fade_out, at, "fade_out"), emitters, beam,
+            filter: fil,
         })
     }
     out

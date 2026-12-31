@@ -316,17 +316,25 @@ priv fn off(x: f64, k: f64) -> bm.num.Coord { bm.num.Coord.check(bm.num.clamp(x 
 
 /// A filter with its sizes times `k`.
 pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
-    match f {
-        .Blur { radius } => bm.model.Filter.Blur { radius: len(radius, k) },
-        .Glow { color, radius, intensity, spread, falloff, blend } => bm.model.Filter.Glow {
-            color, radius: len(radius, k), intensity, spread: len(spread, k), falloff, blend,
+    let look = match f.look {
+        .Blur { radius, mode, angle, cx, cy } => bm.model.FilterLook.Blur { radius: len(radius, k), mode, angle, cx, cy },
+        .Glow { color, radius, intensity, spread, falloff, blend, mode, core, core_mix, artwork } => bm.model.FilterLook.Glow {
+            color, radius: len(radius, k), intensity, spread: len(spread, k), falloff, blend, mode, core, core_mix, artwork,
         },
-        .Shadow { color, radius, dx, dy, opacity, spread } => bm.model.Filter.Shadow {
-            color, radius: len(radius, k), dx: off(dx, k), dy: off(dy, k), opacity, spread: len(spread, k),
+        .Shadow { color, radius, dx, dy, opacity, spread, inner } => bm.model.FilterLook.Shadow {
+            color, radius: len(radius, k), dx: off(dx, k), dy: off(dy, k), opacity, spread: len(spread, k), inner,
         },
-        .Outline { color, width, opacity } => bm.model.Filter.Outline { color, width: len(width, k), opacity },
-        .Tint { .. } => f,
+        .Outline { color, width, opacity, mode, rounded, only, softness } => bm.model.FilterLook.Outline {
+            color, width: len(width, k), opacity, mode, rounded, only, softness: len(softness, k),
+        },
+        .Tint { .. } => f.look,
     }
+    bm.model.Filter { look, ..f }
+}
+
+/// A filter of an effect at a tick, with its sizes times `k`.
+priv fn filter_at(e: bm.model.Effect, f: bm.model.Filter, t: f64, k: f64) -> bm.model.Filter {
+    bm.model.Filter { strength: bm.num.Unit.check(bm.fx.share(e, t)) ?? 0.0, ..sized(f, k) }
 }
 
 priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start && t < e.start + e.duration }
@@ -348,7 +356,7 @@ priv fn draw_actor(
     let zoom = scale_of(screen)
     for e in p.model.effects {
         if e.filter is .Some(f) {
-            if e.target.actor == index.to_i32() && running(e, frame.tick) { group.filters.push(sized(f, zoom * a.scale)) }
+            if e.target.actor == index.to_i32() && running(e, frame.tick) { group.filters.push(filter_at(e, f, frame.tick, zoom * a.scale)) }
         }
     }
     let grouped = group.opacity < 1.0 || !group.filters.is_empty()
@@ -480,7 +488,7 @@ priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut 
         group.blend = l.blend
         for e in m.effects {
             if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
-            if e.filter is .Some(f) { group.filters.push(sized(f, scale_of(here))) }
+            if e.filter is .Some(f) { group.filters.push(filter_at(e, f, frame.tick, scale_of(here))) }
         }
         let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
         if grouped { out.push(.Push(move group)) }

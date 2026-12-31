@@ -125,6 +125,16 @@ Key the foot targets in world space, or use a clip with actor-space targets and 
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
+Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
+
+| Filter | Fields and defaults |
+|---|---|
+| `blur` | `radius` 4, `mode` `gaussian`, `directional` (with `angle`), `zoom` or `radial` (round `center_x`, `center_y`, shares of the canvas, 0.5; pixels half a canvas away move by `radius`) |
+| `glow` | `color`, `radius` 12, `intensity` 0.8, `spread` 0, `falloff` 1, `blend`, `mode` `outer`, `inner` or `both`, `source` `color` or `artwork` (the art's own colours), `core_mix` 0 toward `core_color` where the glow is strongest |
+| `shadow` | `color`, `radius` 8, `offset_x`, `offset_y` 8, `opacity` 0.5, `spread` 0, `mode` `outer` or `inner` |
+| `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
+| `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
+
 ## Notes from `bm check`
 
 | Code | Meaning |

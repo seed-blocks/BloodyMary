@@ -334,7 +334,8 @@ priv fn beam(
     let zoom = bm.draw.scale_of(tf)
     let halo = bm.draw.plain_group()
     halo.opacity = 0.5
-    halo.filters.push(bm.draw.sized(.Blur { radius: bm.num.Len.check(bm.num.clamp(w * 0.5, 0.0, 128.0)) ?? 0.0 }, zoom))
+    let soft = bm.model.FilterLook.Blur { radius: bm.num.Len.check(bm.num.clamp(w * 0.5, 0.0, 128.0)) ?? 0.0 }
+    halo.filters.push(bm.draw.sized(bm.model.Filter { look: soft }, zoom))
     if b.style is .Lightning {
         let paths: Vec<svg.PathBuf> = []
         for k in 0..3u32 {
@@ -370,11 +371,44 @@ priv fn beam(
     out.push(.Stroke { path, tf, style: pen(w * core * open), paint: .Solid(0xffffffff), blend: .Normal })
 }
 
+/// How much of an effect shows at `t`, from its strength and its fades.
+pub fn share(e: bm.model.Effect, t: f64) -> f64 {
+    let k: f64 = e.strength
+    if e.fade_in > 0.0 { k = bm.num.min(k, e.strength * bm.num.unit((t - e.start) / e.fade_in)) }
+    if e.fade_out > 0.0 { k = bm.num.min(k, e.strength * bm.num.unit((e.start + e.duration - t) / e.fade_out)) }
+    k
+}
+
 /// Adds the drawing steps of effect `index` at `t`. Filters are not drawn here: they wrap groups.
 pub fn draw(p: bm.eval.Prepared, t: f64, index: u64, tf: svg.Transform, mut out: Vec<bm.draw.Item>) {
     let fx = p.model.effects[index]
     if t < fx.start { return }
+    let k = share(fx, t)
+    if k <= 0.0 { return }
+    let from = out.len()
     let past = Past.new()
     if fx.beam is .Some(b) { beam(p, mut past, fx, b, t, tf, mut out) }
-    for k in 0..fx.emitters.len() { emit(p, mut past, index, k, t, tf, mut out) }
+    for n in 0..fx.emitters.len() { emit(p, mut past, index, n, t, tf, mut out) }
+    if k < 1.0 { for i in from..out.len() { out[i] = dim(std.Vec.replace(mut out, i, .Pop) ?? .Pop, k) } }
+}
+
+/// A drawing step with its paint faded.
+priv fn dim(move item: bm.draw.Item, k: f64) -> bm.draw.Item {
+    match move item {
+        .Fill { path, tf, rule, paint, blend } => bm.draw.Item.Fill { path, tf, rule, paint: thinned(paint, k), blend },
+        .Stroke { path, tf, style, paint, blend } => bm.draw.Item.Stroke { path, tf, style, paint: thinned(paint, k), blend },
+        other => other,
+    }
+}
+
+priv fn thinned(p: bm.draw.Paint, k: f64) -> bm.draw.Paint {
+    match p {
+        .Solid { rgba } => bm.draw.Paint.Solid(bm.draw.fade(rgba, k)),
+        .Linear { x1, y1, x2, y2, stops } => bm.draw.Paint.Linear { x1, y1, x2, y2, stops: thinned_stops(stops, k) },
+        .Radial { cx, cy, r, stops } => bm.draw.Paint.Radial { cx, cy, r, stops: thinned_stops(stops, k) },
+    }
+}
+
+priv fn thinned_stops(stops: Vec<bm.draw.Stop>, k: f64) -> Vec<bm.draw.Stop> {
+    [bm.draw.Stop { at: s.at, rgba: bm.draw.fade(s.rgba, k) } for s in stops]
 }
