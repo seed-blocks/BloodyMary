@@ -5,7 +5,7 @@ Every input is our own. The three-bone chains are FABRIK as Aristidou and Lasenb
 the eases are cubic Bezier curves solved by bisection, and the camera is a critically damped spring in
 closed form. Run it with `python3 engine/golden/reference.py`; it needs nothing but Python.
 """
-from math import dist, exp, hypot, pi, sin
+from math import dist, exp, hypot
 
 
 def fabrik(lengths, target, side):
@@ -13,12 +13,12 @@ def fabrik(lengths, target, side):
     n, reach = len(lengths), sum(lengths)
     far = hypot(*target)
     ux, uy = target[0] / far, target[1] / far
-    # Our rule for the start: a chain on the line to its target cannot bend, so it gets a slight arch to the
-    # asked side. A chain on the other side of that line is mirrored over it first.
+    # Our rule for the start: a chain on the line to its target cannot bend, so it gets a parabola of an
+    # arch to the asked side, 0.08 of its length high. A chain on the other side of that line is mirrored over it first.
     joints, along = [], 0.0
     for i in range(n + 1):
         if uy == 0:
-            joints.append((along, sin(pi * i / n) * 0.05 * reach * side))
+            joints.append((along, 0.32 * along * (1 - along / reach) * side))
         elif -uy * side > 0:
             joints.append((along, 0.0))
         else:
@@ -29,14 +29,14 @@ def fabrik(lengths, target, side):
         d = dist(fixed, free)
         return tuple(f + (p - f) * length / d for f, p in zip(fixed, free))
 
-    for count in range(1, 33):
+    for count in range(1, 49):
         joints[n] = target
         for i in range(n - 1, -1, -1):
             joints[i] = pull(joints[i + 1], joints[i], lengths[i])
         joints[0] = (0.0, 0.0)
         for i in range(n):
             joints[i + 1] = pull(joints[i], joints[i + 1], lengths[i])
-        if dist(joints[n], target) <= 1e-5:
+        if dist(joints[n], target) <= 5e-6:
             break
     return joints, count
 
