@@ -21,6 +21,8 @@ pub struct CritiqueArgs {
     frames: Option<str>
     /// Only this actor's id.
     actor: Option<str>
+    /// Also look at every frame and listen to the mix. Answers with JSON and up to 6 pictures of consecutive frames.
+    full: bool = false
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -117,7 +119,7 @@ pub struct ShowArgs {
 /// By hand, because a type cannot say which steps need `value` and which `from`.
 priv const PATCH: str = r#"{"type":"object","properties":{"scene":{"type":"string"},"patch":{"type":"array","description":"JSON Patch steps by JSON pointer; /- at the end of a list appends.","items":{"type":"object","properties":{"op":{"enum":["add","remove","replace","move","copy","test"]},"path":{"type":"string"},"from":{"type":"string"},"value":{}},"required":["op","path"]}},"dry_run":{"type":"boolean","default":false,"description":"Check only."}},"required":["scene","patch"],"additionalProperties":false}"#
 
-priv const GUIDE: str = "Characters are animated by one JSON scene file. Start with new or import, change the file with patch, then check, critique and look with sheet, and render last. Before you make a character or a clip, look for one with lib_search and take it with \"use\": [\"lib:ID\"] in the scene. Ask schema for one part at a time. Times are ticks (frames), y points down, positive angles turn clockwise. Paths count from the server's folder."
+priv const GUIDE: str = "Characters are animated by one JSON scene file. Start with new or import, change the file with patch, then check, critique, critique with full, look at the pictures it returns and with sheet, and render last. Read coverage: what was not judged is not right by that. Before you make a character or a clip, look for one with lib_search and take it with \"use\": [\"lib:ID\"] in the scene. Ask schema for one part at a time. Times are ticks (frames), y points down, positive angles turn clockwise. Paths count from the server's folder."
 
 priv fn tool<T: std.JsonSchema>(name: str, about: str, reads: bool) -> mcp.Tool fails { mcp.Error } {
     let t = mcp.Tool.new(name.clone(), about.clone(), mcp.Schema.from_value(std.JsonSchema.json_schema<T>())?)
@@ -132,7 +134,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         tool<SearchArgs>("lib_search", "Find rigs, motions, paths and pictures to use again, with what each has.", true)?,
         tool<ShowArgs>("lib_show", "What a library item has: bones, slots, colours, clips and roles, without its art.", true)?,
         tool<CheckArgs>("check", "Every problem of a scene, each with a JSON pointer and a hint.", true)?,
-        tool<CritiqueArgs>("critique", "What is wrong with the motion: sliding feet, stiff holds, jumps and the like, with ticks and hints.", true)?,
+        tool<CritiqueArgs>("critique", "What is wrong with the motion, with ticks and hints, and what was not judged. With full: also flicker, unreadable text, sound out of step and the like, and pictures of the moments to look at.", true)?,
         tool<PoseArgs>("pose", "Where every bone, slot and IK target is at a tick, in canvas pixels.", true)?,
         tool<SheetArgs>("sheet", "Look at the scene: a picture of evenly spaced frames, or one still with ghosts and a joint's path.", true)?,
         tool<RenderArgs>("render", "Write a video, animation or still to a file.", false)?,
@@ -174,8 +176,8 @@ priv fn walled(root: str) -> std.sys.EnvPatch needs { std.sys.Fs, std.sys.Env } 
     p.set(bmcli.library.OUTSIDE, std.text.join(away, ":")) catch { std.Malformed { .. } => std.sys.EnvPatch.new().unset_all(["BM_LIB", "HOME"]) }
 }
 
-/// Runs one tool. Whatever it says goes to standard output, and a picture is the answer.
-priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
+/// Runs one tool. Whatever it says goes to standard output, and pictures are the answer.
+priv fn act(root: str, call: mcp.Tool.Call) -> Vec<Vec<u8>> needs {
     std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks
 } fails { bmcli.Failure } {
     match call.name {
@@ -198,7 +200,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
         "check" => bmcli.command.check(bmcli.Check { scene: place(root, args<CheckArgs>(call)?.scene)?, json: true, lib: shelf() })?,
         "critique" => {
             let a = args<CritiqueArgs>(call)?
-            bmcli.critique.critique(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: false, lib: shelf() })?
+            return bmcli.critique.judge(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: a.full, full: a.full, strips: .None, lib: shelf() }, a.full)?
         }
         "pose" => {
             let a = args<PoseArgs>(call)?
@@ -215,7 +217,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
                 jobs: .None, mute: false, json: true, lib: shelf(),
             })?
             bmcli.command.say(about)?
-            return .Some(png)
+            return [png]
         }
         "render" => {
             let a = args<RenderArgs>(call)?
@@ -239,7 +241,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
         }
         _ => fail bmcli.failure(bmcli.USAGE, "usage", "there is no tool ${call.name}"),
     }
-    .None
+    []
 }
 
 priv fn answer(root: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
@@ -250,9 +252,9 @@ priv fn answer(root: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
         let done = try act(root, call)
         let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim().clone()
         match done {
-            .Ok(picture) => {
+            .Ok(pictures) => {
                 let out = mcp.Tool.Result { content: [] }
-                if picture is .Some(png) {
+                for png in pictures {
                     out.content.push(.Image { data_base64: std.enc.base64_str(png, .Standard), mime_type: "image/png" })
                 }
                 out.content.push(.Text { text: said })

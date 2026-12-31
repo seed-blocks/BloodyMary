@@ -1,0 +1,179 @@
+/// Faults of sound that are planted at several strengths, to measure what `bm.listen` catches and what it
+/// cries out at for nothing. The limits were set on the seeds below 100, and are measured on others.
+namespace bm.listen_tests
+
+const RATE: f64 = 48000.0
+
+@derive(Copy)
+priv struct Dice { s: u64 }
+
+priv fn Dice.new(seed: u64) -> Dice { Dice { s: seed * 7919 + 17 } }
+priv fn Dice.next(mut d: Dice, lo: f64, hi: f64) -> f64 {
+    d.s = (d.s * 48271 + 11) % 2147483647
+    lo + (hi - lo) * (d.s % 10007).to_f64() / 10007.0
+}
+
+/// A chord with some life in it, which starts and ends softly.
+fn chord(mut d: Dice, seconds: f64, loud: f64, soft: bool = true) -> bm.wav.Stereo {
+    let n = (seconds * RATE).to_u64()
+    let s = bm.wav.Stereo.new(n)
+    let (a, b, c) = (d.next(110.0, 220.0), d.next(260.0, 440.0), d.next(500.0, 900.0))
+    let wave = d.next(0.5, 2.0)
+    for i in 0..n {
+        let t = i.to_f64() / RATE
+        let g = loud * (0.8 + 0.2 * std.f64.sin(t * wave * 6.283))
+        if soft { g *= bm.num.min(1.0, bm.num.min(t / 0.05, (seconds - t) / 0.05)) }
+        let x = g * (0.5 * std.f64.sin(6.2832 * a * t) + 0.3 * std.f64.sin(6.2832 * b * t) + 0.2 * std.f64.sin(6.2832 * c * t))
+        s.l[i] = x.to_f32()
+        s.r[i] = x.to_f32()
+    }
+    s
+}
+
+/// Something like speech: syllables of a buzz between pauses.
+fn speech(mut d: Dice, seconds: f64) -> bm.wav.Stereo {
+    let n = (seconds * RATE).to_u64()
+    let s = bm.wav.Stereo.new(n)
+    let (hz, beat) = (d.next(110.0, 200.0), d.next(3.0, 4.5))
+    for i in 0..n {
+        let t = i.to_f64() / RATE
+        let g = bm.num.max(0.0, std.f64.sin(6.2832 * beat * t)) * (if (t * 0.9) % 1.0 > 0.8 { 0.0 } else { 1.0 }) * bm.num.unit((seconds - t) / 0.05)
+        let x: f64 = 0.0
+        for h in 1..14u64 { x += std.f64.sin(6.2832 * hz * h.to_f64() * t) / h.to_f64() }
+        s.l[i] = (0.25 * g * x).to_f32()
+        s.r[i] = s.l[i]
+    }
+    s
+}
+
+fn file(s: bm.wav.Stereo) -> Vec<u8> { bm.wav.write(s, 48000, 0, s.len()) }
+
+fn ready(text: str, files: Vec<(str, Vec<u8>)>, takes: bm.voice.Takes) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let got = bm.beats.read_with(text, takes)?
+    for n in got.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(s) = move got.scene else { assert false; return ready(text, files, takes)? }
+    let all = bm.check.Assets { files: Map.new(), voice: takes.clone() }
+    for (id, bytes) in files { all.files.insert(id.clone(), bytes.clone()) }
+    let c = bm.check.compile(s, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return ready(text, files, takes)? }
+    bm.eval.prepare(move m)
+}
+
+fn heard(p: bm.eval.Prepared) -> Vec<bm.critique.Finding> {
+    let out: Vec<bm.critique.Finding> = []
+    let cover = bm.critique.Coverage.new(0, p.model.duration.to_u64(), p.model.duration.to_u64())
+    bm.listen.judge(p, mut out, mut cover)
+    out
+}
+
+/// Six seconds with one track, whose file, JSON and mix settings a fault changes.
+fn track(f: bm.wav.Stereo, more: str, audio: str = "\"volume\":1") -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":144,\"assets\":[{\"id\":\"f\",\"type\":\"audio\",\"path\":\"f.wav\"}],\"audio\":{$audio,\"auto\":false,\"tracks\":[{\"id\":\"song\",\"asset\":\"f\"$more}]}}", [("f", file(f))], bm.voice.Takes.none())?
+}
+
+/// Blows of the camera, each with a written hit that comes `off` ticks later, over a quiet pad.
+fn blow(seed: u64, off: i64, kind: str = "hit") -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    let at = d.next(30.0, 90.0).to_i64()
+    let music = if seed % 2 == 0 { ",\"tracks\":[{\"id\":\"pad\",\"asset\":\"f\",\"volume\":0.12}]" } else { "" }
+    ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":144,\"assets\":[{\"id\":\"f\",\"type\":\"audio\",\"path\":\"f.wav\"}],\"camera\":{\"motion\":[{\"type\":\"impact\",\"start\":$at,\"duration\":12,\"strength\":0.6}]},\"audio\":{\"auto\":false,\"sounds\":[{\"start\":${at + off},\"type\":\"$kind\",\"seed\":$seed}]$music}}", [("f", file(chord(mut d, 6.0, 0.4)))], bm.voice.Takes.none())?
+}
+
+/// A spoken line of an actor, `late` ticks away from the mouth that says it, over a track at `music`.
+fn line(seed: u64, music: f64, late: i64, duck: bool) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    let start = 30i64
+    let lines = "\"voice\":{\"voice\":\"v\",\"engine\":\"fast\"},\"lines\":[{\"id\":\"hello\",\"text\":\"Did you hear that?\",\"start\":$start}]"
+    let takes = bm.voice.Takes.none()
+    let voice = speech(mut d, 2.5)
+    for w in bm.voice.wants(std.json.Value.parse("{$lines}") ?? .Null) { takes.files.insert(w.key.clone(), file(voice)) }
+    let bar = if duck { ",\"duck\":{\"under\":\"lines\",\"amount\":0.8}" } else { "" }
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\"},{\"id\":\"jaw\",\"parent\":\"b\"}],\"slots\":[{\"id\":\"mouth\",\"bone\":\"jaw\",\"attachment\":\"rest\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"mouth\",\"name\":\"rest\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#123456\"}},{\"slot\":\"mouth\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":8,\"color\":\"#123456\"}}]}],\"speech\":{\"slot\":\"mouth\",\"jaw\":\"jaw\",\"open\":{\"y\":6}}}"
+    // The mouth follows a silent copy of the same recording, so that the two can be put apart.
+    ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":144,\"assets\":[{\"id\":\"f\",\"type\":\"audio\",\"path\":\"f.wav\"},{\"id\":\"v\",\"type\":\"audio\",\"path\":\"v.wav\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rig],\"actors\":[{\"id\":\"hero\",\"rig\":\"r\",\"layer\":\"l\",\"say\":[{\"track\":\"copy\"}]}],$lines,\"audio\":{\"auto\":false,\"tracks\":[{\"id\":\"copy\",\"asset\":\"v\",\"start\":${start - late},\"volume\":0},{\"id\":\"song\",\"asset\":\"f\",\"volume\":$music$bar}]}}", [("f", file(chord(mut d, 6.0, 0.5))), ("v", file(voice))], takes)?
+}
+
+/// The scene with fault `code` in it. Strength 0 is weak, 1 clear and 2 gross.
+fn planted(code: bm.critique.Code, k: u64, seed: u64) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    match code {
+        .Clipped => {
+            let s = chord(mut d, 6.0, 1.0)
+            let top = [0.88f64, 0.6, 0.35][k]
+            for i in 0..s.len() {
+                s.l[i] = bm.num.clamp(s.l[i].to_f64(), -top, top).to_f32()
+                s.r[i] = s.l[i]
+            }
+            track(s, "")?
+        }
+        .Loudness => track(chord(mut d, 6.0, 0.5), "", "\"volume\":${[0.6f64, 0.35, 0.1][k]}")?,
+        .Silence => {
+            let long = [2.6f64, 3.4, 4.2][k]
+            let s = chord(mut d, 6.0, 0.5)
+            for i in 0..s.len() {
+                let t = i.to_f64() / RATE - 0.9
+                let g = if t < 0.0 { 1.0 } else if t < 0.05 { 1.0 - t / 0.05 } else if t < long + 0.05 { 0.0 } else { bm.num.min(1.0, (t - long - 0.05) / 0.05) }
+                s.l[i] = (s.l[i].to_f64() * g).to_f32()
+                s.r[i] = s.l[i]
+            }
+            track(s, "")?
+        }
+        .Dropout => {
+            let s = chord(mut d, 6.0, 0.5)
+            let at = (d.next(1.0, 4.0) * RATE).to_u64()
+            for i in at..at + [120u64, 600, 4800][k] { s.l[i] = 0.0f32; s.r[i] = 0.0f32 }
+            track(s, "")?
+        }
+        .Click => {
+            let loud = [0.05f64, 0.5, 0.9][k]
+            let f = chord(mut d, 3.0, loud, false)
+            // Cut at the top of a wave, as a careless edit does.
+            let (best, top) = (0u64, 0.0f64)
+            for i in 0..2400u64 { if f.l[i].to_f64() > top { top = f.l[i].to_f64(); best = i } }
+            let (low, bottom) = (f.len() - 1, 0.0f64)
+            for i in f.len() - 2400..f.len() { if f.l[i].to_f64() < bottom { bottom = f.l[i].to_f64(); low = i } }
+            let s = bm.wav.Stereo { l: f.l.slice(best, low + 1), r: f.r.slice(best, low + 1) }
+            track(s, match seed % 3 { 0 => ",\"start\":24", 1 => ",\"start\":12,\"fade_in\":2", _ => ",\"loop\":true,\"fade_in\":2,\"fade_out\":2" })?
+        }
+        .Masked => line(seed, [0.5f64, 1.2, 2.5][k], 0, false)?,
+        .OffSync => if seed % 2 == 0 { blow(seed, [2i64, 4, 7][k] * (if seed % 4 == 0 { 1 } else { -1 }))? } else { line(seed, 0.1, [2i64, 4, 6][k] * (if seed % 4 == 1 { 1 } else { -1 }), true)? },
+        _ => blow(seed, 20 + 8 * k.to_i64(), "chime")?,
+    }
+}
+
+fn clean(seed: u64) -> Vec<bm.eval.Prepared> fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    [track(chord(mut d, 6.0, 0.7), "")?, track(chord(mut d, 2.0, 0.5), ",\"loop\":true")?, blow(seed, 0)?, line(seed, 0.4, 0, true)?]
+}
+
+@timeout(ms: 240000)
+test "planted faults of the sound are caught, and clean mixes are left alone" {
+    let codes: Vec<bm.critique.Code> = [.Clipped, .Loudness, .Silence, .Dropout, .Click, .Masked, .OffSync, .Unheard]
+    let (caught, cried): (Vec<[u64; 3]>, Vec<u64>) = (Vec.filled(codes.len(), [0u64, 0, 0]), Vec.filled(codes.len(), 0))
+    let (count, scenes): (u64, u64) = (if MEASURE { 20 } else { 2 }, 0)
+    let wrong = ""
+    for seed in 100..100 + count {
+        for p in clean(seed)? {
+            scenes += 1
+            for f in heard(p) { for i in 0..codes.len() { if f.code == codes[i] { cried[i] += 1; wrong.push("\nFALSE $seed ${f.code.text()} ${f.message}") } } }
+        }
+        for i in 0..codes.len() {
+            for k in (if MEASURE { 0u64 } else { 1 })..3 {
+                if heard(planted(codes[i], k, seed)?).any({ f => f.code == codes[i] }) { caught[i][k] += 1 } else if k > 0 { wrong.push("\nMISS $seed ${codes[i].text()} $k") }
+            }
+        }
+    }
+    // The table is the label, so that a run that fails shows every rate.
+    let (table, fine) = ("", true)
+    for i in 0..codes.len() {
+        table.push("\nRATE ${codes[i].text()}: weak ${caught[i][0]}/$count, clear ${caught[i][1]}/$count, gross ${caught[i][2]}/$count, false ${cried[i]}/$scenes")
+        if caught[i][1] * 10 < count * 9 || caught[i][2] * 10 < count * 9 || cried[i] * 20 > scenes { fine = false }
+    }
+    table.push(wrong)
+    std.test.assert_eq(table, fine, !MEASURE)
+}
+
+/// True measures: twenty scenes for each fault instead of two, and the weak ones too. It prints every rate by
+/// failing. Run it with `--release` after a change of a limit, and take the numbers over into docs/scene.md.
+const MEASURE: bool = false

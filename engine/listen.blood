@@ -1,0 +1,466 @@
+/// Judges the sound of a scene by the finished mix, the same samples that `bm render` writes: clipped files,
+/// loudness, silence, holes, clicks, voices under music, and whether what is heard comes when it is seen.
+namespace bm.listen
+
+const SR: f64 = 48000.0
+/// Samples in the short stretches that levels are measured in: 5 ms.
+const STEP: u64 = 240
+
+/// Early and late in milliseconds that nobody notices, and those that everybody does.
+const EARLY: f64 = 45.0
+const LATE: f64 = 90.0
+const FAR: f64 = 130.0
+
+priv fn short(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+priv fn db(power: f64) -> f64 { 10.0 * std.f64.log10(power + 1.0e-12) }
+
+/// The mean power of samples `a` up to `b`.
+priv fn power(x: Vec<f32>, a: u64, b: u64) -> f64 {
+    let end = std.num.min(b, x.len())
+    if a >= end { return 0.0 }
+    let sum: f64 = 0.0
+    for i in a..end { sum += x[i].to_f64() * x[i].to_f64() }
+    sum / (end - a).to_f64()
+}
+
+priv fn mono(s: bm.wav.Stereo) -> Vec<f32> { [(s.l[i] + s.r[i]) * 0.5f32 for i in 0..s.len()] }
+
+/// What of `x` lies between two frequencies.
+priv fn band(x: Vec<f32>, low: f64, high: f64) -> Vec<f32> {
+    let (a, b) = (bm.synth.Svf.new(low, 0.7), bm.synth.Svf.new(high, 0.7))
+    [b.run(a.run(v.to_f64(), .High), .Low).to_f32() for v in x]
+}
+
+/// What a report gathers. Ticks are those of the scene.
+priv struct Sheet { fps: f64, last: u64, out: Vec<bm.critique.Finding> }
+
+priv fn Sheet.tick(s: Sheet, sample: u64) -> u64 { std.num.min((sample.to_f64() / SR * s.fps).to_u64(), s.last - 1) }
+
+priv fn Sheet.add(
+    mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
+) {
+    if s.out.len() >= 100 { return }
+    s.out.push(bm.critique.Finding {
+        level: if fault { .Fault } else { .Warning }, code, actor: "", part: part.clone(), from: s.tick(a),
+        to: std.num.max(s.tick(b), s.tick(a)) + 1, value: short(value), limit: short(limit), message: message.clone(), hint: hint.clone(),
+    })
+}
+
+/// Listens to the whole scene, since loudness and music count over all of it.
+pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
+    let m = p.model
+    let ticks = m.duration.to_u64()
+    let .Some(a) = m.audio else {
+        cover.skip(bm.critique.Skip { check: "sound", actor: "", from: 0, to: ticks, why: "the scene has no `audio`, so it is silent" })
+        return
+    }
+    let .Some((raw, cues)) = bm.mix.gather(p) else { return }
+    if raw.len() < 4800 {
+        cover.count("sound", 0, ticks)
+        cover.skip(bm.critique.Skip { check: "sound", actor: "", from: 0, to: ticks, why: "it is shorter than a tenth of a second" })
+        return
+    }
+    let done = raw.clone()
+    let loud = bm.loudness.master(mut done, bm.mix.LOUDNESS, a.volume, bm.mix.CEILING, 10.0)
+    cover.count("sound", ticks, ticks)
+    let s = Sheet { fps: m.fps.to_f64(), last: std.num.max(ticks, 1), out: [] }
+    let heard = mono(done)
+    s.loudness(loud, a.volume, heard)
+    clipped(mut s, m, a)
+    let asked = !a.tracks.is_empty() || !a.sounds.is_empty() || a.music.is_some() || !cues.is_empty()
+    if loud > -100.0 && asked { silences(mut s, heard) }
+    if !a.tracks.is_empty() {
+        let laid = mono(bm.mix.tracks(m))
+        holes(mut s, m, a, laid, heard)
+        breaks(mut s, m, a, laid, heard)
+        clicks(mut s, m, a, laid, heard)
+    }
+    let spoken = false
+    for t in a.tracks { if t.spoken { spoken = true } }
+    if spoken {
+        let voice = mono(bm.mix.voices(m))
+        masked(mut s, m, a, voice, mono(raw))
+        mouths(mut s, m, a, voice, mut cover)
+    }
+    sync(mut s, p, a, cues, heard, mut cover)
+    out.append_move(move s.out)
+}
+
+priv fn Sheet.loudness(mut s: Sheet, loud: f64, volume: f64, heard: Vec<f32>) {
+    let n = heard.len()
+    if loud < -60.0 {
+        s.add(true, .Silence, "", 0, n - 1, (n.to_f64() / SR), 0.0, "the scene has `audio`, and nothing at all is heard", "add `sounds`, `music` or `tracks`, set `auto`, or raise a `volume` that is 0")
+    } else if loud < -20.0 {
+        s.add(loud < -26.0, .Loudness, "", 0, n - 1, loud, -20.0, "the mix is at ${short(loud)} LUFS, much quieter than other films, which are at -14",
+            if volume < 0.7 { "raise `audio.volume` to 1" } else { "raise the `volume` of what should be heard: the mix has too little sound to be brought up" })
+    } else if loud > -10.0 {
+        s.add(false, .Loudness, "", 0, n - 1, loud, -10.0, "the mix is at ${short(loud)} LUFS, so loud that its peaks are pressed flat", "lower `audio.volume` to 1")
+    }
+}
+
+/// Recordings whose peaks were cut off before they came here. The mix itself never clips.
+priv fn clipped(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio) {
+    for i in 0..a.tracks.len() {
+        let known = false
+        for j in 0..i { if a.tracks[j].file == a.tracks[i].file { known = true } }
+        if known { continue }
+        let w = a.files[a.tracks[i].file.to_u64()].wav
+        let (runs, flat) = (0u64, 0u64)
+        for side in 0..2u64 {
+            let x = if side == 0 { w.left } else { w.right }
+            let top: f32 = 0.0
+            for v in x { if v > top { top = v } else if -v > top { top = -v } }
+            if top < 0.25 { continue }
+            let run: u64 = 0
+            for k in 0..=x.len() {
+                // A cut peak stays at the highest value that there is.
+                if k < x.len() && (if x[k] < 0.0 { -x[k] } else { x[k] }) >= top * 0.9995f32 { run += 1; continue }
+                if run >= 3 { runs += 1; flat += run }
+                run = 0
+            }
+        }
+        let share = 100.0 * bm.num.div_or(flat.to_f64(), (w.left.len() + w.right.len()).to_f64(), 0.0)
+        if runs < 4 { continue }
+        let (from, to, _) = bm.mix.seams(m, i)
+        if to <= from { continue }
+        s.add(share > 0.1, .Clipped, a.tracks[i].id, from, to - 1, share, 0.0, "the recording of `${a.tracks[i].id}` is clipped: its peaks are cut flat in $runs places", "record or export it again with 3 dB of headroom; a lower `volume` here does not mend it")
+    }
+}
+
+/// Stretches without any sound in a scene that has some.
+priv fn silences(mut s: Sheet, heard: Vec<f32>) {
+    let block: u64 = 2400
+    let n = heard.len() / block
+    let from: Option<u64> = .None
+    for k in 0..=n {
+        let still = k < n && db(power(heard, k * block, (k + 1) * block)) < -58.0
+        if still { if from.is_none() { from = .Some(k) } } else if from is .Some(f) {
+            let long = (k - f).to_f64() * 0.05
+            // A film may begin in silence and fade out into it.
+            if long >= (if f == 0 || k == n { 4.0 } else { 3.0 }) {
+                s.add(false, .Silence, "", f * block, k * block - 1, long, 3.0, "nothing is heard for ${short(long)} s",
+                    "let the `music` or a `wind`, `rain` or `drone` sound run on under it, unless the silence is meant")
+            }
+            from = .None
+        }
+    }
+}
+
+/// Holes in a recording: a loud wave that stops dead and goes on a moment later.
+priv fn holes(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>, heard: Vec<f32>) {
+    // Where one track ends and another starts there is no hole.
+    let ends: Vec<u64> = [bm.mix.seams(m, i).1 for i in 0..a.tracks.len()]
+    let n = laid.len()
+    let i: u64 = 480
+    let made: u64 = 0
+    while i + 480 < n && made < 20 {
+        if laid[i] > 0.00005 || laid[i] < -0.00005 { i += 1; continue }
+        let e = i
+        while e < n && laid[e] <= 0.00005 && laid[e] >= -0.00005 { e += 1 }
+        let long = (e - i).to_f64() / SR
+        if long >= 0.004 && long <= 3.0 && e + 480 < n && !ends.any({ q => q + 48 >= i && q <= i + 48 }) {
+            let (before, after) = (power(laid, i - 480, i), power(laid, e, e + 480))
+            // Right at the edge the wave is as loud as it was: nobody let it fade.
+            let (near, back) = (power(laid, i - 144, i), power(laid, e, e + 144))
+            if before > 0.0004 && after > 0.0004 && near > 0.06 * before && back > 0.06 * after {
+                // Other sounds may hide it.
+                let left = power(heard, i + (e - i) / 4, e - (e - i) / 4)
+                if left < 0.06 * bm.num.min(power(heard, i - 480, i), power(heard, e, e + 480)) {
+                    s.add(true, .Dropout, "", i, e, long * 1000.0, 4.0, "the sound drops out for ${short(long * 1000.0)} ms and goes on", "the recording has a hole there: export it again, or hide the place under another sound")
+                    made += 1
+                }
+            }
+        }
+        i = e + 1
+    }
+}
+
+/// Breaks inside a track: the wave leaps from one sample to the next, and goes on as loud as before.
+priv fn breaks(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>, heard: Vec<f32>) {
+    let seams: Vec<u64> = []
+    for i in 0..a.tracks.len() {
+        let (from, to, rounds) = bm.mix.seams(m, i)
+        seams.push(from)
+        seams.push(to)
+        seams.append_move(rounds)
+    }
+    let (made, i) = (0u64, 482u64)
+    while i + 482 < laid.len() && made < 10 {
+        let d = laid[i] - laid[i - 1]
+        if d < 0.05f32 && d > -0.05f32 { i += 1; continue }
+        let (jump, times) = leap(laid, i)
+        let (before, after) = (power(laid, i - 480, i), power(laid, i, i + 480))
+        // A drum starts as suddenly, but from a much quieter place.
+        let same = before > 0.0001 && after > 0.0001 && before < 10.0 * after && after < 10.0 * before
+        if times > 12.0 && same && leap(heard, i).1 > 6.0 && !seams.any({ q => q + 48 >= i && q <= i + 48 }) {
+            s.add(jump > 0.1, .Click, "", i, i, jump, 0.05, "the wave of a track breaks off here and goes on elsewhere, which is heard as a click",
+                "if the track has `keys` with the ease `hold` here, use `linear` over 2 ticks; otherwise mend the file with a short crossfade")
+            made += 1
+            i += 4800
+        }
+        i += 1
+    }
+}
+
+/// How far a wave leaps at sample `i`, and how many times its usual step that is.
+priv fn leap(x: Vec<f32>, i: u64) -> (f64, f64) {
+    if i == 0 || i >= x.len() { return (0.0, 0.0) }
+    let jump = bm.num.abs(x[i].to_f64() - x[i - 1].to_f64())
+    let (sum, n) = (0.0f64, 0.0f64)
+    for k in (if i > 240 { i - 240 } else { 1 })..std.num.min(i + 240, x.len()) {
+        if k + 2 >= i && k <= i + 2 { continue }
+        let d = x[k].to_f64() - x[k - 1].to_f64()
+        sum += d * d
+        n += 1.0
+    }
+    (jump, bm.num.div_or(jump, bm.num.sqrt0(bm.num.div_or(sum, n, 0.0)), 1000.0))
+}
+
+/// Clicks where a track starts, ends or starts over in the middle of a wave.
+priv fn clicks(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>, heard: Vec<f32>) {
+    let n = laid.len()
+    for i in 0..a.tracks.len() {
+        let (from, to, rounds) = bm.mix.seams(m, i)
+        if to <= from { continue }
+        let id = a.tracks[i].id
+        // One that is muted is not to blame for what lies at the same place.
+        if a.tracks[i].volume < 0.01 && a.tracks[i].channels.is_empty() { continue }
+        let places: Vec<(u64, str, str)> = [(from, "starts", "give it a `fade_in` of 1 tick, or an `offset` where the wave is quiet")]
+        // At the very end of the scene nothing follows that could click.
+        if to < n { places.push((to, "ends", "give it a `fade_out` of 1 tick or more")) }
+        let worst: Option<(u64, f64)> = .None
+        for q in rounds {
+            let (j, k) = leap(laid, q)
+            if k > 8.0 && (worst is .None || worst is .Some((_, w)) && j > w) { worst = .Some((q, j)) }
+        }
+        if worst is .Some((q, _)) { places.push((q, "starts over", "cut the file at a place where the wave crosses zero, or let two tracks overlap with fades")) }
+        for (at, what, hint) in places {
+            let (jump, times) = leap(laid, at)
+            // The sample that a start or an end falls on may be one off.
+            for near in [if at > 0 { at - 1 } else { 0 }, at + 1] {
+                let (j, k) = leap(laid, near)
+                if j > jump { jump = j; times = k }
+            }
+            if jump < 0.02 || times < 8.0 { continue }
+            let still: f64 = 0.0
+            for near in (if at > 0 { at - 1 } else { 0 })..at + 2 { still = bm.num.max(still, leap(heard, near).1) }
+            if still < 4.0 { continue }
+            s.add(jump > 0.06, .Click, id, at, at, jump, 0.02, "`$id` $what in the middle of a wave, which is heard as a click", hint)
+        }
+    }
+}
+
+priv fn middle(move list: Vec<f64>) -> f64 {
+    if list.is_empty() { return 0.0 }
+    list.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    list[list.len() / 2]
+}
+
+/// Words that music and sounds cover, in the band that speech is understood by.
+priv fn masked(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, voice: Vec<f32>, raw: Vec<f32>) {
+    let words = band(voice, 300.0, 3400.0)
+    let rest = band([(raw[i] - voice[i]) for i in 0..raw.len()], 300.0, 3400.0)
+    let block: u64 = 2400
+    for i in 0..a.tracks.len() {
+        if !a.tracks[i].spoken { continue }
+        let (from, to, _) = bm.mix.seams(m, i)
+        let levels: Vec<(f64, f64)> = []
+        let top: f64 = -200.0
+        for k in from / block..to / block {
+            let v = db(power(words, k * block, (k + 1) * block))
+            top = bm.num.max(top, v)
+            levels.push((v, db(power(rest, k * block, (k + 1) * block))))
+        }
+        // Between words there is nothing to cover.
+        let over: Vec<f64> = []
+        for (v, r) in levels { if v > top - 25.0 { over.push(v - r) } }
+        if over.is_empty() { continue }
+        let under: u64 = 0
+        for x in over { if x < 0.0 { under += 1 } }
+        let words_long = over.len()
+        let lead = middle(over)
+        // Half a line that nobody understands is as bad as a whole one that is hard to follow.
+        if lead >= 6.0 && under * 3 < words_long { continue }
+        s.add(lead < 1.0, .Masked, a.tracks[i].id, from, to - 1, lead, 6.0, "`${a.tracks[i].id}` is only ${short(lead)} dB over the other sounds in the band of speech, so its words are hard to make out",
+            "lower the `volume` of the music and tracks there, or give them `duck: {\"under\": \"lines\"}`")
+    }
+}
+
+/// Whether mouths move with the voice: the shift of the voice against the mouth at which the two agree best.
+priv fn mouths(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, voice: Vec<f32>, mut cover: bm.critique.Coverage) {
+    let fps = s.fps
+    let ticks = m.duration.to_u64()
+    let level: Vec<f64> = [
+        bm.num.clamp((db(power(voice, bm.mix.sample_of(t.to_f64(), fps), bm.mix.sample_of(t.to_f64() + 1.0, fps))) + 50.0) / 35.0, 0.0, 1.0)
+        for t in 0..ticks
+    ]
+    for q in m.actors {
+        let .Some(talk) = q.speech else { continue }
+        let open: Vec<f64> = [bm.channel.sample(talk.open, t.to_f64()) ?? 0.0 for t in 0..ticks]
+        for i in 0..a.tracks.len() {
+            if !a.tracks[i].spoken { continue }
+            let (from, to, _) = bm.mix.seams(m, i)
+            if to <= from { continue }
+            let (x, y) = (s.tick(from), s.tick(to - 1) + 1)
+            let (lo, hi) = (if x > 10 { x - 10 } else { 0 }, std.num.min(y + 10, ticks))
+            let (moves, speaks) = (0u64, 0u64)
+            for t in x..y { if open[t] > 0.15 { moves += 1 } }
+            // Someone else says this line.
+            if moves * 5 < y - x || y - x < 8 { continue }
+            speaks = y - x
+            let (best, shift, now) = (-2.0f64, 0i64, 0.0f64)
+            for lag in -8i64..9 {
+                let c = agree(open, level, lo, hi, lag)
+                if lag == 0 { now = c }
+                if c > best { best = c; shift = lag }
+            }
+            if best < 0.35 {
+                cover.count("lips", 0, speaks)
+                cover.skip(bm.critique.Skip { check: "lips", actor: q.id.clone(), from: x, to: y, why: "the mouth does not follow the loudness of `${a.tracks[i].id}` closely enough to compare them" })
+                continue
+            }
+            cover.count("lips", speaks, speaks)
+            let ms = shift.to_f64() * 1000.0 / fps
+            if best - now < 0.08 || (ms <= LATE && ms >= -LATE) { continue }
+            s.add(bm.num.abs(ms) > FAR, .OffSync, a.tracks[i].id, from, to - 1, ms, LATE,
+                "the voice of `${a.tracks[i].id}` comes ${short(bm.num.abs(ms))} ms ${if ms > 0.0 { "after" } else { "before" }} the mouth of `${q.id}`",
+                "start the two together: use a `lines` entry with this `actor`, or give `say` and the track the same `start`")
+        }
+    }
+}
+
+/// How well the voice, `lag` ticks later, goes with the mouth, from -1 to 1.
+priv fn agree(open: Vec<f64>, level: Vec<f64>, lo: u64, hi: u64, lag: i64) -> f64 {
+    let (n, sx, sy, xx, yy, xy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for t in lo..hi {
+        let u = t.to_i64() + lag
+        let x = open[t]
+        let y = if u < 0 || u >= level.len().to_i64() { 0.0 } else { level[u.to_u64()] }
+        n += 1.0
+        sx += x
+        sy += y
+        xx += x * x
+        yy += y * y
+        xy += x * y
+    }
+    bm.num.div_or(n * xy - sx * sy, bm.num.sqrt0((n * xx - sx * sx) * (n * yy - sy * sy)), 0.0)
+}
+
+/// Where in the mix a sound sets in near sample `at`: the steepest rise within 60 ms, or nothing when there is none.
+priv fn onset(low: Vec<f64>, high: Vec<f64>, at: u64) -> Option<u64> {
+    let k = at / STEP
+    let (best, place): (f64, Option<u64>) = (4.0, .None)
+    for i in (if k > 12 { k - 12 } else { 1 })..std.num.min(k + 13, low.len() - 2) {
+        for side in 0..2u64 {
+            let x = if side == 0 { low } else { high }
+            let before = bm.num.max(x[i - 1], if i > 1 { x[i - 2] } else { x[i - 1] })
+            let after = (x[i] + x[i + 1]) / 2.0
+            // What is far under the rest is not heard.
+            if after < -52.0 { continue }
+            let rise = after - bm.num.max(before, -60.0)
+            if rise > best { best = rise; place = .Some(i * STEP) }
+        }
+    }
+    place
+}
+
+/// Samples from the start of a track to its first loud moment, past any silence that the file begins with.
+priv fn strike(a: bm.model.Audio, track: u64, fps: f64) -> u64 {
+    let t = a.tracks[track]
+    let w = a.files[t.file.to_u64()].wav
+    let skip = bm.num.min(t.offset / fps * w.rate.to_f64(), w.left.len().to_f64()).to_u64()
+    let top: f32 = 0.0
+    for i in skip..w.left.len() { let v = if w.left[i] < 0.0 { -w.left[i] } else { w.left[i] }; if v > top { top = v } }
+    for i in skip..w.left.len() {
+        let v = if w.left[i] < 0.0 { -w.left[i] } else { w.left[i] }
+        if v > 0.3f32 * top { return ((i - skip).to_f64() * SR / w.rate.to_f64()).to_u64() }
+    }
+    0
+}
+
+@derive(Copy, std.Eq)
+priv enum Class { Foot, Blow }
+
+/// Sounds against what is seen: each blow, explosion and footfall against the written sound that is meant for it.
+priv fn sync(mut s: Sheet, p: bm.eval.Prepared, a: bm.model.Audio, cues: Vec<bm.cues.Cue>, heard: Vec<f32>, mut cover: bm.critique.Coverage) {
+    let fps = s.fps
+    let total = heard.len()
+    let causes: Vec<(f64, Class)> = []
+    // What the scene would sound by itself says what happens in it, also when `auto` is off.
+    for c in bm.cues.find(p) {
+        let class: Option<Class> = match c.why {
+            .Footfall if c.order.kind is .Step => .Some(.Foot),
+            .Impact => .Some(.Blow),
+            .Effect if c.order.kind is .Boom | .Hit => .Some(.Blow),
+            _ => .None,
+        }
+        if class is .Some(k) && c.volume > 0.08 { causes.push((c.tick, k)) }
+    }
+    if causes.is_empty() { return }
+    let low = levels_of(band(heard, 30.0, 250.0))
+    let high = levels_of(band(heard, 1500.0, 9000.0))
+
+    // The written sounds that could belong to a cause, with the sample they are asked for at.
+    let written: Vec<(u64, Class, str)> = []
+    for i in 0..a.sounds.len() {
+        let q = a.sounds[i]
+        let class: Option<Class> = match q.order.kind { .Step => .Some(.Foot), .Hit | .Boom | .Sword => .Some(.Blow), _ => .None }
+        if class is .Some(k) && q.volume > 0.05 { written.push((bm.mix.sample_of(q.start, fps), k, "sounds/$i")) }
+    }
+    for i in 0..a.tracks.len() {
+        if a.tracks[i].spoken || a.tracks[i].repeat { continue }
+        let (from, to, _) = bm.mix.seams(p.model, i)
+        if to > from && (to - from).to_f64() < 2.0 * SR { written.push((from + strike(a, i, fps), .Blow, a.tracks[i].id.clone())) }
+    }
+    let reach = 0.35 * SR
+    for (at, class, name) in written {
+        if at >= total { continue }
+        // The nearest cause, unless another sound is nearer to that one.
+        let near: Option<f64> = .None
+        for (tick, k) in causes {
+            let d = at.to_f64() - tick / fps * SR
+            if k == class && bm.num.abs(d) < reach && (near is .None || near is .Some(e) && bm.num.abs(d) < bm.num.abs(e)) { near = .Some(d) }
+        }
+        let .Some(d) = near else { continue }
+        let cause = at.to_f64() - d
+        let taken = false
+        for (other, k, n) in written { if n != name && k == class && bm.num.abs(other.to_f64() - cause) < bm.num.abs(d) { taken = true } }
+        if taken { continue }
+        // With `auto` on, a blow has its own sound already, and one that is written next to it may add to it.
+        let real = onset(low, high, at) ?? at
+        let ms = (real.to_f64() - cause) / SR * 1000.0
+        if ms <= LATE && ms >= -EARLY { continue }
+        let limit = if ms > 0.0 { LATE } else { -EARLY }
+        let off = (d / SR * fps).round().to_i64()
+        s.add(bm.num.abs(ms) > FAR, .OffSync, name, std.num.min(at, cause.to_u64()), std.num.max(at, cause.to_u64()), ms, limit,
+            "`$name` is heard ${short(bm.num.abs(ms))} ms ${if ms > 0.0 { "after" } else { "before" }} the ${if class is .Foot { "footfall" } else { "blow" }} it belongs to",
+            "start it ${bm.num.abs(off.to_f64()).to_i64()} tick${if off == 1 || off == -1 { "" } else { "s" }} ${if off > 0 { "earlier" } else { "later" }}, or bind it to a named beat of the blow")
+    }
+
+    // Causes that nothing is heard at.
+    let (feet, quiet) = (0u64, 0u64)
+    let (first, last): (Option<f64>, f64) = (.None, 0.0)
+    for (tick, class) in causes {
+        let at = (tick / fps * SR).to_u64()
+        if at + 4800 >= total { continue }
+        let found = onset(low, high, at).is_some()
+        if class is .Foot {
+            feet += 1
+            if !found { quiet += 1; last = tick; if first.is_none() { first = .Some(tick) } }
+            continue
+        }
+        if !found {
+            s.add(false, .Unheard, "", at, at, tick, 0.0, "a blow or explosion is seen here, and nothing is heard to set in",
+                if a.auto { "lower the `volume` of what covers it, or add a louder `hit` or `boom` at this tick" } else { "set `auto`, or add a `hit` or `boom` to `sounds` at this tick" })
+        }
+    }
+    cover.count("sync", causes.len(), causes.len())
+    if feet >= 4 && quiet * 4 > feet * 3 && first is .Some(t) {
+        s.add(false, .Unheard, "", (t / fps * SR).to_u64(), (last / fps * SR).to_u64(), 100.0 * quiet.to_f64() / feet.to_f64(), 75.0,
+            "$quiet of $feet footfalls are not heard", if a.auto { "raise `auto_volume`, or lower what covers them" } else { "set `auto`, or add `step` sounds, unless they are meant to be silent" })
+    }
+}
+
+/// Levels in dB for each 5 ms.
+priv fn levels_of(x: Vec<f32>) -> Vec<f64> { [db(power(x, k * STEP, (k + 1) * STEP)) for k in 0..x.len() / STEP + 1] }

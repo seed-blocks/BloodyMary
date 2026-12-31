@@ -315,3 +315,38 @@ test "jumps with different causes stay apart" {
     assert r.findings.len() == 2
     for f in r.findings { assert f.hint.contains(if f.actor == "a" { "`x`" } else { "`y`" }) }
 }
+
+fn sneaker() -> bm.eval.Prepared fails { std.json.Bad } {
+    let s = bm.preset.humanoid()
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(100.0), y: .Some(330.0) }]
+    s.actors[0].play = []
+    s.duration = 160
+    let v = std.json.Value.parse(bm.spec.write(s))?
+    let text = std.json.encode(v).replace("\"id\":\"hero\"", "\"id\":\"hero\",\"actions\":[{\"type\":\"idle\",\"start\":0,\"duration\":40},{\"type\":\"move\",\"to\":420,\"style\":\"sneak\",\"duration\":110}]")
+    compiled(text)?
+}
+
+test "a check that is passed over says so, with its reason" {
+    let p = sneaker()?
+    let r = bm.critique.watch(p, 0, 160)
+    assert !r.findings.any({ f => f.code is .BentKnees })
+    assert r.coverage.skipped.any({ s => s.check == "bent_knees" && s.actor == "hero" && s.why.contains("on purpose") && s.from >= 40 && s.to <= 160 })
+    // The feet were judged there, so the report stands.
+    assert r.covers() && r.coverage.checks[0].check == "foot_slide" && r.coverage.checks[0].judged > 100
+    // The same when the watch begins in the middle of it.
+    let late = bm.critique.watch(p, 60, 140)
+    assert !late.findings.any({ f => f.code is .BentKnees }) && late.coverage.skipped.any({ s => s.check == "bent_knees" })
+}
+
+test "a clean walk is judged whole, and a mover without legs is not" {
+    let p = scene(walk(), 96, across(4.0, 96))?
+    let r = bm.critique.watch(p, 0, 96)
+    assert r.covers() && !r.coverage.skipped.any({ s => s.check == "foot_slide" || s.check == "bent_knees" })
+    // The same rig drawn with its legs folded under it has none that can be found.
+    let flat = rig(walk()).replace("\"angle\":90}", "\"angle\":0}").replace("\"tip\":\"q3\",\"bend\":-1,\"foot\":\"r3\"", "\"tip\":\"q3\"")
+    let q = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":96,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$flat],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[${across(4.0, 96)}]}]}")?
+    let blind = bm.critique.watch(q, 0, 96)
+    if blind.metrics[0].legs == 0 {
+        assert blind.coverage.weak == ["x"] && blind.coverage.skipped.any({ s => s.check == "foot_slide" && s.why.contains("no legs") })
+    } else { assert false }
+}
