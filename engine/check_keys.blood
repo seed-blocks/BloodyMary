@@ -152,6 +152,21 @@ priv fn skin_set(mut n: Notes, rn: RigNames, mut rig: bm.model.Rig, skins: Vec<s
     (rig.skin_sets.len() - 1).to_u32()
 }
 
+priv fn turn_number(x: f64) -> str {
+    if x == x.round() { "${x.to_i64()}" } else { std.json.encode(x) }
+}
+
+/// Author-written headings are unwrapped. Point out a possible seam
+/// crossing without silently turning a deliberate long arc into a short one.
+priv fn long_turn(mut n: Notes, from: f64, to: f64, at: str) {
+    let delta = to - from
+    if bm.num.abs(delta) <= 180.0 { return }
+    let whole = (delta / 360.0).round() * 360.0
+    if bm.num.abs(delta - whole) < 0.00000001 { return }
+    n.warn(.OutOfRange, "$at/turn", "the figure turns more than half a circle between these keys",
+        "for the shorter way, write ${turn_number(to - whole)} instead of ${turn_number(to)}")
+}
+
 /// Expands sparse keys, and the named poses in them, into one channel per property.
 priv fn compile_keys(
     mut n: Notes, keys: Vec<bm.spec.Key>, r: bm.spec.Rig, scope: Scope, mut rn: RigNames,
@@ -159,6 +174,7 @@ priv fn compile_keys(
 ) -> Vec<bm.model.Channel> {
     let k = Track.new()
     let last: i64 = -1
+    let heading: Option<f64> = .None
     for i in 0..keys.len() {
         let key = keys[i]
         let at = "$base/keys/$i"
@@ -169,6 +185,8 @@ priv fn compile_keys(
         if key.turn is .Degrees(a) {
             if r.turnaround.is_none() { n.err(.OutOfRange, "$at/turn", "a turn in degrees needs a rig with turnaround") }
             k.opt(mut n, .Turn, 0, w, .Some(a), .Angle, at, "turn")
+            if n.errors == 0 && heading is .Some(from) { long_turn(mut n, from, a, at) }
+            heading = .Some(a)
         }
         k.opt(mut n, .X, 0, w, key.x, .Coord, at, "x")
         k.opt(mut n, .Y, 0, w, key.y, .Coord, at, "y")
