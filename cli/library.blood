@@ -307,22 +307,100 @@ priv fn link(
     }
 }
 
-/// The bytes of an asset, empty when it cannot be read. `.None` when a link takes it out of its folder.
-pub fn asset(f: bm.pack.File) -> Option<Vec<u8>> needs { std.sys.Fs } {
+/// The most bytes that the files of one scene have together: an hour of stereo with 24 bits is a little less.
+pub const ALL_BYTES: u64 = 1073741824
+/// How many times `most` can be read from files: copies are kept once, but each has to be read to be known for one.
+const READS: u64 = 2
+
+/// The name of a content in the library, and what tells two contents apart.
+pub fn hash(bytes: [u8]) -> str {
+    let out = ""
+    let h = std.hash.blake3(bytes)
+    std.enc.push_hex_in(mut out, h, 32, .Lower)
+    out
+}
+
+/// Reads the assets of one scene, each content once, and no more than fits in memory together.
+pub struct Reader {
+    bytes: u64 = 0
+    /// Bytes read from files, with those that turned out to be copies.
+    read: u64 = 0
+    samples: u64 = 0
+    most: u64 = ALL_BYTES
+    budget: bm.check.Budget = bm.check.Budget {}
+    /// The asset that each file, and each content by its hash, was read for.
+    names: Map<str, str> = Map.new()
+}
+
+pub enum Got {
+    /// Empty when the file cannot be read.
+    Bytes { bytes: Vec<u8> }
+    /// The file was read for this asset already.
+    Same { id: str }
+    /// A link takes it out of its folder.
+    Outside
+    Large { why: str, hint: str }
+}
+
+priv fn Reader.large(r: Reader) -> Got {
+    .Large { why: "with this one, the files of the scene have more than ${r.most} bytes together", hint: "use smaller files, or fewer" }
+}
+
+/// The file of asset `id` as it is. `kind` keeps a sound apart from a picture in the same file.
+pub fn Reader.raw(mut r: Reader, id: str, f: bm.pack.File, kind: str) -> Got needs { std.sys.Fs } {
+    let inline = f.path.starts_with("data:")
+    let real = f.path.clone()
+    if !inline && !f.path.starts_with("lib:") {
+        if f.root.is_empty() { real = std.sys.Fs.resolve(f.path) ?? f.path.clone() } else {
+            match reach(f.root, f.path) ?? Reach.Missing {
+                .Path { path } => { real = path }
+                .Missing => return .Bytes { bytes: [] },
+                .Outside => return .Outside,
+            }
+        }
+    }
+    let place = "$kind $real"
+    if !inline {
+        if r.names.lookup(place) is .Some(first) { return .Same { id: first } }
+        r.names.insert(place.clone(), id.clone())
+    }
+    let bytes: Vec<u8> = []
     if f.path.starts_with("lib:") {
-        let .Some(text) = bm.fonts.file(f.path[4..]) else { return .Some([]) }
-        return .Some(std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [])
+        if bm.fonts.file(f.path[4..]) is .Some(text) { bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] }
+    } else if inline {
+        let at = f.path.find(";base64,") catch { std.NotFound { .. } => return .Bytes { bytes: [] } }
+        if (f.path.len() - at) / 4 * 3 > r.most + 16 { return r.large() }
+        bytes = std.enc.base64_decode_vec(std.bytes.of_str(f.path)[at + 8..], .Standard) ?? []
+    } else {
+        let .Ok(s) = try std.sys.Fs.stat(real) else { return .Bytes { bytes: [] } }
+        if s.len > r.most { return r.large() }
+        if s.len > r.most * READS - r.read {
+            return .Large { why: "with this one, over ${r.most * READS} bytes would be read from files, copies counted", hint: "name one file for all that show or play the same" }
+        }
+        r.read += s.len
+        if move (try std.sys.Fs.read_regular_bounded(real, s.len)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
     }
-    if f.path.starts_with("data:") {
-        let at = f.path.find(";base64,") catch { std.NotFound { .. } => return .Some([]) }
-        return .Some(std.enc.base64_decode_vec(std.bytes.of_str(f.path)[at + 8..], .Standard) ?? [])
+    if bytes.is_empty() { return .Bytes { bytes } }
+    // What a copy holds is there already, in a file or in the scene itself.
+    let content = "$kind #${hash(bytes)}"
+    if r.names.lookup(content) is .Some(first) {
+        if !inline { r.names.insert(place, first.clone()) }
+        return .Same { id: first }
     }
-    if f.root.is_empty() { return .Some(std.sys.Fs.read(f.path) ?? []) }
-    match reach(f.root, f.path) ?? Reach.Missing {
-        .Path { path } => .Some(std.sys.Fs.read(path) ?? []),
-        .Missing => .Some([]),
-        .Outside => .None,
-    }
+    if r.bytes + bytes.len() > r.most { return r.large() }
+    r.names.insert(content, id.clone())
+    r.bytes += bytes.len()
+    .Bytes { bytes }
+}
+
+/// A sound that `raw` has read, as WAV.
+pub fn Reader.sound(mut r: Reader, path: str, move bytes: Vec<u8>) -> Got needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let left = r.budget.samples - r.samples
+    let wav = bmcli.sound.as_wav(path, move bytes, left)
+    let own: u64 = if (try bm.wav.extent(wav.view_of())) is .Ok((n, _)) { n } else { 0 }
+    if own > left { return .Large { why: "with this one, the sounds of the scene hold more than ${r.budget.samples} samples together", hint: bm.check.SOUND_HINT.clone() } }
+    r.samples += own
+    .Bytes { bytes: wav }
 }
 
 /// A scene, ready for the check, and where its parts came from.
@@ -422,26 +500,81 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
     let .Some(scene) = o.scene else { return o }
     let list = scene.assets.clone()
     let folder = folder_of(path)
+    let r = Reader {}
+    // What was said of a file holds for every asset that names it.
+    let refused: Map<str, (bm.check.Code, str, str)> = Map.new()
     for i in 0..list.len() {
         let a = list[i]
+        if bm.pack.shared(a.path).is_some() { continue }
         // What the scene names itself can be anywhere.
         let own = bm.pack.File { path: if a.path.starts_with("data:") || a.path.starts_with("lib:") { a.path.clone() } else { std.path.join(folder, a.path) }, root: "" }
         let from: Option<bm.pack.File> = if o.merged is .Some(m) { m.files.lookup(a.id) } else { .None }
         let source = from ?? own
-        let .Some(got) = asset(source) else {
-            let x = bm.check.Note {
-                level: .Error, code: .BadAsset, path: "/assets/$i/path", message: "a link takes \"${a.path}\" out of the folder of its pack",
-                hint: "put the file itself there",
+        let sound = a.kind is .Audio
+        let got = r.raw(a.id, source, if sound { "sound" } else { "" })
+        let size: u64 = if got is .Bytes { bytes } { bytes.len() } else { 0 }
+        if sound && size > 0 { got = match move got { .Bytes { bytes } => r.sound(source.path, move bytes), other => other } }
+        let ready: Vec<u8> = []
+        let (code, message, hint) = (bm.check.Code.BadAsset, "", "")
+        match move got {
+            .Bytes { bytes } => { ready = bytes }
+            .Same { id } => {
+                let .Some((c, m, h)) = refused.lookup(id) else {
+                    if id != a.id { o.files.same.insert(a.id.clone(), id) }
+                    continue
+                }
+                code = c
+                message = m
+                hint = h
             }
+            .Outside => { message = "a link takes \"${a.path}\" out of the folder of its pack"; hint = "put the file itself there" }
+            .Large { why, hint: way } => { code = .OutOfRange; message = why; hint = way }
+        }
+        if !message.is_empty() {
+            refused.insert(a.id.clone(), (code, message.clone(), hint.clone()))
+            let x = bm.check.Note { level: .Error, code, path: "/assets/$i/path", message, hint }
             o.trace(mut x)
             o.notes.push(x)
             continue
         }
-        if got.is_empty() { continue }
-        if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += got.len() }
-        o.files.files.insert(a.id.clone(), if a.kind is .Audio { bmcli.sound.as_wav(source.path, move got) } else { got })
+        if ready.is_empty() { continue }
+        if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += size }
+        o.files.files.insert(a.id.clone(), ready)
+    }
+    // Those that have the content of another come when all others are there.
+    for x in share(list, refused, mut o.files) {
+        let y = x.clone()
+        o.trace(mut y)
+        o.notes.push(y)
     }
     o
+}
+
+/// Leads each asset with the content of another to that one. Answers with what is wrong with the others; `refused`
+/// is what was said of assets that have files. A scene and what goes into the library are held to the same.
+pub fn share(list: Vec<bm.spec.Asset>, refused: Map<str, (bm.check.Code, str, str)>, mut files: bm.check.Assets) -> Vec<bm.check.Note> {
+    let out: Vec<bm.check.Note> = []
+    for i in 0..list.len() {
+        let .Some(id) = bm.pack.shared(list[i].path) else { continue }
+        let (code, message, hint) = (bm.check.Code.OutOfRange, "", "")
+        match list.find_index({ x => x.id == id }) {
+            .None => {
+                let ids = bm.check.Names.new()
+                for x in list { let _ = ids.intern(x.id) }
+                code = .UnknownRef
+                message = "there is no asset \"$id\" to have the content of"
+                hint = ids.near(id)
+            }
+            .Some(k) if bm.pack.shared(list[k].path).is_some() => { message = "asset \"$id\" has the content of another itself"; hint = "name the one that has a file" }
+            .Some(k) if list[k].kind != list[i].kind => { message = "asset \"$id\" is of another type"; hint = "give this one the type of that, or a file" }
+            .Some(_) => {
+                if refused.lookup(id) is .Some((c, m, h)) { code = c; message = m; hint = h }
+                else { files.same.insert(list[i].id.clone(), files.same.lookup(id) ?? id); continue }
+            }
+        }
+        out.push(bm.check.Note { level: .Error, code, path: "/assets/$i/path", message, hint })
+    }
+    out
 }
 
 test "what the library says of a character's skins is true" {

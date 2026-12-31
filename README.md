@@ -6,23 +6,26 @@
 
 ```sh
 bm new humanoid -o scene.json     # a character with a face, hands and a voice-ready mouth
-bm check scene.json               # every mistake, each with its place and a hint
+bm check scene.json               # the mistakes, with their places and often a hint
 bm critique scene.json --full     # what a viewer would notice: feet that slide, knees that lock, text too brief to read
 bm render scene.json -o film.mp4
 ```
 
 ## Why an agent would use it
 
-An agent can write its own canvas code, and we measured what happens when it does (`docs/evidence.md`): nine requests, the same model, blind judges.
+An agent can write its own canvas code, and we measured twice what happens when it does (`docs/evidence.md`). The newer test: ten requests, two films each, the same model, four blind judges.
 
-| | `bm` with its skill | the agent's own code |
+| | told to use `bm` | the agent's own code |
 |---|---|---|
-| Minutes, requests 1 to 6 | 5.1 | 7.1 |
-| Written by the agent | 25 KB | 35 KB |
-| Cost | US$1.21 | US$1.25 |
-| Judged best, 28 votes | 7 | 20 |
+| Judged better, 80 votes | 28 | **52** |
+| Mean score, out of 10 | 6.5 | **7.1** |
+| Minutes of writing | **4.9** | 5.9 |
+| Written by the agent | **35 KB** | 44 KB |
+| Cost | US$1.54 | **US$1.50** |
 
-So on 31 December 2026 plain code still made the better looking film more often, above all for characters, animals and fights. `bm` was quicker, and most of all when a character came back in a second film (3.8 minutes against 5.4).
+By the rule fixed beforehand the votes show no difference, but only just, and they lean towards code: a first count, before eight judge sessions were repeated with the key open, found code better (54 to 26). The judges found 0.57 serious faults in a `bm` film and 0.26 in one from code. A fifth judge, who saw each film alone, found no difference (6.35 and 6.45). All `bm` films but only 4 of 20 from code were made while the Mac was less busy, so the minutes are a rough guide.
+
+So on 1 January 2027 plain code still made the better liked film more often: for a character in two films (all 8 votes, both films made in one run), people, action, jokes and stories, and narrowly for the product and the explanation. `bm` won the one request with animals (7 votes of 8; in the first test animals went to code) and was level on type and data. It took a fifth less writing, but cost no less. In the same test the agent merely had `bm` and its skill at hand in 20 runs, and never made its film with `bm`: probably because the skill advised against it, as three runs said. That advice is narrower now, and its new wording is untested.
 
 Use it when
 
@@ -60,6 +63,21 @@ macOS on Apple silicon is what we test. You need [Blood](https://github.com/anom
 blood build bmcli.main --release -o bm
 ```
 
+## Speed
+
+Measured on 1 January 2027 on a 16-core Apple silicon Mac that other work kept partly busy (load 8 to 10). Best of three for the first two rows, one run for the others.
+
+| | Time |
+|---|---|
+| 48 frames of a 191-figure scene, 1920x1080, first prototype | 8.8 s |
+| the same frames, 0.1.0 on all cores | 1.4 s |
+| `examples/motion_graphics.json`, 30 s of film, 1920x1080 | 7.6 s |
+| `examples/studio/dog.json`, 7 s of film, 1280x720, with light and shadows | 3.1 s |
+| `examples/studio/fight.json`, 10 s of film, 1280x720, with light and shadows | 7.3 s |
+| `bm check` of any of the three | 0.05 s or less |
+| `bm critique --full` of any of the three | under 2 s |
+
+These renders took up to 1 GB of memory.
 ## What we know is missing
 
 - `bm critique --full` found 26 of 57 clear faults that another agent had planted in scenes its author never saw, and stayed silent on 27 of 30 clean ones. `docs/scene.md` lists what it misses.
@@ -69,4 +87,6 @@ blood build bmcli.main --release -o bm
 
 ## Licence
 
-Modified MIT. BloodyMary was inspired by StykAnimate. The fonts in `examples/` and `skills/` have their own licences beside them.
+Modified MIT. BloodyMary was inspired by StykAnimate.
+
+Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.

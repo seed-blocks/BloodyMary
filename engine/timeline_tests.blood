@@ -3,19 +3,23 @@ namespace bm.timeline_tests
 fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
 fn ease(e: bm.spec.Ease, t: f64) -> f64 { bm.ease.progress(e, bm.model.Curve {}, t) }
 
-test "easing vectors 1 to 6" {
-    assert near(bm.ease.bezier(0.0, 1.0, 0.0, 1.0, 0.125), 0.875, 0.0000001)
-    assert near(ease(.In, 0.5), 0.3153568125725393, 0.0000001)
-    assert near(ease(.Out, 0.5), 0.6846431874274608, 0.0000001)
-    assert near(ease(.InOut, 0.25), 0.1291619310473198, 0.0000001)
-    assert near(ease(.Bezier, 0.25), 0.1291619310473198, 0.0000001)
-    assert ease(.Hold, 0.999999) == 0.0
+test "eases follow their curves, start at 0, end at 1 and never turn back" {
+    // With both x handles on one side, the curve parameter is a cube root, so these two are exact.
+    assert near(bm.ease.bezier(0.0, 1.0, 0.0, 0.5, 0.027), 0.5625, 0.0000001)
+    assert near(bm.ease.bezier(1.0, 0.0, 1.0, 1.0, 0.784), 0.352, 0.0000001)
+    // From `engine/golden/reference.py`: the standard curves of CSS, solved by bisection.
+    assert near(ease(.In, 0.3), 0.129576760845, 0.0000001)
+    assert near(ease(.Out, 0.8), 0.937717999863, 0.0000001)
+    assert near(ease(.InOut, 0.35), 0.255485613547, 0.0000001)
+    assert near(ease(.Bezier, 0.35), 0.255485613547, 0.0000001)
+    assert near(ease(.InOut, 0.5), 0.5, 0.0000001) && near(ease(.In, 0.2), 1.0 - ease(.Out, 0.8), 0.0000001)
+    assert ease(.Hold, 0.9999) == 0.0
     let all: Vec<bm.spec.Ease> = [.Linear, .Hold, .In, .Out, .InOut, .Auto, .Pivot, .Bezier]
     for e in all {
-        assert ease(e, -1.0) == 0.0 && ease(e, 2.0) == 1.0
+        assert ease(e, -0.5) == 0.0 && ease(e, 0.0) == 0.0 && ease(e, 1.0) == 1.0 && ease(e, 1.5) == 1.0
         let last: f64 = 0.0
-        for i in 0..=100 {
-            let v = ease(e, i.to_f64() / 100.0)
+        for i in 0..=250 {
+            let v = ease(e, i.to_f64() / 250.0)
             assert v >= last
             last = v
         }
@@ -47,8 +51,10 @@ test "every landing ease meets its key exactly, and only the springy ones pass i
     }
 }
 
-test "auto without neighbours is a smooth step, vector 45" {
-    assert near(bm.ease.auto(0.0, 100.0, 10.0, 0.25, .None, .None), 15.625, 0.000000001)
+test "auto without neighbours is a smooth step" {
+    // 3tt - 2ttt is 0.104 at a fifth of the way, and 0.896 at four fifths.
+    assert near(bm.ease.auto(20.0, 80.0, 7.0, 0.2, .None, .None), 26.24, 0.000000001)
+    assert near(bm.ease.auto(20.0, 80.0, 7.0, 0.8, .None, .None), 73.76, 0.000000001)
 }
 
 test "auto keeps its slope through a rising key and rests at a peak" {
@@ -98,35 +104,37 @@ test "colours truncate per byte and borrow from a side without mix" {
 
 // ---- camera ----
 
-test "camera transform vectors 33 and 34" {
-    let v = bm.camera.View { x: 400.0, y: 225.0, span: 0.5, angle: 0.0 }
-    let a = v.transform(800.0, 450.0).apply(500.0, 225.0)
-    assert near(a.x, 600.0, 0.000001) && near(a.y, 225.0, 0.000001)
-    let r = bm.camera.View { x: 320.0, y: 240.0, span: 1.0, angle: -bm.num.PI / 2.0 }
-    let b = r.transform(640.0, 480.0).apply(420.0, 240.0)
-    assert near(b.x, 320.0, 0.000001) && near(b.y, 340.0, 0.000001)
-    // Our camera has no mirror, so the second half of 34 is a mirrored actor about the same point.
-    let p = walked("{}", 320, 320, 60, 240, ",\"flip_x\":true")?
+test "the camera moves, zooms and turns the canvas about its centre" {
+    // A span of 0.4 draws everything 2.5 times as large.
+    let v = bm.camera.View { x: 300.0, y: 200.0, span: 0.4, angle: 0.0 }
+    let a = v.transform(600.0, 400.0).apply(340.0, 170.0)
+    assert near(a.x, 400.0, 0.000001) && near(a.y, 125.0, 0.000001)
+    // Turned by the angle of a 3-4-5 triangle, 50 to the right of the centre is 40 across and 30 up. A span of half doubles it.
+    let r = bm.camera.View { x: 70.0, y: 90.0, span: 0.5, angle: std.f64.atan2(3.0, 4.0) }
+    let b = r.transform(600.0, 400.0).apply(120.0, 90.0)
+    assert near(b.x, 380.0, 0.000001) && near(b.y, 140.0, 0.000001)
+    let p = walked("{}", 200, 200, 60, 150, ",\"flip_x\":true")?
     let f = bm.eval.Frame.new()
     bm.eval.frame(p, 0.0, mut f)
-    let c = f.actors[0].world.apply(220.0 - 320.0, 100.0 - 240.0)
-    assert near(c.x, 420.0, 0.000001) && near(c.y, 100.0, 0.000001)
+    let c = f.actors[0].world.apply(-35.0, 45.0)
+    assert near(c.x, 235.0, 0.000001) && near(c.y, 195.0, 0.000001)
 }
 
-test "parallax vectors 23 to 25" {
-    assert bm.camera.parallax(0.25, 150.0, 50.0) == 75.0
-    assert bm.camera.parallax(2.0, 150.0, 0.0) == -150.0
-    assert bm.camera.parallax(0.5, 60.0, 0.0) == 30.0
+test "a layer takes its share of the camera's way" {
+    // What is left of the way when the layer has gone its own share of it.
+    assert near(bm.camera.parallax(0.4, 90.0, 40.0), 30.0, 0.000001)
+    assert near(bm.camera.parallax(1.5, 80.0, 0.0), -40.0, 0.000001)
+    assert bm.camera.parallax(1.0, 70.0, 20.0) == 0.0 && bm.camera.parallax(0.0, 70.0, 0.0) == 70.0
 }
 
 /// A figure that walks right from the middle, `speed` pixels a tick, for the whole scene.
 fn walker(camera: str, speed: u64) -> bm.eval.Prepared fails { std.json.Bad } {
-    walked(camera, 480, 480 + speed * 60, 60, 270, "")?
+    walked(camera, 400, 400 + speed * 60, 60, 225, "")?
 }
 
 /// A figure at height `y` that goes from `x` to `to` in `stop` ticks and then stands. `more` goes in its first key.
 fn walked(camera: str, x: u64, to: u64, stop: u64, y: u64, more: str) -> bm.eval.Prepared fails { std.json.Bad } {
-    let text = "{\"canvas\":{\"width\":960,\"height\":540},\"duration\":61,\"layers\":[{\"id\":\"l\"},{\"id\":\"far\",\"parallax\":{\"x\":0.5,\"y\":0.5}}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"x\":-10,\"length\":20}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"c\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"c\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":$x,\"y\":$y$more},{\"t\":$stop,\"x\":$to}]}],\"camera\":$camera}"
+    let text = "{\"canvas\":{\"width\":800,\"height\":450},\"duration\":61,\"layers\":[{\"id\":\"l\"},{\"id\":\"far\",\"parallax\":{\"x\":0.5,\"y\":0.5}}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"x\":-10,\"length\":20}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"c\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"c\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":$x,\"y\":$y$more},{\"t\":$stop,\"x\":$to}]}],\"camera\":$camera}"
     let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
     for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
     let .Some(m) = move c.model else { assert false; return walked(camera, x, to, stop, y, more)? }
@@ -151,46 +159,50 @@ fn view_at(p: bm.eval.Prepared, t: f64) -> bm.camera.View {
     f.view
 }
 
-test "camera follow vectors 18 to 22" {
-    let rigid = walker(follow(",\"lag\":0"), 20)?
-    for t in [0.0f64, 7.0, 15.0, 29.0, 45.0] {
+test "a rigid follow keeps the figure where it is told to" {
+    let rigid = walker(follow(",\"lag\":0"), 15)?
+    for t in [0.0f64, 5.0, 18.0, 33.0, 52.0] {
         let q = seen(rigid, t)
-        assert near(q.x, 480.0, 2.0) && near(q.y, 270.0, 2.0)
+        assert near(q.x, 400.0, 0.01) && near(q.y, 225.0, 0.01)
     }
-    let left = walker(follow(",\"lag\":0,\"offset_x\":-120"), 20)?
-    assert near(seen(left, 20.0).x, 360.0, 2.0)
-    // The figure walks 100 below the middle. Our camera counts from the canvas, so 0 is its middle, 270.
-    let level = walked(follow(",\"lag\":0,\"follow_y\":0"), 480, 1680, 60, 370, "")?
-    assert view_at(level, 20.0).y == 270.0 && near(view_at(level, 20.0).x, 880.0, 2.0)
-    assert near(view_at(walked(follow(",\"lag\":0"), 480, 1680, 60, 370, "")?, 20.0).y, 370.0, 2.0)
-    let ahead = walker(follow(",\"lag\":0,\"look_ahead\":5"), 20)?
-    assert near(seen(ahead, 10.0).x, 380.0, 2.0)
-    // Walks for 30 ticks and stands. The gap is to where a rigid follow would hold it.
-    let slow = walked(follow(",\"lag\":10"), 480, 1080, 30, 270, "")?
-    assert seen(slow, 20.0).x - 480.0 > 20.0 && bm.num.abs(seen(slow, 59.0).x - 480.0) < 6.0
-    // Still, and 100 beside the middle, where the dead zone reaches to 240.
-    let still = walked(follow(",\"lag\":0,\"dead_zone\":0.5"), 580, 580, 60, 270, "")?
-    assert view_at(still, 30.0).x == 480.0
-    let loose = walker(follow(",\"lag\":0,\"dead_zone\":0.5"), 20)?
-    assert near(seen(loose, 30.0).x, 480.0 + 240.0, 2.0)
+    let left = walker(follow(",\"lag\":0,\"offset_x\":-90,\"offset_y\":40"), 15)?
+    assert near(seen(left, 24.0).x, 310.0, 0.01) && near(seen(left, 24.0).y, 265.0, 0.01)
+    // The figure walks 80 below the middle, 225. It is at 400 + 24 * 15 by tick 24.
+    let level = walked(follow(",\"lag\":0,\"follow_y\":0"), 400, 1300, 60, 305, "")?
+    assert view_at(level, 24.0).y == 225.0 && near(view_at(level, 24.0).x, 760.0, 0.01)
+    assert near(view_at(walked(follow(",\"lag\":0"), 400, 1300, 60, 305, "")?, 24.0).y, 305.0, 0.01)
+    // The camera is four steps ahead.
+    let ahead = walker(follow(",\"lag\":0,\"look_ahead\":4"), 15)?
+    assert near(seen(ahead, 12.0).x, 340.0, 0.01)
 }
 
-test "a lagging follow stays a lag behind a steady walk" {
-    let p = walker(follow(",\"lag\":10"), 20)?
-    assert seen(p, 20.0).x > 500.0
-    let steps = p.follows[0]
-    assert steps.len() == 61
-    // A spring behind a steady walk keeps a gap near speed times lag.
-    assert near(seen(p, 60.0).x - 480.0, 200.0, 25.0)
+test "a dead zone lets the figure go as far as its edge" {
+    // 0.4 of the frame is 160 to each side of the middle.
+    let still = walked(follow(",\"lag\":0,\"dead_zone\":0.4"), 500, 500, 60, 225, "")?
+    assert view_at(still, 30.0).x == 400.0
+    let loose = walker(follow(",\"lag\":0,\"dead_zone\":0.4"), 15)?
+    assert near(seen(loose, 8.0).x, 520.0, 0.01) && near(seen(loose, 30.0).x, 560.0, 0.01)
 }
 
-test "shakes end cleanly, vectors 26 and 27" {
-    let p = walker("{\"motion\":[{\"type\":\"shake\",\"start\":10,\"duration\":48}]}", 0)?
+test "a lagging follow falls behind and catches up like a damped spring" {
+    // The gaps are those of a critically damped spring in closed form, from `engine/golden/reference.py`.
+    let on = walker(follow(",\"lag\":12"), 15)?
+    for (t, gap) in [(6.0f64, 78.614f64), (24.0, 163.281), (60.0, 172.455)] { assert near(seen(on, t).x - 400.0, gap, 0.001) }
+    assert on.follows[0].len() == 61
+    // Walks for 25 ticks and stands.
+    let stops = walked(follow(",\"lag\":12"), 400, 775, 25, 225, "")?
+    for (t, gap) in [(25.0f64, 164.483f64), (40.0, 30.211), (58.0, 2.502)] { assert near(seen(stops, t).x - 400.0, gap, 0.001) }
+}
+
+test "a shake is over at its end, and both layers take it alike" {
+    let p = walker("{\"motion\":[{\"type\":\"shake\",\"start\":6,\"duration\":30}]}", 0)?
     let f = bm.eval.Frame.new()
-    bm.eval.frame(p, 58.0, mut f)
-    assert f.view.x == 480.0 && f.view.y == 270.0 && f.view.angle == 0.0 && f.view.span == 1.0
-    bm.eval.frame(p, 22.0, mut f)
-    assert f.view.x != 480.0 && f.calm.x == 480.0
+    for t in [0.0f64, 5.0, 36.0, 50.0] {
+        bm.eval.frame(p, t, mut f)
+        assert f.view.x == 400.0 && f.view.y == 225.0 && f.view.angle == 0.0 && f.view.span == 1.0
+    }
+    bm.eval.frame(p, 17.0, mut f)
+    assert f.view.x != 400.0 && f.calm.x == 400.0
     // Parallax answers to the calm camera, so both layers shake alike.
     let a = bm.eval.layer_transform(p, f, 0)
     let b = bm.eval.layer_transform(p, f, 1)
@@ -213,13 +225,14 @@ fn play(mode: bm.spec.PlayMode, speed: f64) -> bm.model.Play {
     }
 }
 
-fn time(p: bm.model.Play, t: f64) -> f64 { if bm.eval.play_at(p, 8.0, t) is .Some(r) { r.0 } else { -1.0 } }
+fn time(p: bm.model.Play, t: f64) -> f64 { if bm.eval.play_at(p, 6.0, t) is .Some(r) { r.0 } else { -1.0 } }
 
 test "play time loops, holds and ends" {
+    // The clip is 6 ticks long and starts at 10.
     assert time(play(.Loop, 1.0), 9.0) == -1.0
-    assert time(play(.Loop, 2.0), 15.0) == 2.0 && time(play(.Loop, -1.0), 11.0) == 7.0
-    assert time(play(.Hold, 10.0), 20.0) == 7.0
-    assert time(play(.Once, 1.0), 17.0) == 7.0 && time(play(.Once, 1.0), 18.0) == -1.0
+    assert time(play(.Loop, 2.0), 15.0) == 4.0 && time(play(.Loop, -1.0), 11.0) == 5.0
+    assert time(play(.Hold, 3.0), 11.0) == 3.0 && time(play(.Hold, 3.0), 20.0) == 5.0
+    assert time(play(.Once, 1.0), 15.0) == 5.0 && time(play(.Once, 1.0), 16.0) == -1.0
 }
 
 test "motion paths move by length, and a point path stands still" {
@@ -250,10 +263,10 @@ test "a slot takes its key, then the expression, then a view, then its default" 
 }
 
 test "a follow looks ahead past its own end, and a tiny lag is no lag" {
-    let short = walker("{\"follow\":[{\"targets\":[{\"actor\":\"x\"}],\"duration\":10,\"fade_in\":0,\"fade_out\":0,\"lag\":0,\"look_ahead\":5}]}", 20)?
-    assert near(seen(short, 9.0).x, 380.0, 2.0)
-    let tiny = walker(follow(",\"lag\":1e-200"), 20)?
-    assert near(seen(tiny, 30.0).x, 480.0, 2.0)
+    let short = walker("{\"follow\":[{\"targets\":[{\"actor\":\"x\"}],\"duration\":10,\"fade_in\":0,\"fade_out\":0,\"lag\":0,\"look_ahead\":4}]}", 15)?
+    assert near(seen(short, 9.0).x, 340.0, 0.01)
+    let tiny = walker(follow(",\"lag\":1e-200"), 15)?
+    assert near(seen(tiny, 30.0).x, 400.0, 0.01)
 }
 
 test "an endless loop does not fade at the last tick there can be" {
@@ -292,4 +305,38 @@ test "a target keeps its space while its clip fades" {
         let q = fading(whole, ",{\"t\":0,\"ik\":{\"k\":{\"x\":330,\"y\":160,\"space\":\"world\"}}}", t)?
         assert near(q.x, 330.0, 0.001) && near(q.y, 160.0, 0.001)
     }
+}
+
+test "a follow that opens the scene starts on its target, unless the scene says how" {
+    let on = "\"targets\":[{\"actor\":\"x\"}],\"duration\":61,\"fade_out\":0,\"lag\":0"
+    // The figure begins at 100, and the middle of the canvas is at 400.
+    let opened = walked("{\"follow\":[{$on}]}", 100, 1000, 60, 225, "")?
+    assert near(seen(opened, 0.0).x, 400.0, 0.01) && near(seen(opened, 3.0).x, 400.0, 0.01)
+    for camera in [
+        "{\"follow\":[{$on,\"fade_in\":8}]}",
+        "{\"keys\":[{\"t\":0,\"x\":400,\"y\":225}],\"follow\":[{$on}]}",
+    ] {
+        let p = walked(camera, 100, 1000, 60, 225, "")?
+        assert near(seen(p, 0.0).x, 100.0, 0.01)
+        assert seen(p, 4.0).x > 170.0 && seen(p, 4.0).x < 390.0
+        assert near(seen(p, 8.0).x, 400.0, 0.01)
+    }
+    // One that comes later has the camera at rest to leave from. A key after the start is nothing to leave from.
+    let later = walked("{\"follow\":[{\"start\":10,$on}]}", 100, 1000, 60, 225, "")?
+    assert near(seen(later, 10.0).x, 250.0, 0.01)
+    // Nor is one that states no place.
+    for key in ["{\"t\":30,\"x\":400}", "{\"t\":0,\"zoom\":1}", "{\"t\":0,\"angle\":0}"] {
+        let p = walked("{\"keys\":[$key],\"follow\":[{$on}]}", 100, 1000, 60, 225, "")?
+        assert near(seen(p, 0.0).x, 400.0, 0.01)
+    }
+}
+
+test "an opening follow that is short is on its target too, and one that comes later still goes away from it" {
+    for (long, more, at) in [(1u64, "", 0.0f64), (4, "", 0.0), (8, "", 0.0), (20, "", 11.0)] {
+        let p = walked("{\"follow\":[{\"targets\":[{\"actor\":\"x\"}],\"lag\":0,\"duration\":$long$more}]}", 100, 1000, 60, 225, "")?
+        assert near(seen(p, 0.0).x, 400.0, 0.01) && near(seen(p, at).x, 400.0, 0.01)
+    }
+    // What the scene says still counts.
+    let own = walked("{\"follow\":[{\"targets\":[{\"actor\":\"x\"}],\"lag\":0,\"duration\":4,\"fade_out\":8}]}", 100, 1000, 60, 225, "")?
+    assert near(seen(own, 0.0).x, 250.0, 0.01)
 }

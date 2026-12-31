@@ -285,3 +285,28 @@ test "a score is composed only for the scene, and by a few layers" {
     let c = bm.check.compile(s, bm.check.Assets.none())
     assert c.notes.any({ x => x.code == .OutOfRange && x.path == "/audio/music/layers" })
 }
+
+test "sounds are counted together, one file once, with the recordings of lines" {
+    let noise = marked(1)
+    let files: Map<str, Vec<u8>> = Map.new()
+    for i in 0..4u64 { files.insert("a$i", marked(if i < 3 { 1 } else { 2 })) }
+    let s = bm.spec.parse("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":48,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"a0\",\"type\":\"audio\",\"path\":\"0\"},{\"id\":\"a1\",\"type\":\"audio\",\"path\":\"1\"},{\"id\":\"a2\",\"type\":\"audio\",\"path\":\"2\"},{\"id\":\"a3\",\"type\":\"audio\",\"path\":\"3\"}],\"audio\":{\"tracks\":[{\"id\":\"t\",\"asset\":\"a3\"}]},\"voice\":{\"voice\":\"v\"},\"lines\":[{\"id\":\"x\",\"text\":\"hello\"}]}")?
+    let takes = bm.voice.Takes.none()
+    takes.files.insert(bm.voice.wants_of(s)[0].key.clone(), noise)
+    // Two files and a take of 9600 samples each, 2 for each of 4800 places in time.
+    for (room, place) in [(28800u64, ""), (28799, "/lines/0"), (19199, "/assets/3/path")] {
+        let c = bm.check.compile(s, bm.check.Assets { files: files.clone(), voice: takes.clone(), budget: bm.check.Budget { samples: room } })
+        let wrong: Vec<str> = [x.path.clone() for x in c.notes if x.code == .OutOfRange]
+        assert wrong.contains(place) == !place.is_empty()
+        if place.is_empty() {
+            let .Some(m) = c.model else { assert false; return }
+            if m.audio is .Some(a) { assert a.files.len() == 3 && a.tracks[0].file == 1 } else { assert false }
+        }
+    }
+}
+
+fn marked(mark: u64) -> Vec<u8> {
+    let s = bm.wav.Stereo.new(4800)
+    s.l[mark] = 0.5f32
+    bm.wav.write(s, 48000, 0, 4800)
+}

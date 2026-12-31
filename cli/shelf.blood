@@ -313,7 +313,7 @@ priv fn free_name(taken: Vec<str>, base: str) -> str {
 
 /// A scene that shows whether a pack can be used. A motion is performed by the built-in person, who
 /// comes after the rigs and layers of the pack.
-priv fn trial(pack: std.json.Value, files: Map<str, Vec<u8>>) -> Vec<bm.check.Note> {
+priv fn trial(pack: std.json.Value, files: bm.check.Assets) -> Vec<bm.check.Note> {
     let text = "{\"canvas\":{\"width\":16,\"height\":16},\"duration\":1"
     let motions = ids(pack, "motions")
     if pack is .Object { keys, values } {
@@ -342,7 +342,7 @@ priv fn trial(pack: std.json.Value, files: Map<str, Vec<u8>>) -> Vec<bm.check.No
     if n.errors > 0 { return n.items }
     let got = bm.beats.read_value(m.value) catch { e => { n.err(.OutOfRange, e.path, e.message); return n.items } }
     let notes = got.notes
-    if got.scene is .Some(s) { for x in bm.check.compile(s, bm.check.Assets { files: files.clone() }).notes { notes.push(x.clone()) } }
+    if got.scene is .Some(s) { for x in bm.check.compile(s, files).notes { notes.push(x.clone()) } }
     [x.clone() for x in notes if x.level is .Error]
 }
 
@@ -368,6 +368,8 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
     // All is checked before anything is written.
     let ready: Vec<(str, str, str, Vec<Vec<u8>>)> = []
     let names: Set<str> = Set.new()
+    // The files of all items are kept until they are written.
+    let r = bmcli.library.Reader {}
     for p in parts {
         if !bmcli.library.is_id(p.id) {
             fail bmcli.failure(bmcli.INVALID, "bad_id", "\"${p.id}\" cannot name an item: ${bmcli.library.ID_FORM}. Rename it, or keep the file as one item with --name")
@@ -376,7 +378,9 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
             fail bmcli.failure(bmcli.INVALID, "duplicate_id", "two things in ${a.file} are named \"${p.id}\"; keep the file as one item with --name")
         }
         let kind = bm.pack.kind(p.value)
-        let files: Map<str, Vec<u8>> = Map.new()
+        let files = bm.check.Assets.none()
+        r.names = Map.new()
+        r.samples = 0
         let to: Map<str, str> = Map.new()
         let blobs: Vec<Vec<u8>> = []
         let sounds: Set<str> = Set.new()
@@ -385,17 +389,38 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
         }
         for id in p.files.keys_view() {
             let from = p.files.lookup(id) ?? bm.pack.File { path: "", root: "" }
-            let got = bmcli.library.asset(from) ?? { fail bmcli.failure(bmcli.INVALID, "bad_asset", "a link takes asset \"$id\" out of the folder of its pack") }
+            let got: Vec<u8> = match move r.raw(id, from, if sounds.contains(id) { "sound" } else { "" }) {
+                .Bytes { bytes } => bytes,
+                .Same { id: first } => {
+                    files.same.insert(id.clone(), first.clone())
+                    // A font of the program has no file here.
+                    to.insert(id.clone(), to.lookup(first) ?? (p.files.lookup(first) ?? from).path.clone())
+                    continue
+                }
+                .Outside => { fail bmcli.failure(bmcli.INVALID, "bad_asset", "a link takes asset \"$id\" out of the folder of its pack") }
+                .Large { why, hint } => { fail bmcli.failure(bmcli.INVALID, "out_of_range", "asset \"$id\": $why; $hint") }
+            }
             if got.is_empty() { fail bmcli.failure(bmcli.IO, "io", "could not read asset \"$id\"${if from.path.starts_with("data:") { "" } else { " from ${from.path}" }}") }
             // A font of the program is in every library.
-            if from.path.starts_with("lib:") { files.insert(id.clone(), got); continue }
+            if from.path.starts_with("lib:") { files.files.insert(id.clone(), got); continue }
             let up = std.text.join([".." for _ in p.id.split("/")], "/")
-            to.insert(id.clone(), "$up/../blobs/${hash(got)}")
+            to.insert(id.clone(), "$up/../blobs/${bmcli.library.hash(got)}")
             // The library keeps a sound as it came, and tries it as a scene would hear it.
-            files.insert(id.clone(), if sounds.contains(id) { bmcli.sound.as_wav(from.path, got.clone()) } else { got.clone() })
+            let heard = got.clone()
+            if sounds.contains(id) {
+                match move r.sound(from.path, move heard) {
+                    .Bytes { bytes } => { heard = bytes }
+                    .Large { why, hint } => { fail bmcli.failure(bmcli.INVALID, "out_of_range", "asset \"$id\": $why; $hint") }
+                    _ => { heard = [] }
+                }
+            }
+            files.files.insert(id.clone(), heard)
             blobs.push(got)
         }
-        let wrong = trial(p.value, files)
+        // A list that is no list of assets is told of by the trial.
+        let list = std.json.decode<Vec<bm.spec.Asset>>((p.value.get_view("assets") ?? .Null).encode()) ?? []
+        let wrong = bmcli.library.share(list, Map.new(), mut files)
+        if wrong.is_empty() { wrong = trial(p.value, files) }
         if !wrong.is_empty() { fail refused(a.file, wrong) }
         ready.push((p.id.clone(), kind, "${described(bm.pack.with_paths(p.value, to), a.about).encode()}\n", blobs))
     }
@@ -411,25 +436,28 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
             if had != kind { fail bmcli.failure(bmcli.INVALID, "duplicate_id", "\"$id\" is a $kind here and a $had in the library; choose a name with --name") }
         }
     }
-    let out: Vec<Stored> = []
-    for (id, kind, body, blobs) in ready {
-        let total = body.len()
-        solid(folder, "items/$id")?
-        for b in blobs { keep(folder, b)?; total += b.len() }
-        let old = versions_in(folder, id)?
-        let last = if old.is_empty() { 0 } else { old[old.len() - 1] }
-        if last > 0 && version_in(folder, id, last)?.text == body {
-            out.push(Stored { id: id.clone(), version: last, kind: kind.clone(), bytes: total, new: false })
-            continue
+    let out: Vec<Stored> = bmcli.publish.all({ mut files =>
+        let made: Vec<Stored> = []
+        for (id, kind, body, blobs) in ready {
+            let total = body.len()
+            solid(folder, "items/$id")?
+            for b in blobs { keep(mut files, folder, b)?; total += b.len() }
+            let old = versions_in(folder, id)?
+            let last = if old.is_empty() { 0 } else { old[old.len() - 1] }
+            if last > 0 && version_in(folder, id, last)?.text == body {
+                made.push(Stored { id: id.clone(), version: last, kind: kind.clone(), bytes: total, new: false })
+                continue
+            }
+            let top = bmcli.library.highest(folder, id) catch { e => fail io("read the library", e) }
+            if top >= 999999999 { fail bmcli.failure(bmcli.INVALID, "out_of_range", "\"$id\" has no version left") }
+            let dir = bmcli.library.item_dir(folder, id)
+            solid(folder, "items/$id/@${top + 1}.json")?
+            files.folder(dir)?
+            files.put(std.path.join(dir, "@${top + 1}.json"), body)?
+            made.push(Stored { id: id.clone(), version: top + 1, kind: kind.clone(), bytes: total, new: true })
         }
-        let top = bmcli.library.highest(folder, id) catch { e => fail io("read the library", e) }
-        if top >= 999999999 { fail bmcli.failure(bmcli.INVALID, "out_of_range", "\"$id\" has no version left") }
-        let dir = bmcli.library.item_dir(folder, id)
-        solid(folder, "items/$id/@${top + 1}.json")?
-        std.sys.Fs.make_dir_all(dir) catch { e => fail io("make $dir", e) }
-        bmcli.command.write(std.path.join(dir, "@${top + 1}.json"), body)?
-        out.push(Stored { id: id.clone(), version: top + 1, kind: kind.clone(), bytes: total, new: true })
-    }
+        made
+    })?
     if a.json { return bmcli.command.say(std.json.encode(AddReport { ok: true, folder, items: out }))? }
     for s in out {
         bmcli.command.say("lib:${s.id}@${s.version}  ${s.kind}  ${size(s.bytes)}  ${if s.new { "added to $folder" } else { "unchanged" }}")?
@@ -452,21 +480,14 @@ priv fn described(pack: std.json.Value, about: Option<str>) -> std.json.Value {
     .Object { keys: names, values: move out }
 }
 
-priv fn hash(bytes: [u8]) -> str {
-    let out = ""
-    let h = std.hash.blake3(bytes)
-    std.enc.push_hex_in(mut out, h, 32, .Lower)
-    out
-}
-
 /// Stores a file under the hash of what is in it, once.
-priv fn keep(folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Failure } {
+priv fn keep(mut files: bmcli.publish.Batch, folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Failure } {
     let dir = std.path.join(folder, "blobs")
-    let path = std.path.join(dir, hash(bytes))
-    solid(folder, "blobs/${hash(bytes)}")?
-    if (try std.sys.Fs.exists(path)) == .Ok(true) { return }
-    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make $dir", e) }
-    bmcli.command.write(path, bytes)?
+    let path = std.path.join(dir, bmcli.library.hash(bytes))
+    solid(folder, "blobs/${bmcli.library.hash(bytes)}")?
+    if files.has(path) || (try std.sys.Fs.exists(path)) == .Ok(true) { return }
+    files.folder(dir)?
+    files.put(path, bytes)?
 }
 
 pub fn remove(a: bmcli.LibRemove) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
@@ -589,10 +610,17 @@ pub fn bundle(a: bmcli.Bundle) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         std.json.Value.parse(text) ?? std.json.Value.Null
     }
     let to: Map<str, str> = Map.new()
+    let whole: u64 = 0
+    for id in o.files.files.keys_view() { if o.files.files.get_view(id) is .Some(b) { whole += b.len() } }
+    if whole > bmcli.library.ALL_BYTES { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the bundle would hold $whole bytes of files, over ${bmcli.library.ALL_BYTES}") }
     for id in o.files.files.keys_view() {
         to.insert(id.clone(), "data:application/octet-stream;base64,${std.enc.base64_str(o.files.files.lookup(id) ?? [], .Standard)}")
     }
-    let text = "${bm.pack.with_paths(value, to).encode()}\n"
+    // Each content is there once, and the other assets lead to it.
+    for id in o.files.same.keys_view() { to.insert(id.clone(), "${bm.pack.SHARED}${o.files.same.lookup(id) ?? ""}") }
+    // Lines are timed by their recordings, so without them it would be another film.
+    let takes: Vec<bm.spec.Take> = if o.scene is .Some(s) { o.files.voice.keep(bm.voice.wants_of(s)) } else { [] }
+    let text = "${bm.pack.with_takes(bm.pack.with_paths(value, to), takes).encode()}\n"
     bmcli.command.write(a.out, text)?
     if a.json { return bmcli.command.say("{\"ok\":true,\"bytes\":${text.len()}}")? }
     bmcli.command.say("${a.out} holds the whole scene: ${size(text.len())}")?

@@ -1,0 +1,70 @@
+namespace bm.chance_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+@overflow(wrap)
+fn step(x: u64) -> u64 { x + 0x9e3779b97f4a7c15 }
+
+test "the mixer is SplitMix64" {
+    // The first outputs that are published for the seed 1234567. Its state grows by the same step each time.
+    let state: u64 = 1234567
+    for want in [6457827717110365317u64, 3203168211198807973, 9817491932198370423, 4593380528125082431, 16408922859458223821] {
+        assert bm.chance.split_mix(state) == want
+        state = step(state)
+    }
+}
+
+const COUNT: u64 = 20000
+
+/// How the numbers of items go together with those that are `item` further, for purposes `purpose` apart and seeds
+/// `seed` and `other`: -1 to 1. By chance alone it stays under 0.03 for this many.
+fn tie(seed: u32, other: u32, item: u32, purpose: u32) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..COUNT {
+        let n = i.to_u32()
+        sum += (bm.chance.pick(n, 3, seed) - 0.5) * (bm.chance.pick(n + item, 3 + purpose, other) - 0.5)
+    }
+    bm.num.abs(12.0 * sum / COUNT.to_f64())
+}
+
+/// The same for one item over its purposes.
+fn row(seed: u32) -> f64 {
+    let sum: f64 = 0.0
+    for k in 0..COUNT { sum += (bm.chance.pick(3, k.to_u32(), seed) - 0.5) * (bm.chance.pick(3, k.to_u32() + 1, seed) - 0.5) }
+    bm.num.abs(12.0 * sum / COUNT.to_f64())
+}
+
+test "numbers spread evenly, and neighbours have nothing in common" {
+    for seed in [0u32, 1, 2, 977, 0xffffffff] {
+        for k in 0..12u32 {
+            let bins: Vec<f64> = Vec.filled(100, 0.0)
+            for i in 0..COUNT {
+                let v = bm.chance.pick(i.to_u32(), k, seed)
+                assert v >= 0.0 && v < 1.0
+                bins[(v * 100.0).to_u64()] += 1.0
+            }
+            // Chi squared with 99 degrees of freedom. One row in a million is over 180 or under 45.
+            let chi: f64 = 0.0
+            for b in bins { chi += (b - 200.0) * (b - 200.0) / 200.0 }
+            assert chi > 45.0 && chi < 180.0
+        }
+        assert tie(seed, seed, 1, 0) < 0.03 && tie(seed, seed, 2, 0) < 0.03 && tie(seed, seed, 0, 1) < 0.03
+        assert tie(seed, seed ^ 1, 0, 0) < 0.03 && tie(seed, bm.chance.branch(seed, 1), 0, 0) < 0.03 && row(seed) < 0.03
+    }
+}
+
+test "noise runs on before zero, stays in its range and never jumps" {
+    let last = bm.chance.noise(-40.0, 5)
+    for i in 1..=8000 {
+        let v = bm.chance.noise(-40.0 + i.to_f64() / 100.0, 5)
+        assert v >= -1.0 && v <= 1.0 && near(v, last, 0.0301)
+        last = v
+    }
+}
+
+test "branches of near seeds do not meet" {
+    let seen: Set<u32> = Set.new()
+    for seed in 0..60u32 { for part in 0..50u32 { let _ = seen.insert(bm.chance.branch(seed, part)) } }
+    // Of 3000 numbers out of 4 billion, two alike are a chance of one in a thousand.
+    assert seen.len() == 3000
+}

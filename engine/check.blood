@@ -7,6 +7,11 @@ pub const MAX_CHAIN: u64 = 64
 pub const MAX_TICKS: f64 = 1000000.0
 pub const MAX_SIDE: i64 = 16384
 pub const MAX_PIXELS: i64 = 67108864
+/// Pixels of all pictures of a scene together, and samples of all its sounds: an hour of stereo at 48 kHz. All of
+/// them are in memory at once. A file under several names counts once.
+pub const ALL_PIXELS: u64 = 268435456
+pub const ALL_SAMPLES: u64 = 345600000
+pub const SOUND_HINT: str = "that is an hour of stereo at 48 kHz: cut the files to what is heard, or make them mono"
 
 @derive(Copy, std.Eq, std.Show, std.Json)
 @std.Json(rename_all: "lowercase")
@@ -34,9 +39,17 @@ pub struct Note {
     file: str = ""
 }
 
-/// The bytes of each asset file, by asset id, and the recordings of the scene's lines.
+/// The bytes of each asset file, by asset id, and the recordings of the scene's lines. `same` leads from an
+/// asset to the one that has its bytes, when both name one file.
 /// In a `rehearsal` the actions are checked but not written.
-pub struct Assets { files: Map<str, Vec<u8>>, voice: bm.voice.Takes = bm.voice.Takes.none(), rehearsal: bool = false }
+pub struct Assets { files: Map<str, Vec<u8>>, voice: bm.voice.Takes = bm.voice.Takes.none(), rehearsal: bool = false, same: Map<str, str> = Map.new(), budget: Budget = Budget {} }
+
+/// What the assets of a scene can take together.
+@derive(Copy)
+pub struct Budget { pixels: u64 = ALL_PIXELS, samples: u64 = ALL_SAMPLES }
+
+/// The id that the bytes of an asset are kept under. A file that several assets name is there once.
+priv fn Assets.key(a: Assets, id: str) -> str { a.same.lookup(id) ?? id.clone() }
 
 pub fn Assets.none() -> Assets { Assets { files: Map.new() } }
 
@@ -129,6 +142,11 @@ pub fn Names.intern(mut s: Names, id: str) -> u32 {
     s.index.insert(id.clone(), i)
     s.list.push(id.clone())
     i
+}
+
+/// Another name for `first`.
+priv fn Names.alias(mut s: Names, id: str, first: str) {
+    if s.index.lookup(first) is .Some(i) && !s.index.contains(id) { s.index.insert(id.clone(), i) }
 }
 
 /// Single-letter edits from `a` to `b`, or `cap + 1` when there are more than `cap`.
@@ -275,6 +293,9 @@ priv struct Scope {
     actors: Names
     audio: Names
     sounds: Vec<bm.model.AudioFile>
+    budget: Budget
+    /// How many samples the sounds have so far.
+    samples: u64 = 0
 }
 
 /// An order with every parent before its children that keeps the given order where it can.
@@ -318,14 +339,76 @@ priv fn premultiply(mut px: Vec<u8>) {
 /// A path for a message. Data in the place of a path is too long for one.
 priv fn shown(path: str) -> str { if path.starts_with("data:") { "the data of the asset" } else { "the file \"$path\"" } }
 
+/// For each asset, the first one with the same content, which is itself for most.
+priv fn owners(s: bm.spec.Scene, files: Assets) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let sizes: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..s.assets.len() {
+        let key = files.key(s.assets[i].id)
+        let own = i
+        if files.files.get_view(key) is .Some(b) && !b.is_empty() {
+            let alike: Vec<u64> = sizes.lookup(b.len()) ?? []
+            for k in alike {
+                if s.assets[k].kind != s.assets[i].kind { continue }
+                let first = files.key(s.assets[k].id)
+                if first == key || (files.files.get_view(first) is .Some(c) && c == b) { own = k; break }
+            }
+            if own == i { alike.push(i); sizes.insert(b.len(), move alike) }
+        }
+        out.push(own)
+    }
+    out
+}
+
+/// Adds up what the assets take when they are unpacked, by their headers alone. False when it is too much, with a
+/// note on each asset that there is no room for.
+priv fn fits(mut n: Notes, s: bm.spec.Scene, files: Assets, owner: Vec<u64>, mut scope: Scope) -> bool {
+    let pixels: u64 = 0
+    let ok = true
+    for i in 0..s.assets.len() {
+        if owner[i] != i { continue }
+        let .Some(b) = files.files.get_view(files.key(s.assets[i].id)) else { continue }
+        let at = "/assets/$i/path"
+        match s.assets[i].kind {
+            .Image => {
+                let .Ok(h) = try image.inspect(b.view_of(), image.Caps { max_pixels: MAX_PIXELS.to_u64() }) else { continue }
+                let own = h.w.to_u64() * h.h.to_u64()
+                if pixels + own <= files.budget.pixels { pixels += own; continue }
+                ok = false
+                n.err(.OutOfRange, at, "the picture is ${h.w} by ${h.h}, and with those before it the scene has over ${files.budget.pixels} pixels", "make the pictures smaller: twice the size at which they are shown is enough")
+            }
+            .Audio => {
+                let own = samples_of(b.view_of())
+                if scope.samples + own <= files.budget.samples { scope.samples += own; continue }
+                ok = false
+                too_much_sound(mut n, at, files.budget)
+            }
+            .Font => {}
+        }
+    }
+    ok
+}
+
 priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) -> Vec<bm.model.Image> {
     let out: Vec<bm.model.Image> = []
     let seen = Names.new()
+    let owner = owners(s, files)
+    // When it is too much, nothing is unpacked: the scene is refused anyway.
+    let room = fits(mut n, s, files, owner, mut scope)
     for i in 0..s.assets.len() {
         let a = s.assets[i]
         let at = "/assets/$i"
         let _ = seen.add(a.id, mut n, at)
-        let bytes: Vec<u8> = files.files.lookup(a.id) ?? []
+        if owner[i] != i {
+            let first = s.assets[owner[i]].id
+            match a.kind {
+                .Audio => scope.audio.alias(a.id, first),
+                .Font => scope.fonts.alias(a.id, first),
+                .Image => scope.images.alias(a.id, first),
+            }
+            continue
+        }
+        let bytes: Vec<u8> = files.files.lookup(files.key(a.id)) ?? []
         if bytes.is_empty() {
             n.err(.BadAsset, "$at/path", "${shown(a.path)} was not read",
                 "the path counts from the file that names it")
@@ -333,6 +416,7 @@ priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) 
         match a.kind {
             .Audio => {
                 let _ = scope.audio.intern(a.id)
+                if !room { bytes.clear() }
                 let wav = audio_file(mut n, bytes, a.path, at)
                 scope.sounds.push(bm.model.AudioFile { id: a.id.clone(), wav })
             }
@@ -345,13 +429,13 @@ priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) 
                 let w: u32 = 1
                 let h: u32 = 1
                 let pixels: Vec<u8> = Vec.filled(4, 0)
-                if !bytes.is_empty() {
+                if room && !bytes.is_empty() {
                     let caps = image.Caps { max_pixels: MAX_PIXELS.to_u64() }
-                    match (try image.decode(bytes, caps)) {
+                    match move (try image.decode(bytes, caps)) {
                         .Ok(img) => {
                             w = img.w
                             h = img.h
-                            pixels = img.pixels.clone()
+                            pixels = img.pixels
                             premultiply(mut pixels)
                         }
                         .Err(e) => n.err(.BadAsset, "$at/path", "${shown(a.path)} is not a readable image: $e",
@@ -433,7 +517,7 @@ priv fn build(s: bm.spec.Scene, files: Assets, fits: Vec<Vec<Fit>>, move n: Note
     let scope = Scope {
         rehearsal: files.rehearsal, moments: [], acted: 0.0,
         images: Names.new(), fonts: Names.new(), font_bytes: [], sizes: [], layers: Names.new(),
-        paths: Names.new(), rigs: Names.new(), actors: Names.new(), audio: Names.new(), sounds: [],
+        paths: Names.new(), rigs: Names.new(), actors: Names.new(), audio: Names.new(), sounds: [], budget: files.budget,
     }
     let background = n.maybe_paint(s.canvas.background, Names.new(), "/canvas", "background")
     let images = assets(mut n, s, files, mut scope)

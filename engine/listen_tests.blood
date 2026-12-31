@@ -439,3 +439,135 @@ test "a ball that is struck needs no sound beside that of the blow" {
         assert codes(p) == says
     }
 }
+
+/// A voice from tick 20 whose file begins and has pauses of `quiet` ticks, and a mouth that follows it `off` ticks late.
+priv fn follower(quiet: i64, off: i64, keyed: bool) -> Vec<bm.critique.Finding> {
+    // Said, not said, said, each with the silence of a real recording around it.
+    let words: Vec<(i64, i64)> = [(quiet, 24), (2 * quiet + 24, 26), (3 * quiet + 50, 22)]
+    let long = 4 * quiet + 72
+    let x: Vec<f32> = Vec.filled(long.to_u64() * 1000, 0.0f32)
+    let d = Dice.new(71 + quiet.to_u64())
+    for (at, n) in words {
+        // Each word begins and ends with a loud sound, so that the pauses are as long as they are written.
+        let said = talk(mut d, n.to_f64() / 24.0, 24000.0)
+        for i in 0..said.len() {
+            let edge = i < 2400 || i + 2400 >= said.len()
+            x[at.to_u64() * 1000 + i] = if edge { (0.35 * std.f64.sin(i.to_f64() * 0.06)).to_f32() } else { said[i] }
+        }
+    }
+    let s = bm.preset.humanoid()
+    s.duration = 20 + long + 50
+    s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+    s.actors[0].actions = []
+    s.actors[0].say = []
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+    if keyed {
+        let list: Vec<(i64, str)> = [(4, "m")]
+        for (at, n) in words {
+            let t = 20 + at + off
+            let k = 0i64
+            while k < n - 2 { list.push((t + k, ["a", "e", "m", "o"][(k / 3 % 4).to_u64()].clone())); k += 3 }
+            list.push((t + n, "m"))
+        }
+        list.push((20 + long + off, "rest"))
+        for (t, shape) in list {
+            let slots: Map<str, bm.spec.SlotPose> = Map.new()
+            slots.insert("mouth", bm.spec.SlotPose { attachment: .Some(shape.clone()) })
+            s.actors[0].keys.push(bm.spec.Key { t, slots })
+        }
+    } else { s.actors[0].say = [bm.spec.Say { start: .Some(20 + off), track: .Some("a1") }] }
+    s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 20 }] })
+    let all = bm.check.Assets.none()
+    all.files.insert("v", as_file(x, 24000))
+    let c = bm.check.compile(s, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return [] }
+    heard(bm.eval.prepare(move m))
+}
+
+@timeout(ms: 90000)
+test "closed lips before a line and in its pauses are no speech" {
+    for quiet in [7i64, 12, 19, 26] {
+        for keyed in [false, true] {
+            let r = follower(quiet, 0, keyed)
+            for f in r { if f.part == "hero" { let _ = dbg("quiet $quiet keyed $keyed ${f.from}:${f.to} ${f.message}") } }
+            assert !r.any({ f => f.part == "hero" })
+        }
+        assert follower(quiet, 10, true).any({ f => f.code is .OffSync && f.part == "hero" && f.value < 0.0 })
+        assert follower(quiet, -10, true).any({ f => f.code is .OffSync && f.part == "hero" && (f.value > 0.0) })
+    }
+}
+
+/// A ball that lands at tick 30 with its sound, and is hit by nothing at 44, where a second sound is. There it takes on
+/// another shape, or goes out, or nothing is seen at all.
+priv fn turned(more: str) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let disc = "\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 -20h40v40h-40Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#aa3322\"}}]}"
+    ready("{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":90,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",$disc},{\"slot\":\"s\",\"name\":\"b\",${disc.replace("-20 -20h40v40h-40", "-30 -10h60v20h-60")}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":300,\"y\":60,\"ease\":\"in\"},{\"t\":30,\"y\":440}$more]}],\"audio\":{\"auto\":false,\"sounds\":[{\"start\":44,\"type\":\"click\"}]}}", [], bm.voice.Takes.none())?
+}
+
+test "a sound that comes with a change of its own does not belong to an earlier landing" {
+    let swap = ",{\"t\":44,\"slots\":{\"s\":{\"attachment\":\"b\"}}}"
+    let morph = ",{\"t\":44,\"slots\":{\"s\":{\"morph\":{\"to\":\"b\"}}}},{\"t\":54,\"slots\":{\"s\":{\"morph\":{\"at\":1}}}}"
+    let gone = ",{\"t\":44,\"visible\":false}"
+    for more in [swap, morph, gone] { assert !codes(turned(more)?).contains("off_sync") }
+    // Nothing happens there but the late sound.
+    assert codes(turned("")?) == "off_sync"
+}
+
+@timeout(ms: 60000)
+test "a line that is said with shut lips is told at its place" {
+    // Somebody who hums has shut lips.
+    for (text, shut) in [("mmm mmm mmm", true), ("we are all there", false)] {
+        let d = Dice.new(5)
+        let s = bm.preset.humanoid()
+        s.duration = 120
+        s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+        s.actors[0].actions = []
+        s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+        s.actors[0].say = [bm.spec.Say { start: .Some(40), text: .Some(text.clone()), track: .Some("a1"), duration: .Some(36) }]
+        s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 40 }] })
+        let all = bm.check.Assets.none()
+        all.files.insert("v", as_file(talk(mut d, 1.5, 24000.0), 24000))
+        let c = bm.check.compile(s, all)
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { assert false; return }
+        assert heard(bm.eval.prepare(move m)).any({ f => f.code is .OffSync && f.part == "hero" && f.from >= 38 && f.to <= 78 }) == shut
+    }
+}
+
+test "small hops belong to their landing" {
+    // It lands at 30, which is heard, and hops once more 5 or 12 ticks later.
+    for (hop, says) in [(5u64, ""), (12, "unheard")] {
+        let p = ready("{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":90,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 -20h40v40h-40Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#aa3322\"}}]}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":300,\"y\":40,\"ease\":\"in\"},{\"t\":30,\"y\":440,\"ease\":\"out\"},{\"t\":${30 + hop / 2 + 1},\"y\":370,\"ease\":\"in\"},{\"t\":${30 + hop + 1},\"y\":440}]}],\"audio\":{\"auto\":false,\"sounds\":[{\"start\":30,\"type\":\"hit\"}]}}", [], bm.voice.Takes.none())?
+        assert codes(p) == says
+    }
+}
+
+@timeout(ms: 60000)
+test "a mouth that is not seen is not judged, and the report says so" {
+    // The line runs from 40 to 88. The actor is hidden from `off` up to `on`.
+    for (text, off, on) in [("mmm mmm mmm mmm", 1i64, 120i64), ("we are all there now", 1, 120), ("we are all there now", 1, 66), ("we are all there now", 62, 120)] {
+        let d = Dice.new(5)
+        let s = bm.preset.humanoid()
+        s.duration = 130
+        s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+        s.actors[0].actions = []
+        s.actors[0].keys = [
+            bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }, bm.spec.Key { t: off, visible: .Some(false) }, bm.spec.Key { t: on, visible: .Some(true) },
+        ]
+        s.actors[0].say = [bm.spec.Say { start: .Some(40), text: .Some(text.clone()), track: .Some("a1"), duration: .Some(48) }]
+        s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 40 }] })
+        let all = bm.check.Assets.none()
+        all.files.insert("v", as_file(talk(mut d, 2.0, 24000.0), 24000))
+        let c = bm.check.compile(s, all)
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { assert false; return }
+        let pile = bm.critique.Pile.new(0, 130)
+        let cover = bm.critique.Coverage.new(0, 130, 130)
+        bm.listen.judge(bm.eval.prepare(move m), mut pile, mut cover)
+        for f in pile.items { if f.part == "hero" { let _ = dbg("$text $off:$on ${f.from}:${f.to} ${f.message}") } }
+        assert !pile.items.any({ f => f.part == "hero" })
+        assert cover.skipped.any({ q => q.check == "lips" && q.actor == "hero" && q.from >= std.num.max(off, 38).to_u64() && q.to <= std.num.min(on, 90).to_u64() })
+        assert cover.checks.any({ q => q.check == "lips" && q.judged < q.due })
+    }
+}

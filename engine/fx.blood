@@ -3,10 +3,10 @@
 namespace bm.fx
 
 /// The most particles that one emitter, and all effects running together, should keep alive.
-const MAX_LIVE: f64 = 65536.0
-const MAX_ALL: f64 = 200000.0
+const MAX_LIVE: f64 = 50000.0
+const MAX_ALL: f64 = 150000.0
 /// The most numbers that one emitter may try in a frame.
-const MAX_TRIED: f64 = 262144.0
+const MAX_TRIED: f64 = 250000.0
 
 /// Lower than any place in a scene.
 const NO_FLOOR: f64 = 1000000000000000000.0
@@ -106,28 +106,20 @@ priv fn span(e: bm.model.Effect) -> f64 {
     bm.num.max(0.0, e.duration - e.delay) * e.pace + e.ahead
 }
 
-/// A seed for use `k` of item `n`. Wraps, so that long scenes cannot overflow it.
-@overflow(wrap)
-priv fn mix_seed(seed: u32, n: u32, k: u32) -> u32 { seed + n * k }
+/// The seed of item `n` for purpose `k`.
+priv fn own_seed(seed: u32, n: u32, k: u32) -> u32 { bm.chance.branch(bm.chance.branch(seed, k), n) }
 
-@overflow(wrap)
+/// Every emitter of every effect has a row of numbers of its own.
 priv fn layer_seed(seed: u32, salt: u32, effect: u64, layer: u64) -> u32 {
-    let base = ((seed + 1) * 2654435761 + (effect + 1).to_u32() * 40503) ^ salt
-    (base + (layer + 1).to_u32() * 97531) & 0xffffff
+    let own = bm.chance.branch(bm.chance.branch(seed, salt), effect.to_u32())
+    bm.chance.branch(own, layer.to_u32())
 }
 
 /// What a unique effect adds to its seed: its own name, and the name of the actor it is on.
-@overflow(wrap)
+/// A slash in either name could be the one between them, so then the length of the first goes before both.
 pub fn salt(id: str, actor: str) -> u32 {
-    (fnv(id) * 0x9e3779b9) ^ (if actor.is_empty() { 0 } else { fnv(actor) * 0x85ebca6b })
-}
-
-/// FNV-1a.
-@overflow(wrap)
-priv fn fnv(s: str) -> u32 {
-    let h: u32 = 2166136261
-    for i in 0..s.len() { h = (h ^ s.byte(i).to_u32()) * 16777619 }
-    h
+    let plain = !id.contains("/") && !actor.contains("/")
+    bm.chance.name(if plain { "$id/$actor" } else { "${id.len()}/$id/$actor" })
 }
 
 /// The colour at `age` (0 to 1) along a list of colours.
@@ -186,7 +178,7 @@ priv fn zigzag(a: bm.num.Vec2, b: bm.num.Vec2, sway: f64, n: u32, seed: u32) -> 
         let next: Vec<bm.num.Vec2> = [out[0]]
         for i in 1..out.len() {
             let (p, q) = (out[i - 1], out[i])
-            let k = (bm.brush.rand(n, (round * 64 + i).to_u32(), seed) - 0.5) * 2.0 * sway
+            let k = (bm.chance.pick(n, (round * 64 + i).to_u32(), seed) - 0.5) * 2.0 * sway
             next.push(bm.num.vec2((p.x + q.x) / 2.0 - (q.y - p.y) * k, (p.y + q.y) / 2.0 + (q.x - p.x) * k))
             next.push(q)
         }
@@ -222,15 +214,15 @@ priv fn smoke(
     at: bm.num.Vec2, size: f64, n: u32, seed: u32, age: f64, rgba: u32, blend: bm.spec.Blend, tf: svg.Transform,
     mut out: Vec<bm.draw.Item>,
 ) {
-    let first = bm.brush.rand(n, 4, seed) * bm.num.TAU
-    let roll = (bm.brush.rand(n, 5, seed) - 0.5) * 0.06 * age
+    let first = bm.chance.pick(n, 4, seed) * bm.num.TAU
+    let roll = (bm.chance.pick(n, 5, seed) - 0.5) * 0.06 * age
     for i in 0..=LOBES {
         let (x, y, r, color) = (at.x, at.y, size * 0.36, bm.draw.fade(rgba, 0.75))
         if i > 0 {
             let k = i.to_f64()
-            let wave = bm.camera.noise(age * 0.07 + k * 5.0, mix_seed(seed, n, 3))
+            let wave = bm.chance.noise(age * 0.07 + k * 5.0, own_seed(seed, n, 3))
             let a = first + roll + k * bm.num.TAU / LOBES.to_f64() + 0.5 * wave
-            r = size * (0.2 + 0.05 * bm.camera.noise(age * 0.09 + k * 11.0, mix_seed(seed, n, 4)))
+            r = size * (0.2 + 0.05 * bm.chance.noise(age * 0.09 + k * 11.0, own_seed(seed, n, 4)))
             // Never farther out than the edge of the whole puff.
             x += (size / 2.0 - r) * std.f64.cos(a)
             y += (size / 2.0 - r) * std.f64.sin(a)
@@ -245,8 +237,8 @@ priv fn petal(
     at: bm.num.Vec2, ground: f64, size: f64, n: u32, seed: u32, time: f64, spin: f64, rgba: u32,
     blend: bm.spec.Blend, tf: svg.Transform, mut out: Vec<bm.draw.Item>,
 ) {
-    let turn = bm.brush.rand(n, 4, seed) * bm.num.TAU + spin * time
-    let flip = std.f64.cos(bm.brush.rand(n, 6, seed) * bm.num.TAU + (0.1 + 0.12 * bm.brush.rand(n, 10, seed)) * time)
+    let turn = bm.chance.pick(n, 4, seed) * bm.num.TAU + spin * time
+    let flip = std.f64.cos(bm.chance.pick(n, 6, seed) * bm.num.TAU + (0.1 + 0.12 * bm.chance.pick(n, 10, seed)) * time)
     let (s, c) = (std.f64.sin(turn), std.f64.cos(turn))
     let (long, wide) = (size / 2.0, size * 0.3 * bm.num.max(0.2, bm.num.abs(flip)))
     let y = bm.num.min(at.y, ground - bm.num.abs(s) * long - bm.num.abs(c) * wide)
@@ -274,8 +266,8 @@ priv fn particle(
     mut drops: Vec<bm.liquid.Drop>, mut out: Vec<bm.draw.Item>,
 ) {
     let u = age / life
-    let speed = bm.num.lerp(e.speed0, e.speed1, bm.brush.rand(n, 2, seed))
-    let way = e.direction + (bm.brush.rand(n, 3, seed) - 0.5) * e.spread
+    let speed = bm.num.lerp(e.speed0, e.speed1, bm.chance.pick(n, 2, seed))
+    let way = e.direction + (bm.chance.pick(n, 3, seed) - 0.5) * e.spread
     let (vx, vy) = (speed * std.f64.cos(way), speed * std.f64.sin(way))
     let ground: f64 = if e.floor is .Some(f) { f } else { NO_FLOOR }
     // One born below the floor starts on it.
@@ -291,8 +283,8 @@ priv fn particle(
         // The air has no hold on a piece that has landed.
         let air = bm.num.min(age, fall.land)
         let sway = e.turbulence * bm.num.min(air, 20.0) * 0.6
-        x += sway * bm.camera.noise(air * 0.08, mix_seed(seed, n, 2))
-        let lift = sway * bm.camera.noise(air * 0.08, mix_seed(seed ^ 0x5bd1e995, n, 2))
+        x += sway * bm.chance.noise(air * 0.08, own_seed(seed, n, 2))
+        let lift = sway * bm.chance.noise(air * 0.08, own_seed(seed, n, 1))
         y += if e.floor is .None { lift } else { lift * bm.num.unit((ground - y) / 20.0) }
     }
     let size = bm.num.lerp(e.size0, e.size1, u)
@@ -322,8 +314,8 @@ priv fn particle(
         return
     }
     let turning = bm.num.min(age, fall.rest)
-    let spin = if e.spin is .Some(r) { bm.num.lerp(r.0, r.1, bm.brush.rand(n, 5, seed)) } else {
-        (bm.brush.rand(n, 5, seed) - 0.5) * 0.5
+    let spin = if e.spin is .Some(r) { bm.num.lerp(r.0, r.1, bm.chance.pick(n, 5, seed)) } else {
+        (bm.chance.pick(n, 5, seed) - 0.5) * 0.5
     }
     match e.look {
         .Disc => {
@@ -358,12 +350,12 @@ priv fn particle(
         .Smoke => smoke(bm.num.vec2(x, y), size, n, seed, age, rgba, e.blend, tf, mut out),
         .Petal => petal(bm.num.vec2(x, y), ground, size, n, seed, turning, spin, rgba, e.blend, tf, mut out),
         .Shard => {
-            let turn = bm.brush.rand(n, 4, seed) * bm.num.TAU + spin * turning
+            let turn = bm.chance.pick(n, 4, seed) * bm.num.TAU + spin * turning
             let corners: Vec<bm.num.Vec2> = []
             let low: f64 = 0.0
             for k in 0..4u64 {
                 let a = turn + k.to_f64() * bm.num.PI / 2.0
-                let d = size * (if k % 2 == 0 { 0.8 } else { 0.35 + 0.2 * bm.brush.rand(n, 6, seed) })
+                let d = size * (if k % 2 == 0 { 0.8 } else { 0.35 + 0.2 * bm.chance.pick(n, 6, seed) })
                 corners.push(bm.num.vec2(d * std.f64.cos(a), d * std.f64.sin(a)))
                 low = bm.num.max(low, corners[k].y)
             }
@@ -375,7 +367,7 @@ priv fn particle(
         .Bolt => {
             let end = bm.num.vec2(x + size * std.f64.cos(way), y + size * std.f64.sin(way))
             // A new shape every second tick makes it flicker.
-            let shape = mix_seed(seed, (age / 2.0).floor().to_u32(), 7919)
+            let shape = own_seed(seed, (age / 2.0).floor().to_u32(), 5)
             let wide = bm.num.max(2.0, size * 0.08)
             let path = line([
                 bm.num.vec2(q.x, bm.num.min(q.y, ground - wide / 2.0)) for q in zigzag(bm.num.vec2(x, y), end, 0.35, n, shape)
@@ -393,7 +385,7 @@ priv fn beam_tip(p: bm.eval.Prepared, mut past: Past, e: bm.model.Effect, b: bm.
     let k = bm.num.unit((u - e.start - b.charge) / b.travel)
     let from = locate(p, mut past, e.layer, e.target, tick_at(e, u))
     let to = locate(p, mut past, e.layer, b.aim, tick_at(e, u))
-    from.lerp(to, 1.0 - (1.0 - k) * (1.0 - k))
+    from.lerp(to, 1.0 - (1.0 - k) * (1.0 - k) * (1.0 - k))
 }
 
 /// Draws emitter `layer` of an effect. `t` is effect time.
@@ -437,10 +429,10 @@ priv fn emit(
         // Only the hash wraps. The birth time needs the number itself.
         let n = order.to_u64().to_u32()
         i += stride
-        if keep < 1.0 && bm.brush.rand(n, 9, seed) >= keep { continue }
+        if keep < 1.0 && bm.chance.pick(n, 9, seed) >= keep { continue }
         let birth = start
-        if steady { birth += (order + bm.brush.rand(n, 0, seed)) / e.rate } else { birth += bm.brush.rand(n, 0, seed) * e.jitter }
-        let life = bm.num.lerp(e.life0, e.life1, bm.brush.rand(n, 1, seed))
+        if steady { birth += (order + bm.chance.pick(n, 0, seed)) / e.rate } else { birth += bm.chance.pick(n, 0, seed) * e.jitter }
+        let life = bm.num.lerp(e.life0, e.life1, bm.chance.pick(n, 1, seed))
         let age = t - birth
         if age < 0.0 || age >= life { continue }
         // A particle starts where its target was at its birth. An explosion stays where it went off,
@@ -448,7 +440,7 @@ priv fn emit(
         let own: f64 = if !e.trail { t } else if fx.anchored { fx.start + fx.ahead } else { birth }
         let from = tick_at(fx, own)
         let at = if fx.beam is .Some(b) { beam_tip(p, mut past, fx, b, own) }
-            else if e.bones { on_bones(p, mut past, fx.layer, fx.target, from, bm.brush.rand(n, 7, seed), bm.brush.rand(n, 8, seed)) }
+            else if e.bones { on_bones(p, mut past, fx.layer, fx.target, from, bm.chance.pick(n, 7, seed), bm.chance.pick(n, 8, seed)) }
             else { locate(p, mut past, fx.layer, fx.target, from) }
         particle(e, at, n, seed, age, life, tf, fx.liquid is .Some(_), mut drops, mut out)
         drawn += 1.0
@@ -491,7 +483,7 @@ priv fn crowds(p: bm.eval.Prepared, fx: bm.model.Effect) -> f64 {
 priv fn toward_white(c: u32, k: f64) -> u32 { bm.channel.mix_color(c, 0xffffffff, k) }
 
 priv fn beam(
-    p: bm.eval.Prepared, mut past: Past, fx: bm.model.Effect, b: bm.model.Beam, t: f64, tf: svg.Transform,
+    p: bm.eval.Prepared, mut past: Past, fx: bm.model.Effect, index: u64, b: bm.model.Beam, t: f64, tf: svg.Transform,
     mut out: Vec<bm.draw.Item>,
 ) {
     let age = t - fx.start
@@ -508,7 +500,7 @@ priv fn beam(
             path: disc(from.x, from.y, ball * 0.4), tf, rule: .NonZero, paint: .Solid(0xffffffff), blend: .Normal,
         })
     }
-    let open = bm.num.unit((age - b.charge + 1.0) / 3.0) * off
+    let open = bm.num.smooth((age - b.charge + 1.0) / 4.0) * off
     if age < b.charge || open <= 0.0 { return }
     let to = beam_tip(p, mut past, fx, b, t)
     let run = from.dist(to)
@@ -521,7 +513,7 @@ priv fn beam(
     if b.style is .Lightning {
         let paths: Vec<svg.PathBuf> = []
         for k in 0..b.arcs {
-            let shape = mix_seed(fx.seed ^ fx.salt, (t / 2.0).floor().to_u32(), 7919)
+            let shape = own_seed(layer_seed(fx.seed, fx.salt, index, 0), (t / 2.0).floor().to_u32(), 5)
             paths.push(line(zigzag(from, to, 0.12 * bm.num.max(0.2, b.wobble), k, shape)))
         }
         out.push(.Push(move halo))
@@ -646,7 +638,7 @@ pub fn draw(p: bm.eval.Prepared, t: f64, index: u64, tf: svg.Transform, mut out:
     if k <= 0.0 { return }
     let from = out.len()
     let past = Past.new()
-    if fx.beam is .Some(b) { beam(p, mut past, fx, b, u, tf, mut out) }
+    if fx.beam is .Some(b) { beam(p, mut past, fx, index, b, u, tf, mut out) }
     let drops: Vec<bm.liquid.Drop> = []
     for n in 0..fx.emitters.len() { emit(p, mut past, index, n, u, tf, mut drops, mut out) }
     if fx.liquid is .Some(l) {

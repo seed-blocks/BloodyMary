@@ -2,9 +2,9 @@
 
 ## Install
 
-BloodyMary is before its first release, so there is no download yet (https://bloodymary.dev is to carry it). `bm` is one file without dependencies. Build it from the source: install the Blood toolchain named in `workspace.blood`, then in the repository `blood build bmcli.main -o ./out/bm`, and put it on the `PATH`.
+There is no public download yet, and how to get access is not decided. `bm` is one file without dependencies. If you have the repository, build it from the source: install the Blood toolchain named in `workspace.blood`, then in the repository `blood build bmcli.main -o ./out/bm`, and put it on the `PATH`.
 
-`bm --version` proves it. MP4 and WebM also need `ffmpeg` on the `PATH`; stills, GIF, APNG, SVG and WAV do not. Spoken lines need [Vois Studio](https://vois.so); see `sound.md`. If `bm` cannot be installed, say so and use another tool; do not write a scene that nobody can render.
+`bm --version` proves it. MP4, WebM and sounds that are not WAV, such as an MP3 track, also need `ffmpeg` on the `PATH`, whatever you render; stills, GIF, APNG and SVG of a scene do not. Spoken lines need [Vois Studio](https://vois.so); see `sound.md`. If `bm` cannot be installed, say so and use another tool; do not write a scene that nobody can render.
 
 ## Outputs
 
