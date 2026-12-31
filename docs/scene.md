@@ -618,26 +618,26 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `c
 
 ## Notes from `bm critique`
 
-`bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
+`bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style; a `note` says what was seen and is probably meant, such as a held title card, a sign that blinks again and again, or a foot that shifts between two poses. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
 
 | Code | Meaning | What to do |
 |---|---|---|
 | `foot_slide` | a foot moves along the ground, or along the support its contact names | move the actor at the clip's speed, or pin the foot with `contacts` |
-| `pop` | a part jumps for one tick, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
+| `pop` | a part, or a thing without a skeleton, jumps, turns or changes its size in one tick, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
 | `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
 | `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
-| `slouch` | the line from hip to head leans over 20 degrees in a walk or a stand | bring the spine angles closer to upright |
+| `slouch` | the line from hip to head leans over 20 degrees in a walk, or nearly all the time that the figure stands | bring the spine angles closer to upright |
 | `bent_knees`, `stiff_legs` | the standing knee never gets nearly straight; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
 | `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
-| `frozen` | a large figure does not move for 24 ticks | loop a clip that breathes, or add a blink |
+| `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on | loop a clip that breathes, or add a blink; give the thing its next key |
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
-| `off_screen`, `tiny` | the camera misses the figure, its head or its feet; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
-| `unread` | an attachment, expression or skin shows for under 3 ticks | hold it for 3 ticks |
+| `off_screen`, `tiny` | the camera misses the figure, its head or its feet, or a thing rests partly outside; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
+| `unread` | an attachment, expression or skin shows for under 3 ticks, or an eighth of a second below 24 fps | hold it longer |
 | `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
 | `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
 
-`--strict` exits with 1 when there is a fault or low coverage, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
+`--strict` exits with 1 when there is a fault or low coverage, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. Only what `--actor` and `--frames` ask for takes a place among them. A walk on the spot over a moving background counts as `foot_slide`.
 
 `--json` adds `metrics` for each character. Lengths are in leg lengths, so rigs compare, and a number that the scene does not show is null.
 
@@ -666,21 +666,21 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 | `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks | remove the key that the hint names, or hold it for 4 ticks |
 | `blank`, `still` | only the background shows; not one pixel changes for 2 s | bring something in, keep something alive, or cut the time |
 | `threads` | drops of a liquid that lie apart hang together for a moment | lower `smoothing` or raise `threshold` |
-| `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something | move it, or raise its layer or `z` |
+| `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something, or on another text | move it, or raise its layer or `z` |
 | `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
-| `text_brief` | shorter than 0.25 s and a second for each 25 characters | hold it, or use fewer words |
+| `text_brief` | shorter than 0.25 s and a second for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
 | `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
-| `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside | export the file again; add a short fade |
+| `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
 | `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |
-| `masked` | words less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
-| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall or mouth | move it by the ticks in the hint, or bind it to a beat |
-| `unheard` | a blow, an explosion or most footfalls without any sound | set `auto`, or add a sound there |
+| `masked` | words, in a line or in any track that sounds like a voice, less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
+| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall, bounce or landing; a mouth that starts before or after its voice | move it by the ticks in the hint, or bind it to a beat |
+| `unheard` | a blow, an explosion, a bounce or most footfalls without any sound; a mouth that moves while nobody speaks | set `auto`, or add a sound there |
 
 `--strips DIR` writes up to 6 pictures of 12 consecutive frames, cut around the worst findings and the fastest moments. The report names each one with its ticks. **Look at them**: they show what a still for every second misses. The MCP tool `critique` takes `"full": true` and answers with the same JSON and the pictures themselves. For programs, `bm.critique.watch`, `bm.look` and `bm.listen` are the same judges as functions.
 
 **It measures defects, not taste.** It does not know whether a pose is strong, a joke lands or the music fits. No fault means that nothing broke, not that it is good.
 
-It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
+It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song; a mouth that is not a slot called `mouth` or the one of `speech`; two texts that share an actor and lie on each other.
 
 ## Rendering
 
