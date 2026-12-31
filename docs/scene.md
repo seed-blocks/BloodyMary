@@ -239,7 +239,7 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 
 ## Feet that do not slide
 
-Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 5.5 pixels a tick. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
+Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 7.333 pixels a tick, and its `run` 23.25. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
 ### Contacts
 

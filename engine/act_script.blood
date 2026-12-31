@@ -87,6 +87,19 @@ pub struct Script {
     firm: bool = false
     /// The hand goes in a line, so the parts of the arm move together.
     straight: bool = false
+    /// The beat before a blow. The rest of the body unwinds from it this much earlier than the arm that strikes.
+    windup: u64 = 0
+    lead: f64 = 0.0
+    /// The back hand strikes.
+    swapped: bool = false
+}
+
+/// When beat `k` comes for part `i`.
+pub fn Script.time(s: Script, k: u64, i: u64) -> f64 {
+    let t = s.beats[k].t
+    if s.lead <= 0.0 || k != s.windup { return t }
+    let arm = if s.swapped { i >= 11 && i <= 13 } else { (i >= 8 && i <= 10) || i == 14 }
+    if arm { t } else { t - s.lead }
 }
 
 pub fn Script.end(s: Script) -> f64 {
@@ -96,28 +109,20 @@ pub fn Script.end(s: Script) -> f64 {
     end
 }
 
-/// Starts everything `w` ticks later.
-pub fn Script.delay(mut s: Script, w: f64) {
-    for b in mut s.beats { b.t += w }
-    for k in mut s.front { k.t += w }
-    for k in mut s.back { k.t += w }
-    if s.flight is .Some(f) { s.flight = .Some(Flight { go: f.go + w, off: f.off + w, down: f.down + w }) }
-}
-
 /// The value of one part of the pose. It waits in the first beat, and later beats join smoothly.
 pub fn Script.part(s: Script, i: u64, e: f64) -> f64 {
     let t = e - if s.straight && i >= 8 { 3.0 } else { LAG[i] }
     let n = s.beats.len()
     let k: u64 = 0
-    while k < n && s.beats[k].t <= t { k += 1 }
+    while k < n && s.time(k, i) <= t { k += 1 }
     if k == 0 { return s.beats[0].p.list()[i] }
-    let a = s.beats[k - 1]
-    let v = a.p.list()[i]
+    let from = s.time(k - 1, i)
+    let v = s.beats[k - 1].p.list()[i]
     if k == n { return v }
-    let b = s.beats[k]
-    let before = if k >= 2 { near(s.beats[k - 2].p.list()[i], a.t - s.beats[k - 2].t) } else { Option<bm.ease.Near>.None }
-    let after = if k + 1 < n { near(s.beats[k + 1].p.list()[i], s.beats[k + 1].t - b.t) } else { Option<bm.ease.Near>.None }
-    bm.ease.auto(v, b.p.list()[i], b.t - a.t, (t - a.t) / (b.t - a.t), before, after)
+    let to = s.time(k, i)
+    let before = if k >= 2 { near(s.beats[k - 2].p.list()[i], from - s.time(k - 2, i)) } else { Option<bm.ease.Near>.None }
+    let after = if k + 1 < n { near(s.beats[k + 1].p.list()[i], s.time(k + 1, i) - to) } else { Option<bm.ease.Near>.None }
+    bm.ease.auto(v, s.beats[k].p.list()[i], to - from, (t - from) / (to - from), before, after)
 }
 
 priv fn planted(t: f64, front: f64, back: f64) -> (Vec<Step>, Vec<Step>) {
@@ -293,7 +298,7 @@ priv fn slash(n: Pose, way: bm.spec.Cut, heavy: bool) -> Script {
     }
     let hold = 9.0 * k
     let go = hold + 5.0 * k
-    let hit = go + 2.0
+    let hit = go + 3.0
     let lunge: f64 = if heavy { 0.56 } else { 0.46 }
     Script {
         beats: [
@@ -308,6 +313,7 @@ priv fn slash(n: Pose, way: bm.spec.Cut, heavy: bool) -> Script {
             Step { t: hold * 0.8, at: .Down { x: -0.26 } }, Step { t: go, at: .Down { x: -0.26 }, pitch: 8.0 }, Step { t: hit + 1.0, at: .Down { x: -0.26 }, pitch: 38.0 },
             Step { t: hit + 9.0, at: .Down { x: -0.26 }, pitch: 38.0 }, Step { t: hit + 8.0 + 8.0 * k, at: .Down { x: -0.26 } },
         ],
+        windup: 1, lead: 3.0,
     }
 }
 
@@ -327,7 +333,7 @@ priv fn thrust(n: Pose) -> Script {
             Step { t: 6.0, at: .Down { x: -0.28 } }, Step { t: 12.0, at: .Down { x: -0.28 } }, Step { t: 15.0, at: .Down { x: -0.28 }, pitch: 36.0 },
             Step { t: 21.0, at: .Down { x: -0.28 }, pitch: 36.0 }, Step { t: 31.0, at: .Down { x: -0.28 } },
         ],
-        straight: true,
+        straight: true, windup: 1, lead: 2.0,
     }
 }
 
@@ -357,7 +363,7 @@ priv fn punch(n: Pose) -> Script {
             Step { t: 3.0, at: .Down { x: -0.22 } }, Step { t: 7.0, at: .Down { x: -0.22 } }, Step { t: 9.0, at: .Down { x: -0.22 }, pitch: 34.0 },
             Step { t: 13.0, at: .Down { x: -0.22 }, pitch: 34.0 }, Step { t: 18.0, at: .Down { x: -0.22 } },
         ],
-        straight: true,
+        straight: true, windup: 1, lead: 1.0,
     }
 }
 
@@ -371,7 +377,7 @@ priv fn kick(n: Pose, front: bool, high: f64) -> Script {
         Step { t: 11.0, at: .Up { x, y }, pitch: -78.0 }, Step { t: 14.0, at: .Up { x, y }, pitch: -78.0 },
         Step { t: 19.0, at: .Up { x: 0.4, y: 0.44 }, pitch: 10.0 }, Step { t: 27.0, at: .Down { x: if front { 0.14 } else { 0.16 } } },
     ]
-    let stand: Vec<Step> = [Step { t: 3.0, at: .Down { x: 0.0 } }]
+    let stand: Vec<Step> = [Step { t: 5.5, at: .Down { x: 0.0 } }]
     Script {
         beats: [
             Beat { t: 6.0, p: wind }, Beat { t: 8.0, p: Pose { hy: 0.92, ..wind } }, Beat { t: 11.0, p: hit }, Beat { t: 14.0, p: hit },
@@ -445,7 +451,11 @@ priv fn fall(n: Pose) -> Script {
     }
 }
 
-priv fn get_up(n: Pose) -> Script {
+/// `lying` is false for someone who only has to stand up straight.
+priv fn get_up(n: Pose, lying: bool) -> Script {
+    if !lying {
+        return Script { beats: [Beat { t: 14.0, p: n }], front: [Step { t: 14.0, at: .Stay }], back: [Step { t: 14.0, at: .Stay }] }
+    }
     let sat = Pose { hx: -0.46, hy: 0.09, tilt: -34.0, spine: 20.0, chest: 16.0, head: 8.0, up_f: 58.0, elbow_f: 24.0, up_b: -36.0, elbow_b: 8.0, ..n }
     let knee = Pose { hx: -0.14, hy: 0.42, tilt: 0.0, spine: 48.0, chest: 14.0, head: -26.0, up_f: 40.0, elbow_f: 24.0, up_b: 4.0, elbow_b: 20.0, ..n }
     let rise = Pose { hx: 0.02, hy: 0.76, spine: 34.0, chest: 10.0, head: -16.0, up_f: 26.0, elbow_f: 40.0, up_b: 0.0, elbow_b: 30.0, ..n }
