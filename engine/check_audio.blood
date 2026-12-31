@@ -17,8 +17,15 @@ priv fn letters_of(a: bm.spec.Attachment) -> u32 {
     if a is .Text { text, .. } { std.num.min(text.len(), 1000000).to_u32() } else { 0 }
 }
 
+/// How many samples a sound takes in memory. One that cannot be read takes none, and has a note of its own.
+priv fn samples_of(b: [u8]) -> u64 { if (try bm.wav.extent(b)) is .Ok((n, _)) { n } else { 0 } }
+
+priv fn too_much_sound(mut n: Notes, at: str, b: Budget) {
+    n.err(.OutOfRange, at.clone(), "the sounds of the scene hold more than ${b.samples} samples together", "$SOUND_HINT")
+}
+
 /// The samples of an asset, or one of silence with a note.
-priv fn audio_file(mut n: Notes, bytes: Vec<u8>, path: str, at: str) -> bm.wav.Wav {
+priv fn audio_file(mut n: Notes, bytes: [u8], path: str, at: str) -> bm.wav.Wav {
     let none = bm.wav.Wav { rate: 48000, left: [0.0f32], right: [] }
     if bytes.is_empty() { return none }
     if !bm.wav.is_wav(bytes) {
@@ -26,9 +33,9 @@ priv fn audio_file(mut n: Notes, bytes: Vec<u8>, path: str, at: str) -> bm.wav.W
             "install ffmpeg, which reads every other format, or convert it to WAV")
         return none
     }
-    match (try bm.wav.read(bytes)) {
+    match move (try bm.wav.read(bytes)) {
         .Ok(w) => {
-            if !w.left.is_empty() { return w.clone() }
+            if !w.left.is_empty() { return w }
             n.err(.BadAsset, "$at/path", "\"$path\" has no sound in it")
         }
         .Err(e) => n.err(.BadAsset, "$at/path", "\"$path\" cannot be read at byte ${e.offset}: ${e.message}", "use PCM of 16, 24 or 32 bits, or float"),
@@ -198,6 +205,11 @@ priv fn compile_audio(
         let .Some(bytes) = takes.files.get_view(wants[i].key) else { continue }
         let .Some(start) = bm.num.Coord.check(spans[i].start.to_f64()) else { continue }
         if files.lookup(wants[i].key) is .None {
+            scope.samples += samples_of(bytes.view_of())
+            if scope.samples > scope.budget.samples {
+                too_much_sound(mut n, here, scope.budget)
+                break
+            }
             match move (try bm.wav.read(bytes.view_of())) {
                 .Ok(wav) => {
                     files.insert(wants[i].key.clone(), scope.sounds.len().to_u32())
