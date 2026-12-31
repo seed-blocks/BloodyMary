@@ -77,6 +77,17 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
 
+### Lines that draw themselves
+
+A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
+
+```json
+{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+```
+
+Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
+
 ### Moving text
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.

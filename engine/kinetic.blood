@@ -73,21 +73,19 @@ priv fn number(c: bm.model.Counter, t: f64) -> svg.PathBuf {
     path
 }
 
-/// How a text is drawn, apart from its tick.
-pub struct Ink { palette: Vec<u32>, plane: svg.Transform, tone: bm.draw.Tone, blend: bm.spec.Blend }
-
-priv fn piece(x: bm.model.Text, style: u32, move path: svg.PathBuf, tf: svg.Transform, ink: Ink, tone: bm.draw.Tone, mut out: Vec<bm.draw.Item>) {
+priv fn piece(x: bm.model.Text, style: u32, move path: svg.PathBuf, tf: svg.Transform, ink: bm.draw.Ink, tone: bm.draw.Tone, mut out: Vec<bm.draw.Item>) {
     let s = x.styles[style.to_u64()]
     if s.stroke is .Some(c) {
         out.push(.Fill { path: path.clone(), tf, rule: .NonZero, paint: bm.draw.paint_of(s.fill, ink.palette, tone), blend: ink.blend })
         let pen = svg.StrokeStyle { width: s.width, cap: .Round, join: .Round, miter_limit: 4.0 }
-        out.push(.Stroke { path, tf, style: pen, paint: bm.draw.paint_of(c, ink.palette, tone), blend: ink.blend })
+        let line = bm.draw.seen(move path, ink.window, true, [], tf)
+        out.push(.Stroke { path: line, tf, style: pen, paint: bm.draw.paint_of(c, ink.palette, tone), blend: ink.blend })
         return
     }
     out.push(.Fill { path, tf, rule: .NonZero, paint: bm.draw.paint_of(s.fill, ink.palette, tone), blend: ink.blend })
 }
 
-priv fn unit(x: bm.model.Text, i: u64, s: Stand, t: Option<f64>, ink: Ink, mut out: Vec<bm.draw.Item>) {
+priv fn unit(x: bm.model.Text, i: u64, s: Stand, ink: bm.draw.Ink, mut out: Vec<bm.draw.Item>) {
     if !(s.opacity > 0.0) || !(s.scale > 0.0) { return }
     let u = x.units[i]
     let (sin, cos) = (std.f64.sin(s.turn) * s.scale, std.f64.cos(s.turn) * s.scale)
@@ -109,7 +107,7 @@ priv fn unit(x: bm.model.Text, i: u64, s: Stand, t: Option<f64>, ink: Ink, mut o
         }
         out.push(.Push(move group))
     } else { tone.opacity *= s.opacity }
-    if x.counter is .Some(c) { piece(x, 0, number(c, t ?? c.start + c.duration), tf, ink, tone, mut out) } else {
+    if x.counter is .Some(c) { piece(x, 0, number(c, ink.tick ?? c.start + c.duration), tf, ink, tone, mut out) } else {
         for p in u.pieces { piece(x, p.style, p.path.clone(), tf, ink, tone, mut out) }
     }
     if whole { out.push(.Pop) }
@@ -123,7 +121,7 @@ priv fn typed(k: bm.model.Typing, t: f64) -> u64 {
     bm.num.min(((t - k.start) / k.each).floor() + 1.0, n.to_f64()).to_u64()
 }
 
-priv fn caret(x: bm.model.Text, k: bm.model.Typing, n: u64, t: f64, ink: Ink, mut out: Vec<bm.draw.Item>) {
+priv fn caret(x: bm.model.Text, k: bm.model.Typing, n: u64, t: f64, ink: bm.draw.Ink, mut out: Vec<bm.draw.Item>) {
     let done = k.start + k.each * (k.places.len() - 1).to_f64()
     // It stands still while it types, and starts its rest by being seen.
     if t < k.start || (k.blink > 0.0 && t >= done && ((t - done) / k.blink).floor() % 2.0 == 1.0) { return }
@@ -147,8 +145,9 @@ priv fn line_box(x: bm.model.Text, line: u64, plane: svg.Transform) -> bm.draw.G
     g
 }
 
-/// Draws a text as it is at tick `t`, or at rest and whole without one.
-pub fn draw(x: bm.model.Text, ink: Ink, t: Option<f64>, mut out: Vec<bm.draw.Item>) {
+/// Draws a text as it is at its tick, or at rest and whole without one.
+pub fn draw(x: bm.model.Text, ink: bm.draw.Ink, mut out: Vec<bm.draw.Item>) {
+    let t = ink.tick
     let shown = x.units.len()
     if x.typing is .Some(k) && t is .Some(now) { shown = typed(k, now) }
     let open: Option<u32> = .None
@@ -164,7 +163,7 @@ pub fn draw(x: bm.model.Text, ink: Ink, t: Option<f64>, mut out: Vec<bm.draw.Ite
             out.push(.Push(line_box(x, line.to_u64(), ink.plane)))
             open = .Some(line)
         }
-        unit(x, i, s, t, ink, mut out)
+        unit(x, i, s, ink, mut out)
     }
     if open.is_some() { out.push(.Pop) }
     if x.typing is .Some(k) && k.caret && t is .Some(now) { caret(x, k, shown, now, ink, mut out) }

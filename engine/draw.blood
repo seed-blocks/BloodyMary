@@ -120,6 +120,23 @@ priv struct Brushwork {
     tick: f64
 }
 
+/// How a part that keeps its form is drawn. `plane` maps its space to the screen, and text that moves
+/// is at rest without a `tick`.
+pub struct Ink {
+    palette: Vec<u32>
+    plane: svg.Transform
+    tone: Tone = PLAIN
+    blend: bm.spec.Blend = .Normal
+    tick: Option<f64> = .None
+    window: bm.outline.Window = bm.outline.Window {}
+}
+
+/// What shows of a line, within a small part of a screen pixel.
+pub fn seen(move path: svg.PathBuf, w: bm.outline.Window, each: bool, dash: Vec<bm.num.Len>, tf: svg.Transform) -> svg.PathBuf {
+    if w.from <= 0.0 && w.to >= 1.0 && dash.is_empty() { return path }
+    bm.outline.visible(path, w, each, dash, bm.num.clamp(bm.num.div_or(0.02, tf.max_scale(), 0.02), 0.000001, 1.0))
+}
+
 /// The mean scale of a transform.
 pub fn scale_of(t: svg.Transform) -> f64 { bm.num.sqrt0(bm.num.abs(t.a * t.d - t.b * t.c)) }
 
@@ -171,7 +188,7 @@ priv fn capsule(
         path.line_to(t.x, t.y)
     }
     let style = svg.StrokeStyle { width: size, cap, join: .Round, miter_limit: 4.0 }
-    out.push(.Stroke { path, tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
+    out.push(.Stroke { path: seen(move path, a.slots[w.slot].window, false, [], w.screen), tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
 }
 
 priv fn disc(
@@ -198,7 +215,8 @@ priv fn disc(
     }
     if size > 0.0 {
         let style = svg.StrokeStyle { width: size, cap: .Round, join: .Round, miter_limit: 4.0 }
-        out.push(.Stroke { path: circle(x, y, across / 2.0), tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
+        let path = seen(circle(x, y, across / 2.0), a.slots[w.slot].window, false, [], w.screen)
+        out.push(.Stroke { path, tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
     }
 }
 
@@ -225,36 +243,35 @@ priv fn polygon(rig: bm.model.Rig, a: bm.eval.Actor, bones: Vec<i32>) -> svg.Pat
     path
 }
 
-/// Draws a part that keeps its form in bone space. `plane` maps that space to the screen. Text that
-/// moves is at rest without a `tick`.
-pub fn still(
-    a: bm.model.Attachment, palette: Vec<u32>, plane: svg.Transform, tone: Tone, blend: bm.spec.Blend, tick: Option<f64>,
-    mut out: Vec<Item>,
-) {
+/// Draws a part that keeps its form in bone space.
+pub fn still(a: bm.model.Attachment, ink: Ink, mut out: Vec<Item>) {
+    let blend = ink.blend
     match a {
         .Shape { tf, parts } => {
-            let t = svg.tf_mul(plane, tf)
+            let t = svg.tf_mul(ink.plane, tf)
             for s in parts {
                 if s.fill is .Some(c) {
-                    out.push(.Fill { path: s.path.clone(), tf: t, rule: s.rule, paint: paint_of(c, palette, tone), blend: blend })
+                    out.push(.Fill { path: s.path.clone(), tf: t, rule: s.rule, paint: paint_of(c, ink.palette, ink.tone), blend })
                 }
                 if s.stroke is .Some(c) {
                     let style = svg.StrokeStyle { width: s.width, cap: s.cap, join: s.join, miter_limit: 4.0 }
-                    out.push(.Stroke { path: s.path.clone(), tf: t, style, paint: paint_of(c, palette, tone), blend: blend })
+                    let path = seen(s.path.clone(), ink.window.within(s.window), s.each, s.dash, t)
+                    out.push(.Stroke { path, tf: t, style, paint: paint_of(c, ink.palette, ink.tone), blend })
                 }
             }
         }
         .Sprite { image, x, y, width, height, tf, nearest } => out.push(.Image {
-            image, x, y, w: width, h: height, tf: svg.tf_mul(plane, tf), nearest, tone: tone, blend: blend,
+            image, x, y, w: width, h: height, tf: svg.tf_mul(ink.plane, tf), nearest, tone: ink.tone, blend,
         }),
         .Brush { strokes } => {
             for s in strokes {
                 out.push(.Dabs {
-                    dabs: bm.brush.dabs(s), tf: plane, brush: bm.brush.look(s, blend), rgba: resolve(s.color, palette, tone),
+                    dabs: bm.brush.dabs(s), tf: ink.plane, brush: bm.brush.look(s, blend),
+                    rgba: resolve(s.color, ink.palette, ink.tone),
                 })
             }
         }
-        .Text { text } => bm.kinetic.draw(text, bm.kinetic.Ink { palette: palette.clone(), plane, tone: tone, blend: blend }, tick, mut out),
+        .Text { text } => bm.kinetic.draw(text, ink, mut out),
         _ => {}
     }
 }
@@ -270,7 +287,9 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
         .Capsule { width, color, cap } => capsule(p, a, w, width, resolve(color, palette, w.tone), cap, mut out),
         .Disc { mode, width, color } => disc(p, a, w, mode, width, resolve(color, palette, w.tone), mut out),
         .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } =>
-            still(rig.parts[w.part].attachment, palette, plane, w.tone, w.blend, .Some(w.tick), mut out),
+            still(rig.parts[w.part].attachment, Ink {
+                palette: palette.clone(), plane, tone: w.tone, blend: w.blend, tick: .Some(w.tick), window: a.slots[w.slot].window,
+            }, mut out),
         .Span { image, a: from, b: to, mirror, nearest } => {
             let (s, t) = ends(rig, a, f)
             if s.dist(t) < 0.000001 { return }

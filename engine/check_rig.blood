@@ -277,13 +277,19 @@ priv fn attachment(
             for i in 0..parts.len() {
                 let p = parts[i]
                 let here = "$at/parts/$i"
+                let line = window(mut n, p, here)
                 out.push(bm.model.ShapePart {
                     path: n.path(p.d, here, "d"),
                     fill: n.maybe_paint(p.fill, rn.palette, here, "fill"),
                     stroke: n.maybe_paint(p.stroke, rn.palette, here, "stroke"),
                     width: n.len(p.stroke_width, here, "stroke_width"),
-                    cap: cap_of(p.cap), join: join_of(p.join), rule: rule_of(p.rule),
+                    cap: cap_of(p.cap), join: join_of(p.join), rule: rule_of(p.rule), window: line, each: p.trim is .Some(t) && t.each,
+                    dash: dash(mut n, p, here),
                 })
+                let last = out.len() - 1
+                if !out[last].dash.is_empty() && dash_count(out[last]) > bm.outline.MAX_DASHES / 2.0 {
+                    n.err(.OutOfRange, "$here/dash", "the line falls into more than ${bm.outline.MAX_DASHES / 2.0} dashes", "use longer ones")
+                }
             }
             bm.model.Attachment.Shape { tf, parts: out }
         }
@@ -369,6 +375,37 @@ priv fn attachment(
             x: n.coord(x, at, "x"), y: n.coord(y, at, "y"), rotation: n.angle(rotation, at, "rotation"),
         },
     }
+}
+
+priv fn window(mut n: Notes, p: bm.spec.ShapePart, at: str) -> bm.outline.Window {
+    let t = p.trim ?? bm.spec.Trim {}
+    if p.stroke is .None && (p.trim.is_some() || !p.dash.is_empty()) {
+        n.warn(.OutOfRange, at.clone(), "trim and dash are for strokes, and this part has none", "give it a stroke")
+    }
+    bm.outline.Window {
+        from: n.unit(t.from, at, "trim/from"), to: n.unit(t.to, at, "trim/to"), offset: n.coord(t.offset, at, "trim/offset"),
+        dash: n.coord(p.dash_offset, at, "dash_offset"),
+    }
+}
+
+priv fn dash(mut n: Notes, p: bm.spec.ShapePart, at: str) -> Vec<bm.num.Len> {
+    let out: Vec<bm.num.Len> = []
+    if p.dash.is_empty() { return out }
+    let sum: f64 = 0.0
+    for i in 0..p.dash.len() {
+        let d = n.len(p.dash[i], "$at/dash", "$i")
+        sum += d
+        out.push(d)
+    }
+    if p.dash.len() % 2 == 1 || p.dash.len() > 16 { n.err(.OutOfRange, "$at/dash", "write a gap for each dash, and 8 of both at most", "as in [12, 8]") }
+    if !(sum > 0.0) { n.err(.OutOfRange, "$at/dash", "the dashes and gaps have no length") }
+    out
+}
+
+priv fn dash_count(p: bm.model.ShapePart) -> f64 {
+    let run: f64 = 0.0
+    for c in bm.outline.contours(p.path, 1.0) { run += c.length() }
+    bm.outline.dashes(run, p.dash)
 }
 
 priv fn cap_of(c: bm.spec.Cap) -> svg.LineCap {
