@@ -645,20 +645,16 @@ const MAX_TRACKED: f64 = 100000.0
 
 priv fn compile_shots(
     mut n: Notes, s: bm.spec.Scene, scope: Scope, rigs: Vec<bm.model.Rig>, names: Vec<RigNames>,
-    actors: Vec<bm.model.Actor>, mut camera: bm.model.Camera,
+    mut camera: bm.model.Camera,
 ) {
     let .Some(c) = s.camera else { return }
     let tracked: f64 = 0.0
-    let left = bm.cost.MAX_EXTRA
     let last: i64 = -1
     let whole = std.num.min(std.num.max(s.duration, 1), 1000000)
     for i in 0..c.shots.len() {
         let at = "/camera/shots/$i"
-        let q = c.shots[i].clone()
-        if n.errors == 0 && q.track is .Some(k) && k.framing.is_some() {
-            frame_shot(mut n, s.canvas, scope, rigs, actors, mut q, at, mut left)
-            if left < 0.0 { n.err(.OutOfRange, at.clone(), "sampling the scale at the cuts takes over ${bm.cost.MAX_EXTRA} steps", "use fewer shots or simpler clips") }
-        }
+        let q = c.shots[i]
+        let fit: Option<bm.model.ShotFit> = .None
         if q.start < last { n.err(.KeyOrder, "$at/start", "tick ${q.start} comes after tick $last", "sort the shots by start") }
         if q.start == last { n.err(.DuplicateKey, "$at/start", "a shot already starts at tick $last") }
         last = q.start
@@ -678,11 +674,15 @@ priv fn compile_shots(
             let lag = bm.num.Len.check(n.range(k.lag, 0.0, 240.0, there, "lag")) ?? 0.0
             let other: i32 = -1
             if k.other is .Some(id) { if n.find(scope.actors, id, "actor", there, "with") is .Some(o) { other = o.to_i32() } }
-            track = .Some(bm.model.Track { other, room: n.range(k.room, 0.05, 1.0, there, "room"), target: target(mut n, place, s, scope, rigs, names, there), lag,
+            let focus = target(mut n, place, s, scope, rigs, names, there)
+            if n.errors == 0 && k.framing is .Some(f) {
+                fit = frame_shot(mut n, scope, s, rigs, mut focus, other, q, f, there)
+            }
+            track = .Some(bm.model.Track { other, room: n.range(k.room, 0.05, 1.0, there, "room"), target: focus, lag,
                 settle: bm.num.Len.check(n.range(k.settle, 0.0, 10000.0, there, "settle")) ?? 0.0, release: bm.num.Len.check(n.range(k.release, 0.0, 10000.0, there, "release")) ?? 0.0 })
             tracked += end - start
         }
-        camera.shots.push(bm.model.Shot { start, end: bm.num.Val.check(end) ?? 0.0, channels: shot_channels(mut n, q, s.canvas, start, length, at), track })
+        camera.shots.push(bm.model.Shot { start, end: bm.num.Val.check(end) ?? 0.0, channels: shot_channels(mut n, q, s.canvas, start, length, at), track, fit })
         let sway = n.range(q.handheld, 0.0, 10.0, at, "handheld")
         if sway > 0.0 {
             // A sway of its own for each shot, which starts and ends with it.

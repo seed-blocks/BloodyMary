@@ -49,7 +49,7 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 - **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
 - **`place`**: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio` or `temple`, or `{"name", "time", "seed", "color", "ground"}`. `time` is `day`, `sunset`, `night` or `dawn`. It brings its light. Actors without a `layer` stand in it, on the layer `stage`.
 - **`shots`** are `{"type", "on", "start", "duration", "zoom", "strength"}`. `start` can be a moment such as `"finish.contact"`.
-- On your own `rig`, `size` sets the height of the artwork at rest in pixels. Without it the rig keeps its drawn height. Named shots use that height times `scale` at the cut and aim at the `head` role, or the top of the artwork.
+- On your own `rig`, `size` sets the height of the artwork at rest in pixels. Without it the rig keeps its drawn height. Named shots measure the front drawing (or the first view) with scale, turns and flips inherited at the cut, and aim at the `head` role or the top of the artwork.
 
 | Shots | |
 |---|---|

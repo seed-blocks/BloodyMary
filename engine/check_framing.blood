@@ -61,66 +61,25 @@ priv fn measure_frames(mut n: Notes, s: bm.spec.Scene, mut scope: Scope, rigs: V
     }
 }
 
-/// The scale in force at the cut, not the first key in the file.
-priv fn cut_scale(a: bm.model.Actor, r: bm.model.Rig, start: f64, mut left: f64) -> f64 {
-    left -= (a.channels.len() + a.freezes.len() + a.plays.len()).to_f64()
-    if left < 0.0 { return 1.0 }
-    let t = a.time(start)
-    for c in a.channels { if c.prop is .Scale && bm.channel.sample(c, t) is .Some(v) { return v } }
-    let scale = 1.0f64
-    for p in a.plays {
-        let clip = r.clips[p.clip.to_u64()]
-        let .Some((at, w)) = bm.eval.play_at(p, clip.duration, t) else { continue }
-        left -= clip.channels.len().to_f64()
-        if left < 0.0 { return 1.0 }
-        for c in clip.channels {
-            if c.prop is .Scale && bm.channel.sample(c, at) is .Some(v) { scale += (v - scale) * w }
-        }
-    }
-    scale
-}
-
-priv fn frame_shot(mut n: Notes, canvas: bm.spec.Canvas, scope: Scope, rigs: Vec<bm.model.Rig>, actors: Vec<bm.model.Actor>, mut q: bm.spec.Shot, at: str, mut left: f64) {
-    let .Some(track) = q.track else { return }
-    let .Some(f) = track.framing else { return }
-    let index = scope.actors.index.lookup(track.actor) ?? return
-    let a = actors[index.to_u64()]
-    let r = rigs[a.rig.to_u64()]
-    let box = scope.boxes.lookup(r.id) ?? return
-    let k = track.clone()
-    let (w, h) = (canvas.width.to_f64(), canvas.height.to_f64())
-    let scale = cut_scale(a, r, q.start.to_f64(), mut left)
-    let tall = bm.num.max(1.0, (box.y1 - box.y0) * scale)
-    let limit = n.range(f.limit, 0.01, 12.0, "$at/track/framing", "limit")
-    let zoom = q.zoom
+/// Resolve names here, before the camera fits these boxes to the tracked poses at the cut.
+priv fn frame_shot(
+    mut n: Notes, scope: Scope, s: bm.spec.Scene, rigs: Vec<bm.model.Rig>, mut focus: bm.model.Target,
+    other: i32, q: bm.spec.Shot, f: bm.spec.Framing, at: str,
+) -> Option<bm.model.ShotFit> {
+    let id = s.actors[focus.actor.to_u64()].rig
+    let box = scope.boxes.lookup(id) ?? return .None
+    let r = scope.rigs.index.lookup(id) ?? return .None
+    let second = bm.camera.Box.empty()
     if f.kind is .Two {
-        let .Some(other) = k.other else { n.err(.UnknownRef, "$at/track/with", "a shot for two needs another actor"); return }
-        let who = scope.actors.index.lookup(other) ?? return
-        let b = actors[who.to_u64()]
-        let second = rigs[b.rig.to_u64()]
-        let bounds = scope.boxes.lookup(second.id) ?? return
-        let high = (bounds.y1 - bounds.y0) * cut_scale(b, second, q.start.to_f64(), mut left)
-        let known = n.range(f.cast_height, 0.0, 100000000.0, "$at/track/framing", "cast_height")
-        if f.auto_zoom { zoom = bm.num.clamp(0.76 * h / bm.num.max(known, bm.num.max(tall, high)), 0.01, 3.0) }
-        k.y = -bm.num.div_or((if h > w { 0.26 } else { 0.35 }) * h, zoom, 0.0)
-    } else {
-        let share = if f.kind is .Close { 0.36f64 } else if f.kind is .Medium { 0.62f64 } else { 1.32f64 }
-        if f.auto_zoom { zoom = bm.num.clamp(bm.num.min(h, w * 0.9) / (share * tall), 0.01, limit) }
-        if !(f.kind is .Wide) && r.roles is .Some(roles) {
-            k.bone = .Some(r.bone_names[roles.head.to_u64()].clone())
-            k.y += (if f.kind is .Close { 0.04 } else { 0.17 }) * tall
-        } else {
-            k.x += (box.x0 + box.x1) * 0.5 * scale
-            k.y += box.y0 * scale + (if f.kind is .Wide { 0.5 } else { 0.4 * share }) * tall
-        }
+        if other < 0 { n.err(.UnknownRef, "$at/with", "a shot for two needs another actor"); return .None }
+        second = scope.boxes.lookup(s.actors[other.to_u64()].rig) ?? return .None
+    } else if !(f.kind is .Wide) && focus.bone < 0 && focus.slot < 0 && rigs[r.to_u64()].roles is .Some(roles) {
+        focus.bone = roles.head.to_i32()
     }
-    if f.auto_zoom {
-        let into = k.settle > 0.0 && q.x.is_none()
-        if q.to is .Some(end) && end.zoom is .Some(z) {
-            let last = if into { zoom } else if k.release > 0.0 { z } else { zoom * bm.num.div_or(z, q.zoom, 1.0) }
-            q.to = .Some(bm.spec.ShotEnd { zoom: .Some(last), ..end })
-        }
-        q.zoom = if into { bm.num.max(1.0, 0.62 * zoom) } else { zoom }
-    }
-    q.track = .Some(k)
+    .Some(bm.model.ShotFit {
+        kind: f.kind, box, other: second, zoom: q.zoom, auto_zoom: f.auto_zoom,
+        into: q.x.is_none() && q.track is .Some(k) && k.settle > 0.0,
+        limit: n.range(f.limit, 0.01, 12.0, "$at/framing", "limit"),
+        cast_height: n.range(f.cast_height, 0.0, 100000000.0, "$at/framing", "cast_height"),
+    })
 }

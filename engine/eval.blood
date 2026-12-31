@@ -294,8 +294,9 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     p.follows = steps
     let tracks: Vec<Vec<bm.num.Vec2>> = []
     let apart: Vec<Vec<bm.num.Vec2>> = []
-    for s in p.model.camera.shots {
-        let (centres, gaps) = track(p, s, mut scratch)
+    for i in 0..p.model.camera.shots.len() {
+        let (centres, gaps, zoom) = track(p, p.model.camera.shots[i], mut scratch)
+        if zoom > 0.0 { fit_zoom(mut p.model.camera.shots[i], zoom) }
         tracks.push(centres)
         apart.push(gaps)
     }
@@ -312,9 +313,44 @@ pub fn tracked(m: bm.model.Model, k: bm.model.Track) -> Vec<bool> {
     marks
 }
 
+/// Apply only the linear part: tracking adds the root or socket position at each tick.
+priv fn at_cut(box: bm.camera.Box, a: Actor) -> bm.camera.Box {
+    moved(box, svg.Transform { e: 0.0, f: 0.0, ..a.world })
+}
+
+priv fn fit_at_cut(f: bm.model.ShotFit, k: bm.model.Track, actors: Vec<Actor>, w: f64, h: f64) -> (f64, f64, f64) {
+    let b = at_cut(f.box, actors[k.target.actor.to_u64()])
+    let tall = bm.num.max(1.0, b.y1 - b.y0)
+    if f.kind is .Two {
+        let second = at_cut(f.other, actors[k.other.to_u64()])
+        let height = bm.num.max(f.cast_height, bm.num.max(tall, second.y1 - second.y0))
+        let z = if f.auto_zoom { bm.num.clamp(0.76 * h / height, 0.01, 3.0) } else { f.zoom }
+        return (0.0, -(if h > w { 0.26 } else { 0.35 }) * h / z, if f.auto_zoom { z } else { 0.0 })
+    }
+    let share = if f.kind is .Close { 0.36f64 } else if f.kind is .Medium { 0.62f64 } else { 1.32f64 }
+    let z = if f.auto_zoom { bm.num.clamp(bm.num.min(h, w * 0.9) / (share * tall), 0.01, f.limit) } else { 0.0 }
+    if k.target.bone >= 0 || k.target.slot >= 0 { return (0.0, (if f.kind is .Close { 0.04 } else { 0.17 }) * tall, z) }
+    ((b.x0 + b.x1) * 0.5, b.y0 + (if f.kind is .Wide { 0.5 } else { 0.4 * share }) * tall, z)
+}
+
+/// Keep the original move and easing. A push ends on the fitted shot, a pull ends at its authored zoom.
+priv fn fit_zoom(mut shot: bm.model.Shot, zoom: f64) {
+    let .Some(f) = shot.fit else { return }
+    let .Some(k) = shot.track else { return }
+    for c in mut shot.channels {
+        if !(c.prop is .CameraSpan) { continue }
+        if c.keys.len() > 1 && k.release == 0.0 {
+            let span = if f.into { 1.0 / zoom } else { c.keys[1].v / (c.keys[0].v * zoom) }
+            c.keys[1].v = bm.num.Val.check(bm.num.clamp(span, 0.001, 100.0)) ?? 1.0
+        }
+        c.keys[0].v = bm.num.Val.check(1.0 / (if f.into { bm.num.max(1.0, 0.62 * zoom) } else { zoom })) ?? 1.0
+    }
+}
+
 /// Walks the actor of one shot, from its cut to the next one and no further either way.
-priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) {
-    let .Some(k) = s.track else { return ([], []) }
+priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>, f64) {
+    let .Some(k) = s.track else { return ([], [], 0.0) }
+    let (dx, dy, zoom) = (0.0f64, 0.0f64, 0.0f64)
     let gaps: Vec<bm.num.Vec2> = []
     let places: Vec<bm.num.Vec2> = []
     let marks = tracked(p.model, k)
@@ -324,6 +360,12 @@ priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm
     let (w, h) = (p.model.width.to_f64() / 2.0, p.model.height.to_f64() / 2.0)
     for i in 0..bm.num.max(1.0, bm.num.min(s.end, p.model.duration.to_f64()) - s.start).to_u64() {
         some(p, s.start + i.to_f64(), marks, mut scratch, true)
+        if i == 0 && s.fit is .Some(f) {
+            let fit = fit_at_cut(f, k, scratch, 2.0 * w, 2.0 * h)
+            dx = fit.0
+            dy = fit.1
+            zoom = fit.2
+        }
         let q = place_of(rig, scratch[a], k.target.bone, k.target.slot, k.target.name)
         let (x, y) = (q.e, q.f)
         if k.other >= 0 {
@@ -335,10 +377,10 @@ priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm
             gaps.push(bm.num.vec2(bm.num.abs(gap), 0.0))
         }
         places.push(bm.num.vec2(
-            bm.camera.facing(x + k.target.x, l.parallax_x, w), bm.camera.facing(y + k.target.y, l.parallax_y, h),
+            bm.camera.facing(x + k.target.x + dx, l.parallax_x, w), bm.camera.facing(y + k.target.y + dy, l.parallax_y, h),
         ))
     }
-    (bm.camera.trail(places, k.lag), bm.camera.trail(gaps, k.lag))
+    (bm.camera.trail(places, k.lag), bm.camera.trail(gaps, k.lag), zoom)
 }
 
 /// The camera of the shot that runs at `t`, or `.None` before the first cut. It looks at no other shot.
