@@ -82,12 +82,42 @@ pub fn key(a: bmcli.Key) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
 
 priv struct Generated { id: str, path: str, png: Vec<u8> }
 
+/// Canonical decomposition and stable ordering of combining marks (UAX #15, NFD).
+priv fn decompose(c: std.text.Char, mut chars: Vec<std.text.Char>) {
+    if std.text.decompose(c) is .Some(d) {
+        match d {
+            .Single(a) => decompose(a, mut chars),
+            .Pair(a, b) => { decompose(a, mut chars); decompose(b, mut chars) }
+        }
+        return
+    }
+    let rank = std.text.combining_class(c)
+    let i = chars.len()
+    chars.push(c)
+    if rank == 0 { return }
+    while i > 0 && std.text.combining_class(chars[i - 1]) > rank {
+        chars[i] = chars[i - 1]
+        i -= 1
+    }
+    chars[i] = c
+}
+
+priv fn disk_name(path: str) -> str fails { bmcli.Failure } {
+    let leaf = std.path.file_name(path) ?? ""
+    if leaf.len() > 255 { fail bmcli.failure(bmcli.IO, "io", "cannot write $path: the filename exceeds 255 bytes") }
+    let chars: Vec<std.text.Char> = []
+    for c in leaf.chars() { decompose(c, mut chars) }
+    let key = ""
+    for c in chars { std.text.push_char(mut key, std.text.fold_char(c)) }
+    key
+}
+
 /// All generated files are beside the scene. Compare their final names, including on case-insensitive disks.
 priv fn distinct(scene: str, pngs: Vec<Generated>) fails { bmcli.Failure } {
     let names: Map<str, str> = Map.new()
-    names.insert((std.path.file_name(scene) ?? "").lower(), "-o $scene")
+    names.insert(disk_name(scene)?, "-o $scene")
     for p in pngs {
-        let name = (std.path.file_name(p.path) ?? "").lower()
+        let name = disk_name(p.path)?
         if names.lookup(name) is .Some(other) {
             fail bmcli.failure(bmcli.INVALID, "duplicate_output", "\"$other\" and \"${p.id}\" would both write ${p.path}; choose different names")
         }

@@ -1099,7 +1099,7 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 - A picture can have 64 bones. Write up to 47 in `more` for a person (17 built in), or put them all in `bones` for another creature. Do not mix `bones` and `more`.
 - An elbow, knee, wrist or ankle that lies more than a fifth of the limb's width off its middle is moved there, with a warning.
 - A picture on one flat colour loses it, without a rim. `bm key prop.png -o prop_clear.png` does that alone. `examples/mary/` was made with all of this.
-- `bm key` and `bm rig` replace `-o`, never an input. `bm rig` replaces a generated picture only if the previous scene at `-o` lists its bare filename as an asset or you pass `--force`. Output names must differ even after ignoring case and changing `/` to `_`.
+- `bm key` and `bm rig` replace `-o`, never an input. `bm rig` replaces a generated picture only if the previous scene at `-o` lists its bare filename as an asset or you pass `--force`. Rig output filenames must fit in 255 bytes and differ even after Unicode normalization, ignoring case and changing `/` to `_`.
 
 What the picture needs: arms and legs held away from the body, with some clear pixels between; and all of the trunk to be seen, because a picture has nothing behind the arm that lies on it. A joint outside of the figure is an error that names the nearest pixel, and limbs that touch are taken apart there, with a warning that names the place. Draw the picture up to four times as large as it is shown; a larger one only costs time. `examples/painted.json` was made this way: `bm render examples/painted/picture.json` drew the picture, and `examples/painted/joints.json` has its joints.
 
