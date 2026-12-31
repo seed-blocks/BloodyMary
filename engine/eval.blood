@@ -90,6 +90,9 @@ pub struct Ik {
     first: bool
     /// Some key has stated the mix.
     mixed: bool
+    /// Author's coordinates and active pins do not take a procedural step.
+    given_x: bool = false
+    given_y: bool = false
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
@@ -417,7 +420,7 @@ priv struct State {
 
 priv fn put(mut x: f64, kind: bm.model.Kind, v: f64, w: f64) { x = bm.channel.blend(kind, x, v, w) }
 
-priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64) {
+priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64, goal: bool) {
     let i = target.to_u64()
     let k = prop.kind()
     match prop {
@@ -458,10 +461,12 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         .SlotTint => { s.slots[i].tint = bm.channel.blend(k, s.slots[i].tint.to_f64(), v, w).to_u32() }
         // There is no rest target to blend from, so the first one counts whole and is held by its weight.
         .IkX => {
+            s.iks[i].given_x = goal
             put(mut s.iks[i].x, k, v, if s.iks[i].hold_x > 0.0 { w } else { 1.0 })
             s.iks[i].hold_x += (1.0 - s.iks[i].hold_x) * w
         }
         .IkY => {
+            s.iks[i].given_y = goal
             put(mut s.iks[i].y, k, v, if s.iks[i].hold_y > 0.0 { w } else { 1.0 })
             s.iks[i].hold_y += (1.0 - s.iks[i].hold_y) * w
         }
@@ -640,11 +645,11 @@ priv fn evaluate(
             if c.prop is .IkX && c.keys[0].t <= at { s.iks[c.target.to_u64()].first = s.iks[c.target.to_u64()].hold_x == 0.0 }
         }
         for c in clip.channels {
-            if bm.channel.sample(c, at) is .Some(v) { s.set(c.prop, c.target, v, w) }
+            if bm.channel.sampled(c, at) is .Some((v, goal)) { s.set(c.prop, c.target, v, w, goal) }
         }
     }
     for c in a.channels {
-        if bm.channel.sample(c, t) is .Some(v) { s.set(c.prop, c.target, v, 1.0) }
+        if bm.channel.sampled(c, t) is .Some((v, goal)) { s.set(c.prop, c.target, v, 1.0, goal) }
     }
     if a.speech is .Some(q) { speak(q, tick, mut s) }
     babble(a, t, mut s)
@@ -735,7 +740,8 @@ priv fn evaluate(
     for k in data.iks {
         let i = k.to_u64()
         let g = s.iks[i]
-        let stepping = stance > 0.0 && rig.roles is .Some(role) && (k == role.foot_f || k == role.foot_b)
+        let placed = g.given_x || g.given_y
+        let stepping = !placed && stance > 0.0 && rig.roles is .Some(role) && (k == role.foot_f || k == role.foot_b)
         if !(g.pull() > 0.0) {
             if !stepping || g.mixed { continue }
             g.local = true
@@ -752,7 +758,7 @@ priv fn evaluate(
             y = q.y
             turn = bm.pose.heading_in(world, turn)
         }
-        if rig.turnaround && rig.roles is .Some(body) && (body.front || walking || stepping) && (k == body.foot_f || k == body.foot_b) {
+        if rig.turnaround && !placed && rig.roles is .Some(body) && (body.front || walking || stepping) && (k == body.foot_f || k == body.foot_b) {
             let c = std.f64.cos(direction.feet)
             if body.front && !walking { x *= c } else {
                 let side = bm.num.abs(std.f64.sin(direction.feet))
@@ -941,6 +947,7 @@ priv fn pin(
         iks[c.ik.to_u64()] = Ik {
             x: bm.num.lerp(x, to.x, w / mix), y: bm.num.lerp(y, to.y, w / mix), rotation: turn, mix, local: false,
             hold_x: 1.0, hold_y: 1.0, hold_turn: bm.num.unit(keyed_turn / mix), first: false, mixed: true, error: 0.0,
+            given_x: true, given_y: true,
         }
     }
 }
