@@ -23,7 +23,7 @@ pub struct Malformed { message: str }
 
 priv enum Term { Beat { name: str, minus: bool }, Ticks { n: i64 } }
 
-priv enum Fault { Form, Unknown { name: str }, Silent }
+priv enum Fault { Form, Far, Unknown { name: str }, Silent }
 
 priv struct Beats { names: bm.check.Names, values: Vec<Option<i64>> }
 
@@ -83,12 +83,14 @@ priv fn Beats.sum(b: Beats, list: Vec<Term>) -> i64 fails { Fault } {
                 total += if minus { -v } else { v }
             }
         }
+        if total > FAR || total < -FAR { fail Fault.Far }
     }
-    std.num.min(std.num.max(total, -FAR), FAR)
+    total
 }
 
 priv fn note(b: Beats, f: Fault, text: str, move path: str, mut n: bm.check.Notes) {
     match f {
+        .Far => n.err(.OutOfRange, path, "\"$text\" is further than $FAR ticks away"),
         .Form => n.err(.OutOfRange, path, "\"$text\" is not a tick", FORM.clone()),
         .Unknown { name } => n.err(.UnknownRef, path, "there is no beat \"$name\"", b.names.near(name)),
         // The beat it stands on has a note of its own.
@@ -108,7 +110,10 @@ priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
         let sum: Vec<Term> = []
         let value: Option<i64> = values[i].as_i64()
         name_ok(keys[i], mut n)
-        if value is .Some(x) { value = .Some(std.num.min(std.num.max(x, -FAR), FAR)) }
+        if value is .Some(x) && (x > FAR || x < -FAR) {
+            note(b, .Far, "$x", at.clone(), mut n)
+            value = .None
+        }
         if values[i].as_str_view() is .Some(text) {
             match terms(text) {
                 .Some(list) => { sum = list.clone() }
@@ -137,7 +142,12 @@ priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
         let i = ready[next]
         next += 1
         if !sums[i].is_empty() {
-            let sum: Option<i64> = try b.sum(sums[i])
+            let sum: Option<i64> = .None
+            try { sum = .Some(b.sum(sums[i])?) } catch {
+                // Unknown names have their notes already.
+                Fault.Far => note(b, .Far, b.names.list[i], "/beats/${bm.check.esc(b.names.list[i])}", mut n),
+                _ => {}
+            }
             b.values[i] = sum
         }
         for k in wakes[i] {
@@ -172,13 +182,13 @@ priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
 
 /// A copy of `v` with numbers in place of beats. `count` grows by one for each. A path is built only
 /// for a note, from the inside out.
-priv fn put(v: std.json.Value, b: Beats, named: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+priv fn put(v: std.json.Value, b: Beats, root: bool, named: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
     match v {
         .List { items } => {
             let out = std.buf.new<std.json.Value>()
             for i in 0..items.len() {
                 let before = n.items.len()
-                out.push(put(items[i], b, false, mut count, mut n))
+                out.push(put(items[i], b, false, false, mut count, mut n))
                 for k in before..n.items.len() { n.items[k].path = "/$i${n.items[k].path}" }
             }
             .List(move out)
@@ -190,7 +200,9 @@ priv fn put(v: std.json.Value, b: Beats, named: bool, mut count: u64, mut n: bm.
                 if !named && among(TICKS, keys[i]) && values[i] is .Str { value: s } {
                     count += 1
                     out.push(std.json.Value.from_i64(tick(b, s, mut n)))
-                } else if keys[i] == "beats" { out.push(settled(values[i], b, mut count)) } else { out.push(put(values[i], b, among(NAMED, keys[i]), mut count, mut n)) }
+                } else if root && keys[i] == "beats" { out.push(settled(values[i], b, mut count)) } else {
+                    out.push(put(values[i], b, false, among(NAMED, keys[i]), mut count, mut n))
+                }
                 for k in before..n.items.len() { n.items[k].path = "/${bm.check.esc(keys[i])}${n.items[k].path}" }
             }
             .Object { keys: keys.clone(), values: move out }
@@ -242,7 +254,7 @@ pub fn read(text: str) -> Read fails { Malformed } {
     let n = bm.check.Notes { items: [], errors: 0 }
     let b = gather(v, mut n)
     let count: u64 = 0
-    let ticked = put(v, b, false, mut count, mut n)
+    let ticked = put(v, b, true, false, mut count, mut n)
     if n.errors > 0 { return Read { scene: .None, notes: n.items } }
     if count == 0 { fail Malformed { message: why } }
     let scene = std.json.decode<bm.spec.Scene>(ticked.encode()) catch {
