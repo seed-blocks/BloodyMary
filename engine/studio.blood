@@ -6,9 +6,9 @@ namespace bm.studio
 /// The scene written out. `ahead` layers of a place lie before those of the scene.
 pub struct Expanded { value: std.json.Value, ahead: u64, notes: bm.check.Notes }
 
-/// Whether a scene has anything to write out.
+/// Whether the text of a scene may have anything to write out; `short` knows.
 pub fn wanted(text: str) -> bool {
-    for w in ["\"look\"", "\"cast\"", "\"place\"", "\"shots\"", "\"words\"", "\"chart\"", "\"size\"", "\"facing\"", "\"fight\"", "\"holds\"", "\"view\"", "\"prop\"", "\"captions\""] { if text.contains(w) { return true } }
+    for w in ["\"look\"", "\"cast\"", "\"place\"", "\"shots\"", "\"words\"", "\"chart\"", "\"size\"", "\"facing\"", "\"fight\"", "\"holds\"", "\"view\"", "\"prop\"", "\"captions\"", "\"flights\""] { if text.contains(w) { return true } }
     false
 }
 
@@ -28,7 +28,8 @@ pub fn field(v: std.json.Value, name: str) -> std.json.Value { if v.get_view(nam
 
 pub fn text_of(v: std.json.Value, name: str, other: str = "") -> str { field(v, name).as_str() ?? other.clone() }
 
-pub fn num_of(v: std.json.Value, name: str, other: f64) -> f64 { field(v, name).as_f64() ?? other }
+/// A number that can be counted with. One that is too large for the scene has a note of the check of the scene.
+pub fn num_of(v: std.json.Value, name: str, other: f64) -> f64 { let x = field(v, name).as_f64() ?? other; if bm.num.abs(x) <= MOST { x } else { other } }
 
 /// `v` with `name` set to `to`.
 pub fn with(v: std.json.Value, name: str, move to: std.json.Value) -> std.json.Value {
@@ -107,11 +108,15 @@ pub fn Stage.ticks(s: Stage, n: f64) -> i64 { std.num.max(1i64, (n * s.fps / 24.
 
 // ---- the scene ----
 
+/// `v` as it is, when its short fields cannot be read.
 pub fn expand(v: std.json.Value) -> Expanded {
+    let found = bm.check.Notes { items: [], errors: 0 }
+    inspect(v, mut found)
+    if found.errors > 0 { return Expanded { value: v.clone(), ahead: 0, notes: found } }
     let canvas = field(v, "canvas")
     let s = Stage {
         width: num_of(canvas, "width", 1280.0), height: num_of(canvas, "height", 720.0), fps: num_of(canvas, "fps", 24.0), duration: field(v, "duration").as_i64() ?? 240, ground: 0.0,
-        rigs: [], behind: [], before: [], actors: [], effects: [], shots: [], motion: [], sounds: [], notes: bm.check.Notes { items: [], errors: 0 },
+        rigs: [], behind: [], before: [], actors: [], effects: [], shots: [], motion: [], sounds: [], notes: found,
     }
     s.ground = s.height * 0.84
     for a in list_of(v, "assets") { if s.font.is_empty() && text_of(a, "type") == "font" { s.font = text_of(a, "id") } }
@@ -320,18 +325,12 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
             s.rigs.push(std.json.encode(rig).replace("'", "\\u0027"))
         } else {
             let view = text_of(a, "view")
-            if !view.is_empty() { known(mut s, view, ["front", "side"].to_vec(), "/actors/$index", "view") }
             let front = view == "front" || (view.is_empty() && s.addresses(a, id))
             who_is.front = front
             let extra: Vec<str> = [x.as_str() ?? "" for x in list_of(who, "extra")]
             if field(who, "extra").as_str() is .Some(x) { extra.push(x) }
             let p = bm.preset.Person { id: name.clone(), kind: kind.clone(), seed, hair: text_of(who, "hair"), wear: text_of(who, "wear"), build: text_of(who, "build"), extra, palette, front }
             let at = "/actors/$index/cast"
-            known(mut s, kind, bm.preset.kinds(), at, "as")
-            if !p.hair.is_empty() { known(mut s, p.hair, bm.preset.HAIR.to_vec(), at, "hair") }
-            if !p.wear.is_empty() { known(mut s, p.wear, bm.preset.WEAR.to_vec(), at, "wear") }
-            if !p.build.is_empty() { known(mut s, p.build, bm.preset.BUILDS.to_vec(), at, "build") }
-            for x in p.extra { known(mut s, x, bm.preset.EXTRAS.to_vec(), at, "extra") }
             if s.notes.errors == 0 {
                 let rig = bm.preset.person_rig(p)
                 tall = bm.preset.person_height(rig)
