@@ -320,6 +320,8 @@ fn Io.skip_int(mut c: Io, x: i32 = 0) -> i32 {
     w
 }
 
+fn Io.skip_ints(mut c: Io, n: u64) { for _ in 0..n { let _ = c.skip_int() } }
+
 fn Io.skip_short(mut c: Io) {
     let w: i32 = 0
     c.short(mut w)
@@ -367,7 +369,7 @@ fn Io.asset_count(mut c: Io, have: u64, each: u64) -> u64 {
     n
 }
 
-/// A list of items we do not keep, `each` bytes long. Written empty.
+/// A list of items we do not keep, `each` bytes long, in which any bytes are good. Written empty.
 fn Io.skip_list(mut c: Io, each: u64) -> u64 {
     let n = c.count(0, 16777216, each)
     c.skip_bytes(n * each)
@@ -1037,8 +1039,22 @@ fn view_of(mut c: Io, mut w: View) {
         c.skip_reals(2)
     }
     if v >= 220 { let _ = c.skip_flags(if v < 244 { 2 } else { 1 }) }
-    if v >= 237 { let _ = c.skip_list(if v >= 300 { 49 } else { 45 }) }
-    if v >= 310 { let _ = c.skip_list(36) }
+    // Two lists of camera records, read field by field so that a bad flag or number shows.
+    if v >= 237 {
+        for _ in 0..c.count(0, 16777216, if v >= 300 { 49 } else { 45 }) {
+            if c.stuck() { break }
+            c.skip_ints(if v >= 300 { 3 } else { 2 })
+            c.skip_reals(9)
+            let _ = c.skip_flags(1)
+        }
+    }
+    if v >= 310 {
+        for _ in 0..c.count(0, 16777216, 36) {
+            if c.stuck() { break }
+            c.skip_ints(1)
+            c.skip_reals(8)
+        }
+    }
 }
 
 /// A list of the first `n` indexes: the order in which the library shows its items.
@@ -1071,7 +1087,10 @@ fn header(mut c: Io, mut p: Project) {
         let _ = c.skip_int()
         let _ = c.skip_int()
     }
-    if v >= 400 { let _ = c.skip_list(1) }
+    if v >= 400 {
+        let fonts = c.count(0, 16777216, 1)
+        let _ = c.skip_flags(fonts)
+    }
     if v >= 300 {
         library_order(mut c, p.figures.len())
         library_order(mut c, p.clips.len())
@@ -1103,7 +1122,14 @@ fn header(mut c: Io, mut p: Project) {
 
 fn trailer(mut c: Io) {
     let (v, b) = (c.v, c.b)
-    if v >= 237 { let _ = c.skip_list(if v >= 256 { 12 } else { 10 }) }
+    if v >= 237 {
+        for _ in 0..c.count(0, 16777216, if v >= 256 { 12 } else { 10 }) {
+            if c.stuck() { break }
+            c.skip_ints(2)
+            let _ = c.skip_flags(2)
+            if v >= 256 { c.skip_short() }
+        }
+    }
     if v >= 251 {
         let _ = c.skip_int()
         c.skip_reals(5)

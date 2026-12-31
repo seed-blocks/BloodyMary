@@ -610,6 +610,34 @@ test "the members of all groups share one limit" {
     assert (try bm.sticknodes.read_project(over)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
 }
 
+/// `d` with `more` put in at `from`, where a count of one takes the place of a count of zero.
+fn with_record(d: [u8], from: u64, more: str) -> Vec<u8> {
+    let out = d[..from].to_vec()
+    for b in hex("00000001 $more") { out.push(b) }
+    for b in d[from + 4..] { out.push(b) }
+    out
+}
+
+test "records that are passed over are still checked" {
+    let d = bm.sticknodes.write_project(bm.sticknodes.Project { frames: [bm.sticknodes.Frame {}] })
+    // The trailer ends the file: a count, 28 bytes, 12 flags, a mode, 7 colours and a count.
+    let trailer = d.len() - 77
+    let zeros = "0000000000000000 0000000000000000 0000000000000000 0000000000000000"
+    let cases: Vec<(u64, str, str)> = [
+        (trailer, "00000001 00000002 01 00 0000", "00000001 00000002 01 02 0000"),
+        (trailer - 4, "00000005 $zeros", "00000005 7FC00000 ${zeros[9..]}"),
+        (trailer - 8, "00000001 00000001 00000001 $zeros 3F800000 01", "00000001 00000001 00000001 $zeros 3F800000 02"),
+        (trailer - 8, "00000001 00000001 00000001 $zeros 3F800000 01", "00000001 00000001 00000001 $zeros 7F800000 01"),
+        // Version, build, two empty names, two flags, a colour, 6 numbers and 6 flags come before the fonts.
+        (52, "01", "02"),
+    ]
+    for (from, good, bad) in cases {
+        assert (try bm.sticknodes.read_project(with_record(d, from, good))).is_ok()
+        let damaged = with_record(d, from, bad)
+        assert (try bm.sticknodes.read_project(damaged)) is .Err(bm.codec.CodecError { code: .BadValue, .. })
+    }
+}
+
 /// Decodes to a scene that compiles, or is refused.
 fn sound(d: [u8], name: str) -> bool {
     match (try bm.sticknodes.decode(d, name)) { .Ok(i) => compiles(i), .Err(_) => true }
