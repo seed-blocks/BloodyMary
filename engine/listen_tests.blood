@@ -64,6 +64,8 @@ fn heard(p: bm.eval.Prepared) -> Vec<bm.critique.Finding> {
     let out: Vec<bm.critique.Finding> = []
     let cover = bm.critique.Coverage.new(0, p.model.duration.to_u64(), p.model.duration.to_u64())
     bm.listen.judge(p, mut out, mut cover)
+    // A note claims nothing.
+    out.retain { f => !(f.level is .Note) }
     out
 }
 
@@ -177,3 +179,132 @@ test "planted faults of the sound are caught, and clean mixes are left alone" {
 /// True measures: twenty scenes for each fault instead of two, and the weak ones too. It prints every rate by
 /// failing. Run it with `--release` after a change of a limit, and take the numbers over into docs/scene.md.
 const MEASURE: bool = false
+
+// ---- damage inside a recording, and things that hit the floor ----
+
+/// Something closer to speech than `speech`: the pitch glides, vowels change, and words end softly.
+fn talk(mut d: Dice, seconds: f64, rate: f64) -> Vec<f32> {
+    let n = (seconds * rate).to_u64()
+    let out: Vec<f32> = []
+    let (env, want, next, hz, to, phase) = (0.0f64, 0.0f64, 0.0f64, 140.0f64, 140.0f64, 0.0f64)
+    let (y1, y2, tone) = (0.0f64, 0.0f64, 600.0f64)
+    let top: f64 = 0.001
+    for i in 0..n {
+        let t = i.to_f64() / rate
+        if t >= next {
+            want = if d.next(0.0, 1.0) < 0.28 { 0.0 } else { d.next(0.5, 1.0) }
+            next = t + d.next(0.09, 0.26)
+            to = d.next(105.0, 210.0)
+            tone = d.next(380.0, 900.0)
+        }
+        env += (want - env) / (0.014 * rate)
+        hz += (to - hz) / (0.08 * rate)
+        phase = (phase + hz / rate) % 1.0
+        // A soft pulse in each round of the voice, and a mouth that rings with it.
+        let pulse = std.f64.exp(-phase * 14.0) - 0.07
+        let y = pulse + 1.9 * std.f64.cos(6.2832 * tone / rate) * y1 - 0.9025 * y2
+        y2 = y1
+        y1 = y
+        let v = y * env
+        top = bm.num.max(top, bm.num.abs(v))
+        out.push(v.to_f32())
+    }
+    [(x.to_f64() / top * 0.5).to_f32() for x in out]
+}
+
+fn as_file(x: Vec<f32>, rate: u32) -> Vec<u8> { bm.wav.write(bm.wav.Stereo { l: x.clone(), r: x.clone() }, rate, 0, x.len()) }
+
+/// The loudest place in the middle of a recording, in samples.
+fn loudest(x: Vec<f32>) -> u64 {
+    let (best, at) = (0.0f64, x.len() / 2)
+    let i = x.len() / 5
+    while i + 800 < x.len() * 4 / 5 {
+        let sum: f64 = 0.0
+        for j in 0..16u64 { let v = x[i + j * 25].to_f64(); sum += v * v }
+        if sum > best { best = sum; at = i + 200 }
+        i += 200
+    }
+    at
+}
+
+/// A voice and a tune as plain tracks, and what `heard` says about one of them.
+fn told(voice: Vec<f32>, tune: Vec<f32>, rate: u32, loud: f64, code: bm.critique.Code, part: str) -> bool fails { bm.beats.Malformed } {
+    let p = ready("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":84,\"assets\":[{\"id\":\"v\",\"type\":\"audio\",\"path\":\"v.wav\"},{\"id\":\"m\",\"type\":\"audio\",\"path\":\"m.wav\"}],\"audio\":{\"auto\":false,\"tracks\":[{\"id\":\"a1\",\"asset\":\"v\",\"volume\":0.8},{\"id\":\"a2\",\"asset\":\"m\",\"volume\":$loud}]}}", [("v", as_file(voice, rate)), ("m", as_file(tune, rate))], bm.voice.Takes.none())?
+    heard(p).any({ f => f.code == code && f.part == part && !(f.level is .Note) })
+}
+
+@timeout(ms: 120000)
+test "damage in one recording is heard through the other" {
+    for seed in 0..5u64 {
+        let d = Dice.new(200 + seed)
+        let rate: u32 = [48000u32, 22050, 44100, 32000, 24000][seed]
+        let r = rate.to_f64()
+        let voice = talk(mut d, 3.4, r)
+        let song = chord(mut d, 3.4, 0.5)
+        let tune = bm.wav.resample(song.l, 48000, rate)
+        // Neither ends in the middle of a wave.
+        let soft = (r * 0.03).to_u64()
+        for i in 0..soft {
+            let k = (i.to_f64() / soft.to_f64()).to_f32()
+            let (u, v) = (voice.len() - 1 - i, tune.len() - 1 - i)
+            voice[u] = voice[u] * k
+            tune[v] = tune[v] * k
+        }
+        for (code, part) in [(bm.critique.Code.Dropout, "a1"), (.Dropout, "a2"), (.Click, "a1"), (.Click, "a2"), (.Masked, "a1")] {
+            assert !told(voice, tune, rate, 0.12, code, part)?
+        }
+        for part in ["a1", "a2"] {
+            let hurt = if part == "a1" { voice.clone() } else { tune.clone() }
+            let at = loudest(hurt)
+            // A hole, for some seeds not quite empty.
+            let holed = hurt.clone()
+            for i in at..at + (r * [0.012f64, 0.03, 0.09, 0.2, 0.02][seed]).to_u64() { holed[i] = holed[i] * (if seed % 2 == 0 { 0.0f32 } else { 0.01f32 }) }
+            assert if part == "a1" { told(holed, tune, rate, 0.5, .Dropout, part)? } else { told(voice, holed, rate, 0.5, .Dropout, part)? }
+            // One wrong sample, as a lost packet or a bad cut leaves behind.
+            hurt[at] = if hurt[at] < 0.0f32 { 0.9f32 } else { -0.9f32 }
+            assert if part == "a1" { told(hurt, tune, rate, 0.5, .Click, part)? } else { told(voice, hurt, rate, 0.5, .Click, part)? }
+        }
+        // Nobody says that the track is a voice. It is heard to be one.
+        assert told([x * 0.2f32 for x in voice], tune, rate, 1.6, .Masked, "a1")?
+    }
+}
+
+/// A ball that falls and bounces, with a sound for each time, or as `sounds` says.
+fn ball(seed: u64, off: i64, skip: i64, music: bool, sounds: bool = true) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    let (floor, x) = (d.next(380.0, 480.0), d.next(100.0, 600.0))
+    let t = d.next(14.0, 24.0).to_i64()
+    let gaps = [d.next(18.0, 24.0).to_i64(), d.next(13.0, 17.0).to_i64()]
+    let keys = "{\"t\":0,\"x\":$x,\"y\":${d.next(40.0, 120.0)},\"ease\":\"in\"}"
+    let list: Vec<str> = []
+    let kind = ["hit", "boom", "pop", "step"][seed % 4]
+    for i in 0..3u64 {
+        keys.push(",{\"t\":$t,\"y\":$floor,\"ease\":\"out\"}")
+        if i.to_i64() != skip { list.push("{\"start\":${t + off},\"type\":\"$kind\",\"seed\":${i + 1}}") }
+        if i < 2 {
+            keys.push(",{\"t\":${t + gaps[i] / 2},\"y\":${floor - 200.0 / (i + 1).to_f64()},\"ease\":\"in\"}")
+            t += gaps[i]
+        }
+    }
+    let tune = if music { ",\"music\":{\"mood\":\"calm\",\"volume\":0.6}" } else { "" }
+    let audio = "\"auto\":false${if sounds { ",\"sounds\":[${std.text.join(list, ",")}]" } else { "" }}$tune"
+    ready("{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":90,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 0a20 20 0 1 0 40 0a20 20 0 1 0 -40 0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#aa3322\"}}]}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$keys]}],\"audio\":{$audio}}", [], bm.voice.Takes.none())?
+}
+
+@timeout(ms: 120000)
+test "a ball that bounces is heard in time" {
+    for seed in 0..8u64 {
+        let music = seed % 2 == 0
+        assert codes(ball(seed, 0, -1, music)?) == ""
+        assert codes(ball(seed, 5, -1, music)?) == "off_sync" && codes(ball(seed, -5, -1, music)?) == "off_sync"
+        assert codes(ball(seed, 0, (seed % 3).to_i64(), music)?) == "unheard"
+        // Music alone promises no sound for anything.
+        assert codes(ball(seed, 0, -1, true, false)?) == ""
+    }
+}
+
+fn codes(p: bm.eval.Prepared) -> str {
+    let out: Vec<str> = []
+    for f in heard(p) { if (f.code is .OffSync | .Unheard) && !out.contains(f.code.text()) { out.push(f.code.text()) } }
+    std.text.join(out, ",")
+}

@@ -1,0 +1,232 @@
+/// Faults inside a recording, and what kind of recording it is. A mix hides them from anyone who looks at the
+/// sum: a hole in a voice is full of music there, though everybody hears it. So each file is judged by itself.
+namespace bm.listen
+
+/// A fault at `at` seconds into the file. `size` is seconds for a hole, and the height of the leap for a click.
+@derive(Copy)
+priv struct Flaw { at: f64, size: f64, hole: bool }
+
+priv fn one_channel(w: bm.wav.Wav) -> Vec<f32> {
+    if w.right.is_empty() { w.left.clone() } else { [(w.left[i] + w.right[i]) * 0.5f32 for i in 0..w.left.len()] }
+}
+
+priv fn high_of(x: Vec<f32>, a: u64, b: u64) -> f64 {
+    let most: f32 = 0.0
+    for i in a..std.num.min(b, x.len()) { let v = if x[i] < 0.0 { -x[i] } else { x[i] }; if v > most { most = v } }
+    most.to_f64()
+}
+
+/// Holes: the wave is loud up to an edge, all but gone behind it, and loud again after another edge. A voice or a
+/// string that ends fades over many milliseconds; a cut does not.
+priv fn file_holes(x: Vec<f32>, rate: f64) -> Vec<Flaw> {
+    let block = std.num.max((rate * 0.002).to_u64(), 1)
+    let n = x.len() / block
+    let level: Vec<f64> = [high_of(x, k * block, (k + 1) * block) for k in 0..n]
+    let peak: f64 = 0.0
+    for v in level { peak = bm.num.max(peak, v) }
+    let out: Vec<Flaw> = []
+    let k: u64 = 8
+    while k + 8 < n {
+        let before: f64 = 0.0
+        for j in k - 7..k { before = bm.num.max(before, level[j]) }
+        // The last three blocks still carry it.
+        let edge = bm.num.max(level[k - 1], bm.num.max(level[k - 2], level[k - 3]))
+        let floor = 0.03 * before
+        if before < 0.06 * peak || before < 0.01 || edge < 0.3 * before || level[k] > floor { k += 1; continue }
+        let e = k
+        while e < n && level[e] <= floor { e += 1 }
+        let long = (e - k).to_f64() * 0.002
+        let deepest: f64 = 0.0
+        for j in k..e { deepest = bm.num.max(deepest, level[j]) }
+        // Between two beats of a low voice the wave nearly rests as well, but never so long and so still.
+        let real = long >= 0.013 || (long >= 0.0055 && deepest < 0.012 * before)
+        if e + 4 < n && long <= 3.0 && real {
+            let whole: f64 = 0.0
+            for j in e..std.num.min(e + 25, n) { whole = bm.num.max(whole, level[j]) }
+            if whole > 0.05 * before { out.push(Flaw { at: k.to_f64() * 0.002, size: long, hole: true }) }
+        }
+        k = e + 1
+    }
+    out
+}
+
+/// Clicks: one place where the wave leaps, while it is smooth on both sides. A drum or a consonant is rough from
+/// its start on, so it does not stand out from what follows.
+priv fn file_clicks(x: Vec<f32>, rate: f64) -> Vec<Flaw> {
+    let n = x.len()
+    let out: Vec<Flaw> = []
+    let near = std.num.max((rate * 0.0004).to_u64(), 3)
+    let wide = std.num.max((rate * 0.006).to_u64(), 24)
+    if n < 2 * wide + 4 { return out }
+    // Running sums of the squared bend, for the roughness of any stretch.
+    let sums: Vec<f64> = Vec.with_capacity(n + 1)
+    sums.push(0.0)
+    let bends: Vec<f64> = Vec.with_capacity(n)
+    for i in 0..n {
+        let d = if i == 0 || i + 1 >= n { 0.0 } else { x[i + 1].to_f64() - 2.0 * x[i].to_f64() + x[i - 1].to_f64() }
+        bends.push(bm.num.abs(d))
+        sums.push(sums[i] + d * d)
+    }
+    let i = wide + 1
+    while i + wide + 1 < n {
+        if bends[i] < 0.012 { i += 1; continue }
+        let before = bm.num.sqrt0((sums[i - near] - sums[i - wide]) / (wide - near).to_f64())
+        let after = bm.num.sqrt0((sums[i + wide] - sums[i + near]) / (wide - near).to_f64())
+        if bends[i] > 14.0 * bm.num.max(before, after) + 0.004 {
+            // Something has to be sounding on both sides, or it is the start of a sound.
+            let (u, v) = (high_of(x, i - wide, i - near), high_of(x, i + near, i + wide))
+            if u > 0.004 && v > 0.004 && u > 0.08 * v && v > 0.08 * u {
+                out.push(Flaw { at: i.to_f64() / rate, size: bends[i], hole: false })
+                i += (rate * 0.02).to_u64()
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// What a file is, as far as its wave tells.
+priv struct Nature { voice: bool, strikes: Vec<f64> }
+
+/// How well a stretch repeats itself at the pitch of a voice, from 70 to 350 Hz, and that pitch.
+priv fn pitch_of(x: Vec<f32>, at: u64, size: u64, rate: f64) -> (f64, f64) {
+    let whole: f64 = 0.0
+    for i in at..at + size { whole += x[i].to_f64() * x[i].to_f64() }
+    let (best, lag) = (0.0f64, 0u64)
+    for l in (rate / 350.0).to_u64()..(rate / 70.0).to_u64() + 1 {
+        if at + size + l >= x.len() { break }
+        let (sum, other) = (0.0f64, 0.0f64)
+        let i = at
+        while i < at + size {
+            sum += x[i].to_f64() * x[i + l].to_f64()
+            other += x[i + l].to_f64() * x[i + l].to_f64()
+            i += 1
+        }
+        let r = bm.num.div_or(sum, bm.num.sqrt0(whole * other), 0.0)
+        // The first good one counts: twice the period fits as well.
+        if r > best + 0.03 { best = r; lag = l }
+    }
+    (best, if lag == 0 { 0.0 } else { rate / lag.to_f64() })
+}
+
+/// Speech glides in pitch, stops between words several times in a few seconds, and has one pitch at a time.
+/// Chords hold theirs, drums have none.
+priv fn nature(w: bm.wav.Wav) -> Nature {
+    // A tenth of the rate is enough for the pitch, and takes a hundredth of the time.
+    let rate: f64 = w.rate.to_f64()
+    let step = std.num.max((rate / 8000.0).to_u64(), 1)
+    let full = one_channel(w)
+    let small: Vec<f32> = []
+    let i: u64 = 0
+    while i + step <= full.len() {
+        let sum: f32 = 0.0
+        for j in i..i + step { sum += full[j] }
+        small.push(sum / step.to_f32())
+        i += step
+    }
+    let r = rate / step.to_f64()
+    let size = (r * 0.03).to_u64()
+    let frames = small.len() / std.num.max(size, 1)
+    let level: Vec<f64> = [db(power(small, k * size, (k + 1) * size)) for k in 0..frames]
+    let top: f64 = -200.0
+    for v in level { top = bm.num.max(top, v) }
+
+    // Sudden starts, for telling when a sound file strikes.
+    let strikes: Vec<f64> = []
+    let loud: f64 = 0.0
+    let fine = std.num.max((rate * 0.005).to_u64(), 1)
+    let soft: Vec<f64> = [high_of(full, k * fine, (k + 1) * fine) for k in 0..full.len() / fine]
+    for v in soft { loud = bm.num.max(loud, v) }
+    let quiet: u64 = 0
+    for k in 0..soft.len() {
+        let before: f64 = 0.0
+        for j in (if k > 8 { k - 8 } else { 0 })..k { before = bm.num.max(before, soft[j]) }
+        if soft[k] > 0.2 * loud && soft[k] > 3.0 * before && k >= quiet {
+            strikes.push(k.to_f64() * 0.005)
+            quiet = k + 24
+        }
+    }
+
+    let (sung, tried, stops, on, turns) = (0u64, 0u64, 0u64, false, 0u64)
+    let last: f64 = 0.0
+    let glide: f64 = 0.0
+    let calm: u64 = 0
+    // Half a minute tells as much as an hour.
+    for k in 0..std.num.min(frames, 1000) {
+        if level[k] < top - 28.0 {
+            calm += 1
+            if on { stops += 1 }
+            on = false
+            last = 0.0
+            continue
+        }
+        if level[k] < top - 18.0 { continue }
+        on = true
+        if k % 2 == 1 || (k + 2) * size >= small.len() { continue }
+        tried += 1
+        let (fit, hz) = pitch_of(small, k * size, size, r)
+        if fit < 0.6 { last = 0.0; continue }
+        sung += 1
+        if last > 0.0 {
+            let move_by = bm.num.abs(hz / last - 1.0)
+            // A step of a scale is at least 6%, and stays. A voice hardly ever stays.
+            if move_by > 0.004 && move_by < 0.12 { glide += 1.0 }
+            turns += 1
+        }
+        last = hz
+    }
+    let seconds = std.num.min(frames, 1000).to_f64() * 0.03
+    let voice = tried >= 8 && sung * 100 > tried * 45 && glide > 0.4 * turns.to_f64() && turns >= 4
+        && (stops.to_f64() > 0.25 * seconds || calm.to_f64() * 0.03 > 0.08 * seconds)
+    Nature { voice, strikes }
+}
+
+/// Every flaw of the files that is heard, at the ticks it is heard at.
+priv fn flaws(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, heard: Vec<f32>) {
+    let fps = s.fps
+    for f in 0..a.files.len() {
+        let w = a.files[f].wav
+        let used: Vec<u64> = []
+        for i in 0..a.tracks.len() { if a.tracks[i].file.to_u64() == f && a.tracks[i].volume > 0.01 { used.push(i) } }
+        if used.is_empty() || w.left.len() < 64 { continue }
+        let x = one_channel(w)
+        let rate: f64 = w.rate.to_f64()
+        let id = a.tracks[used[0]].id
+        for hole in [true, false] {
+            let list = if hole { file_holes(x, rate) } else { file_clicks(x, rate) }
+            // What comes again and again belongs to the sound: a gated synth, a scratch, a hard drum.
+            if list.len().to_f64() > bm.num.max(2.0, (if hole { 0.7 } else { 1.5 }) * w.seconds()) {
+                let (from, to, _) = bm.mix.seams(m, used[0])
+                if to > from { remark(mut s, if hole { .Dropout } else { .Click }, id, from, to - 1, list.len().to_f64(),
+                    "the recording of `$id` has ${list.len()} hard edges, so many that they seem to belong to the sound",
+                    "right for a machine voice, a gated synth or drums; otherwise export the recording again") }
+                continue
+            }
+            for q in list {
+                for i in used {
+                    let t = a.tracks[i]
+                    let at = q.at - t.offset / fps
+                    let (from, to, _) = bm.mix.seams(m, i)
+                    if at < 0.0 { continue }
+                    let sample = from + (at * SR).to_u64()
+                    if sample + 480 >= to { continue }
+                    // It has to stand out of the finished mix as well, though other sounds may fill it in part.
+                    let gain: f64 = 0.0 + t.volume
+                    let rest = bm.num.sqrt0(power(heard, sample + 96, sample + 96 + std.num.max((q.size * SR).to_u64(), 480)))
+                    let own = high_of(x, (bm.num.max(q.at - 0.02, 0.0) * rate).to_u64(), (q.at * rate).to_u64()) * gain
+                    if hole {
+                        if own < 0.12 * rest { continue }
+                        hear(mut s, q.size >= 0.006, .Dropout, t.id, sample, sample + (q.size * SR).to_u64(), q.size * 1000.0, 3.5,
+                            "`${t.id}` drops out for ${short(q.size * 1000.0)} ms and goes on, ${short(q.at)} s into its file",
+                            "the recording has a hole there: export it again, or cut the place out with `offset` and `duration`")
+                    } else {
+                        if q.size * gain < 0.15 * rest || q.size * gain < 0.01 { continue }
+                        hear(mut s, q.size * gain > 0.04, .Click, t.id, sample, sample, q.size, 0.012,
+                            "`${t.id}` clicks ${short(q.at)} s into its file: the wave leaps there", "mend the file at that place with a short crossfade, or export it again")
+                    }
+                    break
+                }
+            }
+        }
+    }
+}
