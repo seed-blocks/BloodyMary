@@ -9,6 +9,40 @@ pub const HEIGHT: f64 = 1080.0
 const SPRITE_BONE: f64 = 100.0
 const MAX_ASPECT: f64 = 10.0
 
+/// The bone and slot values a scene may hold, over all frames. Every pose and polyfill of an instance is one, so
+/// this is room for the format's 5 million poses. Polyfills have no records of their own in a file.
+pub const MAX_VALUES: u64 = 11000000
+
+/// The values that one instance of a figure takes.
+pub fn values_of(f: Figure) -> u64 { f.nodes.len() * 2 + f.polyfills.len() }
+
+/// Refuses a project whose scene would be far larger than its file.
+fn check_size(p: Project) fails { bm.codec.CodecError } {
+    let each: Vec<u64> = [values_of(f) for f in p.figures]
+    let total: u64 = 0
+    for f in p.figures {
+        total += values_of(f)
+        for q in f.polyfills { total += q.ids.len() }
+    }
+    // What one showing of each clip frame takes.
+    let clips: Vec<Vec<u64>> = [
+        [items_size(f.items, each) for f in c.frames] for c in p.clips
+    ]
+    for f in p.frames {
+        total += items_size(f.items, each)
+        for i in f.items { if clip_shot(p, i) is .Some(k) { total += clips[i.asset.to_u64()][k] } }
+        // Checked on each frame, so that the sum stays far from the end of its type.
+        if total > MAX_VALUES { fail bm.codec.CodecError { code: .CountLimit, offset: 0 } }
+    }
+    if total > MAX_VALUES { fail bm.codec.CodecError { code: .CountLimit, offset: 0 } }
+}
+
+priv fn items_size(items: Vec<Instance>, each: Vec<u64>) -> u64 {
+    let n = items.len()
+    for i in items { if i.kind == 0 { n += each[i.asset.to_u64()] } }
+    n
+}
+
 /// The notes of one import, each kind of loss once.
 priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
 
@@ -137,13 +171,13 @@ pub fn rest_poses(f: Figure) -> Vec<Pose> {
         use_color: n.use_color, hollow: n.hollow, use_scale: n.use_scale, scale: n.scale, length: n.length,
         thickness: n.thickness, angle: n.angle, color: n.color,
     } for n in f.nodes]
+    let index: Map<i32, u32> = Map.new()
+    for i in 0..f.nodes.len() { index.insert(f.nodes[i].id, i.to_u32()) }
     for p in f.polyfills {
         if !p.use_color { continue }
-        for i in 0..f.nodes.len() {
-            if f.nodes[i].id == p.anchor {
-                out[i].use_fill = true
-                out[i].fill = p.color
-            }
+        if index.lookup(p.anchor) is .Some(i) {
+            out[i.to_u64()].use_fill = true
+            out[i.to_u64()].fill = p.color
         }
     }
     out
@@ -341,7 +375,7 @@ priv struct Track {
     spots: Vec<Spot>
 }
 
-priv struct Cast { tracks: Vec<Track>, index: Map<str, u32>, spots: u64, poses: u64 }
+priv struct Cast { tracks: Vec<Track>, index: Map<str, u32> }
 
 priv fn Cast.put(mut c: Cast, i: Instance, parent: i32, node: i32, in_clip: bool, s: Spot) -> i32 {
     let key = "$parent/$node/$in_clip/${i.kind}/${i.asset}/${i.id}"
@@ -351,8 +385,6 @@ priv fn Cast.put(mut c: Cast, i: Instance, parent: i32, node: i32, in_clip: bool
         c.tracks.push(Track { kind: i.kind, asset: i.asset, id: i.id, parent, node, in_clip, spots: [] })
     }
     c.tracks[k.to_u64()].spots.push(s)
-    c.spots += 1
-    c.poses += i.poses.len()
     k.to_i32()
 }
 
@@ -412,10 +444,6 @@ priv fn Cast.frame(mut c: Cast, p: Project, plans: Vec<Plan>, f: u64, mut lost: 
         let .Some(shot) = clip_shot(p, fr.items[i]) else { continue }
         let k = fr.items[i].asset
         let inner = p.clips[k.to_u64()].frames[shot]
-        if c.spots + inner.items.len() > MAX_INSTANCES || c.poses > MAX_POSES {
-            lost.drop("/actors", "the movie clips after the first $MAX_INSTANCES things are left out")
-            continue
-        }
         if !inner.joins.is_empty() { lost.drop("/actors", "joins inside movie clips are left out") }
         for m in 0..inner.items.len() {
             let _ = c.put(inner.items[m], t, -1, true, Spot {
@@ -598,24 +626,24 @@ priv fn step_key(t: i64, l: Look, on: Diff, visible: Option<bool>) -> Option<bm.
     .Some(k)
 }
 
+/// How the thing of track `t` looks where it is seen for the `n`th time.
+priv fn look_at(p: Project, plans: Vec<Plan>, t: Track, n: u64, spins: bool, mut lost: Losses) -> Look {
+    let s = t.spots[n]
+    let (shot, item) = (s.shot.to_u64(), s.item.to_u64())
+    if s.clip < 0 { return look(p, plans, t, s, p.frames[shot].items[item], spins, mut lost) }
+    look(p, plans, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
+}
+
 priv fn keys(
     p: Project, plans: Vec<Plan>, t: Track, w: Times, spins: bool, slots: Vec<bm.spec.Slot>, mut lost: Losses,
 ) -> Vec<bm.spec.Key> {
-    let looks: Vec<Look> = []
-    for s in t.spots {
-        let (shot, item) = (s.shot.to_u64(), s.item.to_u64())
-        let l = if s.clip < 0 {
-            look(p, plans, t, s, p.frames[shot].items[item], spins, mut lost)
-        } else {
-            look(p, plans, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
-        }
-        looks.push(move l)
-    }
-    let on = Diff { top: 0, bones: Vec.filled(looks[0].bones.len(), 0), slots: Vec.filled(looks[0].slots.len(), 0) }
-    for l in looks { on.add(l, looks[0]) }
+    // Looks are made one at a time and twice, because all of them together can take gigabytes.
+    let base = look_at(p, plans, t, 0, spins, mut lost)
+    let on = Diff { top: 0, bones: Vec.filled(base.bones.len(), 0), slots: Vec.filled(base.slots.len(), 0) }
+    for i in 1..t.spots.len() { on.add(look_at(p, plans, t, i, spins, mut lost), base) }
     // The first key also says what the rig does not.
     let first = on.clone()
-    first.add(looks[0], rest_look(plans, t))
+    first.add(base, rest_look(plans, t))
     let figure: Option<view Figure> = if t.kind == 0 { p.figures.get_view(t.asset.to_u64()) } else { .None }
     let out: Vec<bm.spec.Key> = []
     let last: i64 = -1
@@ -623,16 +651,17 @@ priv fn keys(
     for i in 0..t.spots.len() {
         let f = t.spots[i].frame.to_u64()
         let here = f.to_i64()
-        let now: Diff = if i == 0 { first.clone() } else { on.clone() }
+        if i == 1 { first = on.clone() }
+        let l = look_at(p, plans, t, i, spins, mut lost)
         if i == 0 && f > 0 { out.push(bm.spec.Key { t: 0, ease: .Hold, visible: .Some(false) }) }
         let shown: Option<bool> = if f > 0 && last != here - 1 { .Some(true) } else { .None }
-        if step_key(w.start[f], looks[i], now, shown) is .Some(k) { out.push(k) }
+        if step_key(w.start[f], l, first, shown) is .Some(k) { out.push(k) }
         let stays = i + 1 < t.spots.len() && t.spots[i + 1].frame.to_u64() == f + 1
         let tween = w.tween[f] && stays
-        let k = moving_key(w.start[f], if tween && w.hold[f] == 1 { .Linear } else { .Hold }, looks[i], now, figure, slots)
+        let k = moving_key(w.start[f], if tween && w.hold[f] == 1 { .Linear } else { .Hold }, l, first, figure, slots)
         if moves(k) { out.push(move k) }
         if tween && w.hold[f] > 1 {
-            let e = moving_key(w.start[f] + w.hold[f] - 1, .Linear, looks[i], on, figure, slots)
+            let e = moving_key(w.start[f] + w.hold[f] - 1, .Linear, l, on, figure, slots)
             if moves(e) { out.push(move e) }
         }
         if !stays && f + 1 < frames { out.push(bm.spec.Key { t: w.start[f + 1], ease: .Hold, visible: .Some(false) }) }
@@ -663,7 +692,8 @@ priv fn camera(p: Project, w: Times) -> Option<bm.spec.Camera> {
 }
 
 /// The project as a scene. `spins` says that a figure's root angle turns the figure.
-fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec.Imported {
+fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec.Imported fails { bm.codec.CodecError } {
+    check_size(p)?
     let lost = Losses { seen: Set.new(), notes }
     let fps = std.num.clamp(p.fps.to_i64(), 1, 240)
     if fps != p.fps.to_i64() { lost.drop("/canvas/fps", "${p.fps} frames a second is out of range") }
@@ -710,7 +740,7 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
         scene.rigs.push(move rig)
     }
 
-    let cast = Cast { tracks: [], index: Map.new(), spots: 0, poses: 0 }
+    let cast = Cast { tracks: [], index: Map.new() }
     for f in 0..w.start.len() { cast.frame(p, plans, f, mut lost) }
     let clip_rig = scene.rigs.len()
     for t in cast.tracks {
