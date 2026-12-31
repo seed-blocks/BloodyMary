@@ -1,0 +1,810 @@
+/// Judges the picture: small frames of every tick for what flickers, flashes, goes blank or stands still, and
+/// larger ones with and without a text or figure for whether it can be seen. The caller draws; nothing here does.
+namespace bm.look
+
+/// How wide the frames of every tick are drawn, and those that a text or figure is judged on.
+pub const FILM_WIDTH: u32 = 320
+pub const PROBE_WIDTH: u32 = 960
+/// Texts and figures of one report, each on `SAMPLES` ticks.
+pub const MAX_SUBJECTS: u64 = 120
+pub const SAMPLES: u64 = 5
+const MAX_EVENTS: u64 = 60
+/// The size of a block that changes are gathered in.
+const BLOCK: u64 = 8
+
+/// The size of a frame of about `width`. Small canvases are drawn larger when `grow` asks for it.
+pub fn size_for(p: bm.eval.Prepared, width: u32, grow: bool = false) -> (u32, u32) {
+    let (w, h) = (p.model.width.to_f64(), p.model.height.to_f64())
+    // By area, so that a tall canvas costs no more than a wide one.
+    let k = bm.num.sqrt0(width.to_f64() * width.to_f64() * 0.5625 / (w * h))
+    // More than four times larger shows nothing new.
+    k = bm.num.min(if grow { 4.0 } else { 1.0 }, k)
+    (bm.num.max((w * k).round(), 1.0).to_u32(), bm.num.max((h * k).round(), 1.0).to_u32())
+}
+
+priv fn code(c: bm.critique.Code) -> str { c.text() }
+
+priv fn short(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+
+priv fn far(a: Vec<u8>, b: Vec<u8>, i: u64) -> u32 {
+    let most: u32 = 0
+    for c in i..i + 4 {
+        let (x, y) = (a[c].to_u32(), b[c].to_u32())
+        most = std.num.max(most, if x > y { x - y } else { y - x })
+    }
+    most
+}
+
+// ---- every tick ----
+
+/// What an actor is at a tick, for finding out who flickers and who only moves.
+priv struct State {
+    on: bool
+    opacity: f64
+    tint: u32
+    z: f64
+    art: u64
+    /// It has text that sets its letters in motion by itself.
+    lively: bool
+    box: bm.camera.Box
+}
+
+/// `dust` marks the blocks that sparks, bolts, puffs or a beam lie on, and is empty when none do.
+/// `tips` holds the start and tip of every bone on the screen, one actor after the other.
+priv struct Shot { pixels: Vec<u8>, view: bm.camera.View, states: Vec<State>, tips: Vec<bm.num.Vec2>, dust: Vec<bool> }
+
+/// Something that came and went. The box is in blocks.
+priv struct Event { a: u64, b: u64, share: f64, times: u64, x0: u64, y0: u64, x1: u64, y1: u64, who: i32, what: str }
+
+/// A run of ticks with the same trouble, up to the last tick seen.
+@derive(Copy)
+priv struct Run { from: u64, to: u64 }
+
+pub struct Film {
+    w: u32
+    h: u32
+    from: u64
+    ticks: u64
+    /// The background alone, or nothing for a clear canvas.
+    ground: Vec<u8>
+    last: Vec<Shot>
+    events: Vec<Event>
+    blank: Vec<Run>
+    still: Vec<Run>
+    /// How much of the picture each tick changed, from 0 to 1, for finding fast moments.
+    pub change: Vec<f64>
+    busy: u64
+    /// Whole frames' worth of blocks under them.
+    hidden: f64
+}
+
+/// `ground` is the picture of the background alone at the same size.
+pub fn Film.new(w: u32, h: u32, from: u64, move ground: Vec<u8>) -> Film {
+    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0, hidden: 0.0 }
+}
+
+priv fn grow(mut list: Vec<Run>, t: u64) {
+    if !list.is_empty() && list[list.len() - 1].to == t { list[list.len() - 1].to = t + 1 } else { list.push(Run { from: t, to: t + 1 }) }
+}
+
+/// The blocks that effects lie on which flicker by themselves: sparks, bolts, puffs, beams.
+priv fn Film.dusty(f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<bool> {
+    let m = p.model
+    let (bw, bh) = ((f.w.to_u64() + BLOCK - 1) / BLOCK, (f.h.to_u64() + BLOCK - 1) / BLOCK)
+    let k = f.w.to_f64() / m.width.to_f64() / BLOCK.to_f64()
+    let out: Vec<bool> = []
+    let items: Vec<bm.draw.Item> = []
+    for e in 0..m.effects.len() {
+        let fx = m.effects[e]
+        if fx.liquid.is_some() || (fx.beam.is_none() && fx.emitters.is_empty()) { continue }
+        items.clear()
+        bm.fx.draw(p, frame.tick, e, bm.eval.layer_transform(p, frame, fx.layer), mut items)
+        for it in items {
+            let (box, tf, edge) = match it {
+                .Fill { path, tf, .. } => (svg.path_bbox(path), tf, 0.0f64),
+                .Stroke { path, tf, style, .. } => (svg.path_bbox(path), tf, style.width),
+                _ => continue,
+            }
+            if !box.valid { continue }
+            let on = bm.camera.Box.empty()
+            for (x, y) in [(box.min_x - edge, box.min_y - edge), (box.max_x + edge, box.min_y - edge), (box.max_x + edge, box.max_y + edge), (box.min_x - edge, box.max_y + edge)] {
+                let q = tf.apply(x, y)
+                on = on.add(q.x * k, q.y * k, 0.0)
+            }
+            if on.x1 < 0.0 || on.y1 < 0.0 || on.x0 >= bw.to_f64() || on.y0 >= bh.to_f64() { continue }
+            if out.is_empty() { out = Vec.filled(bw * bh, false) }
+            for y in bm.num.max(on.y0, 0.0).to_u64()..std.num.min(on.y1.to_u64() + 1, bh) {
+                for x in bm.num.max(on.x0, 0.0).to_u64()..std.num.min(on.x1.to_u64() + 1, bw) { out[y * bw + x] = true }
+            }
+        }
+    }
+    out
+}
+
+/// Takes the next tick: its evaluated frame and its pixels, straight RGBA. The two must belong together.
+pub fn Film.add(mut f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame, pixels: Vec<u8>) {
+    let m = p.model
+    let t = f.ticks
+    let states: Vec<State> = []
+    let tips: Vec<bm.num.Vec2> = []
+    for i in 0..m.actors.len() {
+        let a = frame.actors[i]
+        let rig = m.rigs[m.actors[i].rig.to_u64()]
+        let (art, lively) = (0u64, false)
+        for s in a.slots {
+            art = (art * 31 + (s.part + 2).to_u64()) % 4294967291
+            if s.part >= 0 && rig.parts[s.part.to_u64()].attachment is .Text { .. } { lively = true }
+        }
+        let view = bm.eval.layer_transform(p, frame, bm.eval.root_layer(m, i.to_u32()))
+        for b in a.bones {
+            for end in [b.start, b.tip] {
+                let q = bm.pose.project(rig, end)
+                let c = a.world.apply(q.x, q.y)
+                let o = view.apply(c.x, c.y)
+                tips.push(bm.num.vec2(o.x, o.y))
+            }
+        }
+        let box = bm.camera.Box.empty()
+        if a.bounds.valid {
+            for (x, y) in [(a.bounds.x0, a.bounds.y0), (a.bounds.x1, a.bounds.y0), (a.bounds.x1, a.bounds.y1), (a.bounds.x0, a.bounds.y1)] {
+                let q = view.apply(x, y)
+                box = box.add(q.x, q.y, 0.0)
+            }
+        }
+        states.push(State { on: a.visible && a.opacity > 0.02, opacity: a.opacity, tint: a.tint, z: a.z, art, lively, box })
+    }
+    let dust = f.dusty(p, frame)
+    if !dust.is_empty() {
+        let under: u64 = 0
+        for b in dust { if b { under += 1 } }
+        f.busy += 1
+        f.hidden += under.to_f64() / dust.len().to_f64()
+    }
+    let n = f.w.to_u64() * f.h.to_u64()
+
+    // One colour over the whole frame.
+    let (sums, odd): ([u64; 4], u64) = ([0, 0, 0, 0], 0)
+    for i in 0..n { for c in 0..4u64 { sums[c] += pixels[i * 4 + c].to_u64() } }
+    let mean: [u32; 4] = [(sums[0] / n).to_u32(), (sums[1] / n).to_u32(), (sums[2] / n).to_u32(), (sums[3] / n).to_u32()]
+    for i in 0..n {
+        for c in 0..4u64 {
+            let x = pixels[i * 4 + c].to_u32()
+            if (if x > mean[c] { x - mean[c] } else { mean[c] - x }) > 8 { odd += 1; break }
+        }
+    }
+    if odd * 1000 > n && f.ground.len() == pixels.len() {
+        // Nothing but a background with a gradient is blank as well.
+        odd = 0
+        for i in 0..n { if far(f.ground, pixels, i * 4) > 8 { odd += 1 } }
+    }
+    if odd * 1000 <= n { grow(mut f.blank, t) }
+
+    if f.last.is_empty() { f.change.push(0.0) } else {
+        let before = f.last[f.last.len() - 1].pixels
+        let (moved, any) = (0u64, false)
+        for i in 0..n {
+            let d = far(before, pixels, i * 4)
+            if d > 2 { any = true }
+            if d > 24 { moved += 1 }
+        }
+        f.change.push(moved.to_f64() / n.to_f64())
+        if !any { grow(mut f.still, t) }
+    }
+    f.last.push(Shot { pixels: pixels.clone(), view: frame.view, states, tips, dust })
+    if f.last.len() > 5 { let _ = std.Vec.try_remove(mut f.last, 0) }
+    f.ticks += 1
+    // The frame that differs for one to three ticks, between two that are the same.
+    for k in 1..4u64 { if f.last.len() >= k + 2 { f.returns(m, t, k) } }
+}
+
+/// Looks for what was there for the `k` ticks before `t`, and neither before nor after.
+priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
+    let z = f.last.len() - 1
+    let y = z - k - 1
+    let (u, v) = (f.last[y].view, f.last[z].view)
+    for i in y + 1..z {
+        let q = f.last[i].view
+        let size = bm.num.max(u.span, 0.000001) * 2.0
+        if bm.num.hypot(q.x - u.x, q.y - u.y) > size && bm.num.hypot(u.x - v.x, u.y - v.y) < size { return }
+        if bm.num.abs(q.span - u.span) > 0.004 * u.span || bm.num.abs(q.angle - u.angle) > 0.004 { return }
+    }
+    let (w, h) = (f.w.to_u64(), f.h.to_u64())
+    let (bw, bh) = ((w + BLOCK - 1) / BLOCK, (h + BLOCK - 1) / BLOCK)
+    let flick: Vec<u32> = Vec.filled(bw * bh, 0)
+    let other: Vec<u32> = Vec.filled(bw * bh, 0)
+    let total: u64 = 0
+    for j in 0..h {
+        for i in 0..w {
+            let at = (j * w + i) * 4
+            let around = far(f.last[y].pixels, f.last[z].pixels, at)
+            let b = j / BLOCK * bw + i / BLOCK
+            if around > 36 { other[b] += 1; continue }
+            if around > 10 { continue }
+            if far(f.last[y].pixels, f.last[y + 1].pixels, at) > 36 && far(f.last[z - 1].pixels, f.last[z].pixels, at) > 36 {
+                flick[b] += 1
+                total += 1
+            }
+        }
+    }
+    if total * 1000 < w * h { return }
+    let done = Vec.filled(bw * bh, false)
+    for s in 0..bw * bh {
+        if done[s] || flick[s] < 8 { continue }
+        done[s] = true
+        let open: Vec<u64> = [s]
+        let area: u64 = 0
+        let (x0, y0, x1, y1) = (s % bw, s / bw, s % bw, s / bw)
+        while !open.is_empty() {
+            let b = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            area += flick[b].to_u64()
+            let (i, j) = (b % bw, b / bw)
+            x0 = std.num.min(x0, i)
+            x1 = std.num.max(x1, i)
+            y0 = std.num.min(y0, j)
+            y1 = std.num.max(y1, j)
+            for q in (if j > 0 { j - 1 } else { 0 })..std.num.min(j + 2, bh) {
+                for r in (if i > 0 { i - 1 } else { 0 })..std.num.min(i + 2, bw) {
+                    let e = q * bw + r
+                    if !done[e] && flick[e] >= 8 { done[e] = true; open.push(e) }
+                }
+            }
+        }
+        if area * 1000 < w * h { continue }
+        // What passes by leaves its other places next to this one.
+        let (mx, my) = (std.num.max((x1 - x0 + 2) / 2, 3), std.num.max((y1 - y0 + 2) / 2, 3))
+        let gone: u64 = 0
+        for q in (if y0 > my { y0 - my } else { 0 })..std.num.min(y1 + my + 1, bh) {
+            for r in (if x0 > mx { x0 - mx } else { 0 })..std.num.min(x1 + mx + 1, bw) { gone += other[q * bw + r].to_u64() }
+        }
+        let (who, what, explained) = f.blame(m, y, z, x0, y0, x1, y1)
+        // Sparks come and go by themselves, so under them only a change of an actor itself counts.
+        let sparks = false
+        for q in y0..=y1 {
+            for g in x0..=x1 {
+                for i in y..=z { if flick[q * bw + g] >= 8 && !f.last[i].dust.is_empty() && f.last[i].dust[q * bw + g] { sparks = true } }
+            }
+        }
+        // An actor that was switched off and on is no passer-by, however fast it goes.
+        if who < 0 && (explained || sparks || gone * 3 > area) { continue }
+        f.note(Event { a: t - k, b: t, share: area.to_f64() / (w * h).to_f64(), times: 1, x0, y0, x1: x1 + 1, y1: y1 + 1, who, what })
+    }
+}
+
+/// Who changed in the blocks between shots `y` and `z`, and whether motion or a swap of art explains it.
+priv fn Film.blame(f: Film, m: bm.model.Model, y: u64, z: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> (i32, str, bool) {
+    let k = m.width.to_f64() / f.w.to_f64() * BLOCK.to_f64()
+    let (l, t, r, b) = (x0.to_f64() * k, y0.to_f64() * k, (x1 + 1).to_f64() * k, (y1 + 1).to_f64() * k)
+    let slack = 0.012 * m.width.to_f64()
+    let (who, what) = (-1i32, "")
+    let least = 1.0e30
+    let explained = false
+    let bone: u64 = 0
+    for i in 0..m.actors.len() {
+        let bones = m.rigs[m.actors[i].rig.to_u64()].bones.len()
+        // One that leaves or comes does not flicker: it has to be as it was before.
+        let (was, is_now) = (f.last[y].states[i], f.last[z].states[i])
+        let back = was.on == is_now.on && was.tint == is_now.tint && was.z == is_now.z && bm.num.abs(was.opacity - is_now.opacity) < 0.05
+        for q in y + 1..=z {
+            let (u, v) = (f.last[q - 1].states[i], f.last[q].states[i])
+            let on = if v.on { v.box } else { u.box }
+            if !(u.on || v.on) || !on.valid || on.x1 < l || on.x0 > r || on.y1 < t || on.y0 > b { continue }
+            if u.on != v.on || bm.num.abs(u.opacity - v.opacity) > 0.15 || u.tint != v.tint || u.z != v.z {
+                if !back { explained = true; continue }
+                // The smallest one that changed there is the likeliest.
+                let size = (on.x1 - on.x0) * (on.y1 - on.y0)
+                if size >= least { continue }
+                least = size
+                who = i.to_i32()
+                what = if u.on != v.on { "visible" } else if u.z != v.z { "z" } else if u.tint != v.tint { "tint" } else { "opacity" }
+                continue
+            }
+            if !(u.on && v.on) { continue }
+            let far = bm.num.max(
+                bm.num.max(bm.num.abs(u.box.x0 - v.box.x0), bm.num.abs(u.box.x1 - v.box.x1)),
+                bm.num.max(bm.num.abs(u.box.y0 - v.box.y0), bm.num.abs(u.box.y1 - v.box.y1)),
+            )
+            // It moves fast, a limb of it moves there, or its art changes, which `unread` judges.
+            if far > slack || u.art != v.art || v.lively { explained = true }
+            for g in bone..bone + bones {
+                let (s, e, s0, e0) = (f.last[q].tips[g * 2], f.last[q].tips[g * 2 + 1], f.last[q - 1].tips[g * 2], f.last[q - 1].tips[g * 2 + 1])
+                if s.dist(s0) < 0.2 * slack && e.dist(e0) < 0.2 * slack { continue }
+                if bm.num.max(s.x, e.x) + slack >= l && bm.num.min(s.x, e.x) - slack <= r
+                    && bm.num.max(s.y, e.y) + slack >= t && bm.num.min(s.y, e.y) - slack <= b { explained = true }
+            }
+        }
+        bone += bones
+    }
+    (who, what, explained && who < 0)
+}
+
+priv fn Film.note(mut f: Film, move e: Event) {
+    for q in mut f.events {
+        if e.a > q.b + 4 || e.x0 > q.x1 || e.x1 < q.x0 || e.y0 > q.y1 || e.y1 < q.y0 { continue }
+        // The same ticks can be found as one and as two short stays.
+        if e.b > q.b { q.times += 1 }
+        q.b = std.num.max(q.b, e.b)
+        q.share = bm.num.max(q.share, e.share)
+        q.x0 = std.num.min(q.x0, e.x0)
+        q.y0 = std.num.min(q.y0, e.y0)
+        q.x1 = std.num.max(q.x1, e.x1)
+        q.y1 = std.num.max(q.y1, e.y1)
+        if q.who < 0 {
+            q.who = e.who
+            q.what = e.what.clone()
+        }
+        return
+    }
+    if f.events.len() < MAX_EVENTS { f.events.push(e) }
+}
+
+/// What the ticks together show. `out` gets the findings, and `cover` what was passed over.
+pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
+    let m = p.model
+    let fps = m.fps.to_f64()
+    let k = m.width.to_f64() / f.w.to_f64() * BLOCK.to_f64()
+    cover.count(code(.Flicker), f.ticks - std.num.min(f.hidden.ceil().to_u64(), f.ticks), f.ticks)
+    cover.count(code(.Blank), f.ticks, f.ticks)
+    if f.busy > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.busy} of these ticks sparks, puffs, bolts or a beam cover ${short(100.0 * f.hidden / f.busy.to_f64())}% of the picture, and flicker by themselves; there only actors that go off and on were judged" }) }
+    for e in f.events {
+        let whole = e.share > 0.5
+        let name = if e.who >= 0 { m.actors[e.who.to_u64()].id.clone() } else { "" }
+        let held = e.b - e.a
+        let times = if e.times > 1 { ", ${e.times} times in a row" } else { "" }
+        let hint = match e.what {
+            "" => "look at these ticks with `--strips`, and find what is drawn there on one tick and not on the next: an order of layers that flips, a mask or an effect",
+            "z" => "`z` changes there for a moment: key it once, or give the two actors clearly different values",
+            _ => "`${e.what}` changes there for a moment: remove the key, or hold it for 4 ticks or more",
+        }
+        out.push(bm.critique.Finding {
+            level: if whole || e.share >= 0.004 { .Fault } else { .Warning }, code: if whole { .Flash } else { .Flicker }, actor: name, part: "",
+            from: f.from + e.a, to: f.from + e.b, value: short(100.0 * e.share), limit: if whole { 50.0 } else { 0.1 },
+            message: "${short(100.0 * e.share)}% of the picture changes and is back after ${std.num.min(held, 3)} tick${if held == 1 { "" } else { "s" }}$times",
+            hint, place: .Some(bm.critique.Place { x: short(e.x0.to_f64() * k), y: short(e.y0.to_f64() * k), width: short((e.x1 - e.x0).to_f64() * k), height: short((e.y1 - e.y0).to_f64() * k) }),
+        })
+    }
+    for r in f.blank {
+        let long = (r.to - r.from).to_f64() / fps
+        // A film may open and end on nothing.
+        let edge = r.from == 0 || r.to == f.ticks
+        let limit = if edge { 2.0 } else { 0.5 }
+        if long < limit { continue }
+        out.push(bm.critique.Finding {
+            level: if (r.from == 0 && r.to == f.ticks) || (!edge && long >= 2.0) { .Fault } else { .Warning }, code: .Blank, actor: "", part: "", from: f.from + r.from, to: f.from + r.to,
+            value: short(long), limit, message: "the picture shows nothing but its background for ${short(long)} s",
+            hint: "show something there, bring the next actor in sooner, or cut the time out",
+        })
+    }
+    for r in f.still {
+        let long = (r.to - r.from).to_f64() / fps
+        if long < 2.0 { continue }
+        let bare = false
+        for q in f.blank { if q.from <= r.from && q.to >= r.to { bare = true } }
+        if bare { continue }
+        out.push(bm.critique.Finding {
+            level: .Warning, code: .Still, actor: "", part: "", from: f.from + r.from, to: f.from + r.to, value: short(long), limit: 2.0,
+            message: "not one pixel changes for ${short(long)} s, so the film seems to have stopped",
+            hint: "keep something alive: a slow camera move, a clip that breathes, or a shorter hold",
+        })
+    }
+}
+
+// ---- threads in liquids ----
+
+/// One body of a liquid.
+@derive(Copy)
+priv struct Blob { x0: f64, y0: f64, x1: f64, y1: f64, area: f64 }
+
+priv fn Blob.x(b: Blob) -> f64 { (b.x0 + b.x1) / 2.0 }
+priv fn Blob.y(b: Blob) -> f64 { (b.y0 + b.y1) / 2.0 }
+priv fn Blob.size(b: Blob) -> f64 { bm.num.max(b.x1 - b.x0, b.y1 - b.y0) }
+
+priv fn close_blob(at: Vec<bm.num.Vec2>, mut out: Vec<Blob>) {
+    if at.len() < 3 { return }
+    let box = bm.camera.Box.empty()
+    let area: f64 = 0.0
+    for i in 0..at.len() {
+        let (u, v) = (at[i], at[(i + 1) % at.len()])
+        box = box.add(u.x, u.y, 0.0)
+        area += (u.x * v.y - v.x * u.y) / 2.0
+    }
+    out.push(Blob { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1, area })
+}
+
+/// The bodies that a liquid shows at `t`, without the holes in them.
+priv fn blobs(p: bm.eval.Prepared, effect: u64, t: f64) -> Vec<Blob> {
+    let items: Vec<bm.draw.Item> = []
+    bm.fx.draw(p, t, effect, svg.tf_identity(), mut items)
+    let out: Vec<Blob> = []
+    for it in items {
+        let .Fill { path, tf, .. } = it else { continue }
+        let at: Vec<bm.num.Vec2> = []
+        for c in path.cmds {
+            let to: Option<(f64, f64)> = match c {
+                .Move { x, y } => {
+                    close_blob(at, mut out)
+                    at.clear()
+                    .Some((x, y))
+                }
+                .Line { x, y } => .Some((x, y)),
+                .Quad { x, y, .. } => .Some((x, y)),
+                .Cubic { x, y, .. } => .Some((x, y)),
+                .Close => .None,
+            }
+            if to is .Some((x, y)) {
+                let q = tf.apply(x, y)
+                at.push(bm.num.vec2(q.x, q.y))
+            }
+        }
+        close_blob(at, mut out)
+        // The first fill is the body. What follows is light on it.
+        break
+    }
+    // Holes run the other way round than the largest body.
+    let most: f64 = 0.0
+    for b in out { if bm.num.abs(b.area) > bm.num.abs(most) { most = b.area } }
+    out.retain { b => b.area * most > 0.0 }
+    for b in mut out { b.area = bm.num.abs(b.area) }
+    out
+}
+
+/// Whether `one` is two bodies of `before` that hang together, and are two again in `after`, at the same places
+/// and of the same size. Those that only meet or break up move or change.
+priv fn threaded(one: Blob, before: Vec<Blob>, after: Vec<Blob>) -> bool {
+    let inside: Vec<Blob> = []
+    for q in before { if q.x() >= one.x0 && q.x() <= one.x1 && q.y() >= one.y0 && q.y() <= one.y1 { inside.push(q) } }
+    for i in 0..inside.len() {
+        for j in i + 1..inside.len() {
+            let (u, v) = (inside[i], inside[j])
+            let gap = bm.num.hypot(
+                bm.num.max(0.0, bm.num.max(u.x0 - v.x1, v.x0 - u.x1)), bm.num.max(0.0, bm.num.max(u.y0 - v.y1, v.y0 - u.y1)),
+            )
+            if gap < 1.0 || gap < 0.15 * bm.num.min(u.size(), v.size()) || one.area > 1.4 * (u.area + v.area) { continue }
+            if stays(u, after) && stays(v, after) { return true }
+        }
+    }
+    false
+}
+
+priv fn stays(b: Blob, list: Vec<Blob>) -> bool {
+    list.any({ q => bm.num.hypot(q.x() - b.x(), q.y() - b.y()) < 0.6 * b.size() && q.area > 0.6 * b.area && q.area < 1.6 * b.area })
+}
+
+/// Liquids whose drops are joined by a thread for one to three ticks.
+pub fn threads(p: bm.eval.Prepared, from: u64, to: u64, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
+    let m = p.model
+    for e in 0..m.effects.len() {
+        let fx = m.effects[e]
+        if fx.liquid.is_none() { continue }
+        let a = std.num.max(from, (0.0 + fx.start).to_u64())
+        let b = std.num.min(to, (fx.start + fx.duration).to_u64())
+        if b <= a { continue }
+        cover.count(code(.Threads), b - a, b - a)
+        let last: Vec<Vec<Blob>> = []
+        let found: Option<(u64, u64, Blob)> = .None
+        for t in a..b {
+            last.push(blobs(p, e, t.to_f64()))
+            if last.len() > 5 { let _ = std.Vec.try_remove(mut last, 0) }
+            let z = last.len() - 1
+            for k in 1..4u64 {
+                if z < k + 1 { break }
+                for q in last[z - 1] {
+                    if !threaded(q, last[z - k - 1], last[z]) { continue }
+                    found = .Some(if found is .Some((x, _, r)) { (x, t, r) } else { (t - k, t, q) })
+                }
+            }
+        }
+        if found is .Some((x, y, q)) {
+            out.push(bm.critique.Finding {
+                level: .Fault, code: .Threads, actor: "", part: fx.id.clone(), from: x, to: y, value: (y - x).to_f64(), limit: 0.0,
+                message: "drops of the liquid `${fx.id}` that lie apart hang together by a thread for a moment",
+                hint: "lower its `smoothing`, raise its `threshold`, or let the drops leave faster",
+                place: .Some(bm.critique.Place { x: short(q.x0), y: short(q.y0), width: short(q.x1 - q.x0), height: short(q.y1 - q.y0) }),
+            })
+        }
+    }
+}
+
+// ---- texts and figures ----
+
+/// A text in a slot, or a whole figure with `slot` -1, over the ticks that it shows.
+pub struct Subject {
+    actor: u32
+    slot: i32
+    part: i32
+    letters: u32
+    from: u64
+    to: u64
+    /// Ticks until its last letter has come in, and those that it takes to read.
+    settle: u64
+    need: u64
+    /// Its box on the screen at its steadiest, and how much of that is outside the frame.
+    outside: f64
+    place: bm.critique.Place
+}
+
+/// Gathers who is there to be judged.
+pub struct Cast { fps: f64, figures: Vec<bool>, open: Vec<Subject>, done: Vec<Subject>, dropped: u64, away: Vec<(u32, i32, u64, u64)> }
+
+/// Seconds that it takes to notice a text and read it: 25 characters a second.
+priv fn time_for(letters: u32) -> f64 { 0.25 + letters.to_f64() / 25.0 }
+
+pub fn Cast.new(p: bm.eval.Prepared) -> Cast { Cast { fps: p.model.fps.to_f64(), figures: bm.critique.figures(p), open: [], done: [], dropped: 0, away: [] } }
+
+pub fn Cast.see(mut c: Cast, p: bm.eval.Prepared, frame: bm.eval.Frame) {
+    let m = p.model
+    let t = frame.tick.to_u64()
+    let (w, h) = (m.width.to_f64(), m.height.to_f64())
+    for i in 0..m.actors.len() {
+        let a = frame.actors[i]
+        if m.actors[i].hidden { continue }
+        let l = m.layers[bm.eval.root_layer(m, i.to_u32()).to_u64()]
+        if !a.visible || !(a.opacity > 0.5) || !a.bounds.valid || !l.visible || !(l.opacity > 0.5) { continue }
+        let rig = m.rigs[m.actors[i].rig.to_u64()]
+        let view = bm.eval.layer_transform(p, frame, bm.eval.root_layer(m, i.to_u32()))
+        let box = bm.camera.Box.empty()
+        for (x, y) in [(a.bounds.x0, a.bounds.y0), (a.bounds.x1, a.bounds.y0), (a.bounds.x1, a.bounds.y1), (a.bounds.x0, a.bounds.y1)] {
+            let q = view.apply(x, y)
+            box = box.add(q.x, q.y, 0.0)
+        }
+        let (iw, ih) = (bm.num.min(box.x1, w) - bm.num.max(box.x0, 0.0), bm.num.min(box.y1, h) - bm.num.max(box.y0, 0.0))
+        if iw <= 0.0 || ih <= 0.0 {
+            for k in 0..a.slots.len() {
+                let s = a.slots[k]
+                if s.part >= 0 && s.opacity > 0.5 && rig.parts[s.part.to_u64()].letters > 0 { c.miss(i.to_u32(), k.to_i32(), t) }
+            }
+            continue
+        }
+        let outside = 1.0 - bm.num.div_or(iw * ih, (box.x1 - box.x0) * (box.y1 - box.y0), 1.0)
+        let place = bm.critique.Place { x: short(box.x0), y: short(box.y0), width: short(box.x1 - box.x0), height: short(box.y1 - box.y0) }
+        let texts: u64 = 0
+        for k in 0..a.slots.len() {
+            let s = a.slots[k]
+            if s.part < 0 || !(s.opacity > 0.5) { continue }
+            let q = rig.parts[s.part.to_u64()]
+            if q.letters == 0 { continue }
+            texts += 1
+            let settle: f64 = 0.0
+            if q.attachment is .Text { text } {
+                if t.to_f64() < text.start || t.to_f64() >= text.end { continue }
+                if text.enter is .Some(e) { for x in e.wait { settle = bm.num.max(settle, x + e.duration) } }
+                if text.typing is .Some(e) { settle = e.each * q.letters.to_f64() }
+            }
+            c.keep(i.to_u32(), k.to_i32(), s.part, q.letters, (t, settle.to_u64()), outside, place)
+        }
+        if c.figures[i] && box.y1 - box.y0 >= 0.05 * h { c.keep(i.to_u32(), -1, -1, 0, (t, 0), outside, place) }
+    }
+}
+
+priv fn Cast.miss(mut c: Cast, actor: u32, slot: i32, t: u64) {
+    for q in mut c.away { if q.0 == actor && q.1 == slot { q.3 += 1; return } }
+    if c.away.len() < 1024 { c.away.push((actor, slot, t, 1)) }
+}
+
+/// Texts that are switched on for half a second or more and never come into the frame.
+pub fn Cast.lost(c: Cast, p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>) {
+    for (actor, slot, from, ticks) in c.away {
+        if ticks.to_f64() < 0.5 * c.fps { continue }
+        let came = c.done.any({ s => s.actor == actor && s.slot == slot }) || c.open.any({ s => s.actor == actor && s.slot == slot })
+        if came { continue }
+        let a = p.model.actors[actor.to_u64()]
+        out.push(bm.critique.Finding {
+            level: .Fault, code: .TextCut, actor: a.id.clone(), part: p.model.rigs[a.rig.to_u64()].slot_names[slot.to_u64()].clone(),
+            from, to: from + ticks, value: 100.0, limit: 3.0, message: "this text is switched on for $ticks ticks and is never in the frame",
+            hint: "move it into the frame, or key `visible: false` if it is not meant to be seen",
+        })
+    }
+}
+
+priv fn Cast.keep(mut c: Cast, actor: u32, slot: i32, part: i32, letters: u32, when: (u64, u64), outside: f64, place: bm.critique.Place) {
+    let (t, settle) = when
+    let need = (time_for(letters) * c.fps).to_u64()
+    for s in mut c.open {
+        if s.actor != actor || s.slot != slot { continue }
+        if s.part == part && s.to == t {
+            s.to = t + 1
+            if outside < s.outside {
+                s.outside = outside
+                s.place = place
+            }
+            return
+        }
+        if c.done.len() < 4096 { c.done.push(s.clone()) } else { c.dropped += 1 }
+        s = Subject { actor, slot, part, letters, from: t, to: t + 1, settle, need, outside, place }
+        return
+    }
+    c.open.push(Subject { actor, slot, part, letters, from: t, to: t + 1, settle, need, outside, place })
+}
+
+/// Those that are worth a look: texts first, then figures, by time.
+pub fn Cast.subjects(move c: Cast, p: bm.eval.Prepared, mut cover: bm.critique.Coverage) -> Vec<Subject> {
+    let all = c.done
+    all.append_move(move c.open)
+    // What shows for a tick or two is a flash of `unread`, and typed text changes with each letter.
+    all.retain { s => s.to - s.from >= 3 }
+    all.sort_by { a, b => if (a.slot < 0) != (b.slot < 0) { if a.slot < 0 { .Greater } else { .Less } } else { a.from.cmp(b.from) } }
+    if all.len() > MAX_SUBJECTS {
+        cover.skip(bm.critique.Skip { check: "text", actor: "", from: 0, to: p.model.duration.to_u64(), why: "${all.len() - MAX_SUBJECTS} texts and figures more than one report looks at: use --frames" })
+        all.truncate(MAX_SUBJECTS)
+    }
+    all
+}
+
+/// The tick of sample `k`: two while it is first read, then a quarter, the middle and three quarters of its time.
+pub fn Subject.tick(s: Subject, k: u64) -> u64 {
+    let n = s.to - s.from
+    let at = match k { 0 => s.settle + s.need / 3, 1 => s.settle + s.need, _ => n * (k - 1) / 4 }
+    s.from + std.num.min(at, n - 1 - n / 6)
+}
+
+/// Leaves only the subject in a frame, or all but it.
+pub fn Subject.part(s: Subject, mut frame: bm.eval.Frame, alone: bool) {
+    for i in 0..frame.actors.len() {
+        for k in 0..frame.actors[i].slots.len() {
+            let own = i == s.actor.to_u64() && (s.slot < 0 || k.to_i32() == s.slot)
+            if own != alone { frame.actors[i].slots[k].part = -1 }
+        }
+    }
+}
+
+/// What a sample shows. Shares are of the subject's own pixels.
+pub struct Seen { ink: u64, covered: f64, faint: f64, poor: f64, contrast: f64, alike: f64, line: f64, open: f64, edge: u64 }
+
+priv fn bright(c: f64) -> f64 { if c <= 10.3 { c / 3294.6 } else { std.f64.pow((c / 255.0 + 0.055) / 1.055, 2.4) } }
+
+priv struct Tones { of: Vec<f64> }
+
+priv fn Tones.at(t: Tones, a: Vec<u8>, i: u64) -> f64 {
+    0.2126 * t.of[a[i].to_u64()] + 0.7152 * t.of[a[i + 1].to_u64()] + 0.0722 * t.of[a[i + 2].to_u64()]
+}
+
+priv fn hue(a: Vec<u8>, b: Vec<u8>, i: u64) -> f64 {
+    let (x, y, z) = (a[i].to_f64() - b[i].to_f64(), a[i + 1].to_f64() - b[i + 1].to_f64(), a[i + 2].to_f64() - b[i + 2].to_f64())
+    // The eye tells green best and blue least.
+    bm.num.sqrt0(0.3 * x * x + 0.55 * y * y + 0.15 * z * z)
+}
+
+/// Compares four pictures of a tick, all straight RGBA of one size: the frame, the frame without the subject,
+/// the subject alone and neither, the last two without a background. `bare` is empty when it would show nothing.
+pub fn weigh(on: Vec<u8>, off: Vec<u8>, alone: Vec<u8>, bare: Vec<u8>, w: u32, h: u32) -> Seen {
+    let tones = Tones { of: [bright(i.to_f64()) for i in 0..256] }
+    let (ink, covered, faint, poor, alike, open) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let edge: u64 = 0
+    let ratios: Vec<u64> = Vec.filled(211, 0)
+    let rows: Vec<bool> = Vec.filled(h.to_u64() + 1, false)
+    let shown: u64 = 0
+    for j in 0..h.to_u64() {
+        for i in 0..w.to_u64() {
+            let at = (j * w.to_u64() + i) * 4
+            if alone[at + 3] < 110 || (!bare.is_empty() && bare[at + 3] > 85) { continue }
+            ink += 1
+            rows[j] = true
+            if i == 0 || j == 0 || i + 1 == w.to_u64() || j + 1 == h.to_u64() { edge += 1 }
+            if off[at + 3] < 128 { open += 1; continue }
+            let own = hue(alone, off, at)
+            if hue(on, off, at) <= 8.0 && own > 32.0 { covered += 1; continue }
+            shown += 1
+            if own < 26.0 { alike += 1 }
+            let (a, b) = (tones.at(on, at), tones.at(off, at))
+            let ratio = (bm.num.max(a, b) + 0.05) / (bm.num.min(a, b) + 0.05)
+            if ratio < 2.0 { faint += 1 }
+            if ratio < 3.0 { poor += 1 }
+            ratios[bm.num.clamp(ratio * 10.0, 0.0, 210.0).to_u64()] += 1
+        }
+    }
+    // The height of a line of letters: the middle one of the runs of rows with ink.
+    let (runs, from): (Vec<u64>, Option<u64>) = ([], .None)
+    for j in 0..=h.to_u64() {
+        if rows[j] { if from.is_none() { from = .Some(j) } } else if from is .Some(a) { runs.push(j - a); from = .None }
+    }
+    runs.sort()
+    let (left, mid) = (shown / 2, 0u64)
+    for i in 0..211u64 { if left < ratios[i] { mid = i; break } else { left -= ratios[i] } }
+    let part = [covered.to_f64() / bm.num.max(ink.to_f64(), 1.0), faint.to_f64() / bm.num.max(shown.to_f64(), 1.0)]
+    Seen {
+        ink, edge, covered: part[0], faint: part[1], poor: poor.to_f64() / bm.num.max(shown.to_f64(), 1.0), contrast: mid.to_f64() / 10.0,
+        alike: alike.to_f64() / bm.num.max(shown.to_f64(), 1.0), open: open.to_f64() / bm.num.max(ink.to_f64(), 1.0),
+        line: if runs.is_empty() { 0.0 } else { bm.num.max(runs[runs.len() - 1 - runs.len() / 2].to_f64() - 0.5, 0.5) / h.to_f64() },
+    }
+}
+
+priv fn middle(move list: Vec<f64>) -> f64 {
+    if list.is_empty() { return 0.0 }
+    list.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    list[list.len() / 2]
+}
+
+/// How bad something is that a reader needs only once: the better of its first reading and its later middle.
+priv fn once(seen: Vec<Seen>, of: Seen -> f64) -> f64 {
+    let list: Vec<f64> = [of(q) for q in seen]
+    if list.len() < 5 { return middle(list) }
+    let first = bm.num.max(list[0], list[1])
+    bm.num.min(first, middle([list[2], list[3], list[4]]))
+}
+
+/// Judges a subject by its samples.
+pub fn verdict(p: bm.eval.Prepared, s: Subject, seen: Vec<Seen>, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
+    let m = p.model
+    let actor = m.actors[s.actor.to_u64()]
+    let rig = m.rigs[actor.rig.to_u64()]
+    let good: Vec<Seen> = []
+    for q in seen { if q.ink >= 12 { good.push(q.clone()) } }
+    let what = if s.slot < 0 { code(.Merged) } else { "text" }
+    let (due, long) = (s.to - s.from, (s.to - s.from).to_f64() / m.fps.to_f64())
+    if good.is_empty() {
+        cover.count(what, 0, due)
+        cover.skip(bm.critique.Skip { check: what, actor: actor.id.clone(), from: s.from, to: s.to, why: "nothing of it could be drawn alone: it is empty, masked, or smaller than a few pixels" })
+        return
+    }
+    cover.count(what, due, due)
+    let base = bm.critique.Finding {
+        level: .Warning, code: .Merged, actor: actor.id.clone(), part: if s.slot >= 0 { rig.slot_names[s.slot.to_u64()].clone() } else { "" },
+        from: s.from, to: s.to, value: 0.0, limit: 0.0, message: "", hint: "", place: .Some(s.place),
+    }
+    let open = middle([q.open for q in good])
+    if open > 0.5 { cover.skip(bm.critique.Skip { check: code(if s.slot < 0 { .Merged } else { .TextContrast }), actor: actor.id.clone(), from: s.from, to: s.to, why: "the canvas is transparent behind it, so nobody knows what it will lie on" }) }
+    if s.slot < 0 {
+        let alike = middle([q.alike for q in good])
+        if open <= 0.5 && alike > 0.6 {
+            out.push(bm.critique.Finding {
+                level: if alike > 0.8 { .Fault } else { .Warning }, value: short(100.0 * alike), limit: 60.0,
+                message: "${short(100.0 * alike)}% of this figure has the colour of what is behind it",
+                hint: "change its palette or the background, or set the two apart with an `outline` or `glow` filter", ..base
+            })
+        }
+        return
+    }
+    let cut = s.outside
+    let sole = actor.id.starts_with("@") || rig.slots.len() == 1
+    if sole && cut > 0.03 {
+        out.push(bm.critique.Finding {
+            level: if cut > 0.1 { .Fault } else { .Warning }, code: .TextCut, value: short(100.0 * cut), limit: 3.0,
+            message: "${short(100.0 * cut)}% of this text lies outside the frame, even where it shows most",
+            hint: "move it inward, make its `size` smaller, or give it a `width` so that it wraps", ..base.clone()
+        })
+    }
+    if !sole {
+        // Its own box is not known apart from the actor's, but letters at the very edge say enough.
+        let at = 0u64
+        for q in good { if q.edge >= 4 { at += 1 } }
+        if at * 2 > good.len() {
+            out.push(bm.critique.Finding {
+                code: .TextCut, value: 1.0, limit: 0.0, message: "letters of this text run into the edge of the frame",
+                hint: "move it inward, or make its `size` smaller", ..base.clone()
+            })
+        }
+    }
+    let covered = once(good, { q => q.covered })
+    if covered > 0.15 {
+        out.push(bm.critique.Finding {
+            level: if covered > 0.35 { .Fault } else { .Warning }, code: .TextCovered, value: short(100.0 * covered), limit: 15.0,
+            message: "${short(100.0 * covered)}% of this text is behind something else",
+            hint: "put it on a layer further to the front, give its actor a higher `z`, or move one of the two", ..base.clone()
+        })
+    } else if open <= 0.5 {
+        let (faint, poor, ratio) = (once(good, { q => q.faint }), once(good, { q => q.poor }), -once(good, { q => -q.contrast }))
+        if poor > 0.5 {
+            out.push(bm.critique.Finding {
+                level: if faint > 0.5 { .Fault } else { .Warning }, code: .TextContrast, value: short(ratio), limit: 3.0,
+                message: "the contrast of this text against what is behind it is only ${short(ratio)} to 1",
+                hint: "make the text or its background lighter or darker, or put a plain shape between them; 4.5 to 1 reads well", ..base.clone()
+            })
+        }
+    }
+    // Lines of capitals and of small letters differ, so the limits are low.
+    let line = middle([q.line for q in good])
+    if line < 0.016 {
+        out.push(bm.critique.Finding {
+            level: if line < 0.011 { .Fault } else { .Warning }, code: .TextSmall, value: short(100.0 * line), limit: 1.6,
+            message: "the letters of this text are ${short(100.0 * line)}% of the frame's height", hint: "make its `size` or `scale` ${short(bm.num.div_or(0.024, line, 2.0))} times larger", ..base.clone()
+        })
+    }
+    let need = time_for(s.letters)
+    // The end of the scene cuts no text short that the film leaves standing.
+    if long < need {
+        out.push(bm.critique.Finding {
+            level: if long < 0.5 * need { .Fault } else { .Warning }, code: .TextBrief, value: short(long), limit: short(need),
+            message: "this text of ${s.letters} characters shows for ${short(long)} s", hint: "hold it for ${(need * m.fps.to_f64()).ceil().to_i64()} ticks, or use fewer words", ..base
+        })
+    }
+}
