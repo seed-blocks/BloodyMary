@@ -28,6 +28,17 @@ test "the trail of a child goes along with every copy of its parent" {
     assert at(px, 120, 60) == 255 && at(px, 120, 20) == 255 && at(px, 126, 26) == 255
 }
 
+test "the trail in a large copy is where that copy was" {
+    let runs = "{\"id\":\"p\",\"rig\":\"none\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":20,\"y\":20},{\"t\":20,\"x\":60}],\"repeat\":{\"count\":2,\"x\":100,\"scale\":2}}"
+    let child = "{\"id\":\"c\",\"rig\":\"box\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\",\"under\":\"s\"}}"
+    let px = bm.stage_tests.shot(scene("$runs,$child", ",\"effects\":[${echo("c")}]"), 20.0)?
+    // The parent goes 20 to the right in 10 ticks, and so does each copy of it.
+    assert at(px, 160, 20) == 255 && at(px, 140, 20) == 255 && at(px, 120, 20) == 0
+    // Ten ticks late, the large copy is where it was then, and its trail ten ticks before that.
+    let late = bm.stage_tests.shot(scene("${runs.replace("\"scale\":2", "\"scale\":2,\"delay\":10")},$child", ",\"effects\":[${echo("c")}]"), 20.0)?
+    assert at(late, 140, 20) == 255 && at(late, 120, 20) == 255 && at(late, 160, 20) == 0 && at(late, 100, 20) == 0
+}
+
 test "a matte that hangs on a copied actor goes along, and one that stands alone stays" {
     let child = "{\"id\":\"c\",\"rig\":\"box\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\",\"under\":\"s\"},\"matte\":{\"by\":\"m\"}}"
     let along = "{\"id\":\"m\",\"rig\":\"box\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\"}}"
@@ -93,12 +104,13 @@ test "sampled: a copy of a family looks as the family does when it stands there"
         let (large, y) = (1 + t.pick(3), 30 + t.pick(20))
         let tick = t.pick(30).to_f64()
         let s = kin(mut t, "@", "", BOX)
-        // A larger copy is a larger picture, with longer steps between the copies in it and longer trails. A larger
-        // parent leaves those as they are, so the two are alike only without them.
-        let size = if s.contains("\"repeat\"") || s.contains("\"echo\"") { 1 } else { large }
+        // The steps between copies are on the canvas. A larger or turned copy has them larger and turned too, and a
+        // parent that is so itself does not, so the two are alike only without them.
+        let rows = s.contains("\"repeat\"")
+        let (size, turn) = (if rows { 1 } else { large }, if rows { 0 } else { t.pick(4) * 30 })
         // In the first scene the family itself is far outside of the picture, and its copy inside.
-        let far = s.replace("@", "\"keys\":[{\"t\":0,\"x\":-5000,\"y\":$y},{\"t\":20,\"x\":-4960}],\"repeat\":{\"count\":2,\"x\":5080,\"scale\":$size}")
-        let near = s.replace("@", "\"keys\":[{\"t\":0,\"x\":80,\"y\":$y,\"scale\":$size},{\"t\":20,\"x\":120}]")
+        let far = s.replace("@", "\"keys\":[{\"t\":0,\"x\":-5000,\"y\":$y},{\"t\":20,\"x\":-4960}],\"repeat\":{\"count\":2,\"x\":5080,\"scale\":$size,\"rotation\":$turn}")
+        let near = s.replace("@", "\"keys\":[{\"t\":0,\"x\":80,\"y\":$y,\"scale\":$size,\"rotation\":$turn},{\"t\":20,\"x\":120}]")
         let (a, b) = ((try bm.stage_tests.shot(far, tick)).ok() ?? [], (try bm.stage_tests.shot(near, tick)).ok() ?? [])
         !a.is_empty() && bm.stage_tests.apart(a, b) <= 2
     }

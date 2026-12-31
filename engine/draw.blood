@@ -503,12 +503,42 @@ priv fn slot_copies(
 
 /// The moves of a frame that `actor` goes along with: those of the copies that it hangs on.
 priv fn carried_with(m: bm.model.Model, frame: bm.eval.Frame, actor: u64) -> Vec<bm.eval.Carry> {
-    [c for c in frame.carried if hangs_on(m, actor, c.root.to_u64())]
+    [c.clone() for c in frame.carried if hangs_on(m, actor, c.root.to_u64())]
 }
 
 /// Where a list of moves leads. Each holds those before it.
 priv fn carried(list: Vec<bm.eval.Carry>) -> bm.eval.Carry {
-    if list.is_empty() { bm.eval.Carry { root: 0, tf: svg.tf_identity(), grown: 1.0 } } else { list[list.len() - 1] }
+    if list.is_empty() { 
+        let still = svg.tf_identity()
+        bm.eval.Carry { root: 0, copy: still, scale: 1.0, tick: 0.0, tf: still, grown: 1.0 }
+    } else { list[list.len() - 1].clone() }
+}
+
+/// `tf` about the origin of what stands at `root`.
+priv fn about(root: svg.Transform, tf: svg.Transform) -> svg.Transform {
+    svg.tf_mul(svg.tf_translate(root.e, root.f), svg.tf_mul(tf, svg.tf_translate(-root.e, -root.f)))
+}
+
+/// The moves of a list as they were `back` ticks before, when the copied actors stood elsewhere. `f` holds those that
+/// the actor of its tick hangs on, not moved yet.
+priv fn carried_then(p: bm.eval.Prepared, f: bm.eval.Frame, list: Vec<bm.eval.Carry>, back: f64) -> Vec<bm.eval.Carry> {
+    let out: Vec<bm.eval.Carry> = []
+    let (tf, grown) = (svg.tf_identity(), 1.0f64)
+    for c in list {
+        let tick = bm.num.max(0.0, c.tick - back)
+        let i = c.root.to_u64()
+        let root = f.actors[i].world
+        // A copy with a delay trails the one around it, and so did its actor.
+        if tick != f.tick {
+            let other: Vec<bm.eval.Actor> = []
+            bm.eval.one(p, i, tick, mut other)
+            root = other[i].world
+        }
+        tf = svg.tf_mul(tf, about(root, c.copy))
+        grown *= c.scale
+        out.push(bm.eval.Carry { root: c.root, copy: c.copy, scale: c.scale, tick, tf, grown })
+    }
+    out
 }
 
 /// Moves `members`, just posed where they would stand by themselves, to where the copies around them are.
@@ -554,10 +584,11 @@ priv fn copies(
             }
         }
         let root = homes[0].0
-        let place = svg.tf_mul(svg.tf_translate(root.e, root.f), svg.tf_mul(c.tf, svg.tf_translate(-root.e, -root.f)))
         // A child inside a copy of its parent is posed anew, so it has to go where that copy went.
         one.carried = around_us.clone()
-        one.carried.push(bm.eval.Carry { root: index.to_u32(), tf: svg.tf_mul(outer.tf, place), grown: outer.grown * c.scale })
+        one.carried.push(bm.eval.Carry {
+            root: index.to_u32(), copy: c.tf, scale: c.scale, tick, tf: svg.tf_mul(outer.tf, about(root, c.tf)), grown: outer.grown * c.scale,
+        })
         for k in 0..members.len() {
             let i = members[k].to_u64()
             one.actors[i].world = homes[k].0
