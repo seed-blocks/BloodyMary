@@ -70,7 +70,15 @@ fn any_figure(mut t: std.Tape, at: bm.sticknodes.Version, name: str) -> bm.stick
             f.polyfills.push(bm.sticknodes.Polyfill { anchor, color: paint(mut t), use_color: t.bool(), ids })
         }
     }
-    if at.b >= 38 { f.connections = t.pick(3).to_u32() }
+    if at.b >= 38 {
+        // From an earlier node to a later one, so never round in a circle.
+        for _ in 0..t.pick(3) {
+            let i = t.pick(f.nodes.len())
+            if i + 1 == f.nodes.len() { continue }
+            let j = i + 1 + t.pick(f.nodes.len() - i - 1)
+            f.connections.push(bm.sticknodes.Connection { source: f.nodes[i].id, target: f.nodes[j].id })
+        }
+    }
     f
 }
 
@@ -290,6 +298,18 @@ test "damage is refused by name" {
     assert (try bm.sticknodes.read_figure(twice)) is .Err(bm.codec.CodecError { code: .BadReference, .. })
     let many = hex(VECTOR8.replace("FF285ADC 00000001", "FF285ADC 7FFFFFFF"))
     assert (try bm.sticknodes.read_figure(many)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+}
+
+test "connectors to missing nodes and in circles are refused" {
+    let f = bm.sticknodes.Figure { nodes: [node(0, -1, 0.0, 0.0), node(1, 0, 9.0, 0.0), node(2, 1, 9.0, 0.0)] }
+    f.connections = [bm.sticknodes.Connection { source: 1, target: 2 }, bm.sticknodes.Connection { source: 0, target: 2 }]
+    assert bm.sticknodes.read_figure(bm.sticknodes.write_figure(f))?.figure == f
+    f.connections[1] = bm.sticknodes.Connection { source: 2, target: 1 }
+    let round = bm.sticknodes.write_figure(f)
+    assert (try bm.sticknodes.read_figure(round)) is .Err(bm.codec.CodecError { code: .Cycle, .. })
+    f.connections = [bm.sticknodes.Connection { source: 1, target: 8 }]
+    let lost = bm.sticknodes.write_figure(f)
+    assert (try bm.sticknodes.read_figure(lost)) is .Err(bm.codec.CodecError { code: .BadReference, .. })
 }
 
 // ---- scenes ----

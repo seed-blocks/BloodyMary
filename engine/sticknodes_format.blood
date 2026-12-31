@@ -59,6 +59,10 @@ pub struct Node {
 @derive(std.Eq, std.Show)
 pub struct Polyfill { anchor: i32 = 0, color: u32 = 255, use_color: bool = false, ids: Vec<i32> = [] }
 
+/// A connector between two nodes, by node ID.
+@derive(Copy, std.Eq, std.Show)
+pub struct Connection { source: i32 = 0, target: i32 = 0 }
+
 @derive(std.Eq, std.Show)
 pub struct Figure {
     version: Version = LATEST
@@ -68,8 +72,7 @@ pub struct Figure {
     color: u32 = 255
     nodes: Vec<Node> = []
     polyfills: Vec<Polyfill> = []
-    /// How many connector pairs the figure lists.
-    connections: u32 = 0
+    connections: Vec<Connection> = []
 }
 
 /// What a frame says about one node.
@@ -407,12 +410,46 @@ fn figure(mut c: Io, mut f: Figure) {
         }
     }
     if c.b >= 38 {
-        let n = c.count(f.connections.to_u64(), MAX_NODES, 8)
-        f.connections = n.to_u32()
-        for _ in 0..n * 2 { let _ = c.skip_int() }
+        let n = c.count(f.connections.len(), MAX_NODES, 8)
+        for i in 0..n {
+            if c.reading { f.connections.push(Connection {}) }
+            c.int(mut f.connections[i].source)
+            c.int(mut f.connections[i].target)
+        }
+        if c.reading && !c.stuck() { check_connections(mut c, f) }
     }
     c.v = outer.v
     c.b = outer.b
+}
+
+/// Every end of a connector is a node, and no connector leads back to where it started.
+fn check_connections(mut c: Io, f: Figure) {
+    let index: Map<i32, u32> = Map.new()
+    for i in 0..f.nodes.len() { index.insert(f.nodes[i].id, i.to_u32()) }
+    let next: Vec<Vec<u32>> = Vec.filled(f.nodes.len(), [])
+    let into: Vec<u32> = Vec.filled(f.nodes.len(), 0)
+    for k in f.connections {
+        match (index.lookup(k.source), index.lookup(k.target)) {
+            (.Some(a), .Some(b)) => {
+                next[a.to_u64()].push(b)
+                into[b.to_u64()] += 1
+            }
+            _ => { c.fail(.BadReference); return }
+        }
+    }
+    // Take away nodes that nothing leads to. What cannot be taken away is on a cycle or behind one.
+    let free: Vec<u32> = [i.to_u32() for i in 0..into.len() if into[i] == 0]
+    let gone: u64 = 0
+    while !free.is_empty() {
+        let i = free[free.len() - 1].to_u64()
+        free.truncate(free.len() - 1)
+        gone += 1
+        for b in next[i] {
+            into[b.to_u64()] -= 1
+            if into[b.to_u64()] == 0 { free.push(b) }
+        }
+    }
+    if gone < f.nodes.len() { c.fail(.Cycle) }
 }
 
 fn polyfill(mut c: Io, mut p: Polyfill) {
