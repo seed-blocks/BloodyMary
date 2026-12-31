@@ -396,6 +396,8 @@ priv fn grip(m: Arm, group: u64, own: Vec<bm.model.Channel>) -> Out {
     Out { prop: .IkX, target: m.ik.to_i32(), group, own: mine, keys: [] }
 }
 
+const MIX_F: u64 = 17
+const MIX_B: u64 = 18
 /// The first output of each part of a pose.
 const FIRST: [u64; 15] = [3, 4, 5, 23, 6, 7, 19, 9, 10, 11, 12, 13, 14, 15, 16]
 
@@ -1070,7 +1072,10 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
     }
     for i in 0..s.outs.len() {
         let g = s.outs[i].group
-        if s.outs[i].target < 0 || s.holder[g] < 0 { s.outs[i].rest(t); continue }
+        if s.outs[i].target < 0 { continue }
+        // Between actions an own hand target still has to get its chain back.
+        let freed = (i == MIX_F || i == MIX_B) && s.moved[g] && v[i] > 0.0
+        if s.holder[g] < 0 && !freed { s.outs[i].rest(t); continue }
         // An own key inside a trip moves the root away from its feet, but it was asked for.
         if s.outs[i].kept(t, s.since(g)) { s.outs[i].rest(t); continue }
         s.outs[i].put(t, v[i])
@@ -1141,6 +1146,19 @@ pub fn write(
         if settle { s.rest(a, rig, t, true) }
         s.tick(a, rig, t)
         t += 1.0
+    }
+    // An own hand target that comes later pulls as if nobody had acted.
+    for (i, k) in [(MIX_F, 0u64), (MIX_B, 1)] {
+        let g = s.grips[k].group
+        if s.outs[i].keys.is_empty() { continue }
+        let .Some(own) = s.grips[k].own else { continue }
+        for key in own.keys {
+            let at: f64 = key.t
+            if at < t || !s.grips[k].kept(at, s.since(g)) { continue }
+            s.outs[i].rest(t)
+            s.outs[i].put(at, 1.0)
+            break
+        }
     }
     for i in 0..s.outs.len() {
         s.outs[i].rest(t)
