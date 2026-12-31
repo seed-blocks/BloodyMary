@@ -1,0 +1,177 @@
+/// Sounds that a scene asks for by what happens in it: feet, swings, impacts, effects, wind and texts.
+namespace bm.cues
+
+/// A sound, and the tick at which its first sample is.
+@derive(Copy)
+pub struct Cue { tick: f64, order: bm.foley.Order, volume: f64, pan: f64, why: Why }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Why { Written, Footfall, Swing, Impact, Effect, Wind, Text }
+
+pub const MAX_CUES: u64 = 4000
+
+/// How far to the side a place on a layer is on the screen, and how near and visible it is.
+@derive(Copy)
+priv struct Ear { w: f64, h: f64 }
+
+priv fn Ear.pan(e: Ear, x: f64) -> f64 { bm.num.clamp((x / e.w * 2.0 - 1.0) * 0.8, -0.85, 0.85) }
+
+/// What happens out of the picture is still heard, but from further away.
+priv fn Ear.near(e: Ear, q: svg.Pt) -> f64 {
+    let out = bm.num.max(bm.num.max(-q.x, q.x - e.w) / e.w, bm.num.max(-q.y, q.y - e.h) / e.h)
+    if out <= 0.0 { 1.0 } else { bm.num.max(0.55 - out, 0.0) }
+}
+
+/// The place of a target on the screen at a tick.
+priv fn spot(p: bm.eval.Prepared, f: bm.eval.Frame, t: bm.model.Target, layer: u32) -> svg.Pt {
+    if t.actor < 0 { return bm.eval.layer_transform(p, f, layer).apply(t.x, t.y) }
+    let a = t.actor.to_u64()
+    let at = bm.eval.place_of(p.model.rigs[p.model.actors[a].rig.to_u64()], f.actors[a], t.bone, t.slot, t.name)
+    bm.eval.layer_transform(p, f, bm.eval.root_layer(p.model, a.to_u32())).apply(at.e + t.x, at.f + t.y)
+}
+
+/// The sounds of an effect: what, ticks after its start, how loud, how many semitones, how bright, and for how many ticks.
+priv fn effect_sounds(e: bm.model.Effect) -> Vec<(bm.spec.SoundKind, f64, f64, f64, f64, Option<f64>)> {
+    let long: f64 = e.duration
+    if e.beam is .Some(b) {
+        let (charge, travel): (f64, f64) = (0.0 + b.charge, 0.0 + b.travel)
+        let shot: (bm.spec.SoundKind, f64, f64) = match b.style { .Energy => (.Magic, -12.0, 0.5), .Laser => (.Whoosh, 7.0, 0.9), .Lightning => (.Boom, 5.0, 0.8) }
+        let out: Vec<(bm.spec.SoundKind, f64, f64, f64, f64, Option<f64>)> = [
+            (shot.0, charge, 0.8, shot.1, shot.2, .None), (.Hit, charge + travel, 0.6, 2.0, 0.6, .None),
+            (if b.style is .Lightning { .Glitch } else { .Drone }, charge, 0.6, 12.0, 0.75, .Some(bm.num.max(long - charge, 2.0))),
+        ]
+        if charge >= 4.0 { out.push((.Riser, 0.0, 0.5, 5.0, 0.6, .Some(charge))) }
+        return out
+    }
+    if e.echo.is_some() { return [(.Whoosh, 0.0, 0.5, 3.0, 0.6, .None)] }
+    if e.filter.is_some() && e.emitters.is_empty() { return [] }
+    let (burst, rate, size) = (0.0f64, 0.0f64, 0.0f64)
+    let (spark, bolt, ring, smoke) = (false, false, false, false)
+    let add = false
+    for q in e.emitters {
+        burst += q.burst
+        rate += q.rate
+        size = bm.num.max(size, bm.num.max(q.size0, q.size1))
+        if q.blend is .Add && !(q.look is .Bolt) { add = true }
+        match q.look { .Bolt => { bolt = true }, .Ring => { ring = true }, .Spark | .Streak => { spark = true }, .Smoke => { smoke = true }, _ => {} }
+    }
+    if burst > 0.0 {
+        // A ring of force is an explosion, and its size says how large.
+        if ring {
+            let deep = bm.num.clamp(6.0 - size / 30.0, -7.0, 7.0)
+            let out: Vec<(bm.spec.SoundKind, f64, f64, f64, f64, Option<f64>)> = [(.Boom, 0.0, 1.0, deep, if bolt { 0.8 } else { 0.5 }, .None)]
+            if bolt { out.push((.Glitch, 0.0, 0.6, 0.0, 0.8, .None)) }
+            return out
+        }
+        if bolt { return [(.Boom, 0.0, 0.7, 5.0, 0.8, .None), (.Glitch, 0.0, 0.6, 0.0, 0.8, .None)] }
+        if spark { return [(.Sword, 0.0, 0.45, 5.0, 0.8, .None), (.Hit, 0.0, 0.4, 4.0, 0.7, .None)] }
+        return [(.Cloth, 0.0, 0.9, -5.0, 0.3, .None), (.Hit, 0.0, 0.3, -3.0, 0.25, .None)]
+    }
+    if rate <= 0.0 { return [] }
+    if bolt { return [(.Glitch, 0.0, 0.4, -5.0, 0.7, .Some(long))] }
+    if add { return [(.Fire, 0.0, 0.7, 0.0, 0.5, .Some(long))] }
+    if smoke { return [(.Wind, 0.0, 0.35, 2.0, 0.4, .Some(long))] }
+    []
+}
+
+/// Every sound that the scene makes by itself, in the order of time.
+pub fn find(p: bm.eval.Prepared) -> Vec<Cue> {
+    let m = p.model
+    let fps = m.fps.to_f64()
+    let ear = Ear { w: m.width.to_f64(), h: m.height.to_f64() }
+    let out: Vec<Cue> = []
+    let watch = bm.critique.Watch.new(p)
+    let f = bm.eval.Frame.new()
+    // What each slot showed, and when a text last came up in it.
+    let shown: Vec<Vec<(i32, f64)>> = [Vec.filled(p.model.rigs[a.rig.to_u64()].slots.len(), (-1i32, -1000.0f64)) for a in m.actors]
+    let screens: Vec<Vec<svg.Transform>> = []
+    let begins: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..m.effects.len() {
+        let t = m.effects[i].start.to_u64()
+        let list = begins.remove(t) ?? []
+        list.push(i)
+        begins.insert(t, list)
+    }
+    let booms: Vec<f64> = []
+    for t in 0..m.duration.to_u64() {
+        let now = t.to_f64()
+        bm.eval.frame(p, now, mut f)
+        watch.see(p, f)
+        screens.push([bm.eval.layer_transform(p, f, i.to_u32()) for i in 0..m.layers.len()])
+        for i in 0..m.actors.len() {
+            let a = f.actors[i]
+            let rig = m.rigs[m.actors[i].rig.to_u64()]
+            let on = a.visible && a.opacity > 0.05
+            for k in 0..a.slots.len() {
+                let part = if on && a.slots[k].opacity > 0.05 { a.slots[k].part } else { -1 }
+                if part == shown[i][k].0 { continue }
+                let last = shown[i][k].1
+                shown[i][k].0 = part
+                // Captions are only read, and what is there from the start did not appear.
+                if part < 0 || rig.parts[part.to_u64()].letters == 0 || m.actors[i].id.starts_with("@") || t == 0 { continue }
+                shown[i][k].1 = now
+                let q = screens[t][bm.eval.root_layer(m, i.to_u32()).to_u64()].apply(a.world.e, a.world.f)
+                // Texts that change many times a second are being typed.
+                let typed = now - last <= fps * 0.35
+                let order = bm.foley.Order { kind: if typed { .Type } else { .Pop }, seed: (t * 7 + k).to_u32(), pitch: if typed { 0.0 } else { ((t * 5) % 5).to_f64() } }
+                out.push(Cue { tick: now, order, volume: 0.5 * ear.near(q), pan: ear.pan(q.x), why: .Text })
+            }
+        }
+        for i in begins.lookup(t) ?? [] {
+            let e = m.effects[i]
+            let q = spot(p, f, e.target, e.layer)
+            for (kind, after, volume, pitch, brightness, length) in effect_sounds(e) {
+                if kind is .Boom { booms.push(now + after) }
+                let seconds: Option<f64> = if length is .Some(l) { .Some(bm.num.max(l / fps, 0.1)) } else { .None }
+                out.push(Cue {
+                    tick: now + after, order: bm.foley.Order { kind, length: seconds, pitch, brightness, seed: e.seed + i.to_u32() * 31 },
+                    volume: volume * ear.near(q), pan: ear.pan(q.x) * (if kind is .Boom { 0.5 } else { 1.0 }), why: .Effect,
+                })
+            }
+        }
+    }
+    for s in m.camera.motions {
+        if !(s.kind is .Impact) || s.start >= m.duration.to_f64() { continue }
+        let at: f64 = s.start
+        // An explosion makes the noise of its own shock.
+        if booms.find_index({ b => bm.num.abs(b - at) <= 3.0 }) is .Some(_) { continue }
+        let k = bm.num.clamp(s.strength, 0.2, 2.0)
+        out.push(Cue { tick: at, order: bm.foley.Order { kind: .Hit, pitch: -3.0 * k, seed: 400 + at.to_u32() }, volume: 0.55 + 0.3 * k, pan: 0.0, why: .Impact })
+        if k >= 0.8 { out.push(Cue { tick: at, order: bm.foley.Order { kind: .Boom, pitch: 4.0 - 3.0 * k, seed: 400 + at.to_u32() }, volume: 0.4 * k, pan: 0.0, why: .Impact }) }
+    }
+    for s in watch.landings(p) {
+        let q = screens[s.tick][bm.eval.root_layer(m, s.actor).to_u64()].apply(s.place.x, s.place.y)
+        let hard = bm.num.unit(s.fall.to_f64() / fps / 0.5)
+        let volume = (0.5 + 0.14 * bm.num.min(s.speed, 5.0) + 0.6 * hard) * ear.near(q)
+        // Two feet of one person do not sound the same.
+        let order = bm.foley.Order { kind: .Step, pitch: -2.5 * hard - 0.4 * s.speed, brightness: 0.45, seed: s.tick.to_u32() * 13 + s.actor }
+        out.push(Cue { tick: s.tick.to_f64(), order, volume, pan: ear.pan(q.x), why: .Footfall })
+        if hard > 0.4 { out.push(Cue { tick: s.tick.to_f64(), order: bm.foley.Order { kind: .Hit, pitch: -5.0, brightness: 0.25, seed: s.actor + 9 }, volume: 0.4 * hard * ear.near(q), pan: ear.pan(q.x), why: .Footfall }) }
+    }
+    let last: Vec<f64> = Vec.filled(m.actors.len(), -1000.0)
+    let swings = watch.swings(p, 8.0)
+    swings.sort_by { a, b => a.tick.cmp(b.tick) }
+    for s in swings {
+        let now = s.tick.to_f64()
+        // An arm and its sword are one swing.
+        if now - last[s.actor.to_u64()] < fps * 0.25 { continue }
+        last[s.actor.to_u64()] = now
+        let q = screens[s.tick][bm.eval.root_layer(m, s.actor).to_u64()].apply(s.place.x, s.place.y)
+        let length = bm.num.clamp(s.long.to_f64() / fps * 1.8, 0.25, 0.7)
+        let order = bm.foley.Order { kind: .Whoosh, length: .Some(length), pitch: bm.num.clamp((s.speed - 14.0) * 0.25, -4.0, 6.0), seed: s.tick.to_u32() * 7 }
+        // The sound is loudest after not quite half of it.
+        out.push(Cue { tick: bm.num.max(now - 0.42 * length * fps, 0.0), order, volume: bm.num.min(0.35 + s.speed * 0.022, 1.0) * ear.near(q), pan: ear.pan(q.x), why: .Swing })
+    }
+    if m.wind is .Some(w) {
+        let force = bm.num.hypot(w.x, w.y)
+        for c in w.channels { for k in c.keys { force = bm.num.max(force, bm.num.abs(k.v)) } }
+        if force > 0.02 {
+            let order = bm.foley.Order { kind: .Wind, length: .Some(m.duration.to_f64() / fps + 0.5), brightness: 0.35 + 0.2 * bm.num.unit(force), seed: w.seed }
+            out.push(Cue { tick: 0.0, order, volume: 0.25 + 0.5 * bm.num.unit(force), pan: 0.0, why: .Wind })
+        }
+    }
+    out.retain { c => c.volume > 0.02 }
+    out.sort_by { a, b => if a.tick < b.tick { .Less } else if a.tick > b.tick { .Greater } else { .Equal } }
+    if out.len() > MAX_CUES { out.truncate(MAX_CUES) }
+    out
+}

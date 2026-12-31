@@ -8,7 +8,7 @@ const TICKS: [str; 5] = ["t", "start", "duration", "end", "every"]
 /// Objects whose members are named by the scene and hold text of their own.
 const NAMED: [str; 2] = ["palette", "slots"]
 
-const PATTERN: str = "^[A-Za-z_][A-Za-z0-9_]*( *[+-] *[A-Za-z0-9_]+)*$"
+const PATTERN: str = "^[A-Za-z_][A-Za-z0-9_]*(\\.end)?( *[+-] *[A-Za-z0-9_]+(\\.end)?)*$"
 const FORM: str = "write a beat and what to add to it, as in \"impact\", \"impact+12\" or \"burst-impact\""
 
 const MAX_TERMS: u64 = 16
@@ -38,7 +38,8 @@ priv fn among(list: [str], s: str) -> bool {
 
 priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
-priv fn is_name(s: str) -> bool {
+/// Whether a beat or a line can be called so.
+pub fn is_name(s: str) -> bool {
     if s.is_empty() || digit(s.byte(0)) { return false }
     for i in 0..s.len() { if !word(s.byte(i)) { return false } }
     true
@@ -53,8 +54,11 @@ priv fn terms(s: str) -> Option<Vec<Term>> {
         while i < s.len() && s.byte(i) == ' ' { i += 1 }
         let from = i
         while i < s.len() && word(s.byte(i)) { i += 1 }
+        // The end of a spoken line is a beat of its own.
+        let named = is_name(s[from..i])
+        if named && s[i..].starts_with(".end") && (i + 4 == s.len() || !word(s.byte(i + 4))) { i += 4 }
         let text = s[from..i].clone()
-        if is_name(text) { out.push(.Beat { name: text, minus }) } else {
+        if named { out.push(.Beat { name: text, minus }) } else {
             if out.is_empty() || text.is_empty() || text.len() > 9 { return .None }
             let n: i64 = 0
             for k in 0..text.len() {
@@ -97,10 +101,18 @@ priv fn note(b: Beats, f: Fault, text: str, move path: str, mut n: bm.check.Note
 }
 
 /// Reads the beats, which can stand on each other, in an order that has each after those it needs.
-priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
+priv fn gather(v: std.json.Value, takes: bm.voice.Takes, mut n: bm.check.Notes) -> Beats {
     let b = Beats { names: bm.check.Names.new(), values: [] }
-    let .Some(.Object { keys, values }) = v.get_view("beats") else { return b }
     let sums: Vec<Vec<Term>> = []
+    if v.get_view("beats") is .Some(.Object { keys, values }) { named(keys, values, mut b, mut sums, mut n) }
+    let first = sums.len()
+    spoken(v, takes, mut b, mut sums)
+    settle(mut b, sums, first, mut n)
+    b
+}
+
+/// The beats that the scene names. `sums` holds what each one stands on, and nothing for a number.
+priv fn named(keys: buf<str>, values: buf<std.json.Value>, mut b: Beats, mut sums: Vec<Vec<Term>>, mut n: bm.check.Notes) {
     for i in 0..keys.len() {
         if b.names.index.contains(keys[i]) { continue }
         let at = "/beats/${bm.check.esc(keys[i])}"
@@ -118,6 +130,47 @@ priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
         b.values.push(value)
         sums.push(move sum)
     }
+}
+
+/// The start and the end of each spoken line. A line without a start follows the one before it, as `bm.voice.spans` has it.
+priv fn spoken(v: std.json.Value, takes: bm.voice.Takes, mut b: Beats, mut sums: Vec<Vec<Term>>) {
+    let .Some(.List { items }) = v.get_view("lines") else { return }
+    let fps: i64 = 24
+    if v.get_view("canvas") is .Some(c) && c.get_view("fps") is .Some(f) { fps = f.as_i64() ?? 24 }
+    let wants = bm.voice.wants(v)
+    let before: Option<str> = .None
+    for i in 0..items.len() {
+        let id = wants[i].id
+        // A name that is wrong or taken has a note when the scene is checked.
+        if !is_name(id) || b.names.index.contains(id) { continue }
+        let (value, sum): (Option<i64>, Vec<Term>) = (.None, [])
+        if items[i].get_view("start") is .Some(s) && !(s is .Null) {
+            value = s.as_i64()
+            if value is .Some(x) { value = .Some(std.num.min(std.num.max(x, -FAR), FAR)) }
+            if s.as_str_view() is .Some(text) { if terms(text) is .Some(list) { sum = list.clone() } }
+        } else if before is .Some(last) {
+            let gap: i64 = 6
+            if items[i].get_view("gap") is .Some(g) { gap = g.as_i64() ?? 6 }
+            sum = [.Beat { name: "$last.end", minus: false }, .Ticks { n: std.num.min(std.num.max(gap, -1000000), 1000000) }]
+        } else { value = .Some(0) }
+        let _ = b.names.intern(id)
+        b.values.push(value)
+        sums.push(move sum)
+        let _ = b.names.intern("$id.end")
+        b.values.push(.None)
+        let long = bm.voice.ticks(takes.length(wants[i]).0, bm.num.clamp(fps.to_f64(), 1.0, 240.0))
+        sums.push([.Beat { name: id.clone(), minus: false }, .Ticks { n: long }])
+        before = .Some(id.clone())
+    }
+}
+
+/// Where beat `i` is written. Those from `first` on are lines, and `put` has the notes on their own text.
+priv fn Beats.pointer(b: Beats, i: u64, first: u64) -> str {
+    if i < first { "/beats/${bm.check.esc(b.names.list[i])}" } else { "/lines/${(i - first) / 2}/start" }
+}
+
+/// Works the sums out, in an order that has each beat after those it needs.
+priv fn settle(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check.Notes) {
     // Each beat waits for those it names, and the last one to come wakes it.
     let wakes: Vec<Vec<u64>> = [[] for _ in 0..sums.len()]
     let waits: Vec<u64> = Vec.filled(sums.len(), 0)
@@ -127,7 +180,7 @@ priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
                 if b.names.index.lookup(name) is .Some(k) {
                     wakes[k.to_u64()].push(i)
                     waits[i] += 1
-                } else { note(b, .Unknown { name: name.clone() }, "", "/beats/${bm.check.esc(b.names.list[i])}", mut n) }
+                } else if i < first { note(b, .Unknown { name: name.clone() }, "", b.pointer(i, first), mut n) }
             }
         }
     }
@@ -165,9 +218,8 @@ priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
         next += 1
     }
     for i in stuck {
-        if held[i] > 0 { n.err(.Cycle, "/beats/${bm.check.esc(b.names.list[i])}", "beat \"${b.names.list[i]}\" stands on itself") }
+        if held[i] > 0 { n.err(.Cycle, b.pointer(i, first), "beat \"${b.names.list[i]}\" stands on itself") }
     }
-    b
 }
 
 /// A copy of `v` with numbers in place of beats. `count` grows by one for each. A path is built only
@@ -231,8 +283,11 @@ priv fn name_ok(id: str, mut n: bm.check.Notes) {
     n.err(.DuplicateId, "/beats/${bm.check.esc(id)}", "\"$id\" cannot name a beat", "use letters, digits and _, with no digit first")
 }
 
-/// Reads a scene file, with its beats turned into ticks.
-pub fn read(text: str) -> Read fails { Malformed } {
+/// Reads a scene file, with its beats turned into ticks. Lines without recordings end where they are guessed to.
+pub fn read(text: str) -> Read fails { Malformed } { read_with(text, bm.voice.Takes.none())? }
+
+/// Reads a scene file whose spoken lines have the lengths that `takes` holds.
+pub fn read_with(text: str, takes: bm.voice.Takes) -> Read fails { Malformed } {
     let why = ""
     match move (try std.json.decode<bm.spec.Scene>(text)) {
         .Ok(s) => return numbers(move s),
@@ -240,7 +295,7 @@ pub fn read(text: str) -> Read fails { Malformed } {
     }
     let v = std.json.Value.parse(text) catch { _ => fail Malformed { message: why } }
     let n = bm.check.Notes { items: [], errors: 0 }
-    let b = gather(v, mut n)
+    let b = gather(v, takes, mut n)
     let count: u64 = 0
     let ticked = put(v, b, false, mut count, mut n)
     if n.errors > 0 { return Read { scene: .None, notes: n.items } }

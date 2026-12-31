@@ -1,0 +1,222 @@
+/// The checks of what is heard: files, tracks, sounds, music and spoken lines.
+namespace bm.check
+
+/// The longest scene that can have sound, in seconds.
+pub const MAX_SECONDS: f64 = 1200.0
+/// Seconds of made sounds that one scene can hold together.
+pub const MAX_MADE: f64 = 3600.0
+pub const MAX_SOUNDS: u64 = 4000
+pub const MAX_TRACKS: u64 = 256
+
+priv fn letters_of(a: bm.spec.Attachment) -> u32 {
+    if a is .Text { text, .. } { std.num.min(text.len(), 1000000).to_u32() } else { 0 }
+}
+
+/// The samples of an asset, or one of silence with a note.
+priv fn audio_file(mut n: Notes, bytes: Vec<u8>, path: str, at: str) -> bm.wav.Wav {
+    let none = bm.wav.Wav { rate: 48000, left: [0.0f32], right: [] }
+    if bytes.is_empty() { return none }
+    if !bm.wav.is_wav(bytes) {
+        n.err(.BadAsset, "$at/path", "\"$path\" is not a WAV file, and nothing here could turn it into one",
+            "install ffmpeg, which reads every other format, or convert it to WAV")
+        return none
+    }
+    match (try bm.wav.read(bytes)) {
+        .Ok(w) => {
+            if !w.left.is_empty() { return w.clone() }
+            n.err(.BadAsset, "$at/path", "\"$path\" has no sound in it")
+        }
+        .Err(e) => n.err(.BadAsset, "$at/path", "\"$path\" cannot be read at byte ${e.offset}: ${e.message}", "use PCM of 16, 24 or 32 bits, or float"),
+    }
+    none
+}
+
+// ---- lines ----
+
+/// When every line is spoken, with notes on those that cannot be used as beats or have no recording.
+priv fn check_lines(mut n: Notes, s: bm.spec.Scene, takes: bm.voice.Takes) -> Vec<bm.voice.Span> {
+    if s.voice is .Some(v) {
+        if v.voice.trim().is_empty() { n.err(.UnknownRef, "/voice/voice", "the voice has no name", "`bm voice --list` prints them") }
+        if v.engine is .Some(e) {
+            let known = Names.new()
+            for x in ["fast", "expressive", "multilingual", "omni", "sonic", "craft"] { let _ = known.intern(x) }
+            let _ = n.find(known, e, "engine", "/voice", "engine")
+        }
+    }
+    if s.lines.is_empty() { return [] }
+    let ids = Names.new()
+    let wants = bm.voice.wants_of(s)
+    let spans = bm.voice.spans(s, wants, takes)
+    let silent: u64 = 0
+    for i in 0..s.lines.len() {
+        let l = s.lines[i]
+        let at = "/lines/$i"
+        let _ = ids.add(l.id, mut n, at)
+        if !l.id.is_empty() && !bm.beats.is_name(l.id) {
+            n.err(.DuplicateId, "$at/id", "\"${l.id}\" cannot name a line, because it is also a beat", "use letters, digits and _, with no digit first")
+        }
+        if s.beats.contains(l.id) { n.err(.DuplicateId, "$at/id", "\"${l.id}\" is already a beat") }
+        if l.text.trim().is_empty() { n.err(.OutOfRange, "$at/text", "the line says nothing") }
+        if l.text.len() > 5000 { n.err(.OutOfRange, "$at/text", "a line has 5000 characters at most", "split it") }
+        if spans[i].start < 0 || spans[i].start > 1000000 { n.err(.OutOfRange, "$at/start", "the line would start at tick ${spans[i].start}") }
+        if takes.files.contains(wants[i].key) { continue }
+        silent += 1
+        if silent > 1 { continue }
+        let how = if spans[i].measured { "its length is known" } else { "its length is a guess" }
+        if wants[i].voice.is_empty() {
+            n.warn(.NoVoice, at, "nobody is named to speak this line, so it is silent and $how", "set `voice` for the scene or the line, then run `bm voice`")
+        } else { n.warn(.NoVoice, at, "this line has no recording yet, so it is silent and $how", "run `bm voice` on the scene") }
+    }
+    if silent > 1 { n.warn(.NoVoice, "/lines", "$silent lines have no recording", "run `bm voice` on the scene") }
+    spans
+}
+
+// ---- tracks ----
+
+priv fn duck(mut n: Notes, d: Option<bm.spec.Duck>, tracks: Names, own: str, at: str) -> Option<bm.model.Duck> {
+    let .Some(q) = d else { return .None }
+    let here = "$at/duck"
+    let amount = n.unit(q.amount, here, "amount")
+    if q.under == "lines" && !tracks.index.contains("lines") { return .Some(bm.model.Duck { under: -1, amount }) }
+    let .Some(i) = n.find(tracks, q.under, "track", here, "under") else { return .None }
+    if q.under == own { n.err(.Cycle, "$here/under", "track \"$own\" cannot make room for itself") }
+    .Some(bm.model.Duck { under: i.to_i32(), amount })
+}
+
+pub fn Notes.volume(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Gain {
+    bm.num.Gain.check(n.range(x, 0.0, 16.0, at, field)) ?? 0.0
+}
+pub fn Notes.pan(mut n: Notes, x: f64, at: str) -> bm.num.Gain {
+    bm.num.Gain.check(n.range(x, -1.0, 1.0, at, "pan")) ?? 0.0
+}
+
+priv fn track(mut n: Notes, t: bm.spec.AudioTrack, scope: Scope, names: Names, at: str) -> bm.model.AudioTrack {
+    let length: f64 = bm.model.NO_END
+    if t.duration is .Some(d) { length = 0.0 + n.ticks(d, at, "duration") }
+    bm.model.AudioTrack {
+        id: t.id.clone(), file: n.find(scope.audio, t.asset, "audio asset", at, "asset") ?? 0, start: n.tick(t.start, at, "start"),
+        offset: n.len(t.offset, at, "offset"), length: bm.num.Val.check(length) ?? 0.0, volume: n.volume(t.volume, at, "volume"),
+        pan: n.pan(t.pan, at), fade_in: n.len(t.fade_in, at, "fade_in"), fade_out: n.len(t.fade_out, at, "fade_out"),
+        repeat: t.repeat, duck: duck(mut n, t.duck, names, t.id, at), channels: track_keys(mut n, t.keys, at), spoken: false,
+    }
+}
+
+// ---- music ----
+
+priv fn music(mut n: Notes, m: bm.spec.Music, s: bm.spec.Scene, tracks: Names) -> bm.model.Music {
+    let at = "/audio/music"
+    let start = n.tick(m.start, at, "start")
+    let whole = bm.num.max(bm.num.clamp(s.duration.to_f64(), 1.0, MAX_TICKS), start + 1.0)
+    let end: f64 = whole
+    if m.duration is .Some(d) { end = start + n.ticks(d, at, "duration") }
+    let key = m.key ?? bm.music.default_key(m.mood)
+    let (root, scale) = bm.music.scale(key) ?? {
+        n.err(.OutOfRange, "$at/key", "\"$key\" is not a key", "write a note and a scale, as in \"D minor\"; the scales are major, minor, dorian, phrygian, lydian and mixolydian")
+        (0, [0, 2, 4, 5, 7, 9, 11])
+    }
+    let notes: Vec<bm.model.MusicNote> = []
+    if m.notes.len() > MAX_SOUNDS { n.err(.OutOfRange, "$at/notes", "a score has $MAX_SOUNDS notes at most") }
+    for i in 0..std.num.min(m.notes.len(), MAX_SOUNDS) {
+        let q = m.notes[i]
+        let here = "$at/notes/$i"
+        let drum: Option<bm.model.Drum> = match q.note { "kick" => .Some(.Kick), "snare" => .Some(.Snare), "hat" => .Some(.Hat), "tom" => .Some(.Tom), "crash" => .Some(.Crash), _ => .None }
+        let pitch: f64 = 36.0
+        if !(q.instrument is .Drum) || drum is .None {
+            if bm.music.note_of(q.note) is .Some(p) { pitch = p } else {
+                n.err(.OutOfRange, "$here/note", "\"${q.note}\" is not a note for this instrument", "write C4, F#3 or Bb2; a drum can also be kick, snare, hat, tom or crash")
+            }
+        }
+        notes.push(bm.model.MusicNote {
+            t: n.tick(q.t, here, "t"), note: bm.num.Len.check(pitch) ?? 60.0, length: n.len(q.length, here, "length"),
+            instrument: q.instrument, drum: drum ?? .Kick, velocity: n.unit(q.velocity, here, "velocity"),
+        })
+    }
+    let hits: Vec<bm.num.Coord> = []
+    if m.hits {
+        for id in s.beats.keys_view() { if bm.num.Coord.check((s.beats.lookup(id) ?? 0).to_f64()) is .Some(t) { if t > start { hits.push(t) } } }
+        hits.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    }
+    let ducks = duck(mut n, m.duck, tracks, "", at)
+    // People come before strings, unless the scene says how.
+    if m.duck is .None && !s.lines.is_empty() { ducks = .Some(bm.model.Duck { under: -1, amount: bm.num.Unit.check(0.6) ?? 0.0 }) }
+    bm.model.Music {
+        start, end: bm.num.Val.check(end) ?? 1.0, root, scale,
+        tempo: bm.num.Len.check(n.range(m.tempo ?? bm.music.default_tempo(m.mood), 30.0, 300.0, at, "tempo")) ?? 100.0,
+        mood: m.mood, layers: if !m.layers.is_empty() { m.layers.clone() } else if m.notes.is_empty() { bm.music.default_layers(m.mood) } else { [] },
+        hits, notes, volume: n.volume(m.volume, at, "volume"), fade_in: n.len(m.fade_in, at, "fade_in"),
+        fade_out: n.len(m.fade_out, at, "fade_out"), duck: ducks, seed: n.seed(m.seed, at),
+    }
+}
+
+// ---- all of it ----
+
+priv fn compile_audio(
+    mut n: Notes, s: bm.spec.Scene, mut scope: Scope, takes: bm.voice.Takes, spans: Vec<bm.voice.Span>,
+) -> Option<bm.model.Audio> {
+    if s.audio is .None && s.lines.is_empty() { return .None }
+    let a = s.audio.clone() ?? bm.spec.Audio {}
+    let at = "/audio"
+    let fps = bm.num.clamp(s.canvas.fps.to_f64(), 1.0, 240.0)
+    let whole = bm.num.clamp(s.duration.to_f64(), 1.0, MAX_TICKS)
+    if whole / fps > MAX_SECONDS { n.err(.OutOfRange, "/duration", "a scene with sound lasts $MAX_SECONDS seconds at most") }
+    let names = Names.new()
+    if a.tracks.len() > MAX_TRACKS { n.err(.OutOfRange, "$at/tracks", "a scene has $MAX_TRACKS tracks at most") }
+    let count = std.num.min(a.tracks.len(), MAX_TRACKS)
+    for i in 0..count { let _ = names.add(a.tracks[i].id, mut n, "$at/tracks/$i") }
+    let tracks: Vec<bm.model.AudioTrack> = []
+    for i in 0..count { tracks.push(track(mut n, a.tracks[i], scope, names, "$at/tracks/$i")) }
+
+    let wants = bm.voice.wants_of(s)
+    let files: Map<str, u32> = Map.new()
+    for i in 0..s.lines.len() {
+        let here = "/lines/$i"
+        let volume = n.volume(s.lines[i].volume, here, "volume")
+        let .Some(bytes) = takes.files.get_view(wants[i].key) else { continue }
+        let .Some(start) = bm.num.Coord.check(spans[i].start.to_f64()) else { continue }
+        if files.lookup(wants[i].key) is .None {
+            match move (try bm.wav.read(bytes.view_of())) {
+                .Ok(wav) => {
+                    files.insert(wants[i].key.clone(), scope.sounds.len().to_u32())
+                    scope.sounds.push(bm.model.AudioFile { id: wants[i].key.clone(), wav })
+                }
+                .Err(e) => {
+                    n.err(.BadAsset, here, "its recording ${wants[i].key}.wav cannot be read at byte ${e.offset}: ${e.message}", "delete the file and run `bm voice`")
+                    continue
+                }
+            }
+        }
+        let none: bm.num.Len = 0.0
+        let middle: bm.num.Gain = 0.0
+        let all = bm.num.Val.check(bm.model.NO_END) ?? 0.0
+        tracks.push(bm.model.AudioTrack {
+            id: s.lines[i].id.clone(), file: files.lookup(wants[i].key) ?? 0, start, offset: none, length: all, volume, pan: middle,
+            fade_in: none, fade_out: none, repeat: false, duck: .None, channels: [], spoken: true,
+        })
+    }
+
+    let sounds: Vec<bm.model.Sound> = []
+    if a.sounds.len() > MAX_SOUNDS { n.err(.OutOfRange, "$at/sounds", "a scene has $MAX_SOUNDS sounds at most") }
+    let made: f64 = 0.0
+    for i in 0..std.num.min(a.sounds.len(), MAX_SOUNDS) {
+        let q = a.sounds[i]
+        let here = "$at/sounds/$i"
+        let start = n.tick(q.start, here, "start")
+        // Nobody hears what goes on after the end.
+        let left = bm.num.max((whole - start) / fps, 0.0)
+        let length: Option<f64> = .None
+        if q.length is .Some(l) { length = .Some(bm.num.min(n.range(l, 0.1, MAX_TICKS, here, "length") / fps, left + 1.0)) }
+        let order = bm.foley.Order {
+            kind: q.kind, length, pitch: n.range(q.pitch, -48.0, 48.0, here, "pitch"), brightness: n.unit(q.brightness, here, "brightness"),
+            seed: n.seed(q.seed, here),
+        }
+        made += length ?? bm.foley.natural(q.kind)
+        sounds.push(bm.model.Sound { start, order, volume: n.volume(q.volume, here, "volume"), pan: n.pan(q.pan, here) })
+    }
+    if made > MAX_MADE { n.err(.OutOfRange, "$at/sounds", "the sounds last ${made.round()} seconds together, over $MAX_MADE") }
+    let score: Option<bm.model.Music> = .None
+    if a.music is .Some(m) { score = .Some(music(mut n, m, s, names)) }
+    .Some(bm.model.Audio {
+        volume: n.volume(a.volume, at, "volume"), room: n.unit(a.room, at, "room"), files: std.mem.replace(mut scope.sounds, []), tracks, sounds,
+        music: score, auto: a.auto, auto_volume: n.volume(a.auto_volume, at, "auto_volume"),
+    })
+}
