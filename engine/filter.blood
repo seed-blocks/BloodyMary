@@ -80,8 +80,9 @@ pub fn blur_map(mut map: Vec<f32>, w: u64, h: u64, sigma: f64) {
 
 // ---- distance ----
 
-/// The squared distance from each place on a line to the parabolas standing on `f` (Felzenszwalb).
-priv fn envelope(f: Vec<f64>, n: u64, mut hull: Vec<u64>, mut cut: Vec<f64>, mut out: Vec<f64>) {
+/// The squared distance from each place on a line to the parabolas standing on `f` (Felzenszwalb), and
+/// the foot of the nearest one.
+priv fn envelope(f: Vec<f64>, n: u64, mut hull: Vec<u64>, mut cut: Vec<f64>, mut out: Vec<f64>, mut foot: Vec<u64>) {
     let k: u64 = 0
     hull[0] = 0
     cut[0] = -1.0e30
@@ -107,11 +108,18 @@ priv fn envelope(f: Vec<f64>, n: u64, mut hull: Vec<u64>, mut cut: Vec<f64>, mut
         while cut[j + 1] < x { j += 1 }
         let d = x - hull[j].to_f64()
         out[q] = d * d + f[hull[j]]
+        foot[q] = hull[j]
     }
 }
 
 /// Grows a coverage map by `by` pixels, with a soft one-pixel edge.
 pub fn dilate(mut map: Vec<f32>, w: u64, h: u64, by: f64) {
+    let none: Vec<u32> = []
+    grow(mut map, w, h, by, mut none)
+}
+
+/// The same. `near` becomes the index of the closest place inside the shape, for each place, unless it is empty.
+priv fn grow(mut map: Vec<f32>, w: u64, h: u64, by: f64, mut near: Vec<u32>) {
     if by <= 0.0 || w == 0 || h == 0 { return }
     let n = std.num.max(w, h)
     let dist: Vec<f64> = Vec.with_capacity(map.len())
@@ -120,14 +128,20 @@ pub fn dilate(mut map: Vec<f32>, w: u64, h: u64, by: f64) {
     let out: Vec<f64> = Vec.filled(n, 0.0)
     let hull: Vec<u64> = Vec.filled(n + 1, 0)
     let cut: Vec<f64> = Vec.filled(n + 2, 0.0)
+    let foot: Vec<u64> = Vec.filled(n, 0)
+    let traced = !near.is_empty()
+    // The closest column within each row, until the second pass picks the row.
+    let across: Vec<u32> = Vec.filled(near.len(), 0)
     for y in 0..h {
         for x in 0..w { line[x] = dist[y * w + x] }
-        envelope(line, w, mut hull, mut cut, mut out)
+        envelope(line, w, mut hull, mut cut, mut out, mut foot)
         for x in 0..w { dist[y * w + x] = out[x] }
+        if traced { for x in 0..w { across[y * w + x] = foot[x].to_u32() } }
     }
     for x in 0..w {
         for y in 0..h { line[y] = dist[y * w + x] }
-        envelope(line, h, mut hull, mut cut, mut out)
+        envelope(line, h, mut hull, mut cut, mut out, mut foot)
+        if traced { for y in 0..h { near[y * w + x] = (foot[y] * w).to_u32() + across[foot[y] * w + x] } }
         for y in 0..h {
             let i = y * w + x
             let c = bm.num.unit(by + 0.5 - bm.num.sqrt0(out[y])).to_f32()
@@ -324,9 +338,15 @@ priv fn shine(mut px: Vec<u8>, w: u64, r: Region, g: Shine, inner: bool) {
     let map = plane(px, w, r, 3)
     // The art's own colours, spread as far as its light.
     let own: Vec<Vec<f32>> = if g.artwork { [plane(px, w, r, c) for c in 0..4u64] } else { [] }
+    if g.artwork && !inner && g.spread > 0.0 {
+        let near: Vec<u32> = Vec.filled(rw * rh, 0)
+        grow(mut map, rw, rh, g.spread, mut near)
+        own = carried(own, map, near)
+    } else {
+        if inner { invert(mut map) }
+        dilate(mut map, rw, rh, g.spread)
+    }
     for m in mut own { blur_map(mut m, rw, rh, sigma) }
-    if inner { invert(mut map) }
-    dilate(mut map, rw, rh, g.spread)
     blur_map(mut map, rw, rh, sigma)
     let share = g.strength * (g.color & 255).to_f64() / 255.0
     let (ox, oy) = (g.dx.round().to_i64(), g.dy.round().to_i64())
@@ -353,6 +373,20 @@ priv fn shine(mut px: Vec<u8>, w: u64, r: Region, g: Shine, inner: bool) {
     }
 }
 
+/// The colours `own` over the grown shape `map`. Where it grew, a place takes the colour of the closest art.
+priv fn carried(own: Vec<Vec<f32>>, map: Vec<f32>, near: Vec<u32>) -> Vec<Vec<f32>> {
+    let out = own.clone()
+    for i in 0..map.len() {
+        if map[i] <= own[3][i] { continue }
+        let from = near[i].to_u64()
+        let a = own[3][from]
+        if a <= 0.0 { continue }
+        for c in 0..3u64 { out[c][i] = own[c][from] / a * map[i] }
+        out[3][i] = map[i]
+    }
+    out
+}
+
 /// Puts colour at `share` behind pixel `i`. `add` and `screen` also brighten the art itself.
 priv fn lay(mut px: Vec<u8>, i: u64, color: u32, share: f64, blend: bm.spec.Blend) {
     if share <= 0.0 { return }
@@ -371,19 +405,31 @@ priv fn lay(mut px: Vec<u8>, i: u64, color: u32, share: f64, blend: bm.spec.Blen
 priv fn stain(mut px: Vec<u8>, i: u64, color: u32, mix: f64, blend: bm.spec.TintBlend) {
     let a = px[i + 3].to_f64()
     if a == 0.0 { return }
-    // What brings the colour to the brightness of the art.
-    let lift: f64 = 0.0
-    if blend is .Color {
-        let weigh: [f64; 3] = [0.3, 0.59, 0.11]
-        for c in 0..3u64 {
-            lift += weigh[c] * (bm.num.unit(px[i + c].to_f64() / a) - (color >> (24 - 8 * c.to_u32()) & 255).to_f64() / 255.0)
-        }
-    }
+    let art: [f64; 3] = [0.0, 0.0, 0.0]
+    let ink: [f64; 3] = [0.0, 0.0, 0.0]
     for c in 0..3u64 {
-        let g = (color >> (24 - 8 * c.to_u32()) & 255).to_f64() / 255.0
-        let d = bm.num.unit(px[i + c].to_f64() / a)
-        px[i + c] = (bm.num.lerp(d, if blend is .Color { bm.num.unit(g + lift) } else { opaque(blend, d, g) }, mix) * a + 0.5).to_u8()
+        art[c] = bm.num.unit(px[i + c].to_f64() / a)
+        ink[c] = (color >> (24 - 8 * c.to_u32()) & 255).to_f64() / 255.0
     }
+    if blend is .Color { ink = lit(ink, light(art)) }
+    for c in 0..3u64 {
+        px[i + c] = (bm.num.lerp(art[c], opaque(blend, art[c], ink[c]), mix) * a + 0.5).to_u8()
+    }
+}
+
+priv fn light(c: [f64; 3]) -> f64 { 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] }
+
+/// Colour `c` moved to brightness `to`. What leaves 0 to 1 is drawn back toward the grey of that
+/// brightness, all channels alike, because cutting each one off would change it.
+priv fn lit(c: [f64; 3], to: f64) -> [f64; 3] {
+    let lift = to - light(c)
+    let (lo, hi) = (bm.num.min(c[0], bm.num.min(c[1], c[2])) + lift, bm.num.max(c[0], bm.num.max(c[1], c[2])) + lift)
+    let k: f64 = 1.0
+    if lo < 0.0 { k = bm.num.min(k, bm.num.div_or(to, to - lo, 0.0)) }
+    if hi > 1.0 { k = bm.num.min(k, bm.num.div_or(1.0 - to, hi - to, 0.0)) }
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    for n in 0..3u64 { out[n] = bm.num.unit(to + (c[n] + lift - to) * k) }
+    out
 }
 
 priv fn tinting(b: bm.spec.Blend) -> bm.spec.TintBlend {
