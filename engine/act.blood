@@ -90,7 +90,7 @@ priv fn rest_frames(rig: bm.model.Rig) -> Vec<bm.pose.Frame> {
 // ---- the body ----
 
 @derive(Copy)
-pub struct Arm { upper: u64, fore: i32, hand: i32, ik: u32, base: f64, x: f64, y: f64 }
+pub struct Arm { upper: u64, fore: i32, hand: i32, ik: u32, base: f64, x: f64, y: f64, side: f64 = 1.0 }
 
 @derive(Copy)
 pub struct Leg { ik: u32, thigh: u64, base: f64, joint: bm.num.Vec2, ankle: bm.num.Vec2, foot: i32, flat: f64 }
@@ -156,9 +156,26 @@ pub fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
     let h = f[r.hip.to_u64()].start
     Body {
         roles: r, rest: rig.bones.clone(), hip_base: base_of(rig, f, r.hip.to_u64()), hip: bm.num.vec2(h.x, h.y),
-        front_arm: arm(rig, f, r.hand_f), back_arm: arm(rig, f, r.hand_b), front_leg: a, back_leg: b, leg: long, sole,
+        front_arm: arm(rig, f, r.hand_f), back_arm: Arm { side: if r.front { -1.0 } else { 1.0 }, ..arm(rig, f, r.hand_b) }, front_leg: a, back_leg: b, leg: long, sole,
         ground: if on { 0.0 } else { low + sole }, toe: 0.75 * foot, heel: 0.35 * foot,
     }
+}
+
+/// How much of a lean, of a bow of the head and of a shift of the hips shows from the front.
+const LEAN: f64 = 0.22
+const BOW: f64 = 0.3
+const SHIFT: f64 = 0.45
+
+/// The pose as the drawing shows it.
+pub fn Body.drawn(b: Body, p: Pose) -> Pose {
+    if !b.roles.front { return p }
+    Pose { hx: SHIFT * p.hx, hy: 1.0 - (1.0 - p.hy) * (if p.hy > 0.9 { 0.3 } else { 1.0 }), tilt: LEAN * p.tilt, spine: LEAN * p.spine, chest: LEAN * p.chest, head: BOW * p.head, ..p }
+}
+
+/// The pose that such a drawing is of.
+priv fn Body.meant(b: Body, p: Pose) -> Pose {
+    if !b.roles.front { return p }
+    Pose { hx: p.hx / SHIFT, tilt: p.tilt / LEAN, spine: p.spine / LEAN, chest: p.chest / LEAN, head: p.head / BOW, ..p }
 }
 
 pub fn Body.turn(b: Body, bone: u64) -> f64 { bm.num.deg(0.0 + b.rest[bone].angle) }
@@ -304,6 +321,7 @@ priv struct Due { action: i64, limb: u64, stop: Stop }
 priv struct Verdict { action: i64, stop: Stop, lands: bool }
 
 priv struct Stage {
+    guard: bool
     due: Vec<Due> = []
     verdicts: Vec<Verdict> = []
     body: Body
@@ -389,9 +407,9 @@ priv fn bent(a: bm.model.Actor, rig: bm.model.Rig, bone: u64, t: f64) -> f64 {
 
 /// The lift, elbow and wrist of an arm under a trunk that leans `body` degrees.
 priv fn limb(a: bm.model.Actor, rig: bm.model.Rig, m: Arm, body: f64, t: f64) -> (f64, f64, f64) {
-    let up = bm.num.deg(bm.num.wrap_pi(bm.num.rad(90.0 - m.base - body - turn_of(a, rig, m.upper, t))))
-    let elbow = if m.fore >= 0 { bm.num.deg(bm.num.wrap_pi(bm.num.rad(-turn_of(a, rig, m.fore.to_u64(), t)))) } else { 0.0 }
-    (up, elbow, if m.hand >= 0 { -bent(a, rig, m.hand.to_u64(), t) } else { 0.0 })
+    let up = m.side * bm.num.deg(bm.num.wrap_pi(bm.num.rad(90.0 - m.base - body - turn_of(a, rig, m.upper, t))))
+    let elbow = if m.fore >= 0 { m.side * bm.num.deg(bm.num.wrap_pi(bm.num.rad(-turn_of(a, rig, m.fore.to_u64(), t)))) } else { 0.0 }
+    (up, elbow, if m.hand >= 0 { -m.side * bent(a, rig, m.hand.to_u64(), t) } else { 0.0 })
 }
 
 /// A foot where a clip or key targets it, or where it is at rest.
@@ -437,7 +455,7 @@ priv fn seen(s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) -> Shown {
     p.hy = (b.ground - b.sole - joint - q.y) / b.leg
     let x = below(a, rig, .X, 0, t, 0.0) ?? 0.0
     let y = below(a, rig, .Y, 0, t, 0.0) ?? 0.0
-    Shown { x, y, pose: p.list(), front: standing(s, a, rig, b.front_leg, x, y, t), back: standing(s, a, rig, b.back_leg, x, y, t) }
+    Shown { x, y, pose: b.meant(p).list(), front: standing(s, a, rig, b.front_leg, x, y, t), back: standing(s, a, rig, b.back_leg, x, y, t) }
 }
 
 // ---- the stage ----
@@ -460,6 +478,8 @@ priv fn outputs(b: Body, own: Vec<bm.model.Channel>) -> Vec<Out> {
         (.IkSpace, lf.ik.to_i32(), LEG_F), (.IkMix, lf.ik.to_i32(), LEG_F),
         (.IkX, lb.ik.to_i32(), LEG_B), (.IkY, lb.ik.to_i32(), LEG_B), (.IkRotation, lb.ik.to_i32(), LEG_B),
         (.IkSpace, lb.ik.to_i32(), LEG_B), (.IkMix, lb.ik.to_i32(), LEG_B),
+        // Seen from the front, a head that nods goes down.
+        (.BoneX, if r.front { r.head.to_i32() } else { -1 }, HEAD),
     ]
     for (prop, target, group) in list {
         let mine: Option<bm.model.Channel> = .None
@@ -507,10 +527,23 @@ priv fn Stage.reach(s: Stage) -> f64 { s.body.leg * s.scale }
 priv fn Stage.home(s: Stage, front: bool) -> f64 {
     let b = s.body
     let l = if front { b.front_leg } else { b.back_leg }
-    (l.joint.x + (if front { 0.07 } else { -0.07 }) * b.leg) * s.scale
+    let wide: f64 = if s.guard { 0.3 } else { 0.07 }
+    (l.joint.x + (if front { wide } else { -wide }) * b.leg) * s.scale
 }
 
 priv fn ready(n: Pose) -> Pose { Pose { hy: 0.975, spine: 4.0, chest: 2.0, head: -4.0, up_f: 28.0, elbow_f: 66.0, up_b: -8.0, elbow_b: 34.0, ..n } }
+
+/// How somebody stands between actions: at ease, or low behind the hands.
+priv fn Stage.stands(s: Stage, armed: bool) -> Pose {
+    if s.guard {
+        return if armed { Pose { hx: -0.03, hy: 0.86, tilt: 3.0, spine: 9.0, chest: 6.0, head: -12.0, up_f: 40.0, elbow_f: 52.0, up_b: -34.0, elbow_b: 62.0 } } else {
+            Pose { hx: 0.02, hy: 0.85, tilt: 4.0, spine: 13.0, chest: 9.0, head: -20.0, up_f: 46.0, elbow_f: 82.0, up_b: 6.0, elbow_b: 122.0 }
+        }
+    }
+    if armed { return ready(Pose {}) }
+    // Arms that hang straight down before the viewer look like those of a doll.
+    if s.body.roles.front { Pose { hx: 0.03, chest: 6.0, head: -5.0, up_f: 11.0, elbow_f: 6.0, up_b: 8.0, elbow_b: 10.0 } } else { Pose {} }
+}
 
 priv fn all(on: bool) -> Vec<bool> { Vec.filled(GROUPS, on) }
 
@@ -671,7 +704,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         }
     }
     let armed = s.armed
-    let still = if armed { ready(Pose {}) } else { Pose {} }
+    let still = s.stands(armed)
     let run = Run {
         kind: .Played, start: t, end: t, pace: s.fps / 30.0, rank: 1, claims, script: Script { beats: [], front: [], back: [] },
         trip: Trip.none(), x0: s.now.x + v, y0: s.now.y, x1: s.now.x + v, y1: s.now.y, v0: v, launch: 0.0, pull: 0.0, lift: 0.0, face: s.face,
@@ -769,11 +802,11 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         .Land { .. } => { run.script = land(still) }
         .Crouch { .. } => { run.script = crouch(still) }
         .Draw { .. } => {
-            run.script = draw(Pose {}, ready(Pose {}))
+            run.script = draw(s.stands(false), s.stands(true))
             s.armed = true
         }
         .Sheathe { .. } => {
-            run.script = sheathe(Pose {}, ready(Pose {}))
+            run.script = sheathe(s.stands(false), s.stands(true))
             s.armed = false
         }
         .Slash { direction, hand, heavy, .. } => { run.script = sided(slash(still_for(still, hand), direction, heavy), hand) }
@@ -783,6 +816,13 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         .Kick { foot, .. } => { run.script = kick(still, foot is .F, bm.num.min(1.15, c.intensity)) }
         .Slam { .. } => { run.script = slam(still) }
         .Hit { origin, force, .. } => { run.script = hit(still, origin, force) }
+        .Fall { thrown: far, .. } if far > 0.0 => {
+            run.script = thrown(still)
+            run.x1 = s.now.x - s.face * far
+            run.lift = 0.34 * unit
+            run.claims[ROOT_X] = true
+            run.claims[ROOT_Y] = true
+        }
         .Fall { .. } => {
             run.script = fall(still)
             // A runner has more to lose before they are down.
@@ -1344,7 +1384,7 @@ priv fn Stage.give(mut s: Stage, i: u64, t: f64, v: f64) {
 priv fn Stage.emit(mut s: Stage, t: f64) {
     let b = s.body
     let r = b.roles
-    let p = Pose.of(s.now.pose)
+    let p = b.drawn(Pose.of(s.now.pose))
     let body = p.tilt + p.spine + p.chest
     let drop = b.ground - b.sole - p.hy * b.leg - (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
     let hip = within(p.hx * b.leg, drop, b.hip_base)
@@ -1357,9 +1397,9 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
     ]
     for (m, up, elbow, wrist) in [(b.front_arm, p.up_f, p.elbow_f, p.wrist_f), (b.back_arm, p.up_b, p.elbow_b, p.wrist_b)] {
         let carried = if b.rest[m.upper].inherit { m.base + body } else { 0.0 }
-        v.push(bm.num.rad(90.0 - up - carried))
-        v.push(-bm.num.rad(bm.num.clamp(elbow, -150.0, 150.0)))
-        v.push(if m.hand >= 0 { bm.num.rad(b.turn(m.hand.to_u64()) - wrist) } else { 0.0 })
+        v.push(bm.num.rad(90.0 - m.side * up - carried))
+        v.push(-m.side * bm.num.rad(bm.num.clamp(elbow, -150.0, 150.0)))
+        v.push(if m.hand >= 0 { bm.num.rad(b.turn(m.hand.to_u64()) - m.side * wrist) } else { 0.0 })
     }
     v.push(if r.weapon >= 0 { bm.num.rad(b.turn(r.weapon.to_u64()) - p.blade) } else { 0.0 })
     // The arms follow their angles, unless an own key sends the hand somewhere.
@@ -1374,7 +1414,9 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
         v.push(b.rest[l.thigh].x + o.x)
         v.push(b.rest[l.thigh].y + o.y)
     }
-    for (l, f) in [(b.front_leg, s.now.front), (b.back_leg, s.now.back)] {
+    for (l, stands) in [(b.front_leg, s.now.front), (b.back_leg, s.now.back)] {
+        // From the front a foot does not tip.
+        let f = if r.front { Foot { pitch: 0.0, ..stands } } else { stands }
         let o = b.roll(f.pitch)
         let x = f.x + s.face * s.scale * o.x
         let y = f.y - f.lift - s.scale * o.y
@@ -1392,6 +1434,7 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
         }
         v.push(1.0)
     }
+    v.push(b.rest[r.head.to_u64()].x - 0.006 * b.leg * p.head)
     for i in 0..s.outs.len() {
         let g = s.outs[i].group
         if s.outs[i].target < 0 { continue }
@@ -1464,7 +1507,7 @@ pub fn Scribe.new(
     let still = Foot { x: 0.0, y: 0.0, lift: 0.0, pitch: 0.0 }
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
-        outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
+        guard: a.guard, outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
         runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, kept: .None, shows: [], bent: [], index: index.clone(), placed: placed.clone(), moods: [0.0; 8], seed, ready: -1.0, sag: 0.0, planned: 0.0, before, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
@@ -1602,7 +1645,7 @@ priv fn Scribe.one(mut w: Scribe, i: u64, mut n: bm.check.Notes, a: bm.model.Act
 pub fn write(
     mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, placed: Vec<Root>, index: Map<str, u32>, seed: u32, at: str,
 ) -> Written {
-    let .Some(w) = Scribe.new(scene.canvas, scene.duration.to_f64(), a, rig, settle, planned, placed, index, seed) else {
+    let .Some(w) = Scribe.new(scene.canvas, scene.duration.to_f64() + a.ahead, a, rig, settle, planned, placed, index, seed) else {
         return Written { channels: [], freezes: [], sneaks: [], stops: [], moments: [], breath: .None }
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
