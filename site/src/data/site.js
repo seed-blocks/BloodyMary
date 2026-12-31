@@ -20,6 +20,6 @@ export const reading = [
 /** What the header links to. */
 export const pages = [
   { path: "/#film", name: "Film" },
-  { path: "/capabilities", name: "Capabilities" },
-  { path: "/docs", name: "Docs" },
+  { path: "/capabilities/", name: "Capabilities" },
+  { path: "/docs/", name: "Docs" },
 ];

@@ -154,7 +154,7 @@ def policy(folder):
     hashes = lambda found: " ".join(sorted({f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in found if s}))
     styles = hashes(s for p in pages for s in re.findall(r"<style[^>]*>(.*?)</style>", p, re.S))
     scripts = hashes(s for p in pages for kind, s in re.findall(r"<script([^>]*)>(.*?)</script>", p, re.S) if "ld+json" not in kind)
-    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' {styles}; script-src 'self' {scripts}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'self'; style-src 'self' {styles}; script-src 'self' {scripts}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     headers = folder / "_headers"
     text = headers.read_text()
     assert text.count("{policy}") == 1
