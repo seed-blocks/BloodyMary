@@ -114,7 +114,7 @@ Kinds: `dog cat horse fox wolf bird spider`, and breeds such as `beagle husky co
 - `move` with `style` `walk trot canter gallop stalk bound`; a bird has `walk hop` and `fly {to, height, glide}`; a spider `walk run`. In leg lengths a second: walk 1.75, trot 4.1, canter 5, gallop 9. For a run that slows down, write two or three moves in a row: gallop, trot, then `sit`.
 - `sit lie get_up jump pounce look {at} bark {times} howl sniff shake scratch stretch eat idle peck`. `sit` and `lie` keep their posture.
 - **For a cute one** cast a `puppy`. Try a few seeds with `--frame`.
-- They face right; a `move` to the left turns them. They cannot turn to face the camera: `look` at a point high and toward the viewer's side, or cut to a closer shot. `bark` opens the jaw of the head that is there. If you draw a front view of your own, swap the whole head for it and draw its barking mouth as a second full drawing: a mouth laid over a closed smile was the worst fault in our tests.
+- They face right; a `move` to the left turns them. Dogs, cats, foxes and wolves look at us with the key `"gaze": {"camera": true}`, and `face` works on them too. Horses, birds and spiders have no face for that: `look` at a point, or cut to a closer shot.
 - **Barks and howls make no sound by themselves.** Footfalls do. Bring a sound file as a `track` at `bark.start`, or tell the owner that it is missing.
 - Colours of dogs, cats, foxes, wolves and horses: `coat dark light muzzle ear inner paw`. A name that the animal does not have changes nothing and gives no note, so look at a still.
 

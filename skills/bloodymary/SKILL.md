@@ -78,7 +78,7 @@ A painted or photographed figure can act too, when `bm --help` lists `rig`: see 
 - An actor's origin is the ground between its feet: `y` is the floor line.
 - List actions by time. One without `start` follows the one before it. An action is a pair of names, `sit.start` and `sit.end`; only a line or a beat stands alone (`hello`).
 - Text sits on its baseline at the bone, and fonts must be TrueType (`.ttf`).
-- `gaze`, `face`, `mood` and `hands` are for people. Animals use the actions `look`, `bark` and so on.
+- `mood` and `hands` are for people. `gaze` and `face` also work on dogs, cats, foxes and wolves, not on horses, birds and spiders.
 - `text_covered` on `@captions/edge`, or on a shadow or outline copy that you put behind a text, is a false alarm: it lies behind its own letters. Look at the frame once and go on.
 - Keep the lowest 15% of the frame free when there are captions. In a close shot, frame the person from the chest up or move them aside, or the words lie on their legs.
 - Poses are `"@hero"` in a key, and `{"type": "pose", "name": "hero"}` as an action.
