@@ -93,6 +93,40 @@ priv fn Track.bone(
     k.opt(mut n, .BonePitch, bone, w, p.pitch, .Angle, at, "pitch")
 }
 
+priv fn Track.channel(k: Track, prop: bm.model.Prop, target: u32) -> Option<u64> {
+    if k.index.lookup(ChannelId { prop, target }) is .Some(i) { .Some(i.to_u64()) } else { .None }
+}
+
+/// `named` says that the key gives the slot an attachment of its own to start from.
+priv fn Track.morph(
+    mut k: Track, mut n: Notes, rig: bm.model.Rig, rn: RigNames, slot: u32, w: Timing, m: bm.spec.MorphPose, named: bool,
+    at: str,
+) {
+    let there = "$at/morph"
+    let share = m.at
+    if m.to is .Some(id) {
+        let name = n.attachment(rig, rn, slot, id, there, "to")
+        if name != bm.model.NAME_NONE {
+            let part = rig.skins[rig.default_skin.to_u64()].parts.lookup(part_key(slot, name)) ?? 0
+            if !(rig.parts[part.to_u64()].attachment is .Shape { .. }) {
+                n.err(.OutOfRange, "$there/to", "\"$id\" is no shape", "only shapes, and text that stands still, can morph")
+            }
+        }
+        // The next morph goes on from the last one, and does not first run that one backwards.
+        if k.channel(.SlotMorph, slot) is .Some(c) {
+            let last: f64 = k.channels[c].keys[k.channels[c].keys.len() - 1].v
+            if !named { k.put(mut n, .SlotName, slot, w, last, at, "attachment") }
+            if k.channel(.SlotMorphAt, slot) is .Some(d) {
+                let end = k.channels[d].keys.len() - 1
+                k.channels[d].keys[end].ease = .Hold
+            }
+        }
+        k.put(mut n, .SlotMorph, slot, w, name.to_f64(), there, "to")
+        share = .Some(m.at ?? 0.0)
+    } else if k.channel(.SlotMorph, slot) is .None { n.err(.OutOfRange, there.clone(), "nothing says what the slot turns into", "name it in to") }
+    k.opt(mut n, .SlotMorphAt, slot, w, share, .One, there, "at")
+}
+
 /// `a`, with the values that `b` states in place of its own.
 priv fn over(a: bm.spec.BonePose, b: bm.spec.BonePose) -> bm.spec.BonePose {
     bm.spec.BonePose {
@@ -196,6 +230,7 @@ priv fn compile_keys(
             k.opt(mut n, .SlotZ, slot, w, p.z, .Coord, here, "z")
             k.opt(mut n, .SlotOpacity, slot, w, p.opacity, .One, here, "opacity")
             k.opt(mut n, .SlotWidth, slot, w, p.width, .Scale, here, "width")
+            if p.morph is .Some(m) { k.morph(mut n, rig, rn, slot, w, m, p.attachment.is_some(), here) }
             if p.trim is .Some(c) {
                 k.opt(mut n, .SlotTrimFrom, slot, w, c.from, .One, "$here/trim", "from")
                 k.opt(mut n, .SlotTrimTo, slot, w, c.to, .One, "$here/trim", "to")

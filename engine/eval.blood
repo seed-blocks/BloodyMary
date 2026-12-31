@@ -48,6 +48,9 @@ pub struct Slot {
     width: f64
     /// What shows of its strokes.
     window: bm.outline.Window = bm.outline.Window {}
+    /// The part it turns into, or -1 for nothing, and how far it is. At 0 there is no other part.
+    other: i32 = -1
+    mix: f64 = 0.0
 }
 
 @derive(Copy)
@@ -70,6 +73,17 @@ pub struct Ik {
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
+
+/// Sets the slot between its own part and `to`. The ends are the parts themselves, and what is no
+/// shape changes over at the half.
+priv fn Slot.turn_into(mut s: Slot, rig: bm.model.Rig, to: i32) {
+    let soft = shaped(rig, s.part) && shaped(rig, to)
+    if s.mix == 1.0 || (!soft && s.mix >= 0.5) { s.part = to }
+    if s.mix == 1.0 || !soft || s.part == to { s.mix = 0.0; s.other = -1 } else { s.other = to }
+}
+
+/// Nothing counts as a shape without parts.
+priv fn shaped(rig: bm.model.Rig, part: i32) -> bool { part < 0 || rig.parts[part.to_u64()].attachment is .Shape { .. } }
 
 /// How much a chain follows its target, 0 to 1.
 pub fn Ik.pull(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_x, k.hold_y) }
@@ -321,6 +335,8 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         .SlotTrimTo => put(mut s.slots[i].window.to, k, v, w),
         .SlotTrimOffset => put(mut s.slots[i].window.offset, k, v, w),
         .SlotDash => put(mut s.slots[i].window.dash, k, v, w),
+        .SlotMorph => { if w >= 0.5 { s.slots[i].other = v.to_i32() } }
+        .SlotMorphAt => put(mut s.slots[i].mix, k, v, w),
         .SlotTint => { s.slots[i].tint = bm.channel.blend(k, s.slots[i].tint.to_f64(), v, w).to_u32() }
         // There is no rest target to blend from, so the first one counts whole and is held by its weight.
         .IkX => {
@@ -561,6 +577,9 @@ priv fn evaluate(
         let yaw = s.bones[rig.slots[i].bone.to_u64()].yaw
         let (name, faced) = choose(s.names[i].to_u32(), rig.slots[i], i.to_u32(), expression, yaw)
         s.slots[i].part = lookup(rig, skins, i.to_u32(), name)
+        // A faint clip can bring a share without the shape that it is a share of.
+        if s.slots[i].other < 0 { s.slots[i].mix = 0.0 }
+        if s.slots[i].mix != 0.0 { s.slots[i].turn_into(rig, lookup(rig, skins, i.to_u32(), s.slots[i].other.to_u32())) }
         s.slots[i].faced = faced
     }
     let order: Vec<u32> = [i.to_u32() for i in 0..rig.slots.len()]

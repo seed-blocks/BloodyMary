@@ -276,6 +276,24 @@ pub fn still(a: bm.model.Attachment, ink: Ink, mut out: Vec<Item>) {
     }
 }
 
+/// A slot between two shapes, one of which can be nothing.
+priv fn morph(rig: bm.model.Rig, a: bm.eval.Actor, w: Brushwork, plane: svg.Transform, palette: Vec<u32>, mut out: Vec<Item>) {
+    let s = a.slots[w.slot]
+    let f = a.bones[rig.slots[w.slot].bone.to_u64()]
+    let ink = Ink { palette: palette.clone(), plane, tone: w.tone, blend: w.blend, tick: .Some(w.tick), window: s.window }
+    let own = bm.eval.part_plane(rig, f, w.slot, w.part, s.faced)
+    let sides: Vec<(Vec<bm.model.ShapePart>, svg.Transform)> = []
+    for part in [s.part, s.other] {
+        if part >= 0 && rig.parts[part.to_u64()].attachment is .Shape { tf, parts } {
+            // The two may stretch with their bone in ways of their own.
+            let away = bm.eval.part_plane(rig, f, w.slot, part.to_u64(), s.faced)
+            let back = if part.to_u64() == w.part { svg.tf_identity() } else { svg.tf_mul(own.invert() ?? svg.tf_identity(), away) }
+            sides.push((parts.clone(), svg.tf_mul(back, tf)))
+        } else { sides.push(([], svg.tf_identity())) }
+    }
+    bm.morph.draw(sides[0].0, sides[0].1, sides[1].0, sides[1].1, s.mix, ink, mut out)
+}
+
 /// Draws one part of one actor. Clips and points draw nothing themselves.
 priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<Item>) {
     let actor = p.model.actors[w.actor]
@@ -286,6 +304,7 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
     match rig.parts[w.part].attachment {
         .Capsule { width, color, cap } => capsule(p, a, w, width, resolve(color, palette, w.tone), cap, mut out),
         .Disc { mode, width, color } => disc(p, a, w, mode, width, resolve(color, palette, w.tone), mut out),
+        .Shape { .. } if a.slots[w.slot].mix != 0.0 => morph(rig, a, w, plane, palette, mut out),
         .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } =>
             still(rig.parts[w.part].attachment, Ink {
                 palette: palette.clone(), plane, tone: w.tone, blend: w.blend, tick: .Some(w.tick), window: a.slots[w.slot].window,
@@ -389,8 +408,8 @@ priv fn draw_actor(
             }
         }
         let s = a.slots[i]
-        if s.part >= 0 {
-            let n = s.part.to_u64()
+        if s.part >= 0 || s.mix != 0.0 {
+            let n = (if s.part >= 0 { s.part } else { s.other }).to_u64()
             if rig.parts[n].attachment is .Clip { path, until } {
                 // One whose end was already drawn has nothing left to cut.
                 if !done[until.to_u64()] {
@@ -405,7 +424,7 @@ priv fn draw_actor(
                 let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
                 let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend, tick: frame.tick }
                 // Overlapping pieces fade and blend as one.
-                if overlaps(rig.parts[n].attachment) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
+                if (overlaps(rig.parts[n].attachment) || s.mix != 0.0) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
                     out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clips: [], filters: [] }))
                     w.tone.opacity = 1.0
                     w.blend = .Normal

@@ -88,6 +88,19 @@ A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap,
 
 Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
 
+### Shapes that turn into others
+
+A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
+
+```json
+{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+```
+
+`to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
+
 ### Moving text
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.

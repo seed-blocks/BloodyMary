@@ -1,0 +1,337 @@
+/// One shape on its way to another. Contours are paired, turned to the start that fits best and
+/// blended point by point, with every corner of both kept. The ends are the shapes themselves.
+namespace bm.morph
+
+/// A contour ready to be blended. A closed one runs clockwise on the screen, and a hole the other way.
+priv struct Ring { points: Vec<bm.num.Vec2>, at: Vec<f64>, closed: bool, hole: bool, middle: bm.num.Vec2, size: f64 }
+
+/// One side of a pair of parts: its contours and how it is painted.
+priv struct Side { rings: Vec<Ring>, fill: Option<bm.draw.Paint>, stroke: Option<bm.draw.Paint>, width: f64 }
+
+/// Shapes with more contours than this are paired in the order they come in.
+const MANY: u64 = 100
+/// Places at which two contours are compared to find how they fit.
+const PLACES: u64 = 64
+
+priv fn area(p: Vec<bm.num.Vec2>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()])
+        sum += (a.x - p[0].x) * (b.y - p[0].y) - (b.x - p[0].x) * (a.y - p[0].y)
+    }
+    sum / 2.0
+}
+
+/// How often `p` goes round a point.
+priv fn winding(p: Vec<bm.num.Vec2>, q: bm.num.Vec2) -> i64 {
+    let n: i64 = 0
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()])
+        let side = (b.x - a.x) * (q.y - a.y) - (q.x - a.x) * (b.y - a.y)
+        if a.y <= q.y && b.y > q.y && side > 0.0 { n += 1 }
+        if a.y > q.y && b.y <= q.y && side < 0.0 { n -= 1 }
+    }
+    n
+}
+
+priv fn turned(r: Ring) -> Ring {
+    let n = r.points.len()
+    let whole = r.at[n - 1]
+    Ring {
+        points: [r.points[n - 1 - i] for i in 0..n], at: [whole - r.at[n - 1 - i] for i in 0..n], closed: r.closed,
+        hole: r.hole, middle: r.middle, size: r.size,
+    }
+}
+
+/// The contours of a part in the space that `tf` leads to.
+priv fn rings(s: bm.model.ShapePart, tf: svg.Transform, tol: f64) -> Vec<Ring> {
+    let out: Vec<Ring> = []
+    for c in bm.outline.contours(s.path, tol) {
+        // A fill closes its lines by itself.
+        let closed = c.closed || s.stroke is .None
+        let points: Vec<bm.num.Vec2> = []
+        let at: Vec<f64> = []
+        let run: f64 = 0.0
+        for i in 0..=c.points.len() {
+            if i == c.points.len() && !closed { break }
+            let q = c.points[i % c.points.len()]
+            let p = tf.apply(q.x, q.y)
+            let v = bm.num.vec2(p.x, p.y)
+            if points.len() > 0 {
+                let step = points[points.len() - 1].dist(v)
+                if step < 0.000001 { continue }
+                run += step
+            }
+            points.push(v)
+            at.push(run)
+        }
+        if points.len() < 2 || run < 0.0001 { continue }
+        let (x, y) = (0.0f64, 0.0f64)
+        for i in 1..points.len() {
+            let w = (at[i] - at[i - 1]) / run
+            x += (points[i].x + points[i - 1].x) / 2.0 * w
+            y += (points[i].y + points[i - 1].y) / 2.0 * w
+        }
+        let size = if closed { bm.num.sqrt0(bm.num.abs(area(points))) } else { run / 4.0 }
+        out.push(Ring { points, at, closed, hole: false, middle: bm.num.vec2(x, y), size })
+    }
+    let signs = [if area(r.points) < 0.0 { -1i64 } else { 1i64 } for r in out]
+    for i in 0..out.len() {
+        if !out[i].closed { continue }
+        let around: i64 = 0
+        if out.len() <= MANY {
+            for k in 0..out.len() { if k != i && out[k].closed { around += winding(out[k].points, out[i].points[0]) } }
+        }
+        let inside = around + signs[i]
+        out[i].hole = if s.rule is .EvenOdd { inside % 2 == 0 } else { inside == 0 }
+    }
+    // Only now, because the count above needs them as they were.
+    for i in 0..out.len() {
+        if out[i].closed && (signs[i] < 0) != out[i].hole {
+            let back = turned(out[i])
+            out[i] = move back
+        }
+    }
+    out
+}
+
+/// The place at share `u` of a contour. A closed one goes round and round.
+priv fn Ring.place(r: Ring, u: f64) -> bm.num.Vec2 {
+    let whole = r.at[r.at.len() - 1]
+    let d = (if r.closed { std.f64.rem_euclid(u, 1.0) } else { bm.num.unit(u) }) * whole
+    let lo: u64 = 1
+    let hi = r.at.len() - 1
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if r.at[mid] >= d { hi = mid } else { lo = mid + 1 }
+    }
+    r.points[lo - 1].lerp(r.points[lo], bm.num.unit(bm.num.div_or(d - r.at[lo - 1], r.at[lo] - r.at[lo - 1], 0.0)))
+}
+
+/// The share of `b` that belongs to the start of `a`, so that the two turn as little as can be,
+/// and how far apart they then are.
+priv fn fit(a: Ring, b: Ring) -> (f64, f64) {
+    let p = [a.place(i.to_f64() / PLACES.to_f64()) for i in 0..PLACES]
+    let q = [b.place(i.to_f64() / PLACES.to_f64()) for i in 0..PLACES]
+    let free = a.closed || b.closed
+    let (best, found) = (1.0e300f64, 0u64)
+    for s in 0..if free { PLACES } else { 1u64 } {
+        let sum: f64 = 0.0
+        for i in 0..PLACES {
+            let v = q[(i + s) % PLACES]
+            let dx = p[i].x - a.middle.x - v.x + b.middle.x
+            let dy = p[i].y - a.middle.y - v.y + b.middle.y
+            sum += dx * dx + dy * dy
+            if sum >= best { break }
+        }
+        // Even shapes fit in many ways, and rounding must not choose between them.
+        if sum < best * 0.999999 { best = sum; found = s }
+    }
+    (found.to_f64() / PLACES.to_f64(), best)
+}
+
+priv fn blend(a: Ring, b: Ring, k: f64, mut out: svg.PathBuf) {
+    // Only a closed line can start elsewhere, so it is the one that gives way. Open ones may run backwards.
+    if !a.closed && b.closed { blend(b, a, 1.0 - k, mut out); return }
+    let (shift, cost) = fit(a, b)
+    if !b.closed {
+        let back = turned(b)
+        let (other, less) = fit(a, back)
+        if less < cost { line(a, back, other, k, mut out); return }
+    }
+    line(a, b, shift, k, mut out)
+}
+
+/// `shift` is the share of the closed one of the two at which the other begins.
+priv fn line(a: Ring, to: Ring, shift: f64, k: f64, mut out: svg.PathBuf) {
+    let (from, moved): (f64, f64) = if a.closed && !to.closed { (-shift, 0.0) } else { (0.0, shift) }
+    let places: Vec<f64> = []
+    let whole = a.at[a.at.len() - 1]
+    for d in a.at { places.push(if a.closed { std.f64.rem_euclid(d / whole - from, 1.0) } else { d / whole }) }
+    let length = to.at[to.at.len() - 1]
+    for d in to.at { places.push(if to.closed { std.f64.rem_euclid(d / length - moved, 1.0) } else { d / length }) }
+    places.push(0.0)
+    if !(a.closed && to.closed) { places.push(1.0) }
+    places.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    let last: f64 = -1.0
+    for u in places {
+        if u - last < 0.0000001 { continue }
+        let p = a.place(u + from).lerp(to.place(u + moved), k)
+        if last < 0.0 { out.move_to(p.x, p.y) } else { out.line_to(p.x, p.y) }
+        last = u
+    }
+    if a.closed && to.closed { out.close() }
+}
+
+/// A contour with nothing to become, on its way to its own middle.
+priv fn shrink(r: Ring, k: f64, mut out: svg.PathBuf) {
+    let k = bm.num.unit(k)
+    for i in 0..r.points.len() {
+        let p = r.points[i].lerp(r.middle, k)
+        if i == 0 { out.move_to(p.x, p.y) } else { out.line_to(p.x, p.y) }
+    }
+    if r.closed { out.close() }
+}
+
+/// Which contour of `b` each contour of `a` becomes, or -1. Near ones of like size find each other first.
+priv fn pairs(a: Vec<Ring>, b: Vec<Ring>) -> Vec<i64> {
+    let out: Vec<i64> = Vec.filled(a.len(), -1)
+    let taken = Vec.filled(b.len(), false)
+    if a.len() > MANY || b.len() > MANY {
+        for i in 0..std.num.min(a.len(), b.len()) { if a[i].hole == b[i].hole { out[i] = i.to_i64() } }
+        return out
+    }
+    let list: Vec<(f64, u64, u64)> = []
+    for i in 0..a.len() {
+        for k in 0..b.len() {
+            if a[i].hole != b[k].hole { continue }
+            list.push((a[i].middle.dist(b[k].middle) + bm.num.abs(a[i].size - b[k].size), i, k))
+        }
+    }
+    list.sort_by { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) } }
+    for (_, i, k) in list {
+        if out[i] >= 0 || taken[k] { continue }
+        out[i] = k.to_i64()
+        taken[k] = true
+    }
+    out
+}
+
+/// The outline at some share of the way: the contours that turn into others, those that go and those
+/// that come.
+priv struct Between { turning: svg.PathBuf, going: svg.PathBuf, coming: svg.PathBuf }
+
+priv fn between(a: Vec<Ring>, b: Vec<Ring>, k: f64) -> Between {
+    let out = Between { turning: svg.path_buf_new(256), going: svg.path_buf_new(16), coming: svg.path_buf_new(16) }
+    let to = pairs(a, b)
+    let met = Vec.filled(b.len(), false)
+    for i in 0..a.len() {
+        if to[i] < 0 { shrink(a[i], k, mut out.going); continue }
+        met[to[i].to_u64()] = true
+        blend(a[i], b[to[i].to_u64()], k, mut out.turning)
+    }
+    for i in 0..b.len() { if !met[i] { shrink(b[i], 1.0 - k, mut out.coming) } }
+    out
+}
+
+// ---- paint ----
+
+priv fn moved(p: bm.draw.Paint, tf: svg.Transform) -> bm.draw.Paint {
+    match p {
+        .Solid { rgba } => .Solid(rgba),
+        .Linear { x1, y1, x2, y2, stops } => {
+            let (a, b) = (tf.apply(x1, y1), tf.apply(x2, y2))
+            .Linear { x1: a.x, y1: a.y, x2: b.x, y2: b.y, stops: stops.clone() }
+        }
+        .Radial { cx, cy, r, stops } => {
+            let c = tf.apply(cx, cy)
+            .Radial { cx: c.x, cy: c.y, r: r * bm.draw.scale_of(tf), stops: stops.clone() }
+        }
+    }
+}
+
+priv fn color_at(stops: Vec<bm.draw.Stop>, at: f64) -> u32 {
+    let n = stops.len()
+    if at <= stops[0].at { return stops[0].rgba }
+    for i in 1..n {
+        if at > stops[i].at { continue }
+        let k = bm.num.div_or(at - stops[i - 1].at, stops[i].at - stops[i - 1].at, 1.0)
+        return bm.channel.mix_color(stops[i - 1].rgba, stops[i].rgba, k)
+    }
+    stops[n - 1].rgba
+}
+
+priv fn mixed(a: Vec<bm.draw.Stop>, b: Vec<bm.draw.Stop>, k: f64) -> Vec<bm.draw.Stop> {
+    let at: Vec<f64> = [s.at for s in a]
+    for s in b { at.push(s.at) }
+    at.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    [bm.draw.Stop { at: u, rgba: bm.channel.mix_color(color_at(a, u), color_at(b, u), k) } for u in at]
+}
+
+/// `p` with every colour `rgba`.
+priv fn flat(p: bm.draw.Paint, rgba: u32) -> bm.draw.Paint {
+    match p {
+        .Solid { .. } => .Solid(rgba),
+        .Linear { x1, y1, x2, y2, stops } => .Linear { x1, y1, x2, y2, stops: [bm.draw.Stop { at: s.at, rgba } for s in stops] },
+        .Radial { cx, cy, r, stops } => .Radial { cx, cy, r, stops: [bm.draw.Stop { at: s.at, rgba } for s in stops] },
+    }
+}
+
+priv fn faded(p: bm.draw.Paint, k: f64) -> bm.draw.Paint {
+    match p {
+        .Solid { rgba } => .Solid(bm.draw.fade(rgba, k)),
+        .Linear { x1, y1, x2, y2, stops } =>
+            .Linear { x1, y1, x2, y2, stops: [bm.draw.Stop { at: s.at, rgba: bm.draw.fade(s.rgba, k) } for s in stops] },
+        .Radial { cx, cy, r, stops } => .Radial { cx, cy, r, stops: [bm.draw.Stop { at: s.at, rgba: bm.draw.fade(s.rgba, k) } for s in stops] },
+    }
+}
+
+/// The paints to lay on one after the other at share `k` of the way from `a` to `b`.
+pub fn paints(a: Option<bm.draw.Paint>, b: Option<bm.draw.Paint>, k: f64) -> Vec<bm.draw.Paint> {
+    let k = bm.num.unit(k)
+    let .Some(p) = a else { return if b is .Some(q) { [faded(q, k)] } else { [] } }
+    let .Some(q) = b else { return [faded(p, 1.0 - k)] }
+    match (p, q) {
+        (.Solid { rgba: x }, .Solid { rgba: y }) => [bm.draw.Paint.Solid(bm.channel.mix_color(x, y, k))],
+        (.Solid { rgba }, _) => paints(.Some(flat(q, rgba)), .Some(q.clone()), k),
+        (_, .Solid { rgba }) => paints(.Some(p.clone()), .Some(flat(p, rgba)), k),
+        (.Linear { x1, y1, x2, y2, stops: s }, .Linear { x1: u1, y1: v1, x2: u2, y2: v2, stops: t }) => [bm.draw.Paint.Linear {
+            x1: bm.num.lerp(x1, u1, k), y1: bm.num.lerp(y1, v1, k), x2: bm.num.lerp(x2, u2, k), y2: bm.num.lerp(y2, v2, k),
+            stops: mixed(s, t, k),
+        }],
+        (.Radial { cx, cy, r, stops: s }, .Radial { cx: u, cy: v, r: w, stops: t }) => [bm.draw.Paint.Radial {
+            cx: bm.num.lerp(cx, u, k), cy: bm.num.lerp(cy, v, k), r: bm.num.lerp(r, w, k), stops: mixed(s, t, k),
+        }],
+        // Rings do not turn into stripes, so the one shows through the other.
+        _ => [p.clone(), faded(q, k)],
+    }
+}
+
+// ---- shapes ----
+
+priv fn side(parts: Vec<bm.model.ShapePart>, i: u64, tf: svg.Transform, ink: bm.draw.Ink, tol: f64) -> Side {
+    if i >= parts.len() { return Side { rings: [], fill: .None, stroke: .None, width: 0.0 } }
+    let s = parts[i]
+    Side {
+        rings: rings(s, tf, tol),
+        fill: if s.fill is .Some(p) { .Some(moved(bm.draw.paint_of(p, ink.palette, ink.tone), tf)) } else { .None },
+        stroke: if s.stroke is .Some(p) { .Some(moved(bm.draw.paint_of(p, ink.palette, ink.tone), tf)) } else { .None },
+        width: s.width * bm.draw.scale_of(tf),
+    }
+}
+
+/// Draws the parts `a` at share `k` of their way to the parts `b`. Both transforms lead to the space
+/// that the ink's plane maps to the screen.
+pub fn draw(
+    a: Vec<bm.model.ShapePart>, ta: svg.Transform, b: Vec<bm.model.ShapePart>, tb: svg.Transform, k: f64, ink: bm.draw.Ink,
+    mut out: Vec<bm.draw.Item>,
+) {
+    // An ease may pass its end, but not so far that a shape falls apart.
+    let k = bm.num.clamp(k, -0.4, 1.4)
+    let fine = bm.num.clamp(bm.num.div_or(0.01, ink.plane.max_scale(), 0.01), 0.0001, 10.0)
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let p = side(a, i, ta, ink, bm.num.div_or(fine, ta.max_scale(), fine))
+        let q = side(b, i, tb, ink, bm.num.div_or(fine, tb.max_scale(), fine))
+        // The pen is that of the nearer shape.
+        let pen = if (k < 0.5 && i < a.len()) || i >= b.len() { a[i].clone() } else { b[i].clone() }
+        let form = between(p.rings, q.rings, k)
+        // The pen thins with a contour that shrinks away, which would otherwise end as a dot.
+        let runs = [(form.turning, 1.0f64), (form.going, bm.num.unit(1.0 - k)), (form.coming, bm.num.unit(k))]
+        let path = svg.path_buf_new(256)
+        for (run, _) in runs { bm.textlayout.join(mut path, run) }
+        for c in paints(p.fill, q.fill, k) {
+            out.push(.Fill { path: path.clone(), tf: ink.plane, rule: .NonZero, paint: c.clone(), blend: ink.blend })
+        }
+        let width = if p.stroke is .None { q.width } else if q.stroke is .None { p.width } else {
+            bm.num.max(0.0, bm.num.lerp(p.width, q.width, k))
+        }
+        for c in paints(p.stroke, q.stroke, k) {
+            for (run, share) in runs {
+                if run.is_empty() || !(width * share > 0.0) { continue }
+                let line = bm.draw.seen(run.clone(), ink.window.within(pen.window), pen.each, pen.dash, ink.plane)
+                let style = svg.StrokeStyle { width: width * share, cap: pen.cap, join: pen.join, miter_limit: 4.0 }
+                out.push(.Stroke { path: line, tf: ink.plane, style, paint: c.clone(), blend: ink.blend })
+            }
+        }
+    }
+}
