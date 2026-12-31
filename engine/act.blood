@@ -1126,6 +1126,17 @@ priv fn soft_min(a: f64, b: f64, k: f64) -> f64 {
     bm.num.min(a, b) - h * h * k / 4.0
 }
 
+/// Lifts a foot that a leaping body has left behind. It trails from there, and does not pull the body down.
+priv fn Stage.outrun(s: Stage, mut f: Foot, front: bool, out: Shown) {
+    let unit = s.reach()
+    let l = if front { s.body.front_leg } else { s.body.back_leg }
+    let h = s.joint(l, Pose.of(out.pose), if front { 1.0 } else { -1.0 }, out.x, out.y)
+    let o = s.body.roll(f.pitch)
+    let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
+    if (h.x - ankle.x) * (out.x - s.now.x) <= 0.0 { return }
+    f.lift = bm.num.max(f.lift, unit * bm.num.clamp(0.6 * (h.dist(ankle) / unit - 0.98), 0.0, 0.12))
+}
+
 /// Lowers the hips until each standing leg reaches its foot.
 priv fn Stage.seat(s: Stage, mut out: Shown) {
     let p = Pose.of(out.pose)
@@ -1316,6 +1327,16 @@ priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
         f.lift = bm.num.max(bm.num.min(astray, 0.16 * s.reach()), f.lift + s.feet_in[at + 2].at(t))
         f.pitch += s.feet_in[at + 3].at(t)
         if front { out.front = f } else { out.back = f }
+    }
+    if s.holder[HIP] >= 0 {
+        let r = s.runs[s.holder[HIP].to_u64()]
+        if r.v0 != 0.0 && r.script.flight.is_some() {
+            for front in [true, false] {
+                let f = if front { out.front } else { out.back }
+                s.outrun(mut f, front, out)
+                if front { out.front = f } else { out.back = f }
+            }
+        }
     }
     if s.holder[HIP] >= 0 && s.moved[LEG_F] {
         let free = out.pose[1]
