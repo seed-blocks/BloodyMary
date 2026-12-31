@@ -581,3 +581,42 @@ test "a stated start cuts a flight and a leap short where they are" {
     let r = follow(q, 259, toes(q, 0.0))
     assert shown(q, 259.0).world.e == 100.0 && shown(q, 40.0).world.f == 400.0 && r.back < 1.0
 }
+
+/// The spider with its eight legs twice.
+fn millipede() -> bm.spec.Rig {
+    let r = bm.preset.animal_rig("spider") ?? plain_rig()
+    r.id = "beast"
+    let more: Vec<bm.spec.Bone> = []
+    for b in r.bones {
+        if b.id == "body" || b.id == "abdomen" || b.id == "fang" { continue }
+        more.push(bm.spec.Bone { id: "x_${b.id}", parent: if b.parent == .Some("body") { .Some("body") } else { .Some("x_${b.parent ?? ""}") }, ..b.clone() })
+    }
+    r.bones.append_move(move more)
+    let twins: Vec<bm.spec.Ik> = [bm.spec.Ik { id: "x_${k.id}", tip: "x_${k.tip}", ..k.clone() } for k in r.ik]
+    r.ik.append_move(move twins)
+    if r.roles is .Some(o) {
+        let legs = o.legs.clone()
+        for id in o.legs { legs.push("x_$id") }
+        r.roles = .Some(bm.spec.Roles { legs, ..o.clone() })
+    }
+    r
+}
+
+/// The notes of a scene of one tick in which many of these start on the same action.
+fn crowd(text: str, count: u64) -> str fails { std.json.Bad } {
+    let s = stage(millipede(), text, START, 1, 24)?
+    let one = s.actors[0].clone()
+    for i in 1..count { s.actors.push(bm.spec.Actor { id: "a$i", ..one.clone() }) }
+    errors(bm.check.compile(s, bm.check.Assets.none()))
+}
+
+@timeout(ms: 20000)
+test "the work of a trip is refused before it is done, for every leg and however short the scene" {
+    assert crowd("{\"type\":\"move\",\"to\":9000}", 2)? == ""
+    // Each could go, but not all of them.
+    let far = crowd("{\"type\":\"move\",\"to\":25000,\"speed\":0.5}", 400)?
+    assert far.contains("/actions/0 the actions of the scene come to more than")
+    // None could.
+    let slow = crowd("{\"type\":\"move\",\"to\":900000,\"speed\":0.1}", 400)?
+    assert slow.starts_with("out_of_range /actors/0/actions/0 this move ends after tick")
+}

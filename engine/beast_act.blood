@@ -677,7 +677,7 @@ fn Stage.gait(s: Stage, style: bm.spec.Style, lead: bm.spec.Lead) -> Gait {
     }
 }
 
-fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64, stop: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>) -> Run {
+fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64, stop: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>, mut spent: Spent, mut n: bm.check.Notes, here: str) -> Run {
     let a = list[moves[0]]
     if a is .Move { origin: from, to, face, path, .. } {
         // A key at this very tick is where the move starts, whatever else the action says.
@@ -729,7 +729,13 @@ fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64,
             return .Score(s.plain(t, 1.0, .Some(long), .Idle, 1.0, [(0.0, s.still()), (1.0, s.still())], [], s.posture))
         }
         let feet: Vec<Begin> = [Begin { x: s.feet[i].x, home: s.home(i), hind: s.body.legs[i].hind } for i in 0..s.feet.len()]
-        let trip = plan(t, s.now.x, s.face, wanted, stop, feet, s.unit(), s.fps)
+        let trip = plan(t, s.now.x, s.face, wanted, stop, s.unit(), s.fps)
+        if trip.arrives > MAX_TICKS {
+            n.err(.OutOfRange, here.clone(), "this move ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
+            return s.nothing(t)
+        }
+        if !spent.on(trip.work(), mut n, here) { return s.nothing(t) }
+        trip.count(feet)
         for k in 0..moves.len() {
             let end = trip.start
             for i in 0..std.num.min(parts[k], trip.legs.len()) { end += trip.legs[i].ramp + trip.legs[i].cruise }
@@ -759,6 +765,11 @@ fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64,
     let out = s.score(a, t, rig, actors, rigs, names)
     out.steps.append_move(s.mend(t, out.steps))
     .Score(out)
+}
+
+/// A run for an action that has been refused.
+fn Stage.nothing(s: Stage, t: f64) -> Run {
+    .Score(Score { start: t, end: t + 1.0, kind: .Idle, beats: [(t, s.still())], steps: [], feet: s.feet.clone(), energy: 1.0, then: s.posture })
 }
 
 /// What an animal does while it waits for its next action.
@@ -852,7 +863,9 @@ fn Trip.foot(p: Trip, leg: u64, t: f64, l: Limb) -> Foot {
 fn Stage.over_at(s: Stage, t: f64) -> [f64; 15] {
     let out: [f64; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     for q in s.overs {
-        if t < q.start || t >= q.end { continue }
+        // They are in the order of their starts.
+        if t < q.start { break }
+        if t >= q.end { continue }
         let v = q.pose(t, s.fps, s.seed)
         let still = Pose {}.list()
         for i in NECK..WING { out[i] += v[i] - still[i] }

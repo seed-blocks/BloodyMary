@@ -711,6 +711,12 @@ pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Free
 /// Whether an action can go on top of a trip, since it only takes the head and the tail.
 fn on_top(a: bm.spec.Action) -> bool { a is .Look { .. } | .Bark { .. } | .Howl { .. } | .Sniff { .. } }
 
+/// The ticks of acting that this actor, and those before it, have been charged for.
+struct Spent { own: f64, others: f64 }
+
+/// Charges for work that is about to be done, or says that it is too much.
+fn Spent.on(mut p: Spent, ticks: f64, mut n: bm.check.Notes, at: str) -> bool { bm.act.charge(mut p.own, p.others, ticks, mut n, at) }
+
 /// Writes the keys of the actions of actor `index`. Values are checked already.
 pub fn write(
     mut n: bm.check.Notes, scene: bm.spec.Scene, actors: Vec<bm.model.Actor>, index: u64, rigs: Vec<bm.model.Rig>,
@@ -737,8 +743,10 @@ pub fn write(
     }
     let last = bm.num.min(scene.duration.to_f64(), MAX_TICKS)
     // One that settles moves to the end of the scene. The others are counted action by action.
-    let (own, others) = (0.0f64, planned)
-    if settle && !bm.act.charge(mut own, others, last, mut n, at) { return out }
+    // All work is counted before it is done. A tick of many legs counts for more than one.
+    let spent = Spent { own: 0.0, others: planned }
+    let heavy = bm.num.max(1.0, legs.to_f64() / 8.0)
+    if settle && !spent.on(last * heavy, mut n, at) { return out }
     let (t, ends, begun) = (0.0f64, 0.0f64, false)
     // The first stated start from each action on. What comes before it has ended by then.
     let bounds: Vec<f64> = Vec.filled(list.len() + 1, NEVER)
@@ -746,6 +754,7 @@ pub fn write(
         let i = list.len() - 1 - k
         bounds[i] = if list[i] is .Freeze { .. } { bounds[i + 1] } else if bm.act.Common.of(list[i]).start is .Some(v) { v.to_f64() } else { bounds[i + 1] }
     }
+    let noted = n.errors
     let i: u64 = 0
     while i < list.len() {
         let c = bm.act.Common.of(list[i])
@@ -787,8 +796,8 @@ pub fn write(
             s.leave(h, t, s.broken && t < since + 1.4 * s.fps)
         }
         if before is .Some(b) && way is .Some((_, ticks)) {
-            let run = s.begin([b.lasts(ticks)], [0], t, NEVER, rig, actors, rigs, names)
-            if !settle && !bm.act.charge(mut own, others, run.length(t), mut n, "$at/$i") { return out }
+            let run = s.begin([b.lasts(ticks)], [0], t, NEVER, rig, actors, rigs, names, mut spent, mut n, "$at/$i")
+            if n.errors > noted || !settle && !spent.on(heavy * run.length(t), mut n, "$at/$i") { return out }
             let whole = t + run.length(t)
             let end = bm.num.min(whole, bm.num.max(t, bounds[i + 1]))
             s.enter(run, t, true)
@@ -826,8 +835,8 @@ pub fn write(
             let ticks = (0.5 * s.whole(b)).ceil()
             n.warn(.OutOfRange, "$at/$i/start", "this starts while the animal still ${if s.posture is .Air { "flies" } else { "sits or lies" }}, so it begins with ${ticks.to_i64()} hurried ticks",
                 "start it at ${(bm.num.max(ends, t) + ticks).to_i64()} or later, or leave \"start\" out")
-            let run = s.begin([b.lasts(ticks)], [0], t, stop, rig, actors, rigs, names)
-            if !settle && !bm.act.charge(mut own, others, ticks, mut n, "$at/$i") { return out }
+            let run = s.begin([b.lasts(ticks)], [0], t, stop, rig, actors, rigs, names, mut spent, mut n, "$at/$i")
+            if n.errors > noted || !settle && !spent.on(heavy * ticks, mut n, "$at/$i") { return out }
             let end = bm.num.min(stop, t + run.length(t))
             let cut = end < t + run.length(t)
             s.enter(run, t, true)
@@ -847,16 +856,16 @@ pub fn write(
             i = moves[moves.len() - 1] + 1
             continue
         }
-        let run = s.begin(list, moves, t, stop, rig, actors, rigs, names)
-        if t + run.length(t) > MAX_TICKS {
+        let run = s.begin(list, moves, t, stop, rig, actors, rigs, names, mut spent, mut n, "$at/$i")
+        if n.errors > noted { return out }
+        if bm.num.min(stop, t + run.length(t)) > MAX_TICKS {
             n.err(.OutOfRange, "$at/$i", "this action ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
             return out
         }
-        ends = t + run.length(t)
-        if !settle && !bm.act.charge(mut own, others, run.length(t), mut n, "$at/$i") { return out }
         // The next stated start cuts it off, wherever it is by then.
-        let cut = ends > stop
-        ends = bm.num.min(ends, stop)
+        ends = bm.num.min(stop, t + run.length(t))
+        let cut = ends < t + run.length(t)
+        if !settle && !spent.on(heavy * (ends - t), mut n, "$at/$i") { return out }
         let from = began
         for k in 0..moves.len() {
             // Trips that go on from one another share a run, and one begins where the last ends.
@@ -873,6 +882,7 @@ pub fn write(
                 if on_top(list[k]) && d.start is .Some(v) {
                     if v.to_f64() >= ends { break }
                     let o = s.score(list[k], v.to_f64(), rig, actors, rigs, names)
+                    if !spent.on(o.end - o.start, mut n, "$at/$k") { return out }
                     out.moments.push(bm.act.Moment { action: k, phase: "start", at: o.start.round() })
                     out.moments.push(bm.act.Moment { action: k, phase: "end", at: o.end.round() })
                     s.overs.push(o)
@@ -891,7 +901,7 @@ pub fn write(
         s.leave(run, t, cut)
         i = j
     }
-    planned += own
+    planned += spent.own
     if begun && settle {
         // An animal that has nothing to do still breathes.
         let h = s.waits(t)

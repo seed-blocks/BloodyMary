@@ -325,8 +325,8 @@ struct Wanted { to: f64, ticks: Option<f64>, speed: f64, gait: Gait, energy: f64
 @derive(Copy)
 struct Begin { x: f64, home: f64, hind: bool }
 
-/// Plans a trip from a stand. `stop` is the tick by which it has to have ended, wherever it is then.
-fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, feet: Vec<Begin>, leg: f64, fps: f64) -> Trip {
+/// Plans a trip from a stand, but for its feet, which `Trip.count` finds. `stop` is the tick by which it has to have ended, wherever it is then.
+fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, leg: f64, fps: f64) -> Trip {
     let p = Trip {
         start, x0: x, x1: list[list.len() - 1].to, way: if list[list.len() - 1].to < x { -1.0 } else { 1.0 }, face, legs: [], gaits: [], turns: [], lands: [],
         energy: [], lean: [], brake: 0.0, arrives: start, end: start, phase: [], top: 0.0, leg, fps, feet: [],
@@ -408,16 +408,25 @@ fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, feet: 
         }
     }
     p.arrives = clock
-    p.count(feet)
     p
+}
+
+/// The ticks that `count` looks at once the actor has arrived, for the last feet to come home.
+fn Trip.settles(p: Trip) -> f64 { 1.7 / p.slowest() }
+
+/// Cycles a tick of feet that find their place.
+fn Trip.slowest(p: Trip) -> f64 { 0.8 * bm.num.min(p.gaits[0].pace / p.gaits[0].stride, 1.5) / p.fps }
+
+/// The work of `count` in ticks of acting: it looks at every leg on every tick, through every stretch.
+fn Trip.work(p: Trip) -> f64 {
+    (p.arrives - p.start + p.settles()) * bm.num.max(1.0, (p.gaits[0].lands.len() * p.legs.len()).to_f64() / 32.0)
 }
 
 /// Runs the cycle through the trip and finds every landing.
 fn Trip.count(mut p: Trip, feet: Vec<Begin>) {
     let first = p.gaits[0]
-    let slow = 0.8 * bm.num.min(first.pace / first.stride, 1.5) / p.fps
-    let settle = 1.7 / slow
-    let n = bm.num.min((p.arrives - p.start + settle).ceil(), 200000.0).to_u64()
+    let slow = p.slowest()
+    let n = (p.arrives - p.start + p.settles()).ceil().to_u64()
     // It begins as the first hind foot is about to push off.
     let all: Vec<f64> = [p.gaits[0].hind - 0.03]
     for i in 0..n {
