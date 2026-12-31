@@ -635,7 +635,7 @@ fn on_top(a: bm.spec.Action) -> bool { a is .Look { .. } | .Bark { .. } | .Howl 
 /// Writes the keys of the actions of actor `index`. Values are checked already.
 pub fn write(
     mut n: bm.check.Notes, scene: bm.spec.Scene, actors: Vec<bm.model.Actor>, index: u64, rigs: Vec<bm.model.Rig>,
-    names: Map<str, u32>, at: str,
+    names: Map<str, u32>, settle: bool, mut planned: f64, at: str,
 ) -> Written {
     let out = Written { channels: [], freezes: [] }
     let a = actors[index]
@@ -656,7 +656,12 @@ pub fn write(
         }
     }
     let last = bm.num.min(scene.duration.to_f64(), MAX_TICKS)
-    let (t, ends, begun, trip) = (0.0f64, 0.0f64, false, 0.0f64)
+    planned += last
+    if planned > bm.act.MAX_SCENE {
+        n.err(.OutOfRange, at.clone(), "the actions of the scene take more than ${bm.act.MAX_SCENE} ticks together", "act with fewer actors, or in a shorter scene")
+        return out
+    }
+    let (t, ends, begun) = (0.0f64, 0.0f64, false)
     let i: u64 = 0
     while i < list.len() {
         let c = bm.act.Common.of(list[i])
@@ -669,12 +674,17 @@ pub fn write(
         if start > last { break }
         if !begun {
             // Until then it stands and breathes, unless a clip has it.
-            let early = a.plays.is_empty()
+            let early = settle && a.plays.is_empty()
             t = if early { 0.0 } else { start }
             s.scale = bm.num.max(0.0001, bm.act.below(a, rig, .Scale, 0, t, 1.0) ?? 1.0)
             if bm.act.below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) { if v >= 0.5 { s.face = -1.0 } }
             s.stand(bm.act.below(a, rig, .X, 0, start, 0.0) ?? 0.0, bm.act.below(a, rig, .Y, 0, start, 0.0) ?? 0.0)
             begun = early
+        }
+        if begun && start > t && !settle {
+            for o in mut s.outs { o.rest() }
+            s.past = s.now
+            t = start
         }
         if begun && start > t {
             let h = s.waits(t)
@@ -743,7 +753,7 @@ pub fn write(
         s.leave(run, t)
         i = j
     }
-    if begun {
+    if begun && settle {
         // An animal that has nothing to do still breathes.
         let h = s.waits(t)
         while t <= last {

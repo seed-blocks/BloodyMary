@@ -1,0 +1,72 @@
+namespace bmcli.marks
+
+/// A dot that goes right, faster and faster: 0, 10, 40, 90 pixels from the left at ticks 0 to 3,
+/// while the camera goes right by `pan` pixels a tick. A rock stays where the dot is at tick 2.
+fn scene(pan: i64, post: str) -> str {
+    let keys: Vec<str> = []
+    for (t, x) in [(0i64, 20i64), (1, 30), (2, 60), (3, 110)] { keys.push("{\"t\":$t,\"x\":$x,\"y\":30}") }
+    let camera = "\"camera\":{\"keys\":[{\"t\":0,\"x\":80},{\"t\":3,\"x\":${80 + 3 * pan}}]},"
+    let rig = r#"{"id":"r","bones":[{"id":"b"}],"slots":[{"id":"s","bone":"b","attachment":"dot"}],"skins":[{"id":"default","parts":[{"slot":"s","name":"dot","shape":{"type":"shape","parts":[{"d":"M-4 -4H4V4H-4Z","fill":{"type":"solid","color":"GREY"}}]}}]}]}"#.replace("GREY", "#808080")
+    "{\"canvas\":{\"width\":160,\"height\":60,\"background\":{\"type\":\"solid\",\"color\":\"#ffffff\"}},\"duration\":4,\"layers\":[{\"id\":\"l\"}],$camera\"rigs\":[$rig],\"actors\":[{\"id\":\"rock\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":60,\"y\":30}]},{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[${std.text.join(keys, ",")}]}$post]}"
+}
+
+fn still(pan: i64, move onion: Option<str>, move trail: Option<str>, post: str = "") -> image.Image needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { bmcli.Failure } {
+    std.sys.Fs.write("/s.json", std.bytes.of_str(scene(pan, post))) catch { _ => fail bmcli.failure(3, "io", "") }
+    let a = bmcli.Render {
+        scene: "/s.json", out: "", frame: .Some(1), frames: .None, size: .None, quality: .None, sheet: .None, onion, trail,
+        jobs: .None, lib: .None, json: false,
+    }
+    let (png, _) = bmcli.render.picture(a)?
+    image.png_decode(png, image.Caps {}, .Libpng) catch { _ => fail bmcli.failure(4, "png", "") }
+}
+
+fn at(i: image.Image, x: u64, y: u64) -> (u8, u8, u8) {
+    let k = (y * i.w.to_u64() + x) * 4
+    (i.pixels[k], i.pixels[k + 1], i.pixels[k + 2])
+}
+
+test "ghosts are blue before and orange after, stand where the still's camera sees them and spare the pose" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        for pan in [0i64, 15] {
+            let off = pan.to_u64()
+            let plain = still(pan, .None, .None)?
+            let i = still(pan, .Some("2"), .None)?
+            assert at(i, 30 - off, 30) == at(plain, 30 - off, 30) && at(i, 30 - off, 30) == (128, 128, 128)
+            let (r, _, b) = at(i, 20 - off, 30)
+            assert b > r + 40
+            for x in [60u64, 110] {
+                let (r, _, b) = at(i, x - off, 30)
+                assert r > b + 40
+            }
+            assert at(i, 85 - off, 30) == (255, 255, 255)
+        }
+        // Two ticks apart, tick 2 has no ghost, and neither has the rock.
+        assert at(still(0, .Some("1:2"), .None)?, 60, 30) == (128, 128, 128)
+    }
+}
+
+test "a trail has a dot at every tick, with a thin line between" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        let i = still(0, .None, .Some("a/b"))?
+        for x in [60u64, 110] {
+            let (r, _, b) = at(i, x, 30)
+            assert r > b + 100
+        }
+        let (r, _, b) = at(i, 20, 30)
+        assert b > r + 100
+        assert at(i, 85, 30) != (255, 255, 255) && at(i, 85, 32) == (255, 255, 255) && at(i, 130, 30) == (255, 255, 255)
+        let wrong = try still(0, .None, .Some("a/c"))
+        assert wrong is .Err(e) && e.exit == bmcli.USAGE
+    }
+}
+
+test "a ghost goes behind what stands in front of the actor" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.tasks.PoolTasks } {
+        let post = r#",{"id":"post","rig":"r","layer":"l","keys":[{"t":0,"x":110,"y":30}]}"#
+        let i = still(0, .Some("2"), .None, post)?
+        assert at(i, 110, 30) == (128, 128, 128)
+        // The rock stands behind it, so the ghost at tick 2 covers the rock.
+        let (r, _, b) = at(i, 60, 30)
+        assert r > b + 40
+    }
+}

@@ -1,0 +1,210 @@
+/// StykAnimate's own files, `.styk`, `.stkz` and `.stykmov`: the container of `docs/spec/codecs.md` 7.
+/// It holds a JSON document whose long arrays and media stand beside it in sections.
+/// `pivot_native.blood` reads the document.
+namespace bm.native
+
+pub const MAX_FILE: u64 = 268435456
+/// The JSON text. A document of more than this is beyond what a scene can hold.
+pub const MAX_TEXT: u64 = 134217728
+pub const MAX_EXPANDED: u64 = 1073741824
+
+priv const HEADER: u64 = 56
+priv const RECORD: u64 = 64
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Kind { Project, Figure, Clip }
+
+pub struct File { kind: Kind, document: std.json.Value, sections: Vec<Vec<u8>> }
+
+priv fn stop(code: bm.codec.Code, offset: u64) -> bm.codec.CodecError { bm.codec.CodecError { code, offset } }
+
+/// What a header or a section record says about the bytes it stands for.
+priv struct Entry { codec: u8, size: u64, stored: u64, sha: Vec<u8> }
+
+priv fn entry(b: [u8], codec: u64, lengths: u64) -> Entry fails { bm.codec.CodecError } {
+    let r = std.bytes.Reader.new(b[lengths..lengths + 48])
+    let short = stop(.Truncated, lengths)
+    let .Some(size) = r.u64_le() else { fail short }
+    let .Some(stored) = r.u64_le() else { fail short }
+    Entry { codec: b[codec], size, stored, sha: b[lengths + 16..lengths + 48].to_vec() }
+}
+
+priv fn unpack(e: Entry, b: [u8], at: u64) -> Vec<u8> fails { bm.codec.CodecError } {
+    if e.stored > b.len() - at { fail stop(.Truncated, b.len()) }
+    let packed = b[at..at + e.stored]
+    let out: Vec<u8> = []
+    match e.codec {
+        0 => { out.push_bytes(packed) }
+        1 => {
+            let options = std.compress.deflate.Options { max_out: e.size, max_blocks: packed.len() + 1 }
+            match (try std.compress.deflate.inflate_zlib_consumed_into(packed, options, mut out)) {
+                .Ok(got) => { if got.consumed != packed.len() { fail stop(.TrailingBytes, at + got.consumed) } }
+                .Err(_) => fail stop(.BadCompression, at),
+            }
+        }
+        2 => {
+            out = bm.zstd.decode(packed, e.size) catch {
+                bm.codec.CodecError { code, offset } => fail stop(code, at + offset)
+            }
+        }
+        _ => fail stop(.Unsupported, at),
+    }
+    if out.len() != e.size { fail stop(.BadValue, at) }
+    let sum = std.crypto.sha256(out)
+    for i in 0..32u64 { if sum[i] != e.sha[i] { fail stop(.BadChecksum, at) } }
+    out
+}
+
+priv fn json(b: [u8], at: u64) -> std.json.Value fails { bm.codec.CodecError } {
+    std.json.Value.parse_bytes(b) catch { e => fail stop(.BadValue, at + e.offset()) }
+}
+
+/// Where a plain JSON document starts, or `.None` for other files.
+priv fn plain(b: [u8]) -> Option<u64> {
+    let i: u64 = if b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { 3 } else { 0 }
+    while i < b.len() && (b[i] == ' ' || b[i] == '\n' || b[i] == '\r' || b[i] == '\t') { i += 1 }
+    if i < b.len() && b[i] == '{' { .Some(i) } else { .None }
+}
+
+/// Opens a file of any version, checks every length and sum, and takes off the early wrapper.
+pub fn open(b: [u8]) -> File fails { bm.codec.CodecError } {
+    if b.is_empty() { fail stop(.Truncated, 0) }
+    if b.len() > MAX_FILE { fail stop(.TooLarge, 0) }
+    if plain(b) is .Some(at) {
+        if b.len() - at > MAX_TEXT { fail stop(.TooLarge, at) }
+        return File { kind: .Project, document: unwrap(json(b[at..], at)?), sections: [] }
+    }
+    if b.len() < 4 { fail stop(.Truncated, b.len()) }
+    let kind: Kind = match (b[0], b[1], b[2], b[3]) {
+        ('S', 'T', 'Y', 'K') => .Project,
+        ('S', 'T', 'K', 'Z') => .Figure,
+        ('S', 'T', 'M', 'V') => .Clip,
+        _ => fail stop(.BadMagic, 0),
+    }
+    if b.len() < HEADER { fail stop(.Truncated, b.len()) }
+    if b[6] != 0 || b[7] != 0 { fail stop(.BadValue, 6) }
+    let head = entry(b, 5, 8)?
+    if head.size > MAX_TEXT { fail stop(.TooLarge, 8) }
+    if b[4] == 1 {
+        if head.codec != 1 { fail stop(.Unsupported, 5) }
+        if head.stored != b.len() - HEADER { fail stop(if head.stored < b.len() - HEADER { .TrailingBytes } else { .Truncated }, 16) }
+        return File { kind, document: unwrap(json(unpack(head, b, HEADER)?, 0)?), sections: [] }
+    }
+    if b[4] != 2 { fail stop(.Unsupported, 4) }
+    if b.len() < HEADER + 4 { fail stop(.Truncated, b.len()) }
+    let count = b[56].to_u64() | b[57].to_u64() << 8 | b[58].to_u64() << 16 | b[59].to_u64() << 24
+    if count > 64 { fail stop(.CountLimit, HEADER) }
+    let at = HEADER + 4
+    let text = unpack(head, b, at)?
+    at += head.stored
+    if count * RECORD > b.len() - at { fail stop(.Truncated, b.len()) }
+    let list: Vec<Entry> = []
+    let total = head.size
+    for i in 0..count {
+        let r = at + i * RECORD
+        if b[r] < 1 || b[r] > 2 { fail stop(.Unsupported, r) }
+        for k in 2..8u64 { if b[r + k] != 0 { fail stop(.BadValue, r + k) } }
+        for k in 56..64u64 { if b[r + k] != 0 { fail stop(.BadValue, r + k) } }
+        let e = entry(b, r + 1, r + 8)?
+        if e.size > MAX_FILE || e.size > MAX_EXPANDED - total { fail stop(.TooLarge, r + 8) }
+        total += e.size
+        list.push(move e)
+    }
+    at += count * RECORD
+    let sections: Vec<Vec<u8>> = []
+    for e in list {
+        sections.push(unpack(e, b, at)?)
+        at += e.stored
+    }
+    if at != b.len() { fail stop(.TrailingBytes, at) }
+    File { kind, document: unwrap(json(text, 0)?), sections }
+}
+
+priv fn unwrap(move v: std.json.Value) -> std.json.Value {
+    let early = if v.get_view("format") is .Some(f) { f.as_str() == .Some("stykanimate") } else { false }
+    if early { if v.get_view("document") is .Some(d) { return d.to_owned() } }
+    v
+}
+
+// ---- values that stand in a section ----
+
+/// The `n` words after the tag of a marker such as `S2B:f64:0:128:12`. A prefix can follow them.
+priv fn marker(v: std.json.Value, tag: str, n: u64) -> Option<Vec<str>> {
+    let text = v.as_str()?
+    if !text.starts_with("$tag:") { return .None }
+    let parts = text.split(":")
+    if parts.len() <= n { return .None }
+    .Some([parts[i + 1].clone() for i in 0..n])
+}
+
+/// `count` items of `width` bytes of a section, from the numbers a marker gives.
+priv fn File.range(f: File, section: str, offset: str, count: str, width: u64) -> [u8] from { f } fails { bm.codec.CodecError } {
+    let wrong = stop(.BadReference, 0)
+    let s = std.num.parse_u64(section) catch { _ => fail wrong }
+    let at = std.num.parse_u64(offset) catch { _ => fail wrong }
+    let n = std.num.parse_u64(count) catch { _ => fail wrong }
+    if s >= f.sections.len() || at % width != 0 { fail wrong }
+    let have = f.sections[s].len()
+    if at > have || n > (have - at) / width { fail wrong }
+    f.sections[s][at..at + n * width]
+}
+
+/// How many numbers `v` stands for, or `.None` when it is no list of numbers.
+pub fn count(v: std.json.Value) -> Option<u64> {
+    if v is .List { items } { return .Some(items.len()) }
+    let m = marker(v, "S2B", 4)?
+    (try std.num.parse_u64(m[3])).ok()
+}
+
+/// A list of finite numbers, wherever it stands, or `.None` when `v` is something else. A marker of a
+/// few bytes can stand for millions, so more than `most` are refused before any are made.
+pub fn File.numbers(f: File, v: std.json.Value, most: u64) -> Option<Vec<f64>> fails { bm.codec.CodecError } {
+    if (count(v) ?? 0) > most { fail stop(.CountLimit, 0) }
+    if v is .List { items } {
+        let out: Vec<f64> = Vec.with_capacity(items.len())
+        for i in 0..items.len() {
+            let .Some(x) = items[i].as_f64() else { fail stop(.BadValue, 0) }
+            out.push(x)
+        }
+        return .Some(out)
+    }
+    let .Some(m) = marker(v, "S2B", 4) else { return .None }
+    let width: u64 = match m[0] {
+        "u8" => 1, "u16" => 2, "u32" | "i32" | "f32" => 4, "f64" => 8, _ => fail stop(.Unsupported, 0),
+    }
+    let b = f.range(m[1], m[2], m[3], width)?
+    let out: Vec<f64> = Vec.with_capacity(b.len() / width)
+    let r = std.bytes.Reader.new(b)
+    while r.remaining() > 0 {
+        let x: Option<f64> = match m[0] {
+            "u8" => if r.u8() is .Some(x) { .Some(x.to_f64()) } else { .None },
+            "u16" => if r.u16_le() is .Some(x) { .Some(x.to_f64()) } else { .None },
+            "u32" => if r.u32_le() is .Some(x) { .Some(x.to_f64()) } else { .None },
+            "i32" => if r.u32_le() is .Some(x) { .Some(x.to_i32().to_f64()) } else { .None },
+            "f32" => if r.u32_le() is .Some(x) { .Some(std.f32.from_bits(x).to_f64()) } else { .None },
+            _ => if r.u64_le() is .Some(x) { .Some(std.f64.from_bits(x)) } else { .None },
+        }
+        let .Some(y) = x else { fail stop(.BadReference, 0) }
+        if !(bm.num.abs(y) <= 1.7976931348623157e308) { fail stop(.BadValue, 0) }
+        out.push(y)
+    }
+    .Some(out)
+}
+
+/// The bytes of a base64 text or a data URL, wherever they stand.
+pub fn File.bytes(f: File, v: std.json.Value) -> Option<Vec<u8>> fails { bm.codec.CodecError } {
+    if marker(v, "S2S", 3) is .Some(m) { return .Some(f.range(m[0], m[1], m[2], 1)?.to_vec()) }
+    if marker(v, "S2D", 3) is .Some(m) { return .Some(f.range(m[0], m[1], m[2], 1)?.to_vec()) }
+    let .Some(text) = v.as_str() else { return .None }
+    let body = if text.starts_with("data:") {
+        let at = text.find(",") catch { NotFound { .. } => fail stop(.BadValue, 0) }
+        text[at + 1..].clone()
+    } else { text }
+    .Some(std.enc.base64_decode_vec(std.bytes.of_str(body), .Standard) catch { _ => fail stop(.BadValue, 0) })
+}
+
+/// A text. One that looked like a marker has `S2E:` in front.
+pub fn words(v: std.json.Value) -> Option<str> {
+    let t = v.as_str()?
+    if t.starts_with("S2E:") { .Some(t[4..].clone()) } else { .Some(t) }
+}

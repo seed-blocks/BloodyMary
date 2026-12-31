@@ -332,9 +332,11 @@ pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
     bm.model.Filter { look, ..f }
 }
 
-/// A filter of an effect at a tick, with its sizes times `k`.
-priv fn filter_at(e: bm.model.Effect, f: bm.model.Filter, t: f64, k: f64) -> bm.model.Filter {
-    bm.model.Filter { strength: bm.num.Unit.check(bm.fx.share(e, t)) ?? 0.0, ..sized(f, k) }
+/// Adds the filter of an effect at a tick, with its sizes times `k`. One that does nothing now is left
+/// out, because a group of its own would already change how the art in it blends.
+priv fn add_filter(mut g: Group, e: bm.model.Effect, f: bm.model.Filter, t: f64, k: f64) {
+    let share = bm.fx.share(e, t)
+    if share > 0.0 { g.filters.push(bm.model.Filter { strength: bm.num.Unit.check(share) ?? 0.0, ..sized(f, k) }) }
 }
 
 priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start + e.delay && t < e.start + e.duration }
@@ -356,7 +358,7 @@ priv fn draw_actor(
     let zoom = scale_of(screen)
     for e in p.model.effects {
         if e.filter is .Some(f) {
-            if e.target.actor == index.to_i32() && running(e, frame.tick) { group.filters.push(filter_at(e, f, frame.tick, zoom * a.scale)) }
+            if e.target.actor == index.to_i32() && running(e, frame.tick) { add_filter(mut group, e, f, frame.tick, zoom * a.scale) }
         }
     }
     let grouped = group.opacity < 1.0 || !group.filters.is_empty()
@@ -441,8 +443,7 @@ priv fn draw_tucked(
     deeper.push(own)
     for e in 0..p.model.effects.len() {
         if echoing(p, frame, e) == .Some(index) {
-            echo(p, frame, e, deeper, screen, mut out)
-            seen.push(Drawn { layer: p.model.effects[e].layer, effect: e.to_i32() })
+            echo(p, frame, e, deeper, screen, mut out, mut seen)
         }
     }
     draw_actor(p, frame, index, deeper, screen, mut out, mut seen)
@@ -459,20 +460,28 @@ priv fn tucked(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> bool {
 /// The drawing steps of a frame. `out` is cleared first.
 pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
     let seen: Vec<Drawn> = []
-    walk(p, frame, mut out, mut seen)
+    walk(p, frame, true, mut out, mut seen)
+}
+
+/// The actors alone, with the filters they wear: no background, no particles and no layer filters.
+pub fn cast(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
+    let seen: Vec<Drawn> = []
+    walk(p, frame, false, mut out, mut seen)
 }
 
 /// What a frame shows, from back to front, as the walk that draws it meets it.
 pub fn order(p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<Drawn> {
     let (out, seen): (Vec<Item>, Vec<Drawn>) = ([], [])
-    walk(p, frame, mut out, mut seen)
+    walk(p, frame, true, mut out, mut seen)
     seen
 }
 
-priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
+priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, whole: bool, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
     out.clear()
     let m = p.model
-    if m.background is .Some(b) {
+    // How many effects are looked at.
+    let effects = if whole { m.effects.len() } else { 0 }
+    if whole && m.background is .Some(b) {
         let path = svg.path_buf_new(5)
         svg.build_rect_path(mut path, 0.0, 0.0, m.width.to_f64(), m.height.to_f64(), 0.0, 0.0)
         out.push(.Fill { path, tf: svg.tf_identity(), rule: .NonZero, paint: paint_of(b, [], PLAIN), blend: .Normal })
@@ -494,30 +503,30 @@ priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut 
         group.opacity = share
         group.blend = l.blend
         for e in m.effects {
+            if !whole { break }
             if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
-            if e.filter is .Some(f) { group.filters.push(filter_at(e, f, frame.tick, scale_of(here))) }
+            if e.filter is .Some(f) { add_filter(mut group, e, f, frame.tick, scale_of(here)) }
         }
         let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
         if grouped { out.push(.Push(move group)) }
-        for e in 0..m.effects.len() {
+        for e in 0..effects {
             if m.effects[e].layer.to_u64() == k && m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
         }
         for r in roots {
             if m.actors[r.to_u64()].layer.to_u64() != k { continue }
             let root = bm.eval.root_layer(m, r)
             let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
-            for e in 0..m.effects.len() {
+            for e in 0..effects {
                 // Below the first of the family that this layer draws.
                 if echoed[e] { continue }
                 let .Some(a) = echoing(p, frame, e) else { continue }
                 if m.actors[a].layer.to_u64() != k || tucked(p, frame, a) || !hangs_on(m, r.to_u64(), a) { continue }
                 echoed[e] = true
-                echo(p, frame, e, [k], screen, mut out)
-                seen.push(Drawn { layer: p.model.effects[e].layer, effect: e.to_i32() })
+                echo(p, frame, e, [k], screen, mut out, mut seen)
             }
             draw_actor(p, frame, r.to_u64(), [k], screen, mut out, mut seen)
         }
-        for e in 0..m.effects.len() {
+        for e in 0..effects {
             if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
         }
         if grouped { out.push(.Pop) }

@@ -97,3 +97,78 @@ test "strength and fades mix a filter with what it was given" {
     assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 15.0)?, 30, 30) == [100, 50, 25, 255]
     assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 6.0)?, 30, 30) == [0, 0, 0, 255]
 }
+
+/// The middle pixel of a red square that multiplies a blue one on the layer below, with `effects`.
+fn multiplied(effects: str) -> [u8; 4] fails { std.json.Bad, svg.Error } {
+    let shape = "\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M20 20h20v20h-20z\",\"fill\":{\"type\":\"solid\",\"color\":\"$$ink\"}}]}"
+    let slot = "{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\""
+    let skin = "\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",$shape}]}],\"bones\":[{\"id\":\"b\"}],\"palette\":{\"ink\":\"#ff8040\"}"
+    let text = "{\"canvas\":{\"width\":60,\"height\":60},\"duration\":20,\"layers\":[{\"id\":\"low\"},{\"id\":\"top\"}],\"rigs\":[{\"id\":\"plain\",\"slots\":[$slot}],$skin},{\"id\":\"mul\",\"slots\":[$slot,\"blend\":\"multiply\"}],$skin}],\"actors\":[{\"id\":\"under\",\"rig\":\"plain\",\"layer\":\"low\",\"palette\":{\"ink\":\"#4080ff\"}},{\"id\":\"x\",\"rig\":\"mul\",\"layer\":\"top\"}],\"effects\":[$effects]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return CLEAR }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 60, 60)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    at(out, 30, 30)
+}
+
+test "a filter that does nothing leaves blending with what is below alone" {
+    let plain = multiplied("")?
+    assert near(plain[0].to_f64(), 64.0, 2.0) && near(plain[2].to_f64(), 64.0, 2.0)
+    // On the actor and on its layer, by strength and at the first tick of a fade.
+    for target in ["{\"actor\":\"x\"}", "{\"x\":1}"] {
+        for more in ["\"strength\":0", "\"fade_in\":5"] {
+            let e = "{\"id\":\"e\",\"duration\":20,\"layer\":\"top\",\"target\":$target,$more,\"kind\":{\"type\":\"filter\",\"filter\":{\"type\":\"tint\"}}}"
+            assert multiplied(e)? == plain
+        }
+    }
+}
+
+test "a glow of the art's colours keeps them where it spreads" {
+    for radius in [0u64, 4] {
+        let px = filtered("{\"type\":\"glow\",\"source\":\"artwork\",\"color\":\"#0000ff\",\"radius\":$radius,\"spread\":6,\"intensity\":1}")?
+        for (x, y) in [(16u64, 30u64), (43, 30), (30, 16), (17, 17)] {
+            let q = at(px, x, y)
+            assert q[3] > 60
+            for c in 0..3u64 { assert near(q[c].to_f64(), ART[c].to_f64(), 6.0) }
+        }
+        assert at(px, 30, 30) == ART
+    }
+}
+
+test "a spread glow takes the colour of the closest art" {
+    // A red block and a blue one, 40 by 20 pixels in all and not in line.
+    let px: Vec<u8> = Vec.filled(40 * 20 * 4, 0)
+    for (x0, y0, c) in [(8u64, 12u64, 0u64), (24, 4, 2)] {
+        for y in y0..y0 + 4 { for x in x0..x0 + 4 { px[(y * 40 + x) * 4 + c] = 255; px[(y * 40 + x) * 4 + 3] = 255 } }
+    }
+    let look = bm.model.FilterLook.Glow {
+        color: 0x00ff00ff, radius: bm.num.Len(0.0), intensity: bm.num.Gain(1.0), spread: bm.num.Len(5.0),
+        falloff: bm.num.Gain(1.0), blend: .Normal, mode: .Outer, core: 0xffffffff, core_mix: bm.num.Unit(0.0), artwork: true,
+    }
+    bm.filter.apply(mut px, 40, bm.filter.Region { x0: 0, y0: 0, x1: 40, y1: 20 }, bm.model.Filter { look })
+    for (x, y, c) in [(5u64, 13u64, 0u64), (14, 14, 0), (9, 9, 0), (21, 5, 2), (30, 6, 2), (25, 10, 2)] {
+        let i = (y * 40 + x) * 4
+        assert px[i + 3] == 255 && px[i + c] == 255 && px[i + 1] == 0 && px[i + 2 - c] == 0
+    }
+}
+
+fn light(q: [u8; 4]) -> f64 { 0.3 * q[0].to_f64() + 0.59 * q[1].to_f64() + 0.11 * q[2].to_f64() }
+
+test "a colour tint keeps the brightness of light, dark and strong colours" {
+    for ink in ["#ff0000", "#0000ff", "#00ff00", "#ffff00"] {
+        for (art, want) in [("#ffffff", 255.0f64), ("#000000", 0.0), ("#e0e0e0", 224.0), ("#202020", 32.0)] {
+            let q = at(filtered("{\"type\":\"tint\",\"blend\":\"color\",\"mix\":1,\"color\":\"$ink\"}", "", 0.0, art)?, 30, 30)
+            assert near(light(q), want, 1.5)
+        }
+    }
+    // Red on light grey is still a red, only paler.
+    let pale = at(filtered("{\"type\":\"tint\",\"blend\":\"color\",\"mix\":1,\"color\":\"#ff0000\"}", "", 0.0, "#e0e0e0")?, 30, 30)
+    assert pale[0] == 255 && pale[1] == pale[2] && pale[1] < 215
+}

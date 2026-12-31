@@ -1,4 +1,5 @@
-/// How a body stands. Lengths are leg lengths; angles are degrees, forward positive.
+/// The acted moves as poses in time: anticipation, hold, action, follow-through and settle.
+/// Times are ticks at 30 a second. Lengths are leg lengths; angles are degrees, forward positive.
 namespace bm.act
 
 /// The whole body but the feet. Arms count from hanging straight down, whatever the trunk does.
@@ -26,6 +27,10 @@ pub struct Pose {
 
 const POSE: u64 = 15
 const TILT: u64 = 2
+/// Each part starts later than the one that carries it, so a move runs out from the hips.
+const LAG: [f64; 15] = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 5.0, 3.0, 4.0, 5.0, 6.0]
+const LAST: f64 = 6.0
+
 pub fn Pose.list(p: Pose) -> [f64; 15] {
     [p.hx, p.hy, p.tilt, p.turn, p.spine, p.chest, p.twist, p.head, p.up_f, p.elbow_f, p.wrist_f, p.up_b, p.elbow_b,
         p.wrist_b, p.blade]
@@ -42,4 +47,425 @@ priv fn mix_pose(a: [f64; 15], b: [f64; 15], w: f64) -> [f64; 15] {
     let out = a
     for i in 0..POSE { out[i] = bm.num.lerp(a[i], b[i], w) }
     out
+}
+
+/// The arms of the two sides swapped.
+pub fn Pose.other(p: Pose) -> Pose {
+    Pose {
+        up_f: p.up_b, elbow_f: p.elbow_b, wrist_f: p.wrist_b, up_b: p.up_f, elbow_b: p.elbow_f, wrist_b: p.wrist_f,
+        twist: -p.twist, turn: -p.turn, ..p
+    }
+}
+
+@derive(Copy)
+pub struct Beat { t: f64, p: Pose }
+
+/// Where a foot is at a time.
+@derive(Copy)
+pub enum Spot {
+    /// Where the action found it.
+    Stay
+    /// On the ground, so far ahead of the root.
+    Down { x: f64 }
+    /// In the air: ahead of the hip joint and below it, turned with the body.
+    Up { x: f64, y: f64 }
+}
+
+@derive(Copy)
+pub struct Step { t: f64, at: Spot, pitch: f64 = 0.0 }
+
+/// How the root travels: from `go` on, in the air between `off` and `down`.
+@derive(Copy)
+pub struct Flight { go: f64, off: f64, down: f64 }
+
+pub struct Script {
+    beats: Vec<Beat>
+    front: Vec<Step>
+    back: Vec<Step>
+    flight: Option<Flight> = .None
+    /// The body lies or sits, so intensity leaves its place alone.
+    firm: bool = false
+    /// The hand goes in a line, so the parts of the arm move together.
+    straight: bool = false
+    /// The beat before a blow. The rest of the body unwinds from it this much earlier than the arm that strikes.
+    windup: u64 = 0
+    lead: f64 = 0.0
+    /// The back hand strikes.
+    swapped: bool = false
+}
+
+/// When beat `k` comes for part `i`.
+pub fn Script.time(s: Script, k: u64, i: u64) -> f64 {
+    let t = s.beats[k].t
+    if s.lead <= 0.0 || k != s.windup { return t }
+    let arm = if s.swapped { i >= 11 && i <= 13 } else { (i >= 8 && i <= 10) || i == 14 }
+    if arm { t } else { t - s.lead }
+}
+
+pub fn Script.end(s: Script) -> f64 {
+    let end = s.beats[s.beats.len() - 1].t + LAST
+    for k in s.front { end = bm.num.max(end, k.t) }
+    for k in s.back { end = bm.num.max(end, k.t) }
+    end
+}
+
+/// The value of one part of the pose. It waits in the first beat, and later beats join smoothly.
+pub fn Script.part(s: Script, i: u64, e: f64) -> f64 {
+    let t = e - if s.straight && i >= 8 { 3.0 } else { LAG[i] }
+    let n = s.beats.len()
+    let k: u64 = 0
+    while k < n && s.time(k, i) <= t { k += 1 }
+    if k == 0 { return s.beats[0].p.list()[i] }
+    let from = s.time(k - 1, i)
+    let v = s.beats[k - 1].p.list()[i]
+    if k == n { return v }
+    let to = s.time(k, i)
+    let before = if k >= 2 { near(s.beats[k - 2].p.list()[i], from - s.time(k - 2, i)) } else { Option<bm.ease.Near>.None }
+    let after = if k + 1 < n { near(s.beats[k + 1].p.list()[i], s.time(k + 1, i) - to) } else { Option<bm.ease.Near>.None }
+    bm.ease.auto(v, s.beats[k].p.list()[i], to - from, (t - from) / (to - from), before, after)
+}
+
+priv fn planted(t: f64, front: f64, back: f64) -> (Vec<Step>, Vec<Step>) {
+    ([Step { t, at: .Down { x: front } }].to_vec(), [Step { t: t * 0.6, at: .Down { x: back } }].to_vec())
+}
+
+/// `n` is how the actor stands: at ease, or with a drawn weapon.
+priv fn crouch(n: Pose) -> Script {
+    let low = Pose { hx: -0.06, hy: 0.58, spine: 38.0, chest: 10.0, head: -32.0, up_f: 42.0, elbow_f: 70.0, up_b: -38.0, elbow_b: 40.0, ..n }
+    let (front, back) = planted(7.0, 0.2, -0.24)
+    Script { beats: [Beat { t: 7.0, p: low }, Beat { t: 14.0, p: Pose { hy: 0.55, ..low } }], front, back }
+}
+
+priv fn dash(n: Pose, ticks: f64) -> Script {
+    let low = Pose { hx: -0.12, hy: 0.59, spine: 42.0, chest: 12.0, head: -36.0, up_f: 50.0, elbow_f: 80.0, up_b: -58.0, elbow_b: 40.0, ..n }
+    let off = 14.0
+    let down = off + ticks
+    let fly = Pose { hx: 0.12, hy: 0.78, spine: 56.0, chest: 8.0, head: -42.0, up_f: -62.0, elbow_f: 14.0, up_b: -80.0, elbow_b: 10.0, turn: 1.0, ..n }
+    let skid = Pose { hx: -0.16, hy: 0.74, spine: -4.0, chest: 6.0, head: 4.0, up_f: 48.0, elbow_f: 40.0, up_b: -44.0, elbow_b: 30.0, turn: 1.0, ..n }
+    Script {
+        beats: [
+            Beat { t: 7.0, p: low }, Beat { t: 12.0, p: Pose { hy: 0.57, ..low } }, Beat { t: off, p: fly },
+            Beat { t: down - 1.0, p: fly }, Beat { t: down + 3.0, p: skid }, Beat { t: down + 14.0, p: n },
+        ],
+        front: [
+            Step { t: 5.0, at: .Down { x: 0.16 } }, Step { t: off - 2.0, at: .Down { x: 0.16 } },
+            Step { t: off + 2.0, at: .Up { x: 0.58, y: 0.62 }, pitch: -8.0 }, Step { t: down - 2.0, at: .Up { x: 0.62, y: 0.62 }, pitch: -14.0 },
+            Step { t: down, at: .Down { x: 0.42 }, pitch: -10.0 }, Step { t: down + 2.0, at: .Down { x: 0.42 } },
+            Step { t: down + 7.0, at: .Down { x: 0.42 } }, Step { t: down + 14.0, at: .Down { x: 0.08 } },
+        ],
+        back: [
+            Step { t: 3.0, at: .Down { x: -0.26 } }, Step { t: 10.0, at: .Down { x: -0.26 }, pitch: 20.0 },
+            Step { t: off, at: .Down { x: -0.26 }, pitch: 58.0 }, Step { t: off + 3.0, at: .Up { x: -0.78, y: 0.5 }, pitch: 70.0 },
+            Step { t: down - 3.0, at: .Up { x: -0.7, y: 0.5 }, pitch: 66.0 }, Step { t: down + 2.0, at: .Down { x: -0.3 }, pitch: 30.0 },
+            Step { t: down + 8.0, at: .Down { x: -0.3 } }, Step { t: down + 14.0, at: .Down { x: -0.08 } },
+        ],
+        flight: .Some(Flight { go: 12.0, off, down }),
+    }
+}
+
+/// `air` ticks in the air. A runner takes off without gathering.
+priv fn jump(n: Pose, way: bm.spec.Air, air: f64, running: bool) -> Script {
+    let low = Pose { hx: -0.1, hy: 0.62, spine: 38.0, chest: 8.0, head: -24.0, up_f: -58.0, elbow_f: 12.0, up_b: -66.0, elbow_b: 12.0, ..n }
+    let up = Pose { hx: 0.04, hy: 1.1, spine: -2.0, chest: -6.0, head: -8.0, up_f: 158.0, elbow_f: 14.0, up_b: 146.0, elbow_b: 14.0, ..n }
+    let off: f64 = if running { 4.0 } else { 11.0 }
+    let down = off + air
+    let turn: f64 = 0.0
+    let (over, front, back) = match way {
+        .Tuck => (
+            Pose { hy: 0.985, spine: 34.0, chest: 14.0, head: -6.0, up_f: 62.0, elbow_f: 62.0, up_b: 54.0, elbow_b: 66.0, ..n },
+            Step { t: 0.0, at: .Up { x: 0.26, y: 0.4 }, pitch: 20.0 }, Step { t: 0.0, at: .Up { x: 0.12, y: 0.46 }, pitch: 30.0 },
+        ),
+        .Arch => (
+            Pose { hy: 0.985, spine: -20.0, chest: -16.0, head: -18.0, up_f: 172.0, elbow_f: 14.0, up_b: 196.0, elbow_b: 10.0, ..n },
+            Step { t: 0.0, at: .Up { x: -0.36, y: 0.76 }, pitch: 72.0 }, Step { t: 0.0, at: .Up { x: -0.54, y: 0.6 }, pitch: 88.0 },
+        ),
+        .Reach => (
+            Pose { hy: 0.985, spine: 12.0, chest: 2.0, head: -8.0, up_f: 98.0, elbow_f: 8.0, up_b: -56.0, elbow_b: 16.0, twist: 1.0, ..n },
+            Step { t: 0.0, at: .Up { x: 0.7, y: 0.64 }, pitch: -8.0 }, Step { t: 0.0, at: .Up { x: -0.76, y: 0.52 }, pitch: 64.0 },
+        ),
+        .Flip => {
+            turn = 360.0
+            (
+                Pose { hy: 0.985, tilt: 180.0, spine: 46.0, chest: 22.0, head: 24.0, up_f: 52.0, elbow_f: 84.0, up_b: 48.0, elbow_b: 88.0, ..n },
+                Step { t: 0.0, at: .Up { x: 0.36, y: 0.3 }, pitch: 24.0 }, Step { t: 0.0, at: .Up { x: 0.28, y: 0.34 }, pitch: 30.0 },
+            )
+        }
+    }
+    let beats: Vec<Beat> = []
+    if running { beats.push(Beat { t: 2.0, p: Pose { hy: 0.86, spine: 10.0, up_f: -40.0, up_b: -40.0, ..n } }) } else {
+        beats.push(Beat { t: 6.0, p: low })
+        beats.push(Beat { t: 9.0, p: Pose { hy: 0.59, ..low } })
+    }
+    let half = off + air / 2.0
+    beats.push(Beat { t: off, p: up })
+    if way is .Flip {
+        beats.push(Beat { t: off + air * 0.3, p: Pose { tilt: 80.0, ..over } })
+        beats.push(Beat { t: half, p: over })
+        beats.push(Beat { t: off + air * 0.72, p: Pose { tilt: 290.0, ..over } })
+    } else {
+        beats.push(Beat { t: off + air * 0.35, p: over })
+        beats.push(Beat { t: off + air * 0.65, p: over })
+    }
+    let reach = Pose { hx: -0.02, hy: 0.985, tilt: turn, spine: 8.0, chest: 0.0, head: 10.0, up_f: 74.0, elbow_f: 20.0, up_b: 52.0, elbow_b: 24.0, ..n }
+    beats.push(Beat { t: down - 1.0, p: reach })
+    landing(mut beats, n, down, turn)
+    let a: Vec<Step> = [Step { t: 5.0, at: .Down { x: 0.08 } }, Step { t: 9.0, at: .Down { x: 0.08 } }, Step { t: off, at: .Down { x: 0.08 }, pitch: 55.0 }]
+    let b: Vec<Step> = [Step { t: 3.0, at: .Down { x: -0.08 } }, Step { t: 9.0, at: .Down { x: -0.08 } }, Step { t: off, at: .Down { x: -0.08 }, pitch: 55.0 }]
+    if running {
+        a = [Step { t: off, at: .Stay, pitch: 50.0 }]
+        b = [Step { t: off, at: .Stay, pitch: 50.0 }]
+    }
+    for (list, pose, x) in [(0u64, front, 0.16f64), (1, back, -0.12)] {
+        let more: Vec<Step> = [
+            Step { t: off + air * 0.35, ..pose }, Step { t: off + air * 0.62, ..pose }, Step { t: down, at: .Down { x }, pitch: 12.0 },
+            Step { t: down + 2.0, at: .Down { x } },
+        ]
+        if list == 0 { a.append_move(move more) } else { b.append_move(move more) }
+    }
+    Script { beats, front: a, back: b, flight: .Some(Flight { go: off - 2.0, off, down }) }
+}
+
+/// Contact, the lowest point, a rise past standing and the settle.
+priv fn landing(mut beats: Vec<Beat>, n: Pose, t: f64, turn: f64) {
+    let hit = Pose { hx: -0.08, hy: 0.6, tilt: turn, spine: 36.0, chest: 10.0, head: 4.0, up_f: 40.0, elbow_f: 36.0, up_b: 10.0, elbow_b: 40.0, ..n }
+    beats.push(Beat { t: t + 2.0, p: hit })
+    beats.push(Beat { t: t + 6.0, p: Pose { hy: 0.5, spine: 44.0, chest: 14.0, head: 14.0, up_f: 14.0, up_b: -30.0, ..hit } })
+    beats.push(Beat { t: t + 14.0, p: Pose { hy: 0.995, tilt: turn, spine: -1.0, chest: -2.0, ..n } })
+    beats.push(Beat { t: t + 20.0, p: Pose { tilt: turn, ..n } })
+}
+
+priv fn land(n: Pose) -> Script {
+    let beats: Vec<Beat> = []
+    landing(mut beats, n, 0.0, 0.0)
+    // The feet take the weight where they are, and come together on the way up.
+    Script {
+        beats,
+        front: [Step { t: 3.0, at: .Stay }, Step { t: 7.0, at: .Stay }, Step { t: 14.0, at: .Down { x: 0.1 } }],
+        back: [Step { t: 3.0, at: .Stay }, Step { t: 12.0, at: .Stay }, Step { t: 19.0, at: .Down { x: -0.1 } }],
+    }
+}
+
+priv fn draw(n: Pose, ready: Pose) -> Script {
+    let grip = Pose { hx: -0.03, hy: 0.9, spine: 12.0, chest: 10.0, head: -8.0, twist: -1.0, up_f: -4.0, elbow_f: 98.0, wrist_f: -236.0, up_b: -22.0, elbow_b: 88.0, ..n }
+    let out = Pose { hx: 0.1, hy: 0.88, spine: 4.0, chest: -8.0, head: 2.0, twist: 1.0, up_f: 118.0, elbow_f: 6.0, wrist_f: -40.0, up_b: -46.0, elbow_b: 46.0, blade: 10.0, ..n }
+    let (front, back) = planted(8.0, 0.22, -0.2)
+    Script {
+        beats: [
+            Beat { t: 8.0, p: grip }, Beat { t: 14.0, p: Pose { chest: 12.0, hy: 0.88, ..grip } }, Beat { t: 17.0, p: out },
+            Beat { t: 24.0, p: Pose { up_f: 138.0, wrist_f: -52.0, blade: -8.0, chest: -11.0, ..out } }, Beat { t: 36.0, p: ready },
+        ],
+        front, back,
+    }
+}
+
+priv fn sheathe(n: Pose, ready: Pose) -> Script {
+    let lift = Pose { hy: 0.96, spine: -2.0, chest: -6.0, up_f: 96.0, elbow_f: 50.0, wrist_f: -20.0, up_b: -20.0, elbow_b: 84.0, ..ready }
+    let home = Pose { hy: 0.92, spine: 10.0, chest: 10.0, head: 14.0, twist: -1.0, up_f: 24.0, elbow_f: 104.0, wrist_f: -200.0, up_b: -22.0, elbow_b: 88.0, ..n }
+    let (front, back) = planted(12.0, 0.1, -0.1)
+    Script {
+        beats: [
+            Beat { t: 8.0, p: lift }, Beat { t: 18.0, p: home }, Beat { t: 26.0, p: Pose { up_f: -4.0, elbow_f: 98.0, wrist_f: -236.0, ..home } },
+            Beat { t: 38.0, p: n },
+        ],
+        front, back,
+    }
+}
+
+priv fn slash(n: Pose, way: bm.spec.Cut, heavy: bool) -> Script {
+    let (wind, cut, after) = match way {
+        .Down => (
+            Pose { hx: -0.14, hy: 0.95, spine: -12.0, chest: -12.0, head: 14.0, twist: -1.0, up_f: 158.0, elbow_f: 88.0, wrist_f: 20.0, up_b: 52.0, elbow_b: 50.0, blade: 15.0, ..n },
+            Pose { hx: 0.2, hy: 0.76, spine: 26.0, chest: 14.0, head: -24.0, twist: 1.5, up_f: 56.0, elbow_f: 4.0, wrist_f: -62.0, up_b: -42.0, elbow_b: 30.0, blade: 0.0, ..n },
+            Pose { hx: 0.24, hy: 0.72, spine: 32.0, chest: 18.0, head: -26.0, twist: 1.5, up_f: 16.0, elbow_f: 8.0, wrist_f: -74.0, up_b: -56.0, elbow_b: 34.0, blade: -20.0, ..n },
+        ),
+        .Up => (
+            Pose { hx: -0.12, hy: 0.76, spine: 26.0, chest: 14.0, head: -24.0, twist: -1.5, up_f: -56.0, elbow_f: 14.0, wrist_f: -60.0, up_b: 46.0, elbow_b: 60.0, blade: -15.0, ..n },
+            Pose { hx: 0.16, hy: 0.94, spine: -6.0, chest: -10.0, head: 0.0, twist: 1.5, up_f: 116.0, elbow_f: 4.0, wrist_f: -50.0, up_b: -36.0, elbow_b: 30.0, ..n },
+            Pose { hx: 0.18, hy: 0.97, spine: -12.0, chest: -14.0, head: -4.0, twist: 1.5, up_f: 156.0, elbow_f: 14.0, wrist_f: -30.0, up_b: -50.0, elbow_b: 34.0, blade: 20.0, ..n },
+        ),
+        .Across => (
+            Pose { hx: -0.14, hy: 0.86, spine: -4.0, chest: -14.0, head: 10.0, twist: -2.0, up_f: -78.0, elbow_f: 40.0, wrist_f: -40.0, up_b: 70.0, elbow_b: 40.0, blade: -15.0, ..n },
+            Pose { hx: 0.18, hy: 0.8, spine: 16.0, chest: 12.0, head: -16.0, twist: 2.0, up_f: 88.0, elbow_f: 2.0, wrist_f: -84.0, up_b: -46.0, elbow_b: 40.0, ..n },
+            Pose { hx: 0.2, hy: 0.8, spine: 18.0, chest: 18.0, head: -18.0, twist: 2.0, up_f: 108.0, elbow_f: 26.0, wrist_f: -72.0, up_b: -62.0, elbow_b: 40.0, blade: 20.0, ..n },
+        ),
+    }
+    let k: f64 = if heavy { 1.6 } else { 1.0 }
+    if heavy {
+        // Both hands on it, and all of the weight behind it.
+        wind = Pose { hx: wind.hx - 0.06, spine: wind.spine * 1.4, up_b: wind.up_f - 10.0, elbow_b: wind.elbow_f, ..wind }
+        cut = Pose { hx: cut.hx + 0.08, hy: cut.hy - 0.08, spine: cut.spine + 8.0, up_b: cut.up_f - 8.0, elbow_b: cut.elbow_f + 8.0, ..cut }
+        after = Pose { hx: after.hx + 0.08, hy: after.hy - 0.1, spine: after.spine + 10.0, up_b: after.up_f - 8.0, elbow_b: after.elbow_f + 10.0, ..after }
+    }
+    let hold = 9.0 * k
+    let go = hold + 5.0 * k
+    let hit = go + 3.0
+    let lunge: f64 = if heavy { 0.56 } else { 0.46 }
+    Script {
+        beats: [
+            Beat { t: hold, p: wind }, Beat { t: go, p: Pose { hx: wind.hx - 0.02, hy: wind.hy - 0.01, up_f: wind.up_f * 1.03, ..wind } },
+            Beat { t: hit, p: cut }, Beat { t: hit + 8.0, p: after }, Beat { t: hit + 8.0 + 14.0 * k, p: n },
+        ],
+        front: [
+            Step { t: hold * 0.5, at: .Down { x: 0.12 } }, Step { t: go - 3.0, at: .Down { x: 0.12 } }, Step { t: hit, at: .Down { x: lunge }, pitch: -10.0 },
+            Step { t: hit + 2.0, at: .Down { x: lunge } }, Step { t: hit + 11.0, at: .Down { x: lunge } }, Step { t: hit + 11.0 + 9.0 * k, at: .Down { x: 0.16 } },
+        ],
+        back: [
+            Step { t: hold * 0.8, at: .Down { x: -0.26 } }, Step { t: go, at: .Down { x: -0.26 }, pitch: 8.0 }, Step { t: hit + 1.0, at: .Down { x: -0.26 }, pitch: 38.0 },
+            Step { t: hit + 9.0, at: .Down { x: -0.26 }, pitch: 38.0 }, Step { t: hit + 8.0 + 8.0 * k, at: .Down { x: -0.26 } },
+        ],
+        windup: 1, lead: 3.0,
+    }
+}
+
+priv fn thrust(n: Pose) -> Script {
+    let wind = Pose { hx: -0.16, hy: 0.84, spine: 2.0, chest: -6.0, head: 4.0, twist: -2.0, up_f: -52.0, elbow_f: 138.0, wrist_f: -80.0, up_b: 64.0, elbow_b: 34.0, ..n }
+    let hit = Pose { hx: 0.28, hy: 0.7, spine: 24.0, chest: 8.0, head: -26.0, twist: 2.0, up_f: 90.0, elbow_f: 0.0, wrist_f: -86.0, up_b: -58.0, elbow_b: 10.0, ..n }
+    Script {
+        beats: [
+            Beat { t: 8.0, p: wind }, Beat { t: 12.0, p: Pose { hx: -0.18, ..wind } }, Beat { t: 14.0, p: hit },
+            Beat { t: 21.0, p: Pose { hx: 0.31, up_f: 93.0, ..hit } }, Beat { t: 34.0, p: n },
+        ],
+        front: [
+            Step { t: 5.0, at: .Down { x: 0.12 } }, Step { t: 10.0, at: .Down { x: 0.12 } }, Step { t: 14.0, at: .Down { x: 0.62 } },
+            Step { t: 22.0, at: .Down { x: 0.62 } }, Step { t: 32.0, at: .Down { x: 0.16 } },
+        ],
+        back: [
+            Step { t: 6.0, at: .Down { x: -0.28 } }, Step { t: 12.0, at: .Down { x: -0.28 } }, Step { t: 15.0, at: .Down { x: -0.28 }, pitch: 36.0 },
+            Step { t: 21.0, at: .Down { x: -0.28 }, pitch: 36.0 }, Step { t: 31.0, at: .Down { x: -0.28 } },
+        ],
+        straight: true, windup: 1, lead: 2.0,
+    }
+}
+
+priv fn block(n: Pose, armed: bool) -> Script {
+    let guard = Pose { hx: -0.1, hy: 0.84, spine: 14.0, chest: 10.0, head: 8.0, up_f: 74.0, elbow_f: 98.0, wrist_f: if armed { -108.0 } else { -10.0 }, up_b: 58.0, elbow_b: 112.0, ..n }
+    let (front, back) = planted(8.0, 0.22, -0.26)
+    Script {
+        beats: [
+            Beat { t: 4.0, p: guard }, Beat { t: 8.0, p: Pose { hx: -0.14, hy: 0.82, ..guard } }, Beat { t: 26.0, p: Pose { hx: -0.12, ..guard } },
+            Beat { t: 38.0, p: n },
+        ],
+        front, back,
+    }
+}
+
+priv fn punch(n: Pose) -> Script {
+    let wind = Pose { hx: -0.08, hy: 0.88, spine: 4.0, chest: -4.0, head: 0.0, twist: -2.0, up_f: -46.0, elbow_f: 134.0, up_b: 44.0, elbow_b: 118.0, ..n }
+    let hit = Pose { hx: 0.16, hy: 0.86, spine: 14.0, chest: 10.0, head: -18.0, twist: 2.5, up_f: 92.0, elbow_f: 0.0, up_b: 20.0, elbow_b: 130.0, ..n }
+    let guard = Pose { hx: 0.02, hy: 0.9, spine: 8.0, chest: 4.0, head: -8.0, up_f: 42.0, elbow_f: 112.0, up_b: 32.0, elbow_b: 118.0, ..n }
+    Script {
+        beats: [
+            Beat { t: 5.0, p: wind }, Beat { t: 7.0, p: wind }, Beat { t: 9.0, p: hit }, Beat { t: 12.0, p: hit }, Beat { t: 17.0, p: guard },
+            Beat { t: 27.0, p: n },
+        ],
+        front: [Step { t: 4.0, at: .Down { x: 0.22 } }],
+        back: [
+            Step { t: 3.0, at: .Down { x: -0.22 } }, Step { t: 7.0, at: .Down { x: -0.22 } }, Step { t: 9.0, at: .Down { x: -0.22 }, pitch: 34.0 },
+            Step { t: 13.0, at: .Down { x: -0.22 }, pitch: 34.0 }, Step { t: 18.0, at: .Down { x: -0.22 } },
+        ],
+        straight: true, windup: 1, lead: 1.0,
+    }
+}
+
+priv fn kick(n: Pose, front: bool, high: f64) -> Script {
+    let wind = Pose { hx: -0.02, hy: 0.93, spine: -4.0, chest: 8.0, head: -4.0, up_f: 40.0, elbow_f: 104.0, up_b: 28.0, elbow_b: 104.0, turn: -1.0, ..n }
+    let hit = Pose { hx: 0.02, hy: 0.965, tilt: 0.0, spine: -32.0, chest: 4.0, head: 16.0, up_f: 26.0, elbow_f: 84.0, up_b: -46.0, elbow_b: 24.0, turn: 1.5, ..n }
+    let y = 0.45 - 0.42 * high
+    let x = 0.998 * bm.num.sqrt0(1.0 - y * y)
+    let leg: Vec<Step> = [
+        Step { t: 6.0, at: .Up { x: 0.44, y: 0.32 }, pitch: 24.0 }, Step { t: 8.0, at: .Up { x: 0.42, y: 0.28 }, pitch: 10.0 },
+        Step { t: 11.0, at: .Up { x, y }, pitch: -78.0 }, Step { t: 14.0, at: .Up { x, y }, pitch: -78.0 },
+        Step { t: 19.0, at: .Up { x: 0.4, y: 0.44 }, pitch: 10.0 }, Step { t: 27.0, at: .Down { x: if front { 0.14 } else { 0.16 } } },
+    ]
+    let stand: Vec<Step> = [Step { t: 5.5, at: .Down { x: 0.0 } }]
+    Script {
+        beats: [
+            Beat { t: 6.0, p: wind }, Beat { t: 8.0, p: Pose { hy: 0.92, ..wind } }, Beat { t: 11.0, p: hit }, Beat { t: 14.0, p: hit },
+            Beat { t: 19.0, p: Pose { hx: 0.04, ..wind } }, Beat { t: 30.0, p: n },
+        ],
+        front: if front { leg.clone() } else { stand.clone() }, back: if front { stand } else { leg },
+    }
+}
+
+priv fn slam(n: Pose) -> Script {
+    let lean = Pose { hx: -0.08, hy: 0.93, spine: -14.0, chest: -10.0, head: 0.0, up_f: 96.0, elbow_f: 70.0, up_b: 88.0, elbow_b: 72.0, ..n }
+    let top = Pose { hx: -0.12, hy: 1.05, spine: -20.0, chest: -16.0, head: -8.0, up_f: 186.0, elbow_f: 34.0, up_b: 178.0, elbow_b: 38.0, ..n }
+    let hit = Pose { hx: 0.04, hy: 0.56, spine: 62.0, chest: 24.0, head: -30.0, up_f: 18.0, elbow_f: 4.0, up_b: 14.0, elbow_b: 6.0, ..n }
+    Script {
+        beats: [
+            Beat { t: 10.0, p: lean }, Beat { t: 22.0, p: top }, Beat { t: 30.0, p: Pose { spine: -22.0, ..top } }, Beat { t: 35.0, p: hit },
+            Beat { t: 38.0, p: Pose { hy: 0.53, spine: 65.0, ..hit } }, Beat { t: 42.0, p: Pose { hy: 0.58, spine: 58.0, up_f: 34.0, up_b: 28.0, ..hit } },
+            Beat { t: 46.0, p: Pose { hy: 0.56, ..hit } }, Beat { t: 66.0, p: n },
+        ],
+        front: [
+            Step { t: 10.0, at: .Down { x: 0.12 } }, Step { t: 14.0, at: .Down { x: 0.12 } }, Step { t: 24.0, at: .Down { x: 0.12 }, pitch: 24.0 },
+            Step { t: 30.0, at: .Down { x: 0.12 }, pitch: 24.0 }, Step { t: 35.0, at: .Down { x: 0.34 } }, Step { t: 50.0, at: .Down { x: 0.34 } },
+            Step { t: 62.0, at: .Down { x: 0.12 } },
+        ],
+        back: [
+            Step { t: 6.0, at: .Down { x: -0.22 } }, Step { t: 14.0, at: .Down { x: -0.22 } }, Step { t: 24.0, at: .Down { x: -0.22 }, pitch: 30.0 },
+            Step { t: 30.0, at: .Down { x: -0.22 }, pitch: 30.0 }, Step { t: 35.0, at: .Down { x: -0.22 }, pitch: 40.0 },
+            Step { t: 46.0, at: .Down { x: -0.22 }, pitch: 40.0 }, Step { t: 58.0, at: .Down { x: -0.22 } },
+        ],
+    }
+}
+
+/// `f` is how hard it lands, 1 for a good blow.
+priv fn hit(n: Pose, from: bm.spec.Origin, f: f64) -> Script {
+    if from is .Back {
+        let jolt = Pose { hx: 0.16 * f, hy: 0.92, spine: -16.0 * f, chest: -16.0 * f, head: -22.0 * f, up_f: -46.0 * f, elbow_f: 24.0, up_b: -58.0 * f, elbow_b: 24.0, ..n }
+        let fold = Pose { hx: 0.2 * f, hy: 1.0 - 0.18 * f, spine: 30.0 * f, chest: 12.0 * f, head: 16.0 * f, up_f: 58.0 * f, elbow_f: 30.0, up_b: 38.0 * f, elbow_b: 40.0, ..n }
+        return Script {
+            beats: [Beat { t: 2.0, p: jolt }, Beat { t: 8.0, p: fold }, Beat { t: 24.0, p: n }],
+            front: [Step { t: 6.0, at: .Down { x: 0.12 + 0.36 * f } }, Step { t: 14.0, at: .Down { x: 0.12 + 0.36 * f } }, Step { t: 24.0, at: .Down { x: 0.1 } }],
+            back: [Step { t: 3.0, at: .Stay, pitch: 30.0 }, Step { t: 10.0, at: .Stay, pitch: 30.0 }, Step { t: 18.0, at: .Down { x: -0.1 } }],
+        }
+    }
+    let jolt = Pose { hx: -0.16 * f, hy: 1.0 - 0.1 * f, spine: 10.0 * f, chest: 12.0 * f, head: 26.0 * f, up_f: 66.0 * f, elbow_f: 26.0, up_b: 54.0 * f, elbow_b: 30.0, ..n }
+    let reel = Pose { hx: -0.24 * f, hy: 1.0 - 0.14 * f, spine: -26.0 * f, chest: -14.0 * f, head: -24.0 * f, up_f: 84.0 * f, elbow_f: 30.0, up_b: -50.0 * f, elbow_b: 40.0, ..n }
+    Script {
+        beats: [Beat { t: 2.0, p: jolt }, Beat { t: 7.0, p: reel }, Beat { t: 11.0, p: reel }, Beat { t: 26.0, p: n }],
+        front: [Step { t: 4.0, at: .Stay, pitch: -16.0 * f }, Step { t: 10.0, at: .Stay, pitch: -16.0 * f }, Step { t: 16.0, at: .Down { x: 0.08 } }],
+        back: [Step { t: 6.0, at: .Down { x: -0.1 - 0.42 * f } }, Step { t: 15.0, at: .Down { x: -0.1 - 0.42 * f } }, Step { t: 25.0, at: .Down { x: -0.1 } }],
+    }
+}
+
+priv fn fall(n: Pose) -> Script {
+    let lost = Pose { hx: -0.16, hy: 0.9, tilt: -8.0, spine: -14.0, chest: 4.0, head: 14.0, up_f: 104.0, elbow_f: 20.0, up_b: 128.0, elbow_b: 24.0, ..n }
+    let drop = Pose { hx: -0.42, hy: 0.42, tilt: -44.0, spine: 6.0, chest: 14.0, head: 22.0, up_f: 116.0, elbow_f: 24.0, up_b: 142.0, elbow_b: 20.0, ..n }
+    let flat = Pose { hx: -0.5, hy: 0.07, tilt: -86.0, spine: -2.0, chest: 0.0, head: -4.0, up_f: 82.0, elbow_f: 4.0, up_b: 78.0, elbow_b: 4.0, ..n }
+    Script {
+        beats: [
+            Beat { t: 5.0, p: lost }, Beat { t: 11.0, p: drop }, Beat { t: 16.0, p: Pose { up_f: 100.0, up_b: 104.0, head: 14.0, ..flat } },
+            Beat { t: 19.0, p: Pose { hy: 0.13, tilt: -80.0, up_f: 104.0, up_b: 108.0, ..flat } }, Beat { t: 23.0, p: flat }, Beat { t: 28.0, p: flat },
+        ],
+        front: [
+            Step { t: 5.0, at: .Down { x: 0.12 }, pitch: -20.0 }, Step { t: 9.0, at: .Down { x: 0.12 }, pitch: -30.0 }, Step { t: 15.0, at: .Up { x: 0.9, y: -0.28 }, pitch: 20.0 },
+            Step { t: 21.0, at: .Down { x: 0.57 }, pitch: -76.0 },
+        ],
+        back: [
+            Step { t: 5.0, at: .Stay, pitch: -14.0 }, Step { t: 9.0, at: .Down { x: -0.06 }, pitch: -20.0 }, Step { t: 17.0, at: .Down { x: 0.46 }, pitch: -60.0 },
+            Step { t: 21.0, at: .Down { x: 0.49 }, pitch: -70.0 },
+        ],
+        firm: true,
+    }
+}
+
+/// `lying` is false for someone who only has to stand up straight.
+priv fn get_up(n: Pose, lying: bool) -> Script {
+    if !lying {
+        return Script { beats: [Beat { t: 14.0, p: n }], front: [Step { t: 14.0, at: .Stay }], back: [Step { t: 14.0, at: .Stay }] }
+    }
+    let sat = Pose { hx: -0.46, hy: 0.09, tilt: -34.0, spine: 20.0, chest: 16.0, head: 8.0, up_f: 58.0, elbow_f: 24.0, up_b: -36.0, elbow_b: 8.0, ..n }
+    let knee = Pose { hx: -0.14, hy: 0.42, tilt: 0.0, spine: 48.0, chest: 14.0, head: -26.0, up_f: 40.0, elbow_f: 24.0, up_b: 4.0, elbow_b: 20.0, ..n }
+    let rise = Pose { hx: 0.02, hy: 0.76, spine: 34.0, chest: 10.0, head: -16.0, up_f: 26.0, elbow_f: 40.0, up_b: 0.0, elbow_b: 30.0, ..n }
+    Script {
+        beats: [Beat { t: 12.0, p: sat }, Beat { t: 16.0, p: sat }, Beat { t: 28.0, p: knee }, Beat { t: 38.0, p: rise }, Beat { t: 52.0, p: n }],
+        front: [Step { t: 14.0, at: .Down { x: 0.12 } }],
+        back: [
+            Step { t: 4.0, at: .Stay, pitch: -60.0 }, Step { t: 18.0, at: .Down { x: -0.12 } }, Step { t: 27.0, at: .Down { x: -0.12 }, pitch: 40.0 },
+            Step { t: 34.0, at: .Down { x: -0.12 }, pitch: 30.0 }, Step { t: 44.0, at: .Down { x: -0.12 } },
+        ],
+        firm: true,
+    }
 }
