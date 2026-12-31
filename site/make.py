@@ -1,9 +1,13 @@
-"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the table of the page and the security policy."""
+"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the numbers of the page and the security policy.
+
+    make.py                  the texts for agents, and src/data/measured.json
+    make.py captions SCENE   film.vtt, from the lines of the film
+    make.py policy FOLDER    the security policy of the built pages in FOLDER, into its _headers
+"""
 
 import base64
 import gzip
 import hashlib
-import html
 import io
 import json
 import pathlib
@@ -13,7 +17,7 @@ import sys
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SITE = ROOT / "site"
+SITE = ROOT / "site/public"
 URL = "https://bloodymary.dev"
 SKILL = ROOT / "skills/bloodymary"
 INSTALL = re.search(r'INSTALL: str = "(.+?)"', (ROOT / "cli/guide.blood").read_text())[1]
@@ -127,49 +131,40 @@ There is no public download of `bm` yet. `bm check`, `bm critique --full` and `b
     (SITE / "llms-full.txt").write_text("\n\n".join(whole) + "\n")
     well_known()
 
-    table(readme)
-    policy()
+    measured(readme)
 
 
-def table(readme):
-    """The table of the page and its caption, from README.md. A bold number there is the better one."""
-    head, rows = between(readme, "blind judges.\n", "\n\nSo on ").split("\n|---|---|---|\n")
-    rows, notes = rows.split("\n\n", 1)
+def measured(readme):
+    """The table of the page and the size of the engine, from README.md and the sources. A bold number there is the better one."""
+    head, rest = between(readme, "blind judges.\n", "\n\nSo on ").split("\n|---|---|---|\n")
+    rows, notes = rest.split("\n\n", 1)
     cells = lambda line: [c.strip() for c in line.strip().strip("|").split("|")]
-    text = lambda s: re.sub(r"`(.+?)`", r"<code>\1</code>", html.escape(s, quote=False).replace("'", "’"))
-    number = lambda c: f'<td class="won">{text(c[2:-2])}</td>' if c.startswith("**") else f"<td>{text(c)}</td>"
-    body = "\n".join(f'      <tr><th scope="row">{text(name)}</th>{"".join(map(number, numbers))}</tr>' for name, *numbers in map(cells, rows.splitlines()))
-    columns = "".join(f'<th scope="col">{text(c)}</th>' for c in cells(head.strip())[1:])
-    page = SITE / "index.html"
+    text = lambda s: s.replace("'", "’").replace("`", "")
+    value = lambda c: {"text": text(c.strip("*")), "won": c.startswith("**")}
     lines = sum(len(f.read_text().splitlines()) for d in ("engine", "cli") for f in (ROOT / d).glob("*.blood"))
-    before, rest = re.sub(r"<!-- lines -->.*?<!-- /lines -->", f"<!-- lines -->{lines:,}<!-- /lines -->", page.read_text()).split("    <caption>", 1)
-    after = rest.split("  </table>", 1)[1]
-    page.write_text(f"""{before}    <caption>Ten requests, two films each, the same model, four blind judges, 1 January 2027. {text(notes)}</caption>
-    <thead>
-      <tr><td></td>{columns}</tr>
-    </thead>
-    <tbody>
-{body}
-    </tbody>
-  </table>{after}""")
+    found = {"lines": lines, "columns": [text(c) for c in cells(head.strip())[1:]], "rows": [{"name": text(name), "values": [value(n) for n in numbers]} for name, *numbers in map(cells, rows.splitlines())], "notes": text(notes)}
+    (ROOT / "site/src/data/measured.json").write_text(json.dumps(found, indent=2, ensure_ascii=False) + "\n")
 
 
-def policy():
-    """The content security policy in _headers: this site only, and of what stands inside the pages only what stands there now."""
-    pages = [(SITE / p).read_text() for p in ("index.html", "404.html")]
-    hashes = lambda tag: " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for p in pages for s in re.findall(rf"<{tag}>(.*?)</{tag}>", p, re.S))
-    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src {hashes('style')}; script-src {hashes('script')}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    headers = SITE / "_headers"
-    headers.write_text(re.sub(r"(?m)^  Content-Security-Policy: .*$", lambda _: f"  Content-Security-Policy: {rule}", headers.read_text()))
+def policy(folder):
+    """The content security policy: this site only, and of what stands inside the pages only what stands there now."""
+    pages = [p.read_text() for p in sorted(folder.rglob("*.html"))]
+    for page in pages:
+        assert not re.search(r"<[^>]+ (style|on\w+)=", page), "a style or a handler inside a tag needs unsafe-inline"
+    hashes = lambda found: " ".join(sorted({f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for s in found if s}))
+    styles = hashes(s for p in pages for s in re.findall(r"<style[^>]*>(.*?)</style>", p, re.S))
+    scripts = hashes(s for p in pages for kind, s in re.findall(r"<script([^>]*)>(.*?)</script>", p, re.S) if "ld+json" not in kind)
+    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self' {styles}; script-src 'self' {scripts}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    headers = folder / "_headers"
+    text = headers.read_text()
+    assert text.count("{policy}") == 1
+    headers.write_text(text.replace("{policy}", rule))
 
 
 def captions(path):
     film = json.loads(pathlib.Path(path).read_text())
-    fps, beats, audio = film["canvas"]["fps"], film["beats"], film["audio"]
-    cues = [(l["start"], l["start"] + max(36, 3 * len(l["text"])), l["text"].replace("B M", "bm")) for l in film["lines"]]
-    cues += [(t["start"], t["start"] + 60, "[a cheerful stroll plays]") for t in audio["tracks"][:1]]
-    cues += [(audio["music"]["start"], audio["music"]["start"] + 60, "[fast, heroic music]"), (beats["ride"], beats["ride"] + 60, "[hooves]")]
-    cues.sort()
+    fps = film["canvas"]["fps"]
+    cues = sorted((l["start"], l["start"] + max(1.5, len(l["text"]) / 14) * fps, l["text"]) for l in film["lines"])
     stamp = lambda t: f"{int(t // fps // 60):02}:{t / fps % 60:06.3f}"
     ends = [min(c[1], n) for c, n in zip(cues, [c[0] for c in cues[1:]] + [film["duration"]])]
     (SITE / "film.vtt").write_text("WEBVTT\n\n" + "\n".join(f"{stamp(a)} --> {stamp(b)}\n{text}\n" for (a, _, text), b in zip(cues, ends)))
@@ -177,5 +172,7 @@ def captions(path):
 
 if sys.argv[1:2] == ["captions"]:
     captions(sys.argv[2])
+elif sys.argv[1:2] == ["policy"]:
+    policy(pathlib.Path(sys.argv[2]))
 else:
     texts()
