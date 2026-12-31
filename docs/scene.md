@@ -682,7 +682,7 @@ A line with an `actor` moves its mouth. Without a recording, or for a track of y
 "say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
 ```
 
-A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. `style` is `talk`, `whisper`, `shout` or `sing`.
+A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. In English a text is read as it is spoken: `BM` and `API` by the names of their letters, `115` and `2027` as numbers, `%`, `$` and `&` as words, and the dot of `bloodymary.dev` as "dot". `STOP` stays a word; up to three capitals are letters unless they are a common word, such as `NOW`. With another `voice.language` every letter is a sound. `style` is `talk`, `whisper`, `shout` or `sing`.
 
 The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. A key of the actor for the slot goes before speech, until a key with `"@auto"`. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
 ## Changing a scene
