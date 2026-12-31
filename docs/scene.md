@@ -1275,6 +1275,8 @@ Contents: [Install](#install) · [Which output](#which-output) · [The commands 
 
 The skills folder can be a symbolic link. `bm skill --install` refuses links at `bloodymary` or along any path it writes inside it, even with `--force`.
 
+An update replaces only files that still match the hashes in `.bm-skill.json`. Keep this record. Use `--force` only if you want to replace changed or untracked files and the record itself.
+
 ## Which output
 
 | For | Render | |
