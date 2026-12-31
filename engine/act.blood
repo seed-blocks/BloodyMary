@@ -773,6 +773,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
     if run.claims[LEG_F] {
         run.front = stands(s, run, true)
         run.back = stands(s, run, false)
+        alternate(mut run.front, mut run.back, s.reach())
     }
     s.keep(run, mut n, at)
 }
@@ -864,6 +865,49 @@ priv fn stands(s: Stage, r: Run, front: bool) -> Vec<Stand> {
         }
     }
     out
+}
+
+/// The first step on the ground from a foot that stands, by where it ends in the list.
+priv fn first_step(list: Vec<Stand>) -> Option<u64> {
+    for k in 1..list.len() {
+        if list[k].air || list[k - 1].air { return .None }
+        if list[k].x != list[k - 1].x { return .Some(k) }
+    }
+    .None
+}
+
+/// Lets the feet take turns when both take a step at once, so that one of them always stands.
+priv fn alternate(mut a: Vec<Stand>, mut b: Vec<Stand>, unit: f64) {
+    let .Some(i) = first_step(a) else { return }
+    let .Some(k) = first_step(b) else { return }
+    if a[i].t <= b[k].t { follow_on(mut a, i, mut b, k, unit) } else { follow_on(mut b, k, mut a, i, unit) }
+}
+
+/// The table ticks that a step of `far` takes at least.
+priv fn step_ticks(far: f64, unit: f64) -> f64 { bm.num.max(3.0, 30.0 * bm.num.sqrt0(bm.num.abs(far) / unit / 10.0)) }
+
+priv fn follow_on(mut a: Vec<Stand>, i: u64, mut b: Vec<Stand>, k: u64, unit: f64) {
+    if b[k - 1].t >= a[i].t { return }
+    let from = a[i - 1].t
+    a[i].t = from + bm.num.min(a[i].t - from, bm.num.max(step_ticks(a[i].x - a[i - 1].x, unit), 0.75 * (a[i].t - from)))
+    let turn = a[i].t
+    let least = turn + bm.num.max(step_ticks(b[k].x - b[k - 1].x, unit), 0.6 * (b[k].t - b[k - 1].t))
+    // It is down again before the other one goes on.
+    let m = i + 1
+    while m < a.len() && !a[m].air && a[m].x == a[m - 1].x { m += 1 }
+    if m < a.len() { least = bm.num.min(least, bm.num.max(turn + 3.0, a[m - 1].t)) }
+    b.push(Stand { t: turn, ..b[k - 1] })
+    let j = b.len() - 1
+    while j > k {
+        b.swap(j - 1, j)
+        j -= 1
+    }
+    // What this foot does afterwards moves up as far as it has to.
+    for m in k + 1..b.len() {
+        if b[m].t >= least { break }
+        b[m].t = least
+        least += 0.5
+    }
 }
 
 // ---- one tick ----
