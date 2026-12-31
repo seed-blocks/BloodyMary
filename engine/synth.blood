@@ -1,0 +1,278 @@
+/// What sounds are made of: noise, filters, envelopes and resonances. `bm.foley` and `bm.music` put them together.
+namespace bm.synth
+
+pub const RATE: u32 = 48000
+pub const SR: f64 = 48000.0
+
+pub fn samples(seconds: f64) -> u64 { bm.num.clamp(seconds * SR, 0.0, 1.0e10).round().to_u64() }
+
+/// The frequency of a MIDI note.
+pub fn pitch(note: f64) -> f64 { 440.0 * std.f64.exp2((note - 69.0) / 12.0) }
+
+/// `x` with the peaks rounded off.
+pub fn soft(x: f64) -> f64 { x / (1.0 + bm.num.abs(x)) * 1.5 }
+
+// ---- chance ----
+
+/// White noise that a seed repeats exactly.
+@derive(Copy)
+pub struct Noise { s: u32 }
+
+@overflow(wrap)
+pub fn Noise.new(seed: u32, salt: u32) -> Noise {
+    let h = seed * 2654435761u32 + salt * 1597334677u32 + 374761393u32
+    h = (h ^ (h >> 15)) * 2246822519u32
+    h = (h ^ (h >> 13)) * 3266489917u32
+    h = h ^ (h >> 16)
+    Noise { s: if h == 0 { 1 } else { h } }
+}
+
+/// From -1 to 1.
+@inline
+pub fn Noise.next(mut n: Noise) -> f64 {
+    let s = n.s
+    s = s ^ (s << 13)
+    s = s ^ (s >> 17)
+    s = s ^ (s << 5)
+    n.s = s
+    s.to_i32().to_f64() * 0.0000000004656612873077393
+}
+
+pub fn Noise.range(mut n: Noise, lo: f64, hi: f64) -> f64 { lo + (hi - lo) * (n.next() * 0.5 + 0.5) }
+
+/// A line that wanders between -1 and 1, `speed` new places in a second.
+pub struct Drift { n: Noise, a: f64, b: f64, u: f64, step: f64 }
+
+pub fn Drift.new(move n: Noise, speed: f64) -> Drift {
+    let a = n.next()
+    let b = n.next()
+    Drift { n, a, b, u: 0.0, step: speed / SR }
+}
+
+pub fn Drift.next(mut d: Drift) -> f64 {
+    d.u += d.step
+    if d.u >= 1.0 {
+        d.u -= 1.0
+        d.a = d.b
+        d.b = d.n.next()
+    }
+    d.a + (d.b - d.a) * (d.u * d.u * (3.0 - 2.0 * d.u))
+}
+
+// ---- filters ----
+
+/// A state-variable filter that stays stable while its frequency moves.
+@derive(Copy)
+pub struct Svf { a1: f64, a2: f64, a3: f64, k: f64, x: f64, y: f64 }
+
+/// What a filter lets through.
+@derive(Copy, std.Eq)
+pub enum Pass { Low, Band, High }
+
+pub fn Svf.new(hz: f64, q: f64) -> Svf {
+    let f = Svf { a1: 0.0, a2: 0.0, a3: 0.0, k: 1.0, x: 0.0, y: 0.0 }
+    f.tune(hz, q)
+    f
+}
+
+pub fn Svf.tune(mut f: Svf, hz: f64, q: f64) {
+    let g = std.f64.tan(bm.num.PI * bm.num.clamp(hz, 5.0, 21000.0) / SR)
+    f.k = 1.0 / bm.num.max(q, 0.1)
+    f.a1 = 1.0 / (1.0 + g * (g + f.k))
+    f.a2 = g * f.a1
+    f.a3 = g * f.a2
+}
+
+@inline
+pub fn Svf.run(mut f: Svf, v: f64, pass: Pass) -> f64 {
+    let v3 = v - f.y
+    let band = f.a1 * f.x + f.a2 * v3
+    let low = f.y + f.a2 * f.x + f.a3 * v3
+    f.x = 2.0 * band - f.x
+    f.y = 2.0 * low - f.y
+    match pass {
+        .Low => low,
+        .Band => band * f.k,
+        .High => v - f.k * band - low,
+    }
+}
+
+// ---- envelopes ----
+
+/// Rises for `rise` seconds, holds, and then falls to a third in each `fall` seconds.
+@derive(Copy)
+pub struct Env { rise: f64 = 0.001, hold: f64 = 0.0, fall: f64 = 0.2 }
+
+pub fn Env.at(e: Env, t: f64) -> f64 {
+    if t < 0.0 { return 0.0 }
+    if t < e.rise { let u = t / e.rise; return u * u * (3.0 - 2.0 * u) }
+    let u = t - e.rise - e.hold
+    if u <= 0.0 { 1.0 } else { std.f64.exp(-u / e.fall) }
+}
+
+/// Seconds until next to nothing is left.
+pub fn Env.length(e: Env) -> f64 { e.rise + e.hold + 7.5 * e.fall }
+
+/// Samples between two looks at an envelope or a moving filter. Values between are on a line.
+const HOP: u64 = 16
+
+// ---- layers of a sound ----
+
+/// Filtered noise. The filter moves from `from` to `to` over the length of the envelope.
+@derive(Copy)
+pub struct Hiss {
+    seed: u32, at: f64 = 0.0, gain: f64 = 1.0, from: f64, to: f64, q: f64 = 0.7, pass: Pass = .Band, env: Env = Env {}
+    /// 0 is the same noise in both ears and 1 is two noises.
+    width: f64 = 0.5
+    /// How much a wandering line, `flutter_speed` places a second, cuts into it.
+    flutter: f64 = 0.0, flutter_speed: f64 = 12.0
+}
+
+pub fn hiss(mut out: bm.wav.Stereo, h: Hiss) {
+    let first = samples(h.at)
+    if first >= out.len() { return }
+    let whole = h.env.length()
+    let n = std.num.min(samples(whole), out.len() - first)
+    let (a, b, c) = (Noise.new(h.seed, 11), Noise.new(h.seed, 23), Noise.new(h.seed, 37))
+    let drift = Drift.new(Noise.new(h.seed, 41), h.flutter_speed)
+    let (fl, fr) = (Svf.new(h.from, h.q), Svf.new(h.from, h.q))
+    let (same, own) = (bm.num.sqrt0(1.0 - h.width), bm.num.sqrt0(h.width))
+    // Narrow bands of noise are quiet, so they are lifted to a like loudness.
+    let lift = h.gain * (if h.pass is .Band { bm.num.sqrt0(9000.0 / bm.num.max(bm.num.max(h.from, h.to), 60.0) * h.q) } else { 1.0 })
+    let ratio = bm.num.div_or(h.to, h.from, 1.0)
+    let e = h.env.at(0.0)
+    let i: u64 = 0
+    while i < n {
+        let end = std.num.min(i + HOP, n)
+        let t = end.to_f64() / SR
+        let next = h.env.at(t)
+        if ratio != 1.0 {
+            let hz = h.from * std.f64.pow(ratio, bm.num.unit(t / whole))
+            fl.tune(hz, h.q)
+            fr.tune(hz, h.q)
+        }
+        let step = (next - e) / HOP.to_f64()
+        while i < end {
+            e += step
+            let mid = c.next() * same
+            let cut = if h.flutter > 0.0 { 1.0 - h.flutter * (0.5 + 0.5 * drift.next()) } else { 1.0 }
+            let g = lift * e * cut
+            out.l[first + i] += (fl.run(mid + a.next() * own, h.pass) * g).to_f32()
+            out.r[first + i] += (fr.run(mid + b.next() * own, h.pass) * g).to_f32()
+            i += 1
+        }
+        e = next
+    }
+}
+
+/// A sine that glides from one frequency to another, `glide` seconds for two thirds of the way.
+@derive(Copy)
+pub struct Tone {
+    at: f64 = 0.0, gain: f64 = 1.0, from: f64, to: f64, glide: f64 = 0.03, env: Env = Env {}, pan: f64 = 0.0
+    /// Rounds the wave off, which adds overtones that small speakers can play.
+    drive: f64 = 0.0
+}
+
+pub fn tone(mut out: bm.wav.Stereo, h: Tone) {
+    let first = samples(h.at)
+    if first >= out.len() { return }
+    let n = std.num.min(samples(h.env.length()), out.len() - first)
+    let (gl, gr) = ears(h.pan)
+    let (phase, e) = (0.0f64, h.env.at(0.0))
+    let near = std.f64.exp(-1.0 / (bm.num.max(h.glide, 0.0001) * SR))
+    let hz = h.from
+    let i: u64 = 0
+    while i < n {
+        let end = std.num.min(i + HOP, n)
+        let next = h.env.at(end.to_f64() / SR)
+        let step = (next - e) / HOP.to_f64()
+        while i < end {
+            e += step
+            hz = h.to + (hz - h.to) * near
+            phase += hz / SR
+            if phase >= 1.0 { phase -= phase.floor() }
+            let x = sine(phase)
+            if h.drive > 0.0 { x = soft(x * (1.0 + h.drive)) / soft(1.0 + h.drive) }
+            let v = x * e * h.gain
+            out.l[first + i] += (v * gl).to_f32()
+            out.r[first + i] += (v * gr).to_f32()
+            i += 1
+        }
+        e = next
+    }
+}
+
+/// The sine of a phase from 0 to 1, to within 0.00002.
+@inline
+pub fn sine(u: f64) -> f64 {
+    let x = if u < 0.25 { u } else if u < 0.75 { 0.5 - u } else { u - 1.0 }
+    let a = x * bm.num.TAU
+    let s = a * a
+    a * (1.0 + s * (-0.16666666666666666 + s * (0.008333333333333333 + s * (-0.0001984126984126984 + s * 0.0000027557319223985893))))
+}
+
+/// A resonance: how high, how loud, and the seconds in which it falls to a third.
+@derive(Copy)
+pub struct Mode { hz: f64, gain: f64, fall: f64 }
+
+/// What rings after a strike. The two ears hear each part a little apart in pitch, so it shimmers.
+pub fn ring(mut out: bm.wav.Stereo, at: f64, modes: [Mode], gain: f64, spread: f64 = 0.0006, attack: f64 = 0.0008) {
+    let first = samples(at)
+    if first >= out.len() { return }
+    let room = out.len() - first
+    let rise = std.num.max(samples(attack), 1)
+    for m in modes {
+        if m.hz >= 20000.0 || m.gain * gain == 0.0 { continue }
+        let n = std.num.min(samples(m.fall * 7.5), room)
+        let r = std.f64.exp(-1.0 / (m.fall * SR))
+        // Each part is a point that turns and shrinks, so it takes no sine for each sample.
+        let (wl, wr) = (bm.num.TAU * m.hz * (1.0 - spread) / SR, bm.num.TAU * m.hz * (1.0 + spread) / SR)
+        let (sl, cl) = (std.f64.sin(wl) * r, std.f64.cos(wl) * r)
+        let (sr, cr) = (std.f64.sin(wr) * r, std.f64.cos(wr) * r)
+        let (xl, yl, xr, yr) = (m.gain * gain, 0.0f64, m.gain * gain, 0.0f64)
+        for i in 0..n {
+            let g = if i < rise { i.to_f64() / rise.to_f64() } else { 1.0 }
+            out.l[first + i] += (yl * g).to_f32()
+            out.r[first + i] += (yr * g).to_f32()
+            let (a, b) = (xl * cl - yl * sl, xl * sl + yl * cl)
+            xl = a
+            yl = b
+            let (c, d) = (xr * cr - yr * sr, xr * sr + yr * cr)
+            xr = c
+            yr = d
+        }
+    }
+}
+
+/// How loud each ear hears what is at `pan`. The middle is 1 for both, and the power stays the same.
+pub fn ears(pan: f64) -> (f64, f64) {
+    let p = bm.num.clamp(pan, -1.0, 1.0)
+    (bm.num.sqrt0(1.0 - p), bm.num.sqrt0(1.0 + p))
+}
+
+/// Brings the loudest sample to `peak`, and lets the last `tail` seconds fade out.
+pub fn finish(mut s: bm.wav.Stereo, peak: f64, tail: f64) {
+    let top: f64 = 0.0
+    for x in s.l { top = bm.num.max(top, bm.num.abs(x.to_f64())) }
+    for x in s.r { top = bm.num.max(top, bm.num.abs(x.to_f64())) }
+    let g = bm.num.div_or(peak, top, 0.0)
+    let n = s.len()
+    let last = std.num.min(std.num.max(samples(tail), 1), n)
+    for i in 0..n {
+        let left = bm.num.min((n - 1 - i).to_f64() / last.to_f64(), 1.0)
+        let k = g * left * left
+        s.l[i] = (s.l[i].to_f64() * k).to_f32()
+        s.r[i] = (s.r[i].to_f64() * k).to_f32()
+    }
+}
+
+/// Adds `s` to a mix from sample `at` on.
+pub fn add(mut out: bm.wav.Stereo, s: bm.wav.Stereo, at: u64, gain: f64, pan: f64) {
+    if at >= out.len() { return }
+    let (gl, gr) = ears(pan)
+    let (a, b) = ((gl * gain).to_f32(), (gr * gain).to_f32())
+    for i in 0..std.num.min(s.len(), out.len() - at) {
+        out.l[at + i] += s.l[i] * a
+        out.r[at + i] += s.r[i] * b
+    }
+}

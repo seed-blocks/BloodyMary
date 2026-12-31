@@ -1,0 +1,119 @@
+/// How loud a mix is to people (ITU-R BS.1770, with both of its gates), and the last stage that keeps it in range.
+namespace bm.loudness
+
+/// The two weighting filters of the standard, at 48 kHz.
+@derive(Copy)
+priv struct Weigh { x1: f64, x2: f64, y1: f64, y2: f64, z1: f64, z2: f64 }
+
+@inline
+priv fn Weigh.run(mut w: Weigh, x: f64) -> f64 {
+    let y = 1.53512485958697 * x - 2.69169618940638 * w.x1 + 1.19839281085285 * w.x2 + 1.69065929318241 * w.y1 - 0.73248077421585 * w.y2
+    let z = y - 2.0 * w.y1 + w.y2 + 1.99004745483398 * w.z1 - 0.99007225036621 * w.z2
+    w.x2 = w.x1
+    w.x1 = x
+    w.y2 = w.y1
+    w.y1 = y
+    w.z2 = w.z1
+    w.z1 = z
+    z
+}
+
+const TENTH: u64 = 4800
+
+/// Loudness units below full scale of samples `from` up to `to`, or `.None` for silence.
+pub fn lufs(s: bm.wav.Stereo, from: u64, to: u64) -> Option<f64> {
+    let (a, b) = (Weigh { x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0, z1: 0.0, z2: 0.0 }, Weigh { x1: 0.0, x2: 0.0, y1: 0.0, y2: 0.0, z1: 0.0, z2: 0.0 })
+    let tenths: Vec<f64> = []
+    let (sum, n) = (0.0f64, 0u64)
+    for i in from..to {
+        let (x, y) = (a.run(s.l[i].to_f64()), b.run(s.r[i].to_f64()))
+        sum += x * x + y * y
+        n += 1
+        if n == TENTH { tenths.push(sum); sum = 0.0; n = 0 }
+    }
+    // What is shorter than a block is measured as the block it would be in.
+    if tenths.len() < 4 {
+        tenths.push(sum)
+        while tenths.len() < 4 { tenths.push(0.0) }
+    }
+    let blocks: Vec<f64> = [(tenths[i] + tenths[i + 1] + tenths[i + 2] + tenths[i + 3]) / (4 * TENTH).to_f64() for i in 0..tenths.len() - 3]
+    let .Some(all) = gated(blocks, 0.00000011724653) else { return .None }
+    // Ten units under the first answer.
+    let .Some(heard) = gated(blocks, all * 0.1) else { return .None }
+    .Some(-0.691 + 10.0 * std.f64.log10(heard))
+}
+
+/// The mean power of the blocks above `least`.
+priv fn gated(blocks: Vec<f64>, least: f64) -> Option<f64> {
+    let (sum, n) = (0.0f64, 0.0f64)
+    for b in blocks { if b > least { sum += b; n += 1.0 } }
+    if n > 0.0 { .Some(sum / n) } else { .None }
+}
+
+pub fn peak(s: bm.wav.Stereo) -> f64 {
+    let top: f64 = 0.0
+    for i in 0..s.len() { top = bm.num.max(top, bm.num.max(bm.num.abs(s.l[i].to_f64()), bm.num.abs(s.r[i].to_f64()))) }
+    top
+}
+
+/// The gain at each sample that keeps `drive` times the mix under `ceiling`. It goes down before a peak comes, without a
+/// step, and comes back slowly.
+pub fn limits(s: bm.wav.Stereo, drive: f64, ceiling: f64) -> Vec<f32> {
+    let n = s.len()
+    let ahead: u64 = 192
+    let out: Vec<f32> = Vec.filled(n, 1.0f32)
+    // The lowest gain that any of the next samples needs, held from behind.
+    let marks: Vec<(u64, f64)> = []
+    let head: u64 = 0
+    // Samples from the end: `marks` keeps rising needs, the lowest at its head.
+    for j in 0..n {
+        let i = n - 1 - j
+        let top = drive * bm.num.max(bm.num.abs(s.l[i].to_f64()), bm.num.abs(s.r[i].to_f64()))
+        if top > ceiling {
+            let need = ceiling / top
+            while marks.len() > head && marks[marks.len() - 1].1 >= need { marks.truncate(marks.len() - 1) }
+            marks.push((i, need))
+        }
+        while head < marks.len() && marks[head].0 > i + ahead { head += 1 }
+        out[i] = if head < marks.len() { marks[head].1.to_f32() } else { 1.0f32 }
+        if head == marks.len() { marks.clear(); head = 0 }
+    }
+    // Slow to come back, and then the mean of the last `ahead` gains, none of which is over what this sample needs.
+    let back = 1.0 - std.f64.exp(-1.0 / (0.12 * bm.synth.SR))
+    let g: f64 = 1.0
+    let ring: Vec<f64> = Vec.filled(ahead, 1.0)
+    let sum = ahead.to_f64()
+    for i in 0..n {
+        g = bm.num.min(out[i].to_f64(), g + (1.0 - g) * back)
+        let k = i % ahead
+        sum += g - ring[k]
+        ring[k] = g
+        out[i] = bm.num.min(sum / ahead.to_f64(), 1.0).to_f32()
+    }
+    out
+}
+
+/// Brings a mix to `target` LUFS, times `volume`, with no sample over `ceiling`. Silence stays silent, and
+/// nothing is raised by more than `most` times. The answer is the loudness it has then.
+pub fn master(mut s: bm.wav.Stereo, target: f64, volume: f64, ceiling: f64, most: f64) -> f64 {
+    let n = s.len()
+    let .Some(before) = lufs(s, 0, n) else { return -200.0 }
+    let drive = bm.num.min(std.f64.pow(10.0, (target - before) / 20.0), most)
+    let gains = limits(s, drive, ceiling)
+    // Holding the peaks down makes the mix quieter, so it is asked once how much, and driven that much harder.
+    let held = bm.wav.Stereo.new(n)
+    for i in 0..n {
+        let g = drive * gains[i].to_f64()
+        held.l[i] = (s.l[i].to_f64() * g).to_f32()
+        held.r[i] = (s.r[i].to_f64() * g).to_f32()
+    }
+    let lost = if drive < most { (target - (lufs(held, 0, n) ?? target)) } else { 0.0 }
+    drive *= std.f64.pow(10.0, bm.num.clamp(lost * 1.3, 0.0, 3.0) / 20.0)
+    gains = limits(s, drive * volume, ceiling)
+    for i in 0..n {
+        let g = drive * volume * gains[i].to_f64()
+        s.l[i] = bm.num.clamp(s.l[i].to_f64() * g, -ceiling, ceiling).to_f32()
+        s.r[i] = bm.num.clamp(s.r[i].to_f64() * g, -ceiling, ceiling).to_f32()
+    }
+    lufs(s, 0, n) ?? -200.0
+}

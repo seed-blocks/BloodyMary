@@ -332,15 +332,16 @@ pub struct Opened {
 priv fn bad_json(path: str, why: str) -> bmcli.Failure { bmcli.failure(bmcli.INVALID, "bad_json", "$path: $why") }
 
 /// Reads a scene file, with the packs that it uses and the assets that it names.
-pub fn open(path: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Env } fails { bmcli.Failure } {
+pub fn open(path: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     open_text(path, bmcli.command.read_text(path)?, lib)?
 }
 
 /// The same for the text that `path` holds or is about to hold.
-pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Env } fails { bmcli.Failure } {
+pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
+    let voice = bmcli.voice.takes(path, text)?
     if !bm.pack.wanted(text) {
-        let got = bm.beats.read(text) catch { e => fail bad_json(path, e.message) }
-        return filled(Opened { scene: got.scene, notes: got.notes, files: bm.check.Assets.none(), merged: .None, bytes: 0 }, path)
+        let got = bm.beats.read_with(text, voice) catch { e => fail bad_json(path, e.message) }
+        return filled(Opened { scene: got.scene, notes: got.notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0 }, path)
     }
     let value = std.json.Value.parse(text) catch { e => fail bad_json(path, e.format_in(std.bytes.of_str(text))) }
     let g = gather(path, move value, lib)
@@ -348,7 +349,7 @@ pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.s
     if g.notes.errors > 0 {
         return Opened { scene: .None, notes: g.notes.items, files: bm.check.Assets.none(), merged: .None, bytes: g.bytes }
     }
-    let got = bm.beats.read_value(m.value) catch {
+    let got = bm.beats.read_value_with(m.value, voice) catch {
         e => {
             let at = bm.check.Note { level: .Error, code: .OutOfRange, path: e.path.clone(), message: "", hint: "" }
             m.trace(mut at)
@@ -357,11 +358,11 @@ pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.s
     }
     let notes = g.notes.items
     for x in got.notes { let y = x.clone(); m.trace(mut y); notes.push(y) }
-    filled(Opened { scene: got.scene, notes, files: bm.check.Assets.none(), merged: .Some(m), bytes: g.bytes }, path)
+    filled(Opened { scene: got.scene, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .Some(m), bytes: g.bytes }, path)
 }
 
 /// Reads the assets. A file that cannot be read is left out, and has a note with every other problem.
-priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs } {
+priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     let .Some(scene) = o.scene else { return o }
     let list = scene.assets.clone()
     let folder = folder_of(path)
@@ -370,7 +371,8 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs } {
         // What the scene names itself can be anywhere.
         let own = bm.pack.File { path: if a.path.starts_with("data:") { a.path.clone() } else { std.path.join(folder, a.path) }, root: "" }
         let from: Option<bm.pack.File> = if o.merged is .Some(m) { m.files.lookup(a.id) } else { .None }
-        let .Some(got) = asset(from ?? own) else {
+        let source = from ?? own
+        let .Some(got) = asset(source) else {
             let x = bm.check.Note {
                 level: .Error, code: .BadAsset, path: "/assets/$i/path", message: "a link takes \"${a.path}\" out of the folder of its pack",
                 hint: "put the file itself there",
@@ -381,7 +383,7 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs } {
         }
         if got.is_empty() { continue }
         if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += got.len() }
-        o.files.files.insert(a.id.clone(), got)
+        o.files.files.insert(a.id.clone(), if a.kind is .Audio { bmcli.sound.as_wav(source.path, move got) } else { got })
     }
     o
 }

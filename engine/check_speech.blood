@@ -1,0 +1,161 @@
+/// Mouths: which slot and jaw a rig has for them, and what they do while someone speaks.
+namespace bm.check
+
+/// The names under which each shape is looked for in a rig that does not say.
+priv fn shape_names(m: bm.speech.Mouth) -> Vec<str> {
+    match m { .Rest => ["rest"], .M => ["m", "closed", "rest"], .F => ["f", "e"], .E => ["e", "a", "o"], .O => ["o", "a", "e"], .A => ["a", "open", "o", "e"] }
+}
+
+const SHAPES: [bm.speech.Mouth; 6] = [.Rest, .M, .F, .E, .O, .A]
+
+/// The parts of a rig that speak: a slot with an attachment for each shape, where -1 leaves it alone, and a jaw.
+priv struct Voicebox { slot: i32, names: Vec<f64>, jaw: Option<bm.model.BoneAdd> }
+
+priv fn voicebox(mut n: Notes, r: bm.spec.Rig, rig: bm.model.Rig, rn: RigNames, at: str) -> Voicebox {
+    let q = r.speech.clone() ?? bm.spec.Speech {}
+    let here = "$at/speech"
+    let out = Voicebox { slot: -1, names: Vec.filled(6, -1.0), jaw: .None }
+    if q.slot is .Some(id) { out.slot = (n.find(rn.slots, id, "slot", here, "slot") ?? 0).to_i32() }
+    else if rn.slots.index.lookup("mouth") is .Some(i) { out.slot = i.to_i32() }
+    if q.jaw is .Some(id) {
+        if n.find(rn.bones, id, "bone", here, "jaw") is .Some(b) { out.jaw = .Some(bone_add(mut n, b, q.open, "$here/open")) }
+    }
+    let known = Names.new()
+    for m in ["rest", "a", "e", "o", "m", "f"] { let _ = known.intern(m) }
+    for id in q.shapes.keys_view() { let _ = n.find(known, id, "mouth shape", "$here/shapes", esc(id)) }
+    if out.slot < 0 {
+        if !q.shapes.is_empty() { n.err(.UnknownRef, "$here/slot", "the shapes need a slot, and no slot is called \"mouth\"") }
+        return out
+    }
+    let slot = out.slot.to_u32()
+    if rig.default_skin.to_u64() >= rig.skins.len() { return out }
+    let base = rig.skins[rig.default_skin.to_u64()].parts
+    let normal = rig.slots[out.slot.to_u64()].name
+    for i in 0..6u64 {
+        let own: str = ["rest", "m", "f", "e", "o", "a"][i].clone()
+        if q.shapes.lookup(own) is .Some(name) {
+            out.names[i] = n.attachment(rig, rn, slot, name, "$here/shapes", own).to_f64()
+            continue
+        }
+        for name in shape_names(SHAPES[i]) {
+            // A shape that the rig names stands in for those it does not have.
+            if q.shapes.lookup(name) is .Some(other) && rn.attachments.index.lookup(other) is .Some(k) { out.names[i] = k.to_f64(); break }
+            if rn.attachments.index.lookup(name) is .Some(k) && base.contains(part_key(slot, k)) { out.names[i] = k.to_f64(); break }
+        }
+        // Lips meet in the mouth that the face has anyway.
+        if SHAPES[i] is .M && out.names[i] < 0.0 { out.names[i] = normal.to_f64() }
+    }
+    out
+}
+
+priv fn Voicebox.speaks(v: Voicebox) -> bool { v.jaw.is_some() || (v.names[3] >= 0.0 && v.names[3] != v.names[1]) }
+
+/// One stretch of speech, ready to be laid on the mouth.
+priv struct Talk { start: i64, looks: Vec<bm.speech.Look> }
+
+priv fn say_of(
+    mut n: Notes, q: bm.spec.Say, audio: Option<bm.model.Audio>, fps: f64, whole: f64, at: str,
+) -> Option<Talk> {
+    let words: Vec<bm.speech.Beat> = []
+    if q.text is .Some(text) {
+        if text.len() > 5000 { n.err(.OutOfRange, "$at/text", "a text has 5000 characters at most", "split it"); return .None }
+        words = bm.speech.spell(text, q.style)
+    } else if q.track is .None { n.err(.OutOfRange, at.clone(), "say what: give a text, a track or both"); return .None }
+    let (start, room) = (q.start ?? 0, bm.num.max(whole, 1.0))
+    if q.track is .Some(id) {
+        let known = Names.new()
+        let index: Option<u64> = .None
+        if audio is .Some(a) { for i in 0..a.tracks.len() { let _ = known.intern(a.tracks[i].id); if a.tracks[i].id == id { index = .Some(i) } } }
+        let .Some(i) = index else { let _ = n.find(known, id, "track", at, "track"); return .None }
+        let .Some(a) = audio else { return .None }
+        let t = a.tracks[i]
+        let wav = a.files[t.file.to_u64()].wav
+        let from = q.start ?? (0.0 + t.start).to_i64()
+        let skip = (0.0 + t.offset + from.to_f64() - t.start) / fps
+        let long = bm.num.min(if t.length >= bm.model.NO_END { wav.seconds() * fps - t.offset } else { 0.0 + t.length }, room)
+        let left = bm.num.max(long - (from.to_f64() - t.start), 0.0)
+        let ticks = bm.num.min(if q.duration is .Some(d) { n.ticks(d, at, "duration") } else { left.ceil() }, room)
+        let _ = n.tick(from, at, "start")
+        if skip < 0.0 { n.err(.OutOfRange, "$at/start", "the mouth starts before its track"); return .None }
+        let list = bm.speech.levels(wav, skip, ticks.to_u64(), fps)
+        return .Some(Talk { start: from, looks: if words.is_empty() { bm.speech.follow(list, q.style) } else { bm.speech.fitted(words, list, q.style) } })
+    }
+    let _ = n.tick(start, at, "start")
+    let ticks = bm.num.min(if q.duration is .Some(d) { n.ticks(d, at, "duration") } else { (bm.speech.seconds(words) * fps).ceil() }, room)
+    .Some(Talk { start, looks: bm.speech.over(words, ticks.to_u64(), q.style) })
+}
+
+priv fn key(t: i64, v: f64) -> bm.model.ChannelKey {
+    bm.model.ChannelKey { t: bm.num.Coord.check(bm.num.clamp(t.to_f64(), 0.0, 1000000.0)) ?? 0.0, v: bm.num.Val.check(v) ?? 0.0 }
+}
+
+/// Lays stretches of speech on a mouth, later ones over earlier ones.
+priv fn mouth(move box: Voicebox, move talks: Vec<Talk>) -> bm.model.Speech {
+    talks.sort_by { a, b => a.start.cmp(b.start) }
+    let (names, open): (Vec<bm.model.ChannelKey>, Vec<bm.model.ChannelKey>) = ([], [])
+    for i in 0..talks.len() {
+        let q = talks[i]
+        let stop = if i + 1 < talks.len() { talks[i + 1].start } else { 2000000i64 }
+        let (shape, wide) = (-2.0f64, -1.0f64)
+        for k in 0..=q.looks.len() {
+            let t = q.start + k.to_i64()
+            if t >= stop { break }
+            let last = k == q.looks.len()
+            let v = if last { -1.0 } else { box.names[match q.looks[k].mouth { .Rest => 0, .M => 1, .F => 2, .E => 3, .O => 4, .A => 5 }] }
+            let w = if last { 0.0 } else { q.looks[k].open }
+            if v != shape { names.push(key(t, v)); shape = v }
+            // The jaw takes one tick from width to width, and rests between.
+            if (w != wide || last) && k > 0 && open[open.len() - 1].t < (t - 1).to_f64() { open.push(key(t - 1, wide)) }
+            if w != wide || last { open.push(key(t, w)); wide = w }
+        }
+    }
+    bm.model.Speech {
+        slot: box.slot, names: bm.model.Channel { prop: .SlotName, target: std.num.max(box.slot, 0).to_u32(), keys: names },
+        jaw: box.jaw, open: bm.model.Channel { prop: .X, target: 0, keys: open },
+    }
+}
+
+priv fn compile_speech(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, audio: Option<bm.model.Audio>, spans: Vec<bm.voice.Span>, rigs: Vec<bm.model.Rig>,
+    names: Vec<RigNames>, mut actors: Vec<bm.model.Actor>,
+) {
+    for i in 0..s.rigs.len() { if s.rigs[i].speech.is_some() && !rigs[i].bones.is_empty() { let _ = voicebox(mut n, s.rigs[i], rigs[i], names[i], "/rigs/$i") } }
+    let fps = bm.num.clamp(s.canvas.fps.to_f64(), 1.0, 240.0)
+    let whole = bm.num.clamp(s.duration.to_f64(), 1.0, MAX_TICKS)
+    let talks: Vec<Vec<Talk>> = [[] for _ in s.actors]
+    let asked: Vec<bool> = [!a.say.is_empty() for a in s.actors]
+    for i in 0..s.actors.len() {
+        for k in 0..s.actors[i].say.len() {
+            if say_of(mut n, s.actors[i].say[k], audio, fps, whole, "/actors/$i/say/$k") is .Some(t) { talks[i].push(t.clone()) }
+        }
+    }
+    let spoken: Vec<str> = []
+    if audio is .Some(a) { for t in a.tracks { if t.spoken { spoken.push(t.id.clone()) } } }
+    for i in 0..s.lines.len() {
+        let l = s.lines[i]
+        let .Some(id) = l.actor else { continue }
+        let at = "/lines/$i"
+        let .Some(a) = n.find(scope.actors, id, "actor", at, "actor") else { continue }
+        if l.text.len() > 5000 || i >= spans.len() || spans[i].start < 0 { continue }
+        let q = bm.spec.Say {
+            start: .Some(spans[i].start), text: .Some(l.text.clone()), track: if spoken.contains(l.id) { .Some(l.id.clone()) } else { .None },
+            duration: .Some(spans[i].length),
+        }
+        if say_of(mut n, q, audio, fps, whole, at) is .Some(t) { talks[a.to_u64()].push(t.clone()) }
+    }
+    // An actor without a rig has a note of its own, and then the lists do not match.
+    if actors.len() != s.actors.len() { return }
+    for i in 0..actors.len() {
+        if talks[i].is_empty() { continue }
+        let r = actors[i].rig.to_u64()
+        let box = voicebox(mut n, s.rigs[r], rigs[r], names[r], "/rigs/$r")
+        if !box.speaks() {
+            let message = "rig \"${s.rigs[r].id}\" has no mouth that can open"
+            let hint = "give a slot \"mouth\" the attachments a, e, o, m and f, or name them, or a jaw bone, in the rig's `speech`"
+            if asked[i] { n.err(.MissingAttachment, "/actors/$i/say", message, hint) } else { n.warn(.MissingAttachment, "/actors/$i", message, hint) }
+            continue
+        }
+        let made = mouth(move box, std.mem.replace(mut talks[i], []))
+        actors[i].speech = .Some(made)
+    }
+}

@@ -1,0 +1,73 @@
+/// Lines whose recordings are heard and whose lengths move the scene.
+namespace bm.lines_tests
+
+const TALK: str = "{\"canvas\":{\"width\":64,\"height\":64,\"fps\":10},\"duration\":200,\"voice\":{\"voice\":\"v\",\"engine\":\"fast\"},\"lines\":[{\"id\":\"hello\",\"text\":\"Hello there.\",\"start\":\"go+2\"},{\"id\":\"again\",\"text\":\"Hello there.\",\"gap\":5}],\"beats\":{\"go\":3,\"late\":\"again.end+1\"},\"wind\":{\"keys\":[{\"t\":\"hello.end\",\"x\":1},{\"t\":\"late\",\"x\":2}]}}"
+
+/// The takes for `TALK`, `n` samples long at 48 kHz.
+fn take(n: u64) -> bm.voice.Takes fails { std.json.Bad } {
+    let t = bm.voice.Takes.none()
+    let s = bm.wav.Stereo.new(n)
+    for i in 0..n { s.l[i] = (0.4 * std.f64.sin(i.to_f64() * 0.1)).to_f32() }
+    t.files.insert(bm.voice.wants(std.json.Value.parse(TALK)?)[0].key.clone(), bm.wav.write(s, 48000, 0, n))
+    t
+}
+
+fn wind_ticks(t: bm.voice.Takes) -> Vec<i64> fails { bm.beats.Malformed } {
+    let r = bm.beats.read_with(TALK, t)?
+    let .Some(s) = r.scene else { return [] }
+    let .Some(w) = s.wind else { return [] }
+    [k.t for k in w.keys]
+}
+
+test "ticks follow the end of a line, and move when its recording has another length" {
+    // Go is 3, so the first line runs from 5, and the second follows five ticks after it.
+    assert wind_ticks(take(48000)?)? == [15, 31]
+    assert wind_ticks(take(96001)?)? == [26, 53]
+    // The same, when only the length was kept.
+    let known = bm.voice.Takes.none()
+    known.seconds.insert(bm.voice.wants(std.json.Value.parse(TALK)?)[0].key.clone(), 2.0)
+    assert wind_ticks(known)? == [25, 51]
+    // A guess is there before any recording is.
+    let guess = wind_ticks(bm.voice.Takes.none())?
+    assert guess.len() == 2 && guess[0] > 9 && guess[0] < 30
+}
+
+test "a line is heard where it is spoken, and one without a recording is only a warning" {
+    let t = take(48000)?
+    let r = bm.beats.read_with(TALK, t)?
+    let .Some(s) = move r.scene else { assert false; return }
+    let c = bm.check.compile(s, bm.check.Assets { files: Map.new(), voice: t })
+    let .Some(m) = move c.model else { assert false; return }
+    let mix = bm.mix.tracks(m)
+    // Ten ticks a second are 4800 samples each: 5 to 15, and 20 to 30.
+    for (a, b, heard) in [(0u64, 5u64, false), (5, 15, true), (15, 20, false), (20, 30, true), (30, 40, false)] {
+        assert bm.loudness.lufs(mix, a * 4800, b * 4800).is_some() == heard
+    }
+    let bare = bm.check.compile(s, bm.check.Assets.none())
+    assert bare.model.is_some() && bare.notes[0].code == .NoVoice && bare.notes[0].path == "/lines/0" && bare.notes[0].hint.contains("bm voice")
+}
+
+fn key(voice: str) -> str fails { std.json.Bad } {
+    bm.voice.wants(std.json.Value.parse(TALK.replace("\"voice\":\"v\",\"engine\":\"fast\"", voice))?)[0].key.clone()
+}
+
+test "a take belongs to its words, voice, engine and language" {
+    let own = key("\"voice\":\"v\",\"engine\":\"fast\"")?
+    for other in ["\"voice\":\"w\",\"engine\":\"fast\"", "\"voice\":\"v\",\"engine\":\"omni\"", "\"voice\":\"v\",\"engine\":\"fast\",\"language\":\"French\""] { assert key(other)? != own }
+    // The scene and the plain text name the same file.
+    let r = bm.beats.read(TALK)?
+    let .Some(s) = r.scene else { assert false; return }
+    assert bm.voice.wants_of(s)[0].key == own && bm.voice.wants_of(s)[1].key == own
+}
+
+test "lines that stand on each other or take a name twice have notes" {
+    let loop_text = TALK.replace("\"start\":\"go+2\"", "\"start\":\"again.end\"")
+    let r = bm.beats.read(loop_text)?
+    assert r.scene is .None && r.notes[0].code == .Cycle && r.notes[0].path == "/lines/0/start"
+    let lost = bm.beats.read(TALK.replace("hello.end", "hallo.end"))?
+    assert lost.notes[0].code == .UnknownRef && lost.notes[0].hint.contains("hello.end")
+    let twice = bm.beats.read(TALK.replace("\"id\":\"again\"", "\"id\":\"go\"").replace("again.end", "hello.end"))?
+    let .Some(s) = twice.scene else { assert false; return }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert c.notes.find_index({ n => n.code == .DuplicateId && n.path == "/lines/1/id" }) is .Some(_)
+}

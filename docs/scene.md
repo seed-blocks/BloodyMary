@@ -440,6 +440,65 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
 | `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
 
+## Sound
+
+`audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with no sample over -1 dBFS. `examples/sound.json` shows all of it.
+
+```json
+"assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
+"audio": {
+  "volume": 1, "room": 0.5, "auto": true,
+  "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
+              "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
+              "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
+  "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
+  "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+}
+```
+
+- **`tracks`** play files. WAV needs nothing; other formats need `ffmpeg`, and a `data:` URI must hold a WAV. Sounds can come from packs and the library like every asset. Times are ticks. `offset` skips the beginning of the file, `pan` runs from -1 to 1, and `duck` makes room while another track, or everything in `lines`, is heard.
+- **`sounds`** are made from nothing: `whoosh`, `hit`, `boom`, `sword`, `step`, `cloth`, `wind`, `rain`, `fire`, `drone`, `riser`, `sub_drop`, `click`, `pop`, `chime`, `type`, `glitch`, `magic`, `heartbeat`. `pitch` is in semitones. Another `seed` is another take of the same sound. A `whoosh` is loudest after half its length and a `riser` at its end, so start them before the moment they lead to.
+- **`auto`** adds sounds that fit what is seen: footfalls, fast swings, blows, camera impacts, effects, wind, words that fly in and characters that are typed, each from its side of the picture. `auto_volume` sets them all.
+- **`music`** is composed from a `mood` (`calm`, `tense`, `heroic`, `dark`, `playful`, `tender`); `key`, `tempo` and `layers` are optional. A bar starts on every named beat of the scene that is four quarter notes or more from the last one, and the tempo bends a little for it; `"hits": false` turns that off. It makes room for `lines` by itself. Or write `notes`: `{"t": 24, "note": "F#3", "length": 12, "instrument": "pluck", "velocity": 0.8}`, with `pluck`, `pad`, `bass`, `bell`, `lead` and `drum`; a drum's note can be `kick`, `snare`, `hat`, `tom` or `crash`.
+- **`room`** is how much of a hall is heard behind sounds and music. Tracks and voices stay dry.
+
+### Voices
+
+`lines` are spoken by [Vois Studio](https://vois.so):
+
+```json
+"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
+"captions": true,
+"lines": [
+  {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
+  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "cloned_mine", "volume": 1}
+],
+"actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+```
+
+1. `bm voice --list` prints the voices and their engines.
+2. `bm voice scene.json --dry-run` says what it would make and how many characters that is.
+3. `bm voice scene.json` makes the recordings that are missing. It starts Vois Studio's service when it is not running, and stops it again.
+
+Every line is a **beat**: `hello` is its first tick and `hello.end` the tick after its last, so keys, sounds, shots and other lines can follow the voice. A line without `start` follows the line before it after `gap` ticks. Vois Studio gives no times for single words, so make one line for each thing that something else waits for.
+
+Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine and language, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it never makes the same line twice. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
+
+Writing recordings needs a paid Vois plan or export credits. `bm voice` finds the program by `$BM_VOIS`, then on the `PATH`, then in `/Applications/Vois.app`.
+
+`captions` shows each line as a subtitle over the picture, in the first `font` of `assets`.
+
+### Mouths
+
+A line with an `actor` moves its mouth. Without a recording, or for a track of your own, say it on the actor:
+
+```json
+"say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+```
+
+A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. `style` is `talk`, `whisper`, `shout` or `sing`.
+
+The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
 ## Changing a scene
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
@@ -466,9 +525,10 @@ All steps are done or none. The file is written only when the result passes the 
 | `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves |
 | `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
+| `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
 | `empty_scene` | a warning: there is nothing to see |
 
-Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something. With `--json`, an error is one JSON object.
+Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
 
 ## Notes from `bm critique`
 
@@ -507,7 +567,7 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 
 ## Rendering
 
-The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. Output has no sound.
+The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
 
 Two marks help you judge motion from one still (`.png` or `.jpg`):
 
