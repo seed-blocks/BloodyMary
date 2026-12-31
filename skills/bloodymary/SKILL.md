@@ -1,7 +1,7 @@
 ---
 name: bloodymary
 description: Make animated video, motion graphics and animated characters from one JSON scene with the `bm` command (BloodyMary, bloodymary.dev), which checks, criticises, voices and renders its own work without a window. Use it whenever someone wants a finished clip rather than an interface - a promo or launch video, an explainer with a character that talks and gestures, animals that walk or run, kinetic type, an animated chart or counter, a logo that morphs, a fight or action scene, liquids, a sound mix with captions and voice-over, or a transparent overlay (WebM, GIF, APNG, PNG frames) for another video editor - and whenever a `bm` scene file or a character from an earlier video turns up, even if they never name the tool. Not for photoreal footage, real 3D scenes, editing recorded video, or animation inside a web page.
-compatibility: The `bm` binary on the PATH. ffmpeg for MP4 and WebM. Vois Studio for spoken lines (optional).
+compatibility: The `bm` binary on the PATH. ffmpeg for MP4, WebM and sounds that are not WAV. Vois Studio for spoken lines (optional).
 ---
 
 # BloodyMary (`bm`)
