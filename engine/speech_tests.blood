@@ -150,3 +150,45 @@ test "a voice moves the mouth through a talk, and a talk without one moves it by
     for t in 0..90u64 { if t < 4 || t >= 10 { assert "$t ${a[t].0}" == "$t ${b[t].0}" } }
     assert runs(faces(move quiet, 80)).len() > 20
 }
+
+/// Somebody who says a line at tick 24 of the film, with a clock of their own.
+fn timed(ahead: i64, move actions: Vec<bm.spec.Action>) -> bm.spec.Scene {
+    let s = talker()
+    s.duration = 96
+    s.actors[0].ahead = ahead
+    s.actors[0].actions = actions
+    s.actors[0].settle = false
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+    s.actors[0].say = [bm.spec.Say { start: .Some(24), text: .Some("Mama, papa!") }]
+    s
+}
+
+test "lips keep to the sound, whatever the clock of the actor does" {
+    let plain = faces(bm.check.compile(timed(0, []), bm.check.Assets.none()), 90)
+    assert plain[23].0 == plain[0].0 && plain[25].0 != plain[0].0
+    for (ahead, stop) in [(24i64, -1i64), (0, 5), (0, 28)] {
+        let actions: Vec<bm.spec.Action> = []
+        if stop >= 0 { actions.push(bm.spec.Action.Freeze { start: stop, duration: 8 }) }
+        let own = faces(bm.check.compile(timed(ahead, move actions), bm.check.Assets.none()), 90)
+        for t in 0..90u64 { std.test.assert_eq("mouth at $t, ahead $ahead", own[t].0, plain[t].0) }
+    }
+}
+
+test "a voice takes the place of the talk that it falls on, on one clock" {
+    for (start, stays) in [(8i64, false), (60, true)] {
+        // On the screen this talk goes from 6 to 46.
+        let s = timed(24, [bm.spec.Action.Talk { start: .Some(30), duration: .Some(40) }])
+        s.actors[0].say[0].start = .Some(start)
+        let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+        assert m.actors[0].channels.any({ c => c.prop is .Babble }) == stays
+    }
+}
+
+test "words that stand on a moment are said when it is on the screen" {
+    let s = timed(10, [bm.spec.Action.Punch { id: .Some("go"), start: .Some(30) }])
+    let got = bm.beats.read(bm.spec.write(s).replace("\"start\":24", "\"start\":\"go.contact\""))?
+    let .Some(read) = got.scene else { assert false; return }
+    let .Some(m) = bm.check.compile(read, bm.check.Assets.none()).model else { assert false; return }
+    let hit = [x.tick for x in m.moments if x.name == "go.contact"]
+    assert hit.len() == 1 && read.actors[0].say[0].start == .Some(hit[0])
+}

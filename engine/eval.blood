@@ -572,7 +572,7 @@ priv fn local_place(rig: bm.model.Rig, actor: Actor, bone: i32, slot: i32, name:
     svg.tf_identity()
 }
 
-/// The mouth of someone who speaks at `t`. A mouth that a key or a clip has set stays as it is, until "@auto".
+/// The mouth of someone who speaks at tick `t` of the scene, since the sound knows nothing of the actor's clock. A mouth that a key or a clip has set stays as it is, until "@auto".
 priv fn speak(q: bm.model.Speech, t: f64, mut s: State) {
     if bm.channel.sample(q.names, t) is .Some(v) && v >= 0.0 && s.names[q.names.target.to_u64()] == bm.model.NAME_AUTO.to_f64() { s.names[q.names.target.to_u64()] = v }
     let .Some(e) = q.jaw else { return }
@@ -627,7 +627,7 @@ priv fn evaluate(
     for c in a.channels {
         if bm.channel.sample(c, t) is .Some(v) { s.set(c.prop, c.target, v, 1.0) }
     }
-    if a.speech is .Some(q) { speak(q, t, mut s) }
+    if a.speech is .Some(q) { speak(q, tick, mut s) }
     babble(a, t, mut s)
     let face = s.expression.to_i32()
     if face >= 0 {
@@ -793,6 +793,9 @@ priv fn hold(p: Prepared, rig: bm.model.Rig, a: Actor, c: bm.model.Contact, done
     Hold { x: at.x, y: at.y, turn }
 }
 
+/// The tick at which a contact takes hold: the first one for what began before the film.
+priv fn begins(a: bm.model.Actor, c: bm.model.Contact) -> f64 { bm.num.max(a.tick_of(0.0 + c.start), 0.0) }
+
 /// Moves the targets of the chains that are in contact at `t`, in the actor's own time, to the places they hold.
 priv fn pin(
     p: Prepared, index: u64, t: f64, world: svg.Transform, basis: svg.Transform, done: Vec<Actor>, mut iks: Vec<Ik>,
@@ -866,7 +869,7 @@ priv fn walk(mut p: Prepared) {
         w.chains.push([bm.spring.Chain.new() for _ in springs])
         w.tracks.push([bm.spring.Track.new(s.chain.len()) for s in springs])
         holds.push([Option<Hold>.None for _ in a.contacts])
-        for c in a.contacts { starts.push((a.tick_of(0.0 + c.start).to_u64(), i)) }
+        for c in a.contacts { starts.push((begins(a, c).to_u64(), i)) }
         if !springs.is_empty() {
             any = true
             mark(p.model, i, mut sprung)
@@ -891,7 +894,7 @@ priv fn walk(mut p: Prepared) {
             if !now[i] { continue }
             for c in 0..p.model.actors[i].contacts.len() {
                 let contact = p.model.actors[i].contacts[c]
-                if p.model.actors[i].tick_of(0.0 + contact.start) != t.to_f64() { continue }
+                if begins(p.model.actors[i], contact) != t.to_f64() { continue }
                 // The pose without this contact, but with those before it.
                 let a = evaluate(p, i, t.to_f64(), done, mut scratch, mut look)
                 let held = hold(p, p.model.rigs[p.model.actors[i].rig.to_u64()], a, contact, done)
