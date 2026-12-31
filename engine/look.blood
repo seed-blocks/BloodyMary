@@ -85,6 +85,8 @@ pub struct Film {
     /// Ticks on which the camera moves, and whole frames' worth of pixels that it leaves without an equal to compare.
     swung: u64
     blind: f64
+    /// The largest such share on one tick, and the tick.
+    worst: (f64, u64)
     /// The one actor that is asked about, or -1.
     only: i32
     /// Changes that were smaller than all that are kept.
@@ -93,7 +95,7 @@ pub struct Film {
 
 /// `ground` is the picture of the background alone at the same size.
 pub fn Film.new(w: u32, h: u32, from: u64, move ground: Vec<u8>, only: i32 = -1) -> Film {
-    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0, hidden: 0.0, swung: 0, blind: 0.0, only, lost: 0 }
+    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0, hidden: 0.0, swung: 0, blind: 0.0, worst: (0.0, 0), only, lost: 0 }
 }
 
 priv fn grow(mut list: Vec<Run>, t: u64) {
@@ -213,10 +215,10 @@ pub fn Film.add(mut f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame, pixels: 
     for k in 1..4u64 { if f.last.len() >= k + 2 { f.returns(m, t, k) } }
 }
 
-/// Whether the camera brought a pixel where it is, or brought it from outside of the frame, where nobody saw it. Between
-/// fine lines of strong contrast any colour would do, and that says little.
+/// Whether the camera brought a pixel where it is, or brought it from outside of the frame, where nobody saw it. Among
+/// fine lines it is `Loose`: something may have gone there as well. Of strong contrast, any colour would do, and that says nothing.
 @derive(Copy)
-priv enum Carried { Yes, No, Outside, Vague }
+priv enum Carried { Yes, No, Outside, Vague, Loose }
 
 /// The ways from the pixels of shot `to` back to those of shot `from`, one for each speed at which the layers moved, and the
 /// longest of them.
@@ -246,13 +248,13 @@ priv fn Film.carries(f: Film, from: u64, to: u64) -> (Vec<svg.Transform>, f64) {
 priv fn Film.carried(f: Film, from: u64, to: u64, ways: Vec<svg.Transform>, i: u64, j: u64) -> Carried {
     let (w, h) = (f.w.to_i64(), f.h.to_i64())
     let at = (j * f.w.to_u64() + i) * 4
-    let (outside, vague) = (false, false)
+    let (outside, vague, loose) = (false, false, false)
     for way in ways {
         let q = way.apply(i.to_f64() + 0.5, j.to_f64() + 0.5)
         if !(q.x >= 0.0 && q.y >= 0.0 && q.x < w.to_f64() && q.y < h.to_f64()) { outside = true; continue }
         let (x, y) = (q.x.to_i64(), q.y.to_i64())
         // It lies between pixels there, so any colour between those around it will do.
-        let (same, wide) = (true, false)
+        let (same, wide) = (true, 0i64)
         for c in 0..4u64 {
             let (lo, hi) = (255i64, 0i64)
             for r in std.num.max(y - 1, 0)..std.num.min(y + 2, h) {
@@ -263,13 +265,21 @@ priv fn Film.carried(f: Film, from: u64, to: u64, ways: Vec<svg.Transform>, i: u
                 }
             }
             let v = f.last[to].pixels[at + c].to_i64()
-            if hi - lo > 120 { wide = true }
+            wide = std.num.max(wide, hi - lo)
             if v + 12 < lo || v > hi + 12 { same = false; break }
         }
-        if same && !wide { return .Yes }
-        if same { vague = true }
+        if !same { continue }
+        if wide <= 36 { return .Yes }
+        if wide <= 120 { loose = true } else { vague = true }
     }
-    if vague { .Vague } else if outside { .Outside } else { .No }
+    if loose { .Loose } else if vague { .Vague } else if outside { .Outside } else { .No }
+}
+
+/// Notes how much of the picture had nothing to be compared with on the tick before `t`, on which the camera moved.
+priv fn Film.unseen(mut f: Film, share: f64, t: u64) {
+    f.swung += 1
+    f.blind += share
+    if share > f.worst.0 { f.worst = (share, f.from + t - 1) }
 }
 
 /// Looks for what was there for the `k` ticks before `t`, and neither before nor after.
@@ -281,7 +291,7 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
     let (into, out_of, across) = (f.carries(y, y + 1), f.carries(z, z - 1), f.carries(y, z))
     let moves = !into.0.is_empty() || !out_of.0.is_empty()
     if into.0.len() == MAX_WAYS || out_of.0.len() == MAX_WAYS || across.0.len() == MAX_WAYS {
-        if k == 1 { f.swung += 1; f.blind += 1.0 }
+        if k == 1 { f.unseen(1.0, t) }
         return
     }
     let blind: u64 = 0
@@ -312,7 +322,8 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
                 if moves {
                     let (before, after) = (f.carried(y, y + 1, into.0, i, j), f.carried(z, z - 1, out_of.0, i, j))
                     if before is .Outside || after is .Outside { blind += 1; continue }
-                    if !(before is .No) || !(after is .No) { continue }
+                    if before is .Yes || after is .Yes { continue }
+                    if !(before is .No) || !(after is .No) { blind += 1; continue }
                 }
                 flick[b] += 1
                 total += 1
@@ -325,8 +336,7 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
         }
     }
     if moves && k == 1 {
-        f.swung += 1
-        f.blind += if (changed + blind) * 2 > w * h && changed * 2 <= w * h { 1.0 } else { blind.to_f64() / (w * h).to_f64() }
+        f.unseen(if (changed + blind) * 2 > w * h && changed * 2 <= w * h { 1.0 } else { blind.to_f64() / (w * h).to_f64() }, t)
     }
     if total * 1000 < w * h { return }
     // Another picture came for good, or most of it cannot be compared, and what looks alike in the two is chance.
@@ -458,7 +468,7 @@ pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: bm.critique.Pile, mut c
     let k = m.width.to_f64() / f.w.to_f64() * BLOCK.to_f64()
     cover.count(code(.Flicker), f.ticks - std.num.min((f.hidden + f.blind).ceil().to_u64(), f.ticks), f.ticks)
     cover.count(code(.Blank), f.ticks, f.ticks)
-    if f.blind * 100.0 >= f.swung.to_f64() && f.swung > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.swung} of these ticks the camera moves, and ${short(100.0 * f.blind / f.swung.to_f64())}% of the picture has nothing there to be compared with" }) }
+    if f.blind > 0.0 && f.swung > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.swung} of these ticks the camera moves, and ${short(100.0 * f.blind / f.swung.to_f64())}% of the picture has nothing there to be compared with, at most ${short(100.0 * f.worst.0)}% at tick ${f.worst.1}" }) }
     if f.busy > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.busy} of these ticks sparks, puffs, bolts or a beam cover ${short(100.0 * f.hidden / f.busy.to_f64())}% of the picture, and flicker by themselves; there only actors that go off and on were judged" }) }
     out.dropped += f.lost
     for e in f.events {
