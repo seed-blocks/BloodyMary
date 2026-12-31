@@ -18,8 +18,9 @@ const FAR: i64 = 1000000000000
 /// A scene as read. `scene` is absent when a beat is wrong, and `notes` then says why.
 pub struct Read { scene: Option<bm.spec.Scene>, notes: Vec<bm.check.Note> }
 
-/// The text is not a scene. The message says where.
-pub struct Malformed { message: str }
+/// The text is not a scene. The message says where. `path` is a JSON pointer to the value in which
+/// the decoder stopped, when its place in the text is lost.
+pub struct Malformed { message: str, path: str = "" }
 
 priv enum Term { Beat { name: str, minus: bool }, Ticks { n: i64 } }
 
@@ -38,10 +39,40 @@ priv fn among(list: [str], s: str) -> bool {
 
 priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
-priv fn is_name(s: str) -> bool {
+pub fn is_name(s: str) -> bool {
     if s.is_empty() || digit(s.byte(0)) { return false }
     for i in 0..s.len() { if !word(s.byte(i)) { return false } }
     true
+}
+
+/// Whether a field of this name holds a tick.
+pub fn is_tick(field: str) -> bool { among(TICKS, field) }
+
+/// Whether the members of a field are named by the scene, so that none of them is a tick.
+pub fn is_named(field: str) -> bool { among(NAMED, field) }
+
+/// The beats that a tick stands on.
+pub fn names_in(tick: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in terms(tick) ?? [] { if x is .Beat { name, .. } { out.push(name.clone()) } }
+    out
+}
+
+/// A tick with `prefix` before each beat that is in `names`.
+pub fn rename(tick: str, names: Vec<str>, prefix: str) -> str {
+    let .Some(list) = terms(tick) else { return tick.clone() }
+    let out = ""
+    for x in list {
+        match x {
+            .Ticks { n } => out.push(if n < 0 { "$n" } else { "+$n" }),
+            .Beat { name, minus } => {
+                if minus { out.push("-") } else if !out.is_empty() { out.push("+") }
+                if names.contains(name) { out.push(prefix) }
+                out.push(name)
+            }
+        }
+    }
+    out
 }
 
 /// The terms of `a+b-12`, which starts with a beat, or `.None` when the text is something else.
@@ -254,16 +285,70 @@ pub fn read(text: str) -> Read fails { Malformed } {
     }
     let v = std.json.Value.parse(text) catch { _ => fail Malformed { message: why } }
     let n = bm.check.Notes { items: [], errors: 0 }
-    let b = gather(v, mut n)
     let count: u64 = 0
-    let ticked = put(v, b, true, false, mut count, mut n)
+    let ticked = settle(v, mut count, mut n)
+    if n.errors == 0 && count == 0 { fail Malformed { message: why } }
+    decoded(ticked, move n)?
+}
+
+/// A copy of a scene, or of a part of one that holds its beats, with a number for each tick.
+pub fn settle(v: std.json.Value, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+    let b = gather(v, mut n)
+    put(v, b, true, false, mut count, mut n)
+}
+
+/// Reads a scene that is JSON already, with its beats turned into ticks.
+pub fn read_value(v: std.json.Value) -> Read fails { Malformed } {
+    let n = bm.check.Notes { items: [], errors: 0 }
+    let count: u64 = 0
+    let ticked = settle(v, mut count, mut n)
+    decoded(ticked, move n)?
+}
+
+priv fn decoded(ticked: std.json.Value, move n: bm.check.Notes) -> Read fails { Malformed } {
     if n.errors > 0 { return Read { scene: .None, notes: n.items } }
-    if count == 0 { fail Malformed { message: why } }
     let scene = std.json.decode<bm.spec.Scene>(ticked.encode()) catch {
         // Its place in the text is lost, so the field has to do.
-        e => fail Malformed { message: "in \"${e.path() ?? ""}\": expected ${e.expected}" }
+        e => {
+            fail Malformed { message: "in \"${e.path() ?? ""}\": expected ${e.expected}", path: pointer(ticked.encode(), e.offset()) }
+        }
     }
     Read { scene: .Some(move scene), notes: [] }
+}
+
+/// The JSON pointer of the value that holds byte `end` of a JSON text.
+priv fn pointer(text: str, end: u64) -> str {
+    // For each open list or object, the index or key of the member that the scan is in.
+    let open: Vec<str> = []
+    let count: Vec<i64> = []
+    let i: u64 = 0
+    while i < end && i < text.len() {
+        let c = text.byte(i)
+        if c == '{' || c == '[' {
+            open.push(if c == '[' { "0" } else { "" })
+            count.push(if c == '[' { 0 } else { -1 })
+        }
+        if (c == '}' || c == ']') && !open.is_empty() {
+            open.truncate(open.len() - 1)
+            count.truncate(count.len() - 1)
+        }
+        if c == ',' && !open.is_empty() {
+            let top = open.len() - 1
+            if count[top] >= 0 { count[top] += 1; open[top] = "${count[top]}" } else { open[top] = "" }
+        }
+        if c == '"' {
+            let from = i + 1
+            i += 1
+            while i < text.len() && text.byte(i) != '"' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            if i < end && !open.is_empty() && count[open.len() - 1] < 0 && i + 1 < text.len() && text.byte(i + 1) == ':' {
+                open[open.len() - 1] = bm.check.esc(text[from..i].clone())
+            }
+        }
+        i += 1
+    }
+    let out = ""
+    for x in open { if !x.is_empty() { out.push("/$x") } }
+    out
 }
 
 /// A JSON Schema that also says that every tick can be a beat.
