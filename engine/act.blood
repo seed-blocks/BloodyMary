@@ -42,6 +42,7 @@ pub fn phases(a: bm.spec.Action) -> Vec<str> {
         .Crouch { .. } | .Block { .. } | .Hit { .. } | .GetUp { .. } | .Land { .. } | .Throw { .. } | .Catch { .. } => ["start", "contact", "settle", "end"],
         .Draw { .. } | .Sheathe { .. } | .Slash { .. } | .Thrust { .. } | .Punch { .. } | .Kick { .. } | .Slam { .. } | .Fall { .. } =>
             ["start", "wind", "contact", "settle", "end"],
+        .Reach { .. } | .Hang { .. } | .Climb { .. } => ["start", "contact", "settle", "end"],
         // A gesture lands on nothing.
         _ => ["start", "settle", "end"],
     }
@@ -172,16 +173,25 @@ const LEAN: f64 = 0.22
 const BOW: f64 = 0.3
 const SHIFT: f64 = 0.45
 
+/// How much of a stoop shows in a pose. Somebody who lies or flies is as straight as anybody.
+priv fn Body.bowed(b: Body, p: Pose) -> f64 { b.roles.stoop * (1.0 - bm.num.unit((bm.num.abs(p.tilt) - 20.0) / 30.0)) }
+
+/// A pose as somebody does it whose back is round by `k`: the hips stay behind, the knees give, the chin comes forward.
+priv fn stooped(p: Pose, k: f64) -> Pose {
+    Pose { hx: p.hx - 0.05 * k, hy: p.hy - 0.03 * k, spine: p.spine + 7.0 * k, chest: p.chest + 14.0 * k, head: p.head - 14.0 * k, ..p }
+}
+
 /// The pose as the drawing shows it.
-pub fn Body.drawn(b: Body, p: Pose) -> Pose {
+pub fn Body.drawn(b: Body, own: Pose) -> Pose {
+    let p = if b.roles.stoop > 0.0 { stooped(own, b.bowed(own)) } else { own }
     if !b.roles.front { return p }
     Pose { hx: SHIFT * p.hx, hy: 1.0 - (1.0 - p.hy) * (if p.hy > 0.9 { 0.3 } else { 1.0 }), tilt: LEAN * p.tilt, spine: LEAN * p.spine, chest: LEAN * p.chest, head: BOW * p.head, ..p }
 }
 
 /// The pose that such a drawing is of.
 priv fn Body.meant(b: Body, p: Pose) -> Pose {
-    if !b.roles.front { return p }
-    Pose { hx: p.hx / SHIFT, tilt: p.tilt / LEAN, spine: p.spine / LEAN, chest: p.chest / LEAN, head: p.head / BOW, ..p }
+    let own = if b.roles.front { Pose { hx: p.hx / SHIFT, tilt: p.tilt / LEAN, spine: p.spine / LEAN, chest: p.chest / LEAN, head: p.head / BOW, ..p } } else { p }
+    if b.roles.stoop > 0.0 { stooped(own, -b.bowed(own)) } else { own }
 }
 
 pub fn Body.turn(b: Body, bone: u64) -> f64 { bm.num.deg(0.0 + b.rest[bone].angle) }
@@ -295,6 +305,8 @@ priv struct Run {
     amount: f64
     /// Nobody asked for it: the actor breathes until the next action.
     rest: bool = false
+    /// Where the root is at which tick of the script, when that is no leap.
+    way: Vec<(f64, f64, f64)> = []
     /// Its place in the list of the actor's actions, or -1.
     action: i64 = -1
 }
@@ -326,7 +338,15 @@ priv struct Due { action: i64, limb: u64, stop: Stop }
 
 priv struct Verdict { action: i64, stop: Stop, lands: bool }
 
+/// What the weight of the body adds to a pose: a part and its speed for the trunk, the head and the hanging arms, all in degrees.
+/// It is worked out from tick to tick and written with the pose, but no action sees it.
+@derive(Copy)
+priv struct Drag { trunk: f64 = 0.0, trunk_v: f64 = 0.0, head: f64 = 0.0, head_v: f64 = 0.0, arms: f64 = 0.0, arms_v: f64 = 0.0, share: f64 = 0.0, speed: f64 = 0.0 }
+
 priv struct Stage {
+    drag: Drag = Drag {}
+    /// The edge that the hands hold.
+    edge: Option<bm.num.Vec2> = .None
     guard: bool
     due: Vec<Due> = []
     verdicts: Vec<Verdict> = []
@@ -533,11 +553,17 @@ priv fn Stage.reach(s: Stage) -> f64 { s.body.leg * s.scale }
 priv fn Stage.home(s: Stage, front: bool) -> f64 {
     let b = s.body
     let l = if front { b.front_leg } else { b.back_leg }
-    let wide: f64 = if s.guard { 0.3 } else { 0.07 }
-    (l.joint.x + (if front { wide } else { -wide }) * b.leg) * s.scale
+    // Closed feet are those of a post. The near foot stands ahead of the far one, across its hip in profile.
+    let (near, far): (f64, f64) = if s.guard { (0.3, 0.3) } else if b.roles.front || b.roles.weight <= 0.0 { (0.07, 0.07) } else {
+        [(0.19f64, 0.12f64), (-0.02, -0.08), (0.15, 0.21), (-0.07, 0.0)][s.manner()]
+    }
+    (l.joint.x + (if front { near } else { -far }) * b.leg) * s.scale
 }
 
 priv fn ready(n: Pose) -> Pose { Pose { hy: 0.975, spine: 4.0, chest: 2.0, head: -4.0, up_f: 28.0, elbow_f: 66.0, up_b: -8.0, elbow_b: 34.0, ..n } }
+
+/// Which of four ways somebody has to stand at ease.
+priv fn Stage.manner(s: Stage) -> u64 { ((s.seed - 11) / 977 % 4).to_u64() }
 
 /// How somebody stands between actions: at ease, or low behind the hands.
 priv fn Stage.stands(s: Stage, armed: bool) -> Pose {
@@ -548,7 +574,18 @@ priv fn Stage.stands(s: Stage, armed: bool) -> Pose {
     }
     if armed { return ready(Pose {}) }
     // Arms that hang straight down before the viewer look like those of a doll.
-    if s.body.roles.front { Pose { hx: 0.03, chest: 6.0, head: -5.0, up_f: 11.0, elbow_f: 6.0, up_b: 8.0, elbow_b: 10.0 } } else { Pose {} }
+    if s.body.roles.weight <= 0.0 { return if s.body.roles.front { Pose { hx: 0.03, chest: 6.0, head: -5.0, up_f: 11.0, elbow_f: 6.0, up_b: 8.0, elbow_b: 10.0 } } else { Pose {} } }
+    if s.body.roles.front { Pose { hx: 0.03, chest: 6.0, head: -5.0, up_f: 7.0, elbow_f: 14.0, up_b: 4.0, elbow_b: 22.0 } } else {
+        // At ease one hip carries, the shoulders go against it and the arms are bent, each its own way.
+        // No two who wait side by side do it alike.
+        let at = Pose { hy: 0.989, spine: 2.0, chest: -1.0, head: 1.0 }
+        match s.manner() {
+            0 => Pose { hy: 0.994, spine: 1.0, twist: -0.7, up_f: -5.0, elbow_f: 13.0, up_b: 9.0, elbow_b: 25.0, ..at },
+            1 => Pose { hx: -0.045, turn: -0.8, twist: 0.6, spine: 4.0, chest: -3.0, up_f: 8.0, elbow_f: 30.0, up_b: -13.0, elbow_b: 12.0, ..at },
+            2 => Pose { hx: 0.05, turn: 1.0, twist: -0.9, spine: 0.0, chest: 2.0, head: -1.0, up_f: -11.0, elbow_f: 27.0, up_b: 5.0, elbow_b: 10.0, ..at },
+            _ => Pose { hx: -0.03, turn: -0.6, twist: 0.9, up_f: 2.0, elbow_f: 9.0, up_b: -10.0, elbow_b: 32.0, ..at },
+        }
+    }
 }
 
 priv fn all(on: bool) -> Vec<bool> { Vec.filled(GROUPS, on) }
@@ -564,7 +601,7 @@ priv fn wants(a: bm.spec.Action) -> (Vec<bool>, bool) {
             c[ROOT_Y] = !path.is_empty()
             (c, false)
         }
-        .Dash { .. } | .Jump { .. } => (all(true), false),
+        .Dash { .. } | .Jump { .. } | .Hang { .. } | .Climb { .. } => (all(true), false),
         .Idle { .. } | .Draw { .. } | .Sheathe { .. } | .Slash { .. } | .Thrust { .. } | .Block { .. } | .Punch { .. } |
             .Hit { .. } => (c, true),
         .Land { .. } | .Crouch { .. } | .Kick { .. } | .Slam { .. } | .Fall { .. } | .GetUp { .. } => (c, false),
@@ -678,7 +715,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         }
     }
     let v = s.now.x - s.past.x
-    if trip < 0 && !(a is .Move { .. } | .Dash { .. } | .Jump { .. }) { v = 0.0 }
+    if trip < 0 && !(a is .Move { .. } | .Dash { .. } | .Jump { .. } | .Hang { .. }) { v = 0.0 }
     let (to, face, turns): (Option<f64>, Option<bm.spec.Facing>, bool) = match a {
         .Move { to, face, .. } => (.Some(to), face, true),
         .Dash { to, face, .. } => (.Some(to), face, true),
@@ -713,7 +750,9 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         }
     }
     let armed = s.armed
-    let still = s.stands(armed)
+    // Whoever leaps or strikes comes from both feet and lands on both. Being at ease comes after it.
+    let sudden = blow(a) || a is .Dash { .. } | .Jump { .. } | .Land { .. } | .Hit { .. } | .Fall { .. } | .GetUp { .. } | .Block { .. } | .Crouch { .. } | .Hang { .. } | .Climb { .. }
+    let still = if sudden && !s.guard && !armed && !s.body.roles.front { Pose {} } else { s.stands(armed) }
     let run = Run {
         kind: .Played, start: t, end: t, pace: s.fps / 30.0, rank: 1, claims, script: Script { beats: [], front: [], back: [] },
         trip: Trip.none(), x0: s.now.x + v, y0: s.now.y, x1: s.now.x + v, y1: s.now.y, v0: v, launch: 0.0, pull: 0.0, lift: 0.0, face: s.face,
@@ -723,7 +762,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
     if !light { release(mut s, t) }
     if a is .Move { to, style: asked, speed: pace, lean: bent, energy: swing, path, .. } {
         let style = gait_of(s.moods, asked)
-        let (speed, lean, energy) = moody(s.moods, pace, bent, swing)
+        let (speed, lean, energy) = moody(s.moods, pace * s.body.roles.pace, bent, swing * (1.0 - 0.3 * s.body.roles.stoop))
         run.kind = .Trip
         run.rank = 0
         // One trip runs on into the next when that starts where this one ends, the same way.
@@ -811,6 +850,36 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
             run.script = jump(still, air, ticks, going, bm.num.abs(v) > 0.09 * s.reach() * 30.0 / s.fps, gap < 0.0 && (gap > -0.4 || (s.face == was && !s.kneels())))
             run.x1 = to_x ?? (s.now.x + (if going { v * run.pace * (ticks + 4.0) } else { 0.0 }))
         }
+        .Hang { at: there, slip, .. } => {
+            let g = target_of(s, there, t)
+            if bm.num.abs(g.x - s.now.x) > 0.01 * unit { s.face = if g.x < s.now.x { -1.0 } else { 1.0 }; run.face = s.face }
+            // The hands are on the edge when the root is here.
+            let hung = hanging(still)
+            let (_, f) = posed(rig, s.body, hung, .None)
+            let hold = f[s.body.front_arm.hand.to_u64()].tip
+            run.x1 = g.x - s.face * s.scale * (hold.x - 0.04 * s.body.leg)
+            run.y1 = g.y - s.scale * (hold.y + 0.05 * s.body.leg)
+            let up = (s.now.y - run.y1) / unit
+            let top = bm.num.max(0.2, up + 0.1)
+            let pull = 0.0121
+            let v_up = bm.num.sqrt0(2.0 * pull * top)
+            let ticks = (v_up + bm.num.sqrt0(2.0 * pull * (top - up))) / pull
+            if ticks > 3000.0 { n.err(.OutOfRange, at.clone(), "this leap is ${ticks.round()} ticks in the air", "start nearer to the edge"); return t }
+            run.launch = v_up * unit
+            run.pull = pull * unit
+            let hang = if c.duration is .Some(d) { d.to_f64() / run.pace } else { 0.0 }
+            run.script = hang_on(rig, s.body, still, ticks, going, hang, slip, hold)
+            s.edge = .Some(bm.num.vec2(g.x, g.y))
+        }
+        .Climb { .. } => {
+            let edge = s.edge ?? bm.num.vec2(s.now.x + s.face * 0.3 * unit, s.now.y - 2.3 * unit)
+            s.edge = .None
+            run.x1 = edge.x + s.face * 0.36 * unit
+            run.y1 = edge.y - s.body.ground * s.scale
+            let (script, way) = climb_up(rig, s.body, still, s.now.x, s.now.y, run.x1, run.y1, edge, s.face, s.scale)
+            run.script = script
+            run.way = way
+        }
         .Land { .. } => { run.script = land(still) }
         .Crouch { .. } => { run.script = crouch(still) }
         .Draw { .. } => {
@@ -873,6 +942,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
             s.shows.push(Played { start: t, end: 0.0, pace: 0.0, show, look })
         }
     }
+    if run.claims[ROOT_X] && !(a is .Hang { .. }) { s.edge = .None }
     // A dash, a leap or a blow has no time to bring a leg along that kneels, so the body comes up on the other one first.
     if run.claims[LEG_F] && run.kind is .Played && !s.lying() && !(a is .GetUp { .. }) && s.kneels() && run.script.wind > 0.0 {
         run.script = off_the_knee_first(run.script, Pose.of(s.now.pose))
@@ -1054,6 +1124,19 @@ priv fn follow_on(mut a: Vec<Stand>, i: u64, mut b: Vec<Stand>, k: u64, unit: f6
 /// Where the root is at table time `e` of a dash or jump.
 priv fn Run.root(r: Run, t: f64) -> (f64, f64) {
     let e = (t - r.start) / r.pace
+    if !r.way.is_empty() {
+        let k: u64 = 0
+        while k < r.way.len() && r.way[k].0 <= e { k += 1 }
+        let a = r.way[if k > 0 { k - 1 } else { 0 }]
+        if k == 0 || k == r.way.len() { return (a.1, a.2) }
+        let b = r.way[k]
+        let u = (e - a.0) / (b.0 - a.0)
+        let before = if k >= 2 { Option.Some(r.way[k - 2]) } else { Option<(f64, f64, f64)>.None }
+        let after = if k + 1 < r.way.len() { Option.Some(r.way[k + 1]) } else { Option<(f64, f64, f64)>.None }
+        let (px, py) = if before is .Some(p) { (near(p.1, a.0 - p.0), near(p.2, a.0 - p.0)) } else { (Option<bm.ease.Near>.None, Option<bm.ease.Near>.None) }
+        let (nx, ny) = if after is .Some(p) { (near(p.1, p.0 - b.0), near(p.2, p.0 - b.0)) } else { (Option<bm.ease.Near>.None, Option<bm.ease.Near>.None) }
+        return (bm.ease.auto(a.1, b.1, b.0 - a.0, u, px, nx), bm.ease.auto(a.2, b.2, b.0 - a.0, u, py, ny))
+    }
     let .Some(f) = r.script.flight else { return (r.x1, r.y1) }
     let far = r.x1 - r.x0
     let x = r.x0
@@ -1087,6 +1170,14 @@ priv fn glide(e: f64, ticks: f64, a: f64, b: f64) -> f64 {
 /// A breath out and in twice, and a sway of the hips, in whole ticks.
 priv fn cycle_ticks(fps: f64) -> f64 { (6.4 * fps).round() }
 
+/// The weight of somebody who waits, over one cycle: it goes over to one leg, rests there, goes to the other and comes back.
+/// Each way over takes under a second, and between them the body only breathes.
+priv fn shifted(e: f64) -> f64 {
+    let u = e - e.floor()
+    let over: fn(f64, f64, f64) -> f64 = { u, a, b => bm.num.smooth((u - a) / (b - a)) }
+    over(u, 0.06, 0.2) - 1.7 * over(u, 0.44, 0.6) + 0.7 * over(u, 0.84, 0.99)
+}
+
 /// What an action wants of the root and the pose at `t`.
 priv fn Stage.wish(s: Stage, r: Run, t: f64) -> Shown {
     let out = Shown { x: r.x1, y: r.y1, pose: r.still.list(), front: s.now.front, back: s.now.back }
@@ -1100,14 +1191,26 @@ priv fn Stage.wish(s: Stage, r: Run, t: f64) -> Shown {
         .Idle => {
             let e = bm.num.max(0.0, t - r.start) / cycle_ticks(s.fps)
             let breath = std.f64.sin(bm.num.TAU * 2.0 * e)
-            let sway = std.f64.sin(bm.num.TAU * e)
+            let sway = shifted(e)
             let p = r.still
             let k = r.amount
+            if s.body.roles.weight <= 0.0 {
+                // It only breathes, and sways a little.
+                let sway = std.f64.sin(bm.num.TAU * e)
+                let hips = if bm.num.abs(p.tilt) > 30.0 { 0.0 } else { k }
+                out.pose = Pose {
+                    hx: p.hx + 0.025 * hips * sway, hy: p.hy - 0.002 * hips * (1.0 + breath), spine: p.spine - 1.2 * k * sway, chest: p.chest - 2.2 * k * breath,
+                    head: p.head + 1.6 * k * breath + 0.8 * k * sway, twist: 0.4 * k * sway, up_f: p.up_f + 2.5 * k * breath, elbow_f: p.elbow_f + 3.0 * k * (1.0 + breath),
+                    up_b: p.up_b - 2.0 * k * breath, elbow_b: p.elbow_b + 3.0 * k * (1.0 + breath), ..p
+                }.list()
+                return out
+            }
             // Someone who lies down only breathes.
             let k_hip = if bm.num.abs(p.tilt) > 30.0 { 0.0 } else { k }
             out.pose = Pose {
-                hx: p.hx + 0.025 * k_hip * sway, hy: p.hy - 0.002 * k_hip * (1.0 + breath), spine: p.spine - 1.2 * k * sway, chest: p.chest - 2.2 * k * breath,
-                head: p.head + 1.6 * k * breath + 0.8 * k * sway, twist: 0.4 * k * sway, up_f: p.up_f + 2.5 * k * breath, elbow_f: p.elbow_f + 3.0 * k * (1.0 + breath),
+                hx: p.hx + 0.05 * k_hip * sway, hy: p.hy - 0.002 * k_hip * (1.0 + breath) - 0.012 * k_hip * bm.num.abs(sway), turn: p.turn - 0.9 * k_hip * sway,
+                spine: p.spine - 2.6 * k * sway, chest: p.chest - 2.6 * k * breath + 1.6 * k * sway,
+                head: p.head + 1.6 * k * breath + 1.4 * k * sway, twist: p.twist + 0.9 * k * sway, up_f: p.up_f + 2.5 * k * breath, elbow_f: p.elbow_f + 3.0 * k * (1.0 + breath),
                 up_b: p.up_b - 2.0 * k * breath, elbow_b: p.elbow_b + 3.0 * k * (1.0 + breath), ..p
             }.list()
         }
@@ -1424,7 +1527,64 @@ priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
     }
     s.past = s.now
     s.now = out
+    s.swing(t)
     s.emit(t)
+}
+
+/// One step of a weight on a spring, `turns` a second and with this share of the damping that would stop it at once.
+priv fn sprung(mut x: f64, mut v: f64, to: f64, turns: f64, damp: f64, dt: f64) {
+    let w = bm.num.TAU * turns
+    let h = dt / 4.0
+    for _ in 0..4 {
+        v += h * (w * w * (to - x) - 2.0 * damp * w * v)
+        x += h * v
+    }
+}
+
+/// Lets the trunk, the head and the arms that hang feel how the body starts, stops and reaches out. The trunk goes against it
+/// and swings out, the head comes after the trunk, and the arms after both. Who strikes or fights has all of it in hand.
+priv fn Stage.swing(mut s: Stage, t: f64) {
+    let d = s.drag
+    let dt = 1.0 / s.fps
+    let speed = s.face * (s.now.x - s.past.x) / s.reach() * s.fps
+    let gain = bm.num.clamp((speed - d.speed) * s.fps, -14.0, 14.0)
+    d.speed = speed
+    let loose = !s.guard && !s.armed && bm.num.abs(s.now.pose[TILT]) < 20.0
+    for r in s.runs { if r.start <= t && t < r.end && r.kind is .Played && (r.script.contact >= 0.0 || r.script.flight is .Some(_)) { loose = false } }
+    let on: f64 = if loose { 1.0 } else { 0.0 }
+    d.share += (on - d.share) * bm.num.min(1.0, 5.0 * dt)
+    let p = s.now.pose
+    // An arm held out is a weight before the body, or behind it.
+    let out: fn(f64, f64) -> f64 = { up, elbow => std.f64.sin(bm.num.rad(up)) * (0.55 + 0.45 * std.f64.cos(bm.num.rad(elbow))) }
+    let weight = out(p[8], p[9]) + out(p[11], p[12]) - 0.55
+    let (a, av) = (d.trunk, d.trunk_v)
+    sprung(mut a, mut av, bm.num.clamp(-1.5 * gain, -7.0, 7.0) - 1.9 * bm.num.clamp(weight, -1.0, 2.0), 1.5, 0.42, dt)
+    d.trunk = a
+    d.trunk_v = av
+    let (b, bv) = (d.head, d.head_v)
+    sprung(mut b, mut bv, -0.75 * a - bm.num.clamp(0.09 * av, -4.0, 4.0), 1.9, 0.38, dt)
+    d.head = b
+    d.head_v = bv
+    let (c, cv) = (d.arms, d.arms_v)
+    sprung(mut c, mut cv, bm.num.clamp(-2.6 * gain, -16.0, 16.0), 1.15, 0.3, dt)
+    d.arms = c
+    d.arms_v = cv
+    s.drag = d
+}
+
+/// The pose with what its weight adds.
+priv fn Stage.weighed(s: Stage) -> Pose {
+    let p = Pose.of(s.now.pose)
+    let d = s.drag
+    let k = d.share * s.body.roles.weight
+    if k < 0.002 { return p }
+    // Only an arm that hangs swings by itself. One that does something keeps its place.
+    let hangs: fn(f64, f64) -> f64 = { up, elbow => bm.num.unit((52.0 - bm.num.abs(up)) / 24.0) * bm.num.unit((64.0 - bm.num.abs(elbow)) / 24.0) }
+    let (f, b) = (k * hangs(p.up_f, p.elbow_f), k * hangs(p.up_b, p.elbow_b))
+    Pose {
+        spine: p.spine + 0.4 * k * d.trunk, chest: p.chest + 0.6 * k * d.trunk, head: p.head + k * d.head,
+        up_f: p.up_f + f * d.arms, elbow_f: p.elbow_f + 0.5 * f * bm.num.max(0.0, d.arms), up_b: p.up_b + 0.85 * b * d.arms, elbow_b: p.elbow_b + 0.5 * b * bm.num.max(0.0, d.arms), ..p
+    }
 }
 
 /// The one way for a written key into output `i`. What the actor's own keys hold at `t` stays theirs.
@@ -1435,7 +1595,7 @@ priv fn Stage.give(mut s: Stage, i: u64, t: f64, v: f64) {
 priv fn Stage.emit(mut s: Stage, t: f64) {
     let b = s.body
     let r = b.roles
-    let p = b.drawn(Pose.of(s.now.pose))
+    let p = b.drawn(s.weighed())
     let body = p.tilt + p.spine + p.chest
     let drop = b.ground - b.sole - p.hy * b.leg - (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
     let hip = within(p.hx * b.leg, drop, b.hip_base)
@@ -1766,10 +1926,14 @@ priv fn Stage.rest(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64, o
     let claims = s.moved.clone()
     claims[ROOT_X] = false
     claims[ROOT_Y] = false
+    // Somebody who came to a stand upright eases into their own way of standing.
+    let now = Pose.of(s.now.pose)
+    let own = s.stands(s.armed)
+    let up = s.kept.is_none() && s.edge.is_none() && s.moved[HIP] && s.moved[ARM_F] && s.moved[ARM_B] && now.hy > 0.95 && bm.num.abs(now.tilt) < 2.0 && bm.num.abs(now.spine) < 8.0 && bm.num.abs(now.up_f) < 20.0 && bm.num.abs(now.up_b) < 20.0
     s.runs.push(Run {
         kind: .Idle, start: t, end: UNTIL_NEXT, pace: 1.0, rank: -1, claims, script: Script { beats: [], front: [], back: [] },
         trip: Trip.none(), x0: s.now.x, y0: s.now.y, x1: s.now.x, y1: s.now.y, v0: 0.0, launch: 0.0, pull: 0.0, lift: 0.0,
-        face: s.face, front: [], back: [], still: Pose.of(s.now.pose), armed: s.armed, amount: 0.7, rest: true,
+        face: s.face, front: [], back: [], still: if up { own } else { now }, armed: s.armed, amount: 0.7, rest: true,
     })
 }
 
