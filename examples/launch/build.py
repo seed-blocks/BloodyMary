@@ -238,7 +238,7 @@ def film():
         [{"type": "move", "start": GOOD - 30, "to": 4200, "style": "walk"}, {"type": "move", "start": CHASE + 6, "to": X, "style": "run", "duration": DUCK - 20 - CHASE - 6},
          {"type": "move", "start": DUCK - 20, "to": X - 50, "duration": 12}, {"type": "crouch", "start": DUCK - 8, "intensity": 1.4},
          {"type": "punch", "id": "blow", "start": BLOW, "hand": "f", "intensity": 1.9, "duration": 46, "stop": STOP, "stops": ["shade"]},
-         {"type": "gasp", "start": HIT + 34, "duration": 22}, {"type": "move", "start": FLEE - STOP, "to": 8050, "style": "sprint", "duration": 104}, {"type": "jump", "start": RIDE - 14 - STOP, "to_x": 8200, "height": 260}])
+         {"type": "gasp", "start": HIT + 34, "duration": 26, "intensity": 2}, {"type": "move", "start": HIT + 38, "to": X + 130, "duration": 26, "face": "left", "lean": -14}, {"type": "move", "start": FLEE - STOP, "to": 8050, "style": "sprint", "duration": 104}, {"type": "jump", "start": RIDE - 14 - STOP, "to_x": 8200, "height": 260}])
     shot(OLD, x=ox + 270, y=540, zoom=2.0, to={"zoom": 2.35, "x": ox + 225, "y": 510}, ease="inout", duration=CHASE - OLD)
     say("grudge", "Old takes\nhold grudges.", 150, CHASE - 1, PAPER, 860, 650)
     sound(OLD, "drone", length=CHASE - OLD, volume=0.35)
@@ -249,9 +249,10 @@ def film():
     shot(DUCK - 18, x=X - 170, y=590, zoom=1.6, to={"zoom": 1.8, "x": X - 160}, duration=HIT - DUCK + 13)
     code("punch", '"type": "punch"', HIT, HIT + 22)
     shot(HIT - 5, x=X - 180, y=510, zoom=2.7, to={"zoom": 2.9}, duration=17)
-    shot(HIT + 12, x=X - 330, y=560, zoom=1.35, to={"x": X - 430, "y": 450, "zoom": 0.72}, ease="inout", duration=42)
-    effects.append({"id": "crack", "start": "blow.contact", "duration": 24, "target": {"actor": "shade", "bone": "neck", "x": 20}, "layer": "fx",
-                    "kind": {"type": "explosion", "style": "cartoon", "color": GOLD, "size": 1.6, "smoke": 0, "debris": 0, "flash": False}})
+    shot(HIT + 12, x=X - 330, y=560, zoom=1.35, to={"x": X - 430, "y": 450, "zoom": 0.72}, ease="inout", duration=30)
+    shot(HIT + 46, x=X - 110, y=570, zoom=1.45, to={"x": X - 60, "zoom": 1.5}, duration=FLEE - HIT - 46)  # she sees it before she runs
+    effects.append({"id": "crack", "start": "blow.contact", "duration": 24, "target": {"actor": "shade", "bone": "neck", "x": 10}, "layer": "stage", "place": "behind",
+                    "kind": {"type": "explosion", "style": "cartoon", "color": GOLD, "size": 2.6, "smoke": 0, "debris": 0, "flash": False}})
     ink = lambda **k: {"type": "liquid", "fill": solid(INK), "smoothing": 0.5, "rim": {"width": 7, "angle": -50, "color": MOON}, **k}
     effects.append({"id": "burst", "start": "blow.contact+11", "duration": 60, "target": {"x": X - 300, "y": Y - 290}, "layer": "fx",
                     "kind": ink(emitters=[{"burst": 60, "speed": [6, 32], "direction": -150, "spread": 210, "gravity": 1.3, "life": [24, 46], "size": [92, 18]}])})
@@ -362,7 +363,7 @@ def film():
         "voice": {"provider": "vois", "voice": "premium/ada", "engine": "fast", "language": "English"},
         "lines": [{"id": id, "text": words, "start": t, **({"actor": who} if who else {})} for id, t, words, who in LINES],
         "beats": {"night": IRIS, "flight": CHASE, "ink": rise, "ride": RIDE, "aside": FACE, "over_the_moon": CUT, "claim": SOLID + 40, "blank": PAGE},
-        "audio": {"auto": True, "auto_volume": 0.8, "room": 0.4,
+        "audio": {"volume": 0.77, "auto": True, "auto_volume": 0.8, "room": 0.4,
                   "tracks": [{"id": "stroll_bad", "asset": "stroll", "start": WALK, "duration": KNEE - WALK, "volume": 0.5, "fade_out": 2},
                              {"id": "stroll_good", "asset": "stroll", "start": GOOD, "duration": OLD - GOOD, "volume": 0.4, "fade_out": 4, "duck": {"under": "lines", "amount": 0.75}}],
                   "music": {"mood": "heroic", "key": "D minor", "tempo": 150, "start": CHASE, "duration": PAGE - CHASE + 10, "volume": 0.75, "fade_out": 14},
