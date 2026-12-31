@@ -1,0 +1,191 @@
+/// The one way in which commands write files. All files of a command are first written beside their
+/// destinations, and get their names together at the end. When anything fails before that is done,
+/// every destination is as it was, and nothing is left over.
+namespace bmcli.publish
+
+/// A file that is written and waits for its name.
+priv struct Staged { path: str, target: str, part: str }
+
+/// A file that has its name. `old` is where the one before it waits, or empty when there was none.
+priv struct Named { path: str, target: str, old: str }
+
+pub struct Batch {
+    files: Vec<Staged>
+    /// Files that are only for work, and never get another name.
+    scratch: Vec<str>
+    /// Folders that were not there before, each after those that it is in.
+    folders: Vec<str>
+}
+
+priv fn io(what: str, e: std.sys.IoError) -> bmcli.Failure { bmcli.failure(bmcli.IO, "io", "could not $what: ${e.kind.message()}") }
+
+/// `path` from the root of the disk, with its folder's links followed. A program that is given it cannot take
+/// it for an option or a protocol, as it could `-o.mp4` and `file:a.mp4`. The last name is kept as it is.
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    let folder = bmcli.library.folder_of(path)
+    let real = std.sys.Fs.resolve(folder) catch { e => fail io("write $path", e) }
+    let name = std.path.file_name(path) catch { std.NotFound { .. } => fail bmcli.failure(bmcli.IO, "io", "could not write $path: it names no file") }
+    std.path.join(real, name)
+}
+
+/// Makes an empty file beside `target` under a name that nobody has. The system refuses to make a file
+/// that exists, so two commands can never share one.
+priv fn reserve(target: str, path: str, end: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    let base = target.clone()
+    let name = std.path.file_name(target) ?? ""
+    // A name can be 255 bytes long, and the end has to fit too.
+    if name.len() > 230 { base = std.path.join(bmcli.library.folder_of(target), "bm-${std.hash.xxh64(std.bytes.of_str(name), 0)}") }
+    for n in 0..1000u64 {
+        let part = if n == 0 { "$base.$end" } else { "$base.$n.$end" }
+        match (try std.sys.Fs.open(part, .ReadWriteCreateNew)) {
+            .Ok(fd) => {
+                std.sys.Fs.close(move fd) catch {
+                    e => {
+                        drop(part)
+                        fail io("write $path", e)
+                    }
+                }
+                return part
+            }
+            .Err(e) => if !(e.kind is .Exists) { fail io("write $path", e) },
+        }
+    }
+    fail bmcli.failure(bmcli.IO, "io", "could not write $path: it has 1000 .$end files beside it already")
+}
+
+/// Removes a file of ours. That it cannot be removed is not worth hiding the first failure for.
+priv fn drop(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+/// What is at `target`, links not followed, or `.None`. A folder there is a failure: no file can take its place.
+priv fn taken(target: str, path: str) -> bool needs { std.sys.Fs } fails { bmcli.Failure } {
+    match (try std.sys.Fs.lstat(target)) {
+        .Ok(s) => {
+            if s.kind is .Dir { fail bmcli.failure(bmcli.IO, "io", "could not write $path: there is a folder of that name") }
+            true
+        }
+        .Err(e) => { if e.kind is .NotFound { return false }; fail io("write $path", e) }
+    }
+}
+
+/// Makes `path` and the folders above it that are not there.
+pub fn Batch.folder(mut b: Batch, path: str) needs { std.sys.Fs } fails { bmcli.Failure } {
+    let missing: Vec<str> = []
+    let at = std.path.normalize(path)
+    while !(std.sys.Fs.exists(at) catch { e => fail io("make $path", e) }) {
+        missing.push(at.clone())
+        let up = bmcli.library.folder_of(at)
+        if up == at { break }
+        at = up
+    }
+    for i in 0..missing.len() {
+        let one = missing[missing.len() - 1 - i].clone()
+        match (try std.sys.Fs.create_dir(one)) {
+            .Ok(_) => b.folders.push(one),
+            // Somebody else made it meanwhile, so it is not ours to remove.
+            .Err(e) => if !(e.kind is .Exists) { fail io("make $path", e) },
+        }
+    }
+    let s = std.sys.Fs.stat(path) catch { e => fail io("make $path", e) }
+    if !(s.kind is .Dir) { fail bmcli.failure(bmcli.IO, "io", "could not make $path: there is a file of that name") }
+}
+
+/// An empty file that will get the name `path`, for a program to write. The answer is its absolute path.
+pub fn Batch.reserve(mut b: Batch, path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    let target = absolute(path)?
+    let _ = taken(target, path)?
+    let part = reserve(target, path, "part")?
+    b.files.push(Staged { path: path.clone(), target, part: part.clone() })
+    part
+}
+
+/// Writes a file that will get the name `path`.
+pub fn Batch.put(mut b: Batch, path: str, bytes: [u8]) needs { std.sys.Fs } fails { bmcli.Failure } {
+    let part = b.reserve(path)?
+    fill(part, bytes) catch { e => fail io("write $path", e) }
+}
+
+/// Whether the batch has a file for `path` already.
+pub fn Batch.has(b: Batch, path: str) -> bool { b.files.any({ f => f.path == path }) }
+
+/// A file beside `path` that is there only until the batch ends. The answer is its absolute path.
+pub fn Batch.scratch(mut b: Batch, path: str, bytes: [u8]) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    let part = reserve(absolute(path)?, path, "tmp")?
+    b.scratch.push(part.clone())
+    fill(part, bytes) catch { e => fail io("write $part", e) }
+    part
+}
+
+priv fn fill(part: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(part, .WriteOnly)?
+    let wrote = try std.sys.Fs.write_all(fd, bytes)
+    // Some disks say only now that they are full.
+    std.sys.Fs.close(move fd)?
+    if wrote is .Err(e) { fail e.clone() }
+}
+
+/// Removes what has no name yet.
+priv fn discard(b: Batch) needs { std.sys.Fs } {
+    for f in b.files { drop(f.part) }
+    for s in b.scratch { drop(s) }
+    for i in 0..b.folders.len() {
+        let dir = b.folders[b.folders.len() - 1 - i].clone()
+        // Not one in which somebody has put something.
+        if (try std.sys.Fs.list(dir)) is .Ok(rest) && rest.is_empty() { let _ = try std.sys.Fs.remove_tree(dir) }
+    }
+}
+
+/// Gives a file its name. What had the name waits beside it, unless this is the last thing that can fail.
+priv fn name(f: Staged, last: bool) -> Named needs { std.sys.Fs } fails { bmcli.Failure } {
+    let old = ""
+    if taken(f.target, f.path)? && !last {
+        old = reserve(f.target, f.path, "old")?
+        std.sys.Fs.rename(f.target, old) catch {
+            e => {
+                drop(old)
+                fail io("replace ${f.path}", e)
+            }
+        }
+    }
+    let done = Named { path: f.path.clone(), target: f.target.clone(), old }
+    std.sys.Fs.rename(f.part, f.target) catch {
+        e => {
+            let first = io("write ${f.path}", e)
+            if !done.old.is_empty() { back(done, mut first) }
+            fail first
+        }
+    }
+    done
+}
+
+/// Undoes `name`. A file that cannot be put back is named in the failure, so that nobody loses it.
+priv fn back(n: Named, mut why: bmcli.Failure) needs { std.sys.Fs } {
+    if n.old.is_empty() { drop(n.target); return }
+    if (try std.sys.Fs.rename(n.old, n.target)) is .Err(_) {
+        why.message = "${why.message}. The earlier ${n.path} could not be put back, and is in ${n.old}"
+    }
+}
+
+priv fn publish(b: Batch) needs { std.sys.Fs } fails { bmcli.Failure } {
+    let done: Vec<Named> = []
+    for i in 0..b.files.len() {
+        match (try name(b.files[i], i + 1 == b.files.len())) {
+            .Ok(n) => done.push(n.clone()),
+            .Err(e) => {
+                let why = e.clone()
+                for k in 0..done.len() { back(done[done.len() - 1 - k], mut why) }
+                fail why
+            }
+        }
+    }
+    for n in done { if !n.old.is_empty() { drop(n.old) } }
+    for s in b.scratch { drop(s) }
+}
+
+/// Runs `f`, which puts files in the batch, and then gives them all their names.
+pub fn all<R>(f: (mut Batch) -> R from { f } fails E) -> R needs { std.sys.Fs } fails { bmcli.Failure, E } {
+    let b = Batch { files: [], scratch: [], folders: [] }
+    errdefer discard(b)
+    let out = f(mut b)?
+    publish(b)?
+    out
+}
