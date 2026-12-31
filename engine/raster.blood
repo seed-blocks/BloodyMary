@@ -362,6 +362,19 @@ priv fn toned(p: Px, t: bm.draw.Tone) -> Px {
     overlay(overlay(p, t.slot), t.actor).times((bm.num.unit(t.opacity) * 255.0 + 0.5).to_u32())
 }
 
+/// The mean of the places `du` and `dv` to each side. A distance too small to see costs nothing.
+priv fn spread(px: Vec<u8>, w: u64, c: Window, u: f64, v: f64, du: f64, dv: f64, nearest: bool) -> Px {
+    if dv > 0.001 {
+        return mean(spread(px, w, c, u, v - dv, du, 0.0, nearest), spread(px, w, c, u, v + dv, du, 0.0, nearest))
+    }
+    if du > 0.001 { return mean(sample(px, w, c, u - du, v, nearest), sample(px, w, c, u + du, v, nearest)) }
+    sample(px, w, c, u, v, nearest)
+}
+
+priv fn mean(a: Px, b: Px) -> Px {
+    Px { r: (a.r + b.r + 1) / 2, g: (a.g + b.g + 1) / 2, b: (a.b + b.b + 1) / 2, a: (a.a + b.a + 1) / 2 }
+}
+
 priv fn Renderer.image(
     mut r: Renderer, img: bm.model.Image, id: u32, x: u32, y: u32, w: u32, h: u32, tf: svg.Transform, nearest: bool,
     tone: bm.draw.Tone, blend: bm.spec.Blend,
@@ -386,6 +399,9 @@ priv fn Renderer.image(
     let source = if whole || held.px.len() > 0 { move held } else { reduced(img, cut) }
     let kx = 1.0 / (1u64 << across).to_f64()
     let ky = 1.0 / (1u64 << down).to_f64()
+    // What a pixel still spans beyond one texel, read as two places so that no row falls between pixels.
+    let du = if nearest { 0.0 } else { bm.num.max(0.0, (bm.num.hypot(inv.a, inv.c) * kx - 1.0) / 2.0) }
+    let dv = if nearest { 0.0 } else { bm.num.max(0.0, (bm.num.hypot(inv.b, inv.d) * ky - 1.0) / 2.0) }
     let (ox, oy) = if whole { (x.to_f64(), y.to_f64()) } else { (0.0f64, 0.0f64) }
     let c = if whole { window(ox, oy, w.to_f64(), h.to_f64(), img.width.to_u64(), img.height.to_u64()) } else {
         window(0.0, 0.0, source.w.to_f64(), source.h.to_f64(), source.w, source.h)
@@ -397,8 +413,10 @@ priv fn Renderer.image(
             if share == 0 { continue }
             let q = inv.apply(px.to_f64() + 0.5, py.to_f64() + 0.5)
             let (u, v) = (q.x * kx + ox, q.y * ky + oy)
-            let s = if whole { sample(img.pixels, img.width.to_u64(), c, u, v, nearest) } else {
-                sample(source.px, source.w, c, u, v, false)
+            let s = if whole {
+                spread(img.pixels, img.width.to_u64(), c, u, v, du, dv, nearest)
+            } else {
+                spread(source.px, source.w, c, u, v, du, dv, false)
             }
             put(mut r.sheets[top].canvas.pixels, i, toned(s, tone).times(share), blend)
         }
