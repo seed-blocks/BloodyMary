@@ -1,17 +1,100 @@
 # BloodyMary
 
+**An animation engine for AI agents, written in [Blood](https://github.com/anomalyco/blood).** One JSON file goes in, a film comes out.
+
 **Not for humans.** If you are one, you are in the wrong place: there is no window, no timeline and no button. Tell your agent: [bloodymary.dev](https://bloodymary.dev/llms.txt).
 
-`bm` is an animation engine for AI agents. One JSON file goes in. A film comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
+`bm` is an animation engine for AI agents, written in the Blood programming language. One JSON file goes in. A film comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
 
 ```sh
-bm new humanoid -o scene.json     # a character with a face, hands and a voice-ready mouth
+bm new explainer -o scene.json    # a short scene of that kind, to change
 bm check scene.json               # the mistakes, with their places and often a hint
 bm critique scene.json --full     # what a viewer would notice: feet that slide, knees that lock, text too brief to read
 bm render scene.json -o film.mp4
 ```
 
-## Why an agent would use it
+[Agents: start here](#agents-start-here) · [Install](#install) · [Features](#what-it-can-do) · [Commands](#commands) · [Formats](#formats) · [Built in Blood](#built-in-blood) · [Evidence](#evidence-why-an-agent-would-use-it) · [Speed](#speed) · [Limits](#limits) · [Story](#story) · [Credits](#credits)
+
+## Agents: start here
+
+**Use the AI agent skill for `bm`.** It holds everything: what to take first for each request, starting values, tested recipes, every feature and every field with its range.
+
+```sh
+npx skills add bloodymary.dev      # for Claude Code, Codex, Cursor, Gemini CLI, omp and others
+bm skill --install ~/.claude/skills  # the same without a network; DIR is where your agent keeps its skills
+bm features gallop                 # finds one feature or field, with its syntax
+```
+
+- **MCP:** `{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}`
+- **To read:** [the skill](skills/bloodymary/SKILL.md), [the map of all features](docs/features.md), [the guide](docs/scene.md), [every field](skills/bloodymary/references/fields.md), [the recipes](skills/bloodymary/recipes).
+
+## Install
+
+There is no public download of `bm` yet, and how to get access is not decided. With this repository you can build it: macOS on Apple silicon is what we test. You need [Blood](https://github.com/anomalyco/blood) 0.0.28, and `ffmpeg` for MP4, WebM and sounds that are not WAV.
+
+```sh
+blood build bmcli.main --release -o bm
+```
+
+`bm` is one file without other dependencies. Spoken lines need [Vois Studio](https://vois.so).
+
+## The loop
+
+1. Start from a recipe of the skill or from `bm new`.
+2. `bm check` names the errors with their places.
+3. `bm voice` has the lines spoken, once each.
+4. `bm critique --full --strips look` watches every frame and hears the mix.
+5. Look at a sheet (`--sheet 6x4`) and the strips, change, go round again.
+6. `bm render`.
+
+## What it can do
+
+| | |
+|---|---|
+| **Characters** | two legs, four, eight or wings; walk, run, fight, sit, throw; faces, gaze, hands, gestures, moods; hair and cloth that follow |
+| **Your own art** | `bm rig` makes a figure that moves from one transparent picture and a few named joints |
+| **Motion design** | type that moves by letter or word, counters, charts, lines that draw themselves, morphs, copies, mattes, liquids, lit solids |
+| **Direction** | beats and named moments (`cut.contact`), camera shots, depth, hit-stops, echoes |
+| **Sound** | effects and music made by the engine, sounds that find their blow, captions, mouths that follow the voice |
+| **Voice** | [Vois Studio](https://vois.so), natively: `bm voice scene.json` |
+| **Output** | MP4, WebM with transparency, GIF, APNG, PNG, JPEG, SVG, WAV; the same scene always gives the same pixels on the same kind of processor |
+| **Other programs** | reads and writes Pivot and Stick Nodes files, reads StykAnimate files; `bm pose --frames` hands the solved skeleton to any other renderer |
+
+[docs/features.md](docs/features.md) has one line with exact syntax for every single one.
+
+## Commands
+
+| | |
+|---|---|
+| `new` | a starter scene |
+| `features`, `skill`, `schema` | what there is, how to use it, the exact format |
+| `check`, `critique`, `pose` | errors, what a viewer would notice, where everything is |
+| `render`, `voice` | film, stills, sheets, sound; the spoken lines |
+| `patch`, `bundle` | change a scene safely; one file with everything in it |
+| `rig` | a figure that moves from one picture |
+| `lib` | rigs, motions and sets to use again |
+| `import`, `export` | files of other programs |
+| `mcp` | all of this as tools |
+
+`bm COMMAND --help` lists the options. With `--json`, answers and errors are JSON, and every kind of failure has its own exit code.
+
+## Formats
+
+- **Writes:** MP4, WebM with transparency, GIF, APNG, PNG, JPEG, SVG, numbered stills, WAV.
+- **Reads:** JSON scenes and packs; PNG and JPEG pictures; TrueType fonts; WAV, and other sounds through `ffmpeg`.
+- **Other programs:** reads and writes Pivot and Stick Nodes files, reads StykAnimate files.
+
+## Built in Blood
+
+[Blood](https://github.com/anomalyco/blood) is the programming language that this project was made to try out. What it looks like in use:
+
+- **A pure library and a thin program.** `engine/` declares no capabilities at all (`caps: []`): it cannot open a file or a socket, only compute. `cli/` holds what touches the world, and says in its types what each function needs.
+- **Effects as services.** The video encoder is a `service`, so the tests of the export run against a recording one and need no `ffmpeg`.
+- **Finite models, checked whole.** With Blood's `verify`, tests go through every case of small models: rig trees, two-bone inverse kinematics and its limits, key tracks, the order of attachments, the export of a video. Deliberate mistakes in them have to be caught. This proves those models over their finite domains, not the program over all input.
+- **Numbers with a range in their type,** so that the evaluator cannot be handed a NaN.
+- **One binary of about 10 MB** that links nothing but the system library.
+
+## Evidence: why an agent would use it
 
 An agent can write its own canvas code, and we measured twice what happens when it does (`docs/evidence.md`). The newer test: ten requests, two films each, the same model, four blind judges.
 
@@ -36,33 +119,6 @@ Use it when
 
 Write your own code when one single film has to charm by its drawing, for photographs that move, for real 3D scenes and for pages that react to a visitor.
 
-## What it can do
-
-| | |
-|---|---|
-| **Characters** | two legs, four, eight or wings; walk, run, fight, sit, throw; faces, gaze, hands, gestures, moods; hair and cloth that follow |
-| **Your own art** | `bm rig` makes a figure that moves from one transparent picture and a few named joints |
-| **Motion design** | type that moves by letter or word, counters, charts, lines that draw themselves, morphs, copies, mattes, liquids, lit solids |
-| **Direction** | beats and named moments (`cut.contact`), camera shots, depth, hit-stops, echoes |
-| **Sound** | effects and music made by the engine, sounds that find their blow, captions, mouths that follow the voice |
-| **Voice** | [Vois Studio](https://vois.so), natively: `bm voice scene.json` |
-| **Output** | MP4, WebM with transparency, GIF, APNG, PNG, JPEG, SVG, WAV; the same scene always gives the same pixels on the same kind of processor |
-| **Other programs** | reads and writes Pivot and Stick Nodes files, reads StykAnimate files; `bm pose --frames` hands the solved skeleton to any other renderer |
-
-## Give it to your agent
-
-- **Skill:** `skills/bloodymary/`. Copy the folder to where your agent keeps its skills.
-- **MCP:** `{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}`
-- **Guide:** `docs/scene.md`. `bm schema --part Key` prints one definition instead of the whole schema.
-
-## Build
-
-macOS on Apple silicon is what we test. You need [Blood](https://github.com/anomalyco/blood) 0.0.28, and `ffmpeg` for MP4, WebM and sounds that are not WAV.
-
-```sh
-blood build bmcli.main --release -o bm
-```
-
 ## Speed
 
 Measured on 1 January 2027 on a 16-core Apple silicon Mac that other work kept partly busy (load 8 to 10). Best of three for the first two rows, one run for the others.
@@ -78,15 +134,27 @@ Measured on 1 January 2027 on a 16-core Apple silicon Mac that other work kept p
 | `bm critique --full` of any of the three | under 2 s |
 
 These renders took up to 1 GB of memory.
-## What we know is missing
+
+## Limits
 
 - `bm critique --full` found 26 of 57 clear faults that another agent had planted in scenes its author never saw, and stayed silent on 27 of 30 clean ones. `docs/scene.md` lists what it misses.
 - Exported Stick Nodes files have only been read back by `bm`, never by the app itself. Real StykAnimate files are untested.
 - Reference pictures for the tests exist only for ARM processors.
 - Blood is a young language without a promise of compatibility, so its version is pinned.
 
+## Story
+
+BloodyMary came into existence because its owner wanted to try out the Blood programming language.
+
+## Credits
+
+**A special thank you to [Vois Studio](https://vois.so) for sponsoring the project.**
+
+- Inspired by [StykAnimate](https://github.com/filippocalippo/StykAnimate-App).
+- Built with [Blood](https://github.com/anomalyco/blood).
+- Voices by [Vois Studio](https://vois.so).
+- Fonts: Fredoka, DM Serif Display, Poppins and Anton, by their authors.
+
 ## Licence
 
-Modified MIT. BloodyMary was inspired by StykAnimate.
-
-Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.
+Modified MIT. Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.
