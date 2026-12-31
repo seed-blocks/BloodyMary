@@ -101,6 +101,18 @@ A slot can turn its `shape` into any other of its shapes, or a text at rest into
 
 `to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
 
+### Many copies of one thing
+
+`repeat` on an actor or a slot draws it `count` times, without more actors. Each copy is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
+
+```json
+{"id": "dots", "rig": "dot", "layer": "main", "repeat": {
+  "count": 24, "x": 60, "rows": {"count": 12, "y": 60, "delay": 1.5},
+  "center": true, "delay": 1.5, "order": "center"}}
+```
+
+`delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot.
+
 ### Moving text
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.

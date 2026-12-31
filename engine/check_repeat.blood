@@ -1,0 +1,96 @@
+namespace bm.check
+
+/// Path commands that the copies of all actors may take in a frame.
+const MAX_CROWD: f64 = 3000000.0
+
+pub fn Notes.copies(mut n: Notes, r: Option<bm.spec.Repeat>, at: str) -> Vec<bm.model.Copy> {
+    let .Some(k) = r else { return [] }
+    let before = n.errors
+    let _ = n.range(k.count.to_f64(), 1.0, bm.repeat.MAX_COPIES.to_f64(), at, "count")
+    let _ = n.coord(k.x, at, "x")
+    let _ = n.coord(k.y, at, "y")
+    let _ = n.angle(k.rotation, at, "rotation")
+    let _ = n.coord(k.radius, at, "radius")
+    let _ = n.range(k.scale, 0.0, 1000.0, at, "scale")
+    let _ = n.unit(k.opacity, at, "opacity")
+    let _ = n.range(k.delay, 0.0, 100000.0, at, "delay")
+    let _ = n.seed(k.seed, at)
+    if k.rows is .Some(m) {
+        let _ = n.range(m.count.to_f64(), 1.0, bm.repeat.MAX_COPIES.to_f64(), at, "rows/count")
+        let _ = n.coord(m.x, at, "rows/x")
+        let _ = n.coord(m.y, at, "rows/y")
+        let _ = n.range(m.delay, 0.0, 100000.0, at, "rows/delay")
+        if n.errors == before && k.count * m.count > bm.repeat.MAX_COPIES {
+            n.err(.OutOfRange, "$at/rows/count", "the grid has ${k.count * m.count} copies, over ${bm.repeat.MAX_COPIES}")
+        }
+    }
+    if n.errors > before { return [] }
+    bm.repeat.copies(k)
+}
+
+/// About how many path commands a part takes to draw.
+priv fn weight(a: bm.model.Attachment) -> f64 {
+    match a {
+        .Shape { parts, .. } => {
+            let sum: f64 = 5.0
+            for p in parts { sum += p.path.cmds.len().to_f64() }
+            sum
+        }
+        .Text { text } => {
+            let sum: f64 = 200.0
+            for u in text.units { for p in u.pieces { sum += 5.0 + p.path.cmds.len().to_f64() } }
+            sum
+        }
+        .Mesh { mesh } => 5.0 + mesh.triangles.len().to_f64() * 4.0,
+        .Brush { strokes } => {
+            let sum: f64 = 0.0
+            for s in strokes { sum += bm.brush.dabs(s).len().to_f64() * 4.0 }
+            sum
+        }
+        .Polygon { bones, .. } => 5.0 + bones.len().to_f64(),
+        _ => 10.0,
+    }
+}
+
+/// How often the copies change from one tick to another, each of which poses the rig once more.
+priv fn poses(list: Vec<bm.model.Copy>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..list.len() { if list[i].delay != (if i == 0 { 0.0 } else { list[i - 1].delay }) { sum += 1.0 } }
+    sum
+}
+
+/// Refuses copies that together take too long to draw. A scene without copies is not looked at.
+priv fn check_crowds(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>) {
+    let any = false
+    for a in actors { any = any || !a.repeat.is_empty() }
+    for r in rigs { for s in r.slots { any = any || !s.repeat.is_empty() } }
+    if !any { return }
+    let sizes: Vec<f64> = []
+    for r in rigs {
+        let most: Vec<f64> = Vec.filled(r.slots.len(), 0.0)
+        for p in r.parts { most[p.slot.to_u64()] = bm.num.max(most[p.slot.to_u64()], weight(p.attachment)) }
+        let sum: f64 = 0.0
+        for i in 0..r.slots.len() {
+            let list = r.slots[i].repeat
+            sum += most[i] * bm.num.max(1.0, list.len().to_f64()) + poses(list) * r.bones.len().to_f64() * 4.0
+        }
+        sizes.push(sum)
+    }
+    // What is tucked under a slot is copied with its parent, so children count first.
+    let whole: Vec<f64> = [sizes[a.rig.to_u64()] for a in actors]
+    let total: f64 = 0.0
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        let k = order[i].to_u64()
+        let list = actors[k].repeat
+        whole[k] = whole[k] * bm.num.max(1.0, list.len().to_f64()) + poses(list) * rigs[actors[k].rig.to_u64()].bones.len().to_f64() * 4.0
+        if actors[k].attach is .Some(j) && j.under >= 0 { whole[j.actor.to_u64()] += whole[k] }
+        total += whole[k]
+        if total > MAX_CROWD {
+            n.err(.OutOfRange, "/actors/$k", "with its copies the scene takes about ${(total / 1000000.0).ceil()} million drawing steps a frame",
+                "use fewer copies, simpler shapes, or a delay that whole rows share")
+            return
+        }
+    }
+}

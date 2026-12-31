@@ -1,0 +1,39 @@
+/// Copies of a slot or an actor, each with its own place and its own delay.
+namespace bm.repeat
+
+/// The most copies one thing can have.
+pub const MAX_COPIES: i64 = 4096
+
+/// Where each copy goes, from back to front.
+pub fn copies(r: bm.spec.Repeat) -> Vec<bm.model.Copy> {
+    let rows = r.rows ?? bm.spec.Rows { count: 1 }
+    let (n, m) = (r.count.to_u64(), rows.count.to_u64())
+    let (cx, cy) = ((n - 1).to_f64() / 2.0, (m - 1).to_f64() / 2.0)
+    let (ox, oy) = if r.center { (cx * r.x + cy * rows.x, cx * r.y + cy * rows.y) } else { (0.0f64, 0.0f64) }
+    let shuffled = bm.check.turns(.Random, n * m, r.seed.to_u32())
+    let out: Vec<bm.model.Copy> = Vec.with_capacity(n * m)
+    let last = (n - 1).to_f64() * r.delay + (m - 1).to_f64() * rows.delay
+    let (grow, dim) = (1.0f64, 1.0f64)
+    for row in 0..m {
+        for col in 0..n {
+            let (u, v) = (col.to_f64(), row.to_f64())
+            let k = u + v * n.to_f64()
+            let turn = bm.num.rad(r.rotation) * k
+            let (s, c) = (std.f64.sin(turn), std.f64.cos(turn))
+            let (x, y) = (u * r.x + v * rows.x - ox, u * r.y + v * rows.y - oy)
+            let own = svg.Transform { a: c * grow, b: s * grow, c: -s * grow, d: c * grow, e: x + c * r.radius, f: y + s * r.radius }
+            let along = u * r.delay + v * rows.delay
+            let delay = match r.order {
+                .Forward => along,
+                .Backward => last - along,
+                .Center => bm.num.hypot((u - cx) * r.delay, (v - cy) * rows.delay),
+                .Random => shuffled[row * n + col] * r.delay,
+            }
+            out.push(bm.model.Copy { tf: own, scale: grow, opacity: dim, delay })
+            // Copies that have shrunk away or grown past every canvas stay as they are.
+            grow = bm.num.clamp(grow * r.scale, 0.000001, 1000.0)
+            dim *= r.opacity
+        }
+    }
+    out
+}

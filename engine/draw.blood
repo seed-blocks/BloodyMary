@@ -374,21 +374,122 @@ pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
 
 priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start && t < e.start + e.duration }
 
+/// Draws what a slot shows. The tone in `w` is made here, from the slot, the actor and `share`.
+priv fn slot(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, share: f64, mut out: Vec<Item>) {
+    let s = a.slots[w.slot]
+    let own = w
+    own.tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity * share }
+    let rig = p.model.rigs[p.model.actors[w.actor].rig.to_u64()]
+    // Overlapping pieces fade and blend as one.
+    if (overlaps(rig.parts[w.part].attachment) || s.mix != 0.0) && (own.tone.opacity < 1.0 || !(w.blend is .Normal)) {
+        out.push(.Push(Group { opacity: own.tone.opacity, blend: w.blend, clips: [], filters: [] }))
+        own.tone.opacity = 1.0
+        own.blend = .Normal
+        part(p, a, own, mut out)
+        out.push(.Pop)
+    } else { part(p, a, own, mut out) }
+}
+
+/// The copies of a slot. Each shows the slot and its bone as they were `delay` ticks ago, on the actor
+/// as it stands now.
+priv fn slot_copies(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, a: bm.eval.Actor, index: u64, i: u64, screen: svg.Transform,
+    mut out: Vec<Item>,
+) {
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let plane = svg.tf_mul(a.world, a.bones[rig.slots[i].bone.to_u64()].plane(rig, false))
+    // Seen from its edge a plane has no room for copies.
+    let .Some(back) = plane.invert() else { return }
+    let past: Vec<bm.eval.Actor> = []
+    let seen: f64 = 0.0
+    for c in rig.slots[i].repeat {
+        if c.delay != 0.0 && c.delay != seen {
+            bm.eval.one(p, index, bm.num.max(0.0, frame.tick - c.delay), mut past)
+            past[index].world = a.world
+            past[index].basis = a.basis
+            past[index].scale = a.scale
+            past[index].tint = a.tint
+            seen = c.delay
+        }
+        let from = if c.delay == 0.0 { a } else { past[index] }
+        let s = from.slots[i]
+        if (s.part < 0 && s.mix == 0.0) || !(s.opacity * c.opacity > 0.0) { continue }
+        let n = (if s.part >= 0 { s.part } else { s.other }).to_u64()
+        let place = svg.tf_mul(screen, svg.tf_mul(plane, svg.tf_mul(c.tf, back)))
+        let w = Brushwork { actor: index, slot: i, part: n, screen: place, tone: PLAIN, blend: rig.slots[i].blend, tick: bm.num.max(0.0, frame.tick - c.delay) }
+        slot(p, from, w, c.opacity, mut out)
+    }
+}
+
+/// The copies of an actor, each as the actor was `delay` ticks ago, set about its own origin there.
+priv fn copies(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
+) {
+    let around = plain_group()
+    around.filters = filters_on(p, frame, index, screen)
+    let grouped = !around.filters.is_empty()
+    if grouped { out.push(.Push(move around)) }
+    let one = bm.eval.Frame { tick: -1.0, view: frame.view, calm: frame.calm, actors: [], echo: frame.echo, copy_of: index.to_i32() }
+    let members: Vec<u32> = []
+    // The places before they are moved, by member.
+    let homes: Vec<(svg.Transform, svg.Transform, f64)> = []
+    for c in p.model.actors[index].repeat {
+        let tick = bm.num.max(0.0, frame.tick - c.delay)
+        if tick != one.tick {
+            one.tick = tick
+            bm.eval.family(p, index.to_u32(), tick, mut one.actors, mut members)
+            homes.clear()
+            for m in members {
+                let a = one.actors[m.to_u64()]
+                homes.push((a.world, a.basis, a.scale))
+            }
+        }
+        let root = homes[0].0
+        let place = svg.tf_mul(svg.tf_translate(root.e, root.f), svg.tf_mul(c.tf, svg.tf_translate(-root.e, -root.f)))
+        let turn = svg.Transform { e: 0.0, f: 0.0, ..c.tf }
+        for k in 0..members.len() {
+            let i = members[k].to_u64()
+            one.actors[i].world = svg.tf_mul(place, homes[k].0)
+            one.actors[i].basis = svg.tf_mul(turn, homes[k].1)
+            one.actors[i].scale = homes[k].2 * c.scale
+        }
+        if c.opacity >= 1.0 { draw_actor(p, one, index, inside, screen, mut out); continue }
+        if !(c.opacity > 0.0) { continue }
+        let faint = plain_group()
+        faint.opacity = c.opacity
+        out.push(.Push(move faint))
+        draw_actor(p, one, index, inside, screen, mut out)
+        out.push(.Pop)
+    }
+    if grouped { out.push(.Pop) }
+}
+
+/// The filters that run on an actor now, in screen pixels.
+priv fn filters_on(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, screen: svg.Transform) -> Vec<bm.model.Filter> {
+    let out: Vec<bm.model.Filter> = []
+    let k = scale_of(screen) * frame.actors[index].scale
+    for e in p.model.effects {
+        if e.filter is .Some(f) && e.target.actor == index.to_i32() && running(e, frame.tick) { out.push(sized(f, k)) }
+    }
+    out
+}
+
 /// `inside` lists the layers whose opacity already covers all of this.
 priv fn draw_actor(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
 ) {
+    let own_copy = frame.copy_of == index.to_i32()
+    if !p.model.actors[index].repeat.is_empty() && !own_copy {
+        copies(p, frame, index, inside, screen, mut out)
+        return
+    }
     let a = frame.actors[index]
     if !a.visible || !(a.opacity > 0.0) { return }
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
     let group = plain_group()
     group.opacity = a.opacity
-    let zoom = scale_of(screen)
-    for e in p.model.effects {
-        if e.filter is .Some(f) {
-            if e.target.actor == index.to_i32() && running(e, frame.tick) { group.filters.push(sized(f, zoom * a.scale)) }
-        }
-    }
+    // The filters of a repeated actor are around all of its copies.
+    if !own_copy { group.filters = filters_on(p, frame, index, screen) }
     let grouped = group.opacity < 1.0 || !group.filters.is_empty()
     if grouped { out.push(.Push(move group)) }
     // The clips in force and the slots they end at. Clips may cross, so they cut one group together.
@@ -408,7 +509,10 @@ priv fn draw_actor(
             }
         }
         let s = a.slots[i]
-        if s.part >= 0 || s.mix != 0.0 {
+        if !rig.slots[i].repeat.is_empty() && !(s.part >= 0 && rig.parts[s.part.to_u64()].attachment is .Clip { .. }) {
+            if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
+            slot_copies(p, frame, a, index, i, screen, mut out)
+        } else if s.part >= 0 || s.mix != 0.0 {
             let n = (if s.part >= 0 { s.part } else { s.other }).to_u64()
             if rig.parts[n].attachment is .Clip { path, until } {
                 // One whose end was already drawn has nothing left to cut.
@@ -421,16 +525,7 @@ priv fn draw_actor(
                 }
             } else if s.opacity > 0.0 {
                 if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
-                let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
-                let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend, tick: frame.tick }
-                // Overlapping pieces fade and blend as one.
-                if (overlaps(rig.parts[n].attachment) || s.mix != 0.0) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
-                    out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clips: [], filters: [] }))
-                    w.tone.opacity = 1.0
-                    w.blend = .Normal
-                    part(p, a, w, mut out)
-                    out.push(.Pop)
-                } else { part(p, a, w, mut out) }
+                slot(p, a, Brushwork { actor: index, slot: i, part: n, screen, tone: PLAIN, blend: rig.slots[i].blend, tick: frame.tick }, 1.0, mut out)
             }
         }
         done[i] = true
