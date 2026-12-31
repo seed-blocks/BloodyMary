@@ -11,6 +11,8 @@ priv struct Writer {
     h: u32
     /// How much larger than the canvas the file is drawn.
     zoom: f64
+    /// The numbers of the masks that are being written, the inner ones last.
+    masks: Vec<u64> = []
 }
 
 /// Decimals that keep a coordinate within a thousandth of a pixel after `tf` has scaled it.
@@ -130,7 +132,9 @@ priv fn vector(i: bm.draw.Item) -> bool {
         .Fill { blend, .. } | .Stroke { blend, .. } => blend is .Normal,
         .Image { blend, tone, .. } => blend is .Normal && tone.slot & 255 == 0 && tone.actor & 255 == 0,
         .Push { group } => group.blend is .Normal && group.filters.is_empty(),
-        .Pop => true,
+        .Pop | .Masked => true,
+        // SVG masks by what is there, never by what is not.
+        .Mask { mode } => !(mode is .Invert),
         .Mesh { .. } | .Dabs { .. } => false,
     }
 }
@@ -141,7 +145,7 @@ priv fn blends(i: bm.draw.Item) -> bool {
         .Fill { blend, .. } | .Stroke { blend, .. } | .Image { blend, .. } | .Mesh { blend, .. } => !(blend is .Normal),
         .Dabs { brush, .. } => !(brush.blend is .Normal),
         .Push { group } => !(group.blend is .Normal),
-        .Pop => false,
+        .Pop | .Mask { .. } | .Masked => false,
     }
 }
 
@@ -167,7 +171,7 @@ priv fn plan(items: Vec<bm.draw.Item>) -> Plan {
             continue
         }
         if blends(items[i]) { if open.is_empty() { last = .Some(i) } else { out.mixes[open[open.len() - 1]] = true } }
-        if items[i] is .Push { .. } { open.push(i) }
+        if items[i] is .Push { .. } | .Mask { .. } { open.push(i) }
     }
     if last is .Some(i) { out.flat = out.end[i] }
     out
@@ -281,6 +285,13 @@ priv fn element(p: bm.eval.Prepared, item: bm.draw.Item, mut out: Writer) {
             if last is .Some(k) { out.body.push_str(" clip-path=\"url(#d$k)\"") }
             out.body.push_str(">")
         }
+        .Mask { mode } => {
+            out.body.push_str("<mask id=\"d${out.next}\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"${p.model.width}\" height=\"${p.model.height}\"")
+            out.body.push_str(if mode is .Luma { " style=\"mask-type:luminance\">" } else { " style=\"mask-type:alpha\">" })
+            out.masks.push(out.next)
+            out.next += 1
+        }
+        .Masked => if (try out.masks.pop()).ok() is .Some(k) { out.body.push_str("</mask><g mask=\"url(#d$k)\">") },
         .Pop => out.body.push_str("</g>"),
         .Mesh { .. } | .Dabs { .. } => {}
     }

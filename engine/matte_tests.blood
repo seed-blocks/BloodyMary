@@ -1,0 +1,83 @@
+namespace bm.matte_tests
+
+const ROUND: str = "M-25 3A25 22 0 1 0 25 3A25 22 0 1 0 -25 3Z"
+
+fn blob(d: str, fill: str) -> str { "{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",\"fill\":$fill}]}" }
+fn plain(c: str) -> str { bm.stage_tests.solid(c) }
+
+const FADE: str = "{\"type\":\"linear\",\"x1\":-30,\"y1\":0,\"x2\":30,\"y2\":0,\"stops\":[{\"at\":0,\"color\":\"#ff0000\"},{\"at\":1,\"color\":\"#0000ff\"}]}"
+const FIELD: str = "M-40 -30H40V30H-40Z"
+const AT: str = ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40}]"
+
+/// Two slots, the first of which is a round one and the matte of the second.
+fn slots(fill: str, mode: str) -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"m\",\"bone\":\"b\",\"shape\":${blob(ROUND, fill)}},{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(FIELD, FADE)},\"matte\":{\"by\":\"m\",\"mode\":\"$mode\"}}]", AT)
+}
+
+/// The scene of `slots`, with the two as the only actors of two layers.
+fn actors(layer: str, actor: str) -> str {
+    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":9,\"layers\":[{\"id\":\"one\"},{\"id\":\"two\"$layer}],\"rigs\":[{\"id\":\"m\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(ROUND, plain("#ffffff"))}}]},{\"id\":\"s\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(FIELD, FADE)}}]}],\"actors\":[{\"id\":\"m\",\"rig\":\"m\",\"layer\":\"one\"$AT},{\"id\":\"s\",\"rig\":\"s\",\"layer\":\"two\"$AT$actor}]}"
+}
+
+test "a matte cuts as a clip of the same shape does" {
+    let clip = bm.stage_tests.stage("\"slots\":[{\"id\":\"m\",\"bone\":\"b\",\"shape\":{\"type\":\"clip\",\"d\":\"$ROUND\",\"until\":\"s\"}},{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(FIELD, FADE)}}]", AT)
+    let want = bm.stage_tests.shot(clip, 0.0)?
+    assert bm.stage_tests.inked(want) > 1000
+    assert bm.stage_tests.apart(bm.stage_tests.shot(slots(plain("#123456"), "alpha"), 0.0)?, want) <= 2
+    assert bm.stage_tests.apart(bm.stage_tests.shot(slots(plain("#ffffff"), "luma"), 0.0)?, want) <= 2
+    assert bm.stage_tests.apart(bm.stage_tests.shot(actors("", ",\"matte\":{\"by\":\"m\"}"), 0.0)?, want) <= 2
+    assert bm.stage_tests.apart(bm.stage_tests.shot(actors(",\"matte\":{\"by\":\"one\"}", ""), 0.0)?, want) <= 2
+}
+
+test "an inverted matte leaves what the matte takes, and a dark one lets nothing through" {
+    let whole = bm.stage_tests.shot(slots(plain("#ffffff00"), "invert"), 0.0)?
+    let hole = bm.stage_tests.shot(slots(plain("#ffffff"), "invert"), 0.0)?
+    let disc = bm.stage_tests.shot(slots(plain("#ffffff"), "alpha"), 0.0)?
+    assert bm.stage_tests.inked(whole) == 80 * 60
+    for i in 0..whole.len() / 4 {
+        let sum = hole[i * 4 + 3].to_i64() + disc[i * 4 + 3].to_i64() - whole[i * 4 + 3].to_i64()
+        assert sum >= -1 && sum <= 1
+    }
+    assert bm.stage_tests.inked(bm.stage_tests.shot(slots(plain("#000000"), "luma"), 0.0)?) == 0
+}
+
+test "a file keeps a matte as a mask, and draws it as a picture only when it is inverted" {
+    for (mode, vector) in [("alpha", true), ("luma", true), ("invert", false)] {
+        let p = bm.stage_tests.ready(slots(plain("#ffffff"), mode))?
+        let file = std.text.from_utf8(bm.svgout.write(p, bm.stage_tests.items(p, 0.0), 120, 80)?)?
+        assert file.contains("<mask ") == vector && file.contains("<image ") != vector
+    }
+}
+
+test "a matte of a matte is refused, and so is one that would draw itself" {
+    let chain = bm.stage_tests.stage("\"slots\":[{\"id\":\"a\",\"bone\":\"b\",\"matte\":{\"by\":\"c\"}},{\"id\":\"b\",\"bone\":\"b\",\"matte\":{\"by\":\"a\"}},{\"id\":\"c\",\"bone\":\"b\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"a\",\"name\":\"a\",\"shape\":${blob(ROUND, FADE)}},{\"slot\":\"b\",\"name\":\"b\",\"shape\":${blob(ROUND, FADE)}},{\"slot\":\"c\",\"name\":\"c\",\"shape\":${blob(ROUND, FADE)}}]}]", AT)
+    let c = bm.stage_tests.compiled(chain)?
+    assert c.model is .None && c.notes[0].code == .Cycle && c.notes[0].path == "/rigs/0/slots/0/matte"
+    let d = bm.stage_tests.compiled(actors("", ",\"matte\":{\"by\":\"m\"},\"attach\":{\"actor\":\"m\",\"under\":\"s\"}"))?
+    assert d.model is .None && d.notes[0].code == .Cycle && d.notes[0].path == "/actors/1/matte"
+}
+
+test "a matte and copies hold in the drawing order and in echoes" {
+    let rest = ",\"effects\":[{\"id\":\"e\",\"duration\":50,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\",\"copies\":1,\"every\":10,\"opacity\":1,\"fade\":false}}]"
+    let rig = "\"slots\":[{\"id\":\"m\",\"bone\":\"b\",\"shape\":${blob("M0 0H8V8H0Z", plain("#ffffff"))}},{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob("M0 0H20V8H0Z", plain("#ff0000"))},\"matte\":{\"by\":\"m\"}}]"
+    let s = bm.stage_tests.stage(rig, ",\"repeat\":{\"count\":2,\"y\":20},\"keys\":[{\"t\":0,\"x\":10,\"y\":10},{\"t\":20,\"x\":60}]", rest)
+    let p = bm.stage_tests.ready(s)?
+    // Two copies and two of their echoes, each cut to 8 by 8.
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 20.0)?) == 4 * 64
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 20.0, mut f)
+    let order = bm.draw.order(p, f)
+    assert [d.effect for d in order] == [0i32, -1]
+    assert order[1].actor == 0 && order[1].slot == 1
+}
+
+test "moving text and solids grow with a rig that is resized" {
+    let text = "{\"type\":\"text\",\"asset\":\"f\",\"text\":\"a\",\"size\":10,\"animate\":{},\"fill\":${plain("#ff0000")}}"
+    let box = "{\"type\":\"solid\",\"form\":{\"type\":\"box\",\"width\":4,\"height\":7,\"depth\":2},\"fill\":${plain("#ff0000")}}"
+    for shape in [text, box] {
+        let rig = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$shape}]"
+        let one = bm.stage_tests.inked(bm.stage_tests.shot(bm.stage_tests.stage(rig, AT), 0.0)?)
+        let two = bm.stage_tests.inked(bm.stage_tests.shot(bm.stage_tests.stage("$rig,\"scale\":4", AT), 0.0)?)
+        assert two >= 12 * one && two <= 20 * one && one >= 28
+    }
+}

@@ -1,0 +1,153 @@
+namespace bm.check
+
+const MAX_FACES: u64 = 20000
+
+priv fn light(mut n: Notes, l: Option<bm.spec.Light>) -> bm.model.Light {
+    let k = l ?? bm.spec.Light {}
+    bm.model.Light {
+        yaw: n.angle(k.yaw, "/light", "yaw"), pitch: n.angle(k.pitch, "/light", "pitch"), color: n.rgba(k.color, "/light", "color"),
+        ambient: n.unit(k.ambient, "/light", "ambient"),
+    }
+}
+
+/// The loops that a prism is pushed out of, filled ones clockwise and holes the other way.
+priv fn loops_of(path: svg.PathBuf) -> Vec<Vec<bm.num.Vec2>> {
+    let b = svg.path_bbox(path)
+    if !b.valid { return [] }
+    let size = bm.num.max(b.max_x - b.min_x, b.max_y - b.min_y)
+    bm.morph.loops(path, bm.num.clamp(size / 4000.0, 0.0001, 10.0))
+}
+
+priv fn sides_of(mut n: Notes, sides: i64, at: str) -> u64 { n.range(sides.to_f64(), 3.0, 128.0, at, "sides").to_u64() }
+
+priv fn round_line(mut n: Notes, line: Vec<Vec<f64>>, at: str) -> Vec<bm.num.Vec2> {
+    let out = points(mut n, line, at, "profile")
+    if out.len() < 2 || out.len() > 256 { n.err(.OutOfRange, "$at/profile", "a profile has 2 to 256 points") }
+    for i in 0..out.len() {
+        if out[i].x < 0.0 { n.err(.OutOfRange, "$at/profile/$i/0", "a point cannot be on the other side of the axis") }
+    }
+    out
+}
+
+/// The body of a solid, and whether a lid of it in sight is always in front.
+priv fn body_of(mut n: Notes, scope: Scope, form: bm.spec.Form, smooth: bool, at: str) -> (bm.model.Body, bool) {
+    let none = (bm.solid.empty(), false)
+    let before = n.errors
+    match form {
+        .Box { width, height, depth } => {
+            let (w, h) = (n.len(width, at, "width") / 2.0, n.len(height, at, "height") / 2.0)
+            let d: f64 = n.len(depth, at, "depth")
+            let corners = [bm.num.vec2(-w, -h), bm.num.vec2(w, -h), bm.num.vec2(w, h), bm.num.vec2(-w, h)].to_vec()
+            (bm.solid.prism([corners], d), true)
+        }
+        .Prism { d, text: words, asset, size, depth } => {
+            let deep: f64 = n.len(depth, at, "depth")
+            let path = svg.path_buf_new(0)
+            if d.is_some() == words.is_some() { n.err(.OutOfRange, at.clone(), "a prism is made of a path in d or of a text, one of them") }
+            if d is .Some(data) { path = n.path(data, at, "d") }
+            if words is .Some(w) {
+                let _ = n.range(size, 0.1, 10000.0, at, "size")
+                let .Some(font) = n.find(scope.fonts, asset ?? "", "font", at, "asset") else { return none }
+                let chars = bm.textlayout.chars_of(w)
+                if chars.len() > 1000 { n.err(.OutOfRange, "$at/text", "a solid text can have 1000 characters"); return none }
+                let t = TextSpec {
+                    asset: (asset ?? "").clone(), text: w.clone(), size, align: .Center, fill: .Solid { color: bm.model.Color { rgba: 255 } },
+                    stroke: .None, stroke_width: bm.num.Len(0.0), tracking: 0.0, leading: 1.0, width: .None,
+                }
+                let b = set(mut n, scope, chars, [bm.textlayout.Look { font, scale: 1.0 }], Vec.filled(chars.len(), 0), t, at)
+                let raw = svg.path_buf_new(64)
+                for g in b.glyphs { bm.textlayout.join(mut raw, g.path) }
+                // A title turns about its own middle.
+                let box = svg.path_bbox(raw)
+                if box.valid { bm.textlayout.join(mut path, raw, -(box.min_x + box.max_x) / 2.0, -(box.min_y + box.max_y) / 2.0) }
+            }
+            if n.errors > before { return none }
+            (bm.solid.prism(loops_of(path), deep), true)
+        }
+        .Cylinder { radius, height, sides } => {
+            let (r, h) = (n.len(radius, at, "radius"), n.len(height, at, "height") / 2.0)
+            let k = sides_of(mut n, sides, at)
+            (bm.solid.lathe([bm.num.vec2(0.0, -h), bm.num.vec2(r, -h), bm.num.vec2(r, h), bm.num.vec2(0.0, h)], k), true)
+        }
+        .Sphere { radius, sides } => {
+            let r: f64 = n.len(radius, at, "radius")
+            let k = sides_of(mut n, sides, at)
+            (bm.solid.lathe(bm.solid.arc(r, k), k), false)
+        }
+        .Lathe { profile, sides } => {
+            let line = round_line(mut n, profile, at)
+            let k = sides_of(mut n, sides, at)
+            if n.errors > before { return none }
+            (bm.solid.lathe(line, k), false)
+        }
+        .Mesh { vertices, faces } => {
+            let ps: Vec<bm.pose.Vec3> = []
+            for i in 0..vertices.len() {
+                let here = "$at/vertices/$i"
+                if vertices[i].len() != 3 { n.err(.OutOfRange, here.clone(), "write [x, y, z]"); continue }
+                ps.push(bm.pose.Vec3 { x: n.coord(vertices[i][0], here, "0"), y: n.coord(vertices[i][1], here, "1"), z: n.coord(vertices[i][2], here, "2") })
+            }
+            let loops: Vec<Vec<u32>> = []
+            for i in 0..faces.len() {
+                let ok = for k in faces[i] { if k < 0 || k >= vertices.len().to_i64() { break false } } else { faces[i].len() >= 3 && faces[i].len() <= 1000 }
+                if !ok { n.err(.OutOfRange, "$at/faces/$i", "write three or more vertex numbers below ${vertices.len()}"); continue }
+                loops.push([k.to_u32() for k in faces[i]])
+            }
+            if n.errors > before { return none }
+            (bm.solid.mesh(ps, loops, smooth), false)
+        }
+    }
+}
+
+/// A picture spread over the front, in enough pieces to follow the perspective.
+priv fn front_picture(image: u32, size: bm.num.Vec2, low: bm.num.Vec2, high: bm.num.Vec2) -> bm.model.Mesh {
+    let k: u64 = 14
+    let (vertices, uvs): (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) = ([], [])
+    let triangles: Vec<bm.model.Tri> = []
+    for j in 0..=k {
+        for i in 0..=k {
+            let (u, v) = (i.to_f64() / k.to_f64(), j.to_f64() / k.to_f64())
+            vertices.push(bm.num.vec2(bm.num.lerp(low.x, high.x, u), bm.num.lerp(low.y, high.y, v)))
+            uvs.push(bm.num.vec2(u * size.x, v * size.y))
+            if i == k || j == k { continue }
+            let a = (j * (k + 1) + i).to_u32()
+            let b = a + (k + 1).to_u32()
+            triangles.push(bm.model.Tri { a, b: a + 1, c: b + 1 })
+            triangles.push(bm.model.Tri { a, b: b + 1, c: b })
+        }
+    }
+    let outline = outline_loops(triangles)
+    bm.model.Mesh { image: image.to_i32(), fill: .None, vertices, uvs, triangles, first: [], influences: [], outline }
+}
+
+/// The parts of a solid that are not its form.
+priv struct Coat { fill: bm.model.Paint, front: Option<bm.spec.Paint>, side: Option<bm.spec.Paint>, back: Option<bm.spec.Paint>, picture: Option<str>, edge: Option<bm.spec.SolidEdge>, shine: f64 }
+
+priv fn solid(
+    mut n: Notes, scope: Scope, palette: Names, form: bm.spec.Form, x: f64, y: f64, z: f64, smooth: bool, coat: Coat, at: str,
+) -> bm.model.Attachment {
+    let (body, whole) = body_of(mut n, scope, form, smooth, "$at/form")
+    if body.faces.len() > MAX_FACES {
+        n.err(.OutOfRange, "$at/form", "the solid has ${body.faces.len()} faces, over $MAX_FACES", "use fewer sides or a simpler path")
+    }
+    let box = bm.camera.Box.empty()
+    for p in body.points { box = box.add(p.x, p.y, 0.0) }
+    let (low, high) = (bm.num.vec2(box.x0, box.y0), bm.num.vec2(box.x1, box.y1))
+    let picture: Option<bm.model.Mesh> = .None
+    if coat.picture is .Some(id) {
+        if !(form is .Box { .. } | .Prism { .. }) { n.err(.OutOfRange, "$at/picture", "only a box or a prism has a front for a picture") }
+        if n.find(scope.images, id, "image", at, "picture") is .Some(i) {
+            picture = .Some(front_picture(i, scope.sizes[i.to_u64()], low, high))
+        }
+    }
+    bm.model.Attachment.Solid(bm.model.Solid {
+        body, x: n.coord(x, at, "x"), y: n.coord(y, at, "y"), z: n.coord(z, at, "z"),
+        front: n.maybe_paint(coat.front, palette, at, "front") ?? coat.fill.clone(),
+        side: n.maybe_paint(coat.side, palette, at, "side") ?? coat.fill.clone(),
+        back: n.maybe_paint(coat.back, palette, at, "back") ?? coat.fill.clone(), picture,
+        edge: if coat.edge is .Some(e) {
+            .Some(bm.model.SolidEdge { color: n.color(e.color, palette, "$at/edge", "color"), width: n.len(e.width, "$at/edge", "width") })
+        } else { .None },
+        shine: n.unit(coat.shine, at, "shine"), whole, low, high,
+    })
+}
