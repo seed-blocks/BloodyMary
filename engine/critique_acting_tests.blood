@@ -92,3 +92,99 @@ test "of too many findings the worst stay, whatever they measure" {
     for at in [9000u64, 9001, 9002] { assert l.items.any({ f => f.from == at }) }
     assert l.items.len() == bm.critique.MAX_FINDINGS && l.dropped == 103
 }
+
+fn bend(t: i64, move bone: str, move p: bm.spec.BonePose) -> bm.spec.Key {
+    let bones: Map<str, bm.spec.BonePose> = Map.new()
+    bones.insert(bone, p)
+    bm.spec.Key { t, ease: .InOut, bones }
+}
+
+/// A humanoid that stands, with `keys` on top.
+fn standing(move keys: Vec<bm.spec.Key>) -> Vec<bm.critique.Finding> {
+    let all = [bm.spec.Key { t: 0, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6) }]
+    let list: Vec<bm.spec.Key> = []
+    for k in all { list.push(k.clone()) }
+    for k in keys { list.push(k.clone()) }
+    found(list, [], 120)
+}
+
+fn rest_of(bone: str) -> (f64, f64) {
+    for b in bm.preset.humanoid().rigs[0].bones { if b.id == bone { return (b.angle, b.y) } }
+    (0.0, 0.0)
+}
+
+test "a figure that slumps, sags or gives way while it stands is seen, and a nod or a crouch is not" {
+    let (spine, _) = rest_of("spine")
+    let (_, hip) = rest_of("hip")
+    for (by, long, sees) in [(32.0f64, 60i64, true), (32.0, 16, false), (8.0, 60, false)] {
+        let r = standing([bend(20, "spine", bm.spec.BonePose { angle: .Some(spine) }), bend(30, "spine", bm.spec.BonePose { angle: .Some(spine + by) }), bend(30 + long, "spine", bm.spec.BonePose { angle: .Some(spine + by) }), bend(38 + long, "spine", bm.spec.BonePose { angle: .Some(spine) })])
+        assert r.any({ f => f.code is .Slouch }) == sees
+    }
+    // Knees that bend by twice `by` degrees over feet that stay where they are.
+    for (by, long, sees) in [(30.0f64, 60i64, true), (30.0, 14, false), (8.0, 60, false)] {
+        let drop = 122.0 * (1.0 - std.f64.cos(by / 57.29578))
+        let keys: Vec<bm.spec.Key> = []
+        for (t, k) in [(20i64, 0.0f64), (30, 1.0), (30 + long, 1.0), (38 + long, 0.0)] {
+            let key = bend(t, "hip", bm.spec.BonePose { y: .Some(hip + drop * k) })
+            for side in ["l", "r"] {
+                let (thigh, _) = rest_of("thigh_$side")
+                let (shin, _) = rest_of("shin_$side")
+                key.bones.insert("thigh_$side", bm.spec.BonePose { angle: .Some(thigh - by * k) })
+                key.bones.insert("shin_$side", bm.spec.BonePose { angle: .Some(shin + 2.0 * by * k) })
+                key.bones.insert("foot_$side", bm.spec.BonePose { angle: .Some(rest_of("foot_$side").0 - by * k) })
+            }
+            keys.push(key)
+        }
+        assert standing(keys).any({ f => f.code is .BentKnees }) == sees
+    }
+    for (long, sees) in [(3i64, true), (14, false)] {
+        let r = standing([bend(50, "hip", bm.spec.BonePose { y: .Some(hip) }), bend(50 + long, "hip", bm.spec.BonePose { y: .Some(hip + 55.0) }), bend(50 + 2 * long, "hip", bm.spec.BonePose { y: .Some(hip) })])
+        assert r.any({ f => f.code is .Pop && f.message.contains("lurches") }) == sees
+    }
+}
+
+test "feet on something that moves along do not slide" {
+    for carried in [true, false] {
+        let s = bm.preset.humanoid()
+        s.canvas.width = 1400
+        s.canvas.height = 700
+        s.duration = 80
+        s.actors[0].actions = []
+        s.actors[0].play = []
+        s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(560.0) }, bm.spec.Key { t: 79, x: .Some(900.0) }]
+        let part = bm.spec.ShapePart { d: "M-90 0h180v14h-180Z", fill: .Some(bm.spec.Paint.Solid { color: "#553311" }) }
+        s.rigs.push(bm.spec.Rig {
+            id: "board", bones: [bm.spec.Bone { id: "b" }], slots: [bm.spec.Slot { id: "s", bone: "b", attachment: .Some("a") }],
+            skins: [bm.spec.Skin { id: "default", parts: [bm.spec.Part { slot: "s", name: "a", shape: .Shape { parts: [part] } }] }],
+        })
+        let to = if carried { 900.0f64 } else { 300.0f64 }
+        s.actors.push(bm.spec.Actor { id: "board", rig: "board", layer: s.actors[0].layer.clone(), keys: [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(562.0) }, bm.spec.Key { t: 79, x: .Some(to) }] })
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { assert false; return }
+        assert bm.critique.watch(bm.eval.prepare(move m), 0, 80).findings.any({ f => f.code is .FootSlide && f.actor == "hero" }) == !carried
+    }
+}
+
+test "a close shot that ends at the neck has lost its face" {
+    for (y, sees) in [(0.0f64, false), (1.0, true)] {
+        let s = bm.preset.humanoid()
+        s.duration = 60
+        s.actors[0].actions = []
+        s.actors[0].play = []
+        s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(320.0), y: .Some(330.0) }]
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = move c.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(p, 0.0, mut f)
+        let b = f.actors[0].bounds
+        // Three times as near, with the upper edge over the head or under the chin.
+        let half = s.canvas.height.to_f64() / 6.0
+        let top = b.y0 + (b.y1 - b.y0) * (if y > 0.5 { 0.22 } else { -0.03 })
+        s.camera = .Some(bm.spec.Camera { keys: [bm.spec.CameraKey { t: 0, x: .Some((b.x0 + b.x1) / 2.0), y: .Some(top + half), zoom: .Some(3.0) }] })
+        let again = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(q) = move again.model else { assert false; return }
+        assert bm.critique.watch(bm.eval.prepare(move q), 0, 60).findings.any({ f => f.code is .OffScreen }) == sees
+    }
+}
