@@ -1,5 +1,7 @@
-"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the table of the page."""
+"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the table of the page and the security policy."""
 
+import base64
+import hashlib
 import html
 import json
 import pathlib
@@ -77,6 +79,7 @@ Fix what `check` and `critique` name, look at the frames (`bm render scene.json 
     (SITE / "llms-full.txt").write_text("\n\n".join((f"<!-- {n} -->\n\n" if n else "") + p.strip() for n, p in zip(names, parts)) + "\n")
 
     table(readme)
+    policy()
 
 
 def table(readme):
@@ -99,6 +102,15 @@ def table(readme):
 {body}
     </tbody>
   </table>{after}""")
+
+
+def policy():
+    """The content security policy in _headers: this site only, and of what stands inside the pages only what stands there now."""
+    pages = [(SITE / p).read_text() for p in ("index.html", "404.html")]
+    hashes = lambda tag: " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for p in pages for s in re.findall(rf"<{tag}>(.*?)</{tag}>", p, re.S))
+    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src {hashes('style')}; script-src {hashes('script')}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    headers = SITE / "_headers"
+    headers.write_text(re.sub(r"(?m)^  Content-Security-Policy: .*$", lambda _: f"  Content-Security-Policy: {rule}", headers.read_text()))
 
 
 def captions(path):
