@@ -11,8 +11,9 @@ enum Kind { Plain, Idle, Shake, Sniff, Bark, Howl, Scratch, Eat, Peck, Stretch }
 struct Step { leg: u64, from: f64, to: f64, x: f64, y: f64, up: f64, rest: f64 = 0.0, pitch: f64 = 0.0, curl: f64 = 0.0, fold: f64 = 0.0 }
 
 /// The way of the root through a leap: `off` and `on` are the ticks at which it leaves and lands.
+/// `carry` is how much the feet go along with the body, 1 in a leap of many leg lengths.
 @derive(Copy)
-struct Arc { off: f64, on: f64, x0: f64, x1: f64, y0: f64, y1: f64, top: f64, before: f64, after: f64 }
+struct Arc { off: f64, on: f64, x0: f64, x1: f64, y0: f64, y1: f64, top: f64, before: f64, after: f64, carry: f64 }
 
 pub struct Score {
     start: f64
@@ -336,6 +337,48 @@ fn Stage.score(s: Stage, a: bm.spec.Action, t: f64, rig: bm.model.Rig, actors: V
     }
 }
 
+/// How far a foot stands before or behind its place under the joint as the body runs over it, in leg lengths.
+const STANCE: f64 = 0.4
+/// The same for a hind foot at the end of the push into a leap.
+const PUSHED: f64 = 0.62
+
+/// The steps of one foot through a long leap, around the flight `q`. The hind feet come under the body before they push
+/// off, and all of them run on after the landing, so that none stands longer than its leg can reach.
+fn Stage.run_through(s: Stage, q: Step, a: Arc, mut out: Vec<Step>) {
+    let unit = s.unit()
+    let way = if a.x1 < a.x0 { -1.0 } else { 1.0 }
+    let (home, reach) = (s.face * s.home(q.leg), STANCE * unit)
+    let quick = bm.num.max(5.0, 0.2 * s.fps)
+    let begin = a.off - a.before
+    let first = a.passes(begin, reach, q.from)
+    let from = q.from
+    if q.leg < 2 {
+        from = first
+    } else if bm.num.abs(a.x(q.from) - a.x0) > reach {
+        // From there it pushes until the leg is long behind the body.
+        let under = a.x(q.from) - way * PUSHED * unit
+        let down = a.passes(begin, bm.num.max(0.0, bm.num.abs(under - a.x0) - reach), q.from)
+        let to = bm.num.min(bm.num.max(down, first + quick), q.from - 1.0)
+        out.push(Step { leg: q.leg, from: bm.num.max(begin, bm.num.min(first, to - quick)), to, x: under + home, y: a.y0 + s.body.ground * s.scale, up: 0.14 * unit, curl: 24.0 })
+    }
+    let (at, up, curl) = (from, q.up, q.curl)
+    let to = q.to
+    loop {
+        // Far enough ahead for the body to run over it, but not past the place where it ends.
+        let left = bm.num.abs(a.x1 - a.x(to))
+        let ends = left <= reach * 1.1
+        // The first time the body is still high, and the leg reaches less far.
+        let ahead = if at == from { 0.7 * reach } else { reach }
+        let x = if ends { q.x } else { a.x(to) + way * ahead + home }
+        out.push(Step { from: at, to, x, up, curl, ..q })
+        if ends { break }
+        at = a.passes(to, ahead + reach, a.on + a.after)
+        to = at + quick
+        up = 0.1 * unit
+        curl = 14.0
+    }
+}
+
 /// A leap off the hind legs. The forefeet leave first and land first.
 fn Stage.leap(s: Stage, start: f64, x1: f64, y1: f64, rise: f64, ticks: Option<i64>, e: f64, pounce: bool) -> Score {
     let unit = s.unit()
@@ -353,6 +396,8 @@ fn Stage.leap(s: Stage, start: f64, x1: f64, y1: f64, rise: f64, ticks: Option<i
         Pose { croup: 0.7, withers: 0.8, dx: -0.1 * ease, neck: 14.0, head: 10.0, tail: 6.0, ear: -10.0, flex: 10.0 }
     } else { Pose { croup: 0.74, withers: 0.8, dx: -0.07 * ease, neck: 6.0, tail: -4.0, ear: 8.0, flex: 8.0 } }
     let wide = bm.num.min(1.0, bm.num.abs(x1 - x0) / (1.6 * unit))
+    // A leap of many leg lengths needs a longer run into it, and steps to run out in. In a short one all feet stand.
+    let carry = bm.num.unit((bm.num.abs(x1 - x0) / unit - 3.0) / 2.0)
     let beats: Vec<(f64, Pose)> = [(0.0, Pose {}), (off - 0.18, mix(Pose {}, crouch, bm.num.max(0.4, e)))]
     if pounce { beats.push((off - 0.24, Pose { dx: -0.12 * ease, tail: 12.0, ..crouch })) }
     let mid = off + (on - off) * 0.5
@@ -365,23 +410,29 @@ fn Stage.leap(s: Stage, start: f64, x1: f64, y1: f64, rise: f64, ticks: Option<i
         (mid, Pose { croup: 1.02, withers: 1.03, flex: 16.0, neck: 12.0, tail: 24.0, ear: 24.0 }), (on - 0.06, Pose { croup: 1.0 + 0.22 * wide, withers: 0.9, flex: 2.0, neck: -4.0, head: -4.0, tail: 28.0, ear: 6.0 }),
         (on + 0.13, Pose { croup: 0.93, withers: 0.72, neck: 12.0, flex: 14.0, tail: 6.0 }), (on + 0.3, Pose { croup: 0.88, withers: 0.95, neck: 2.0, tail: 10.0 }), (long, Pose {}),
     ] }
+    // Behind it sinks once more as the hind feet come under, while the forehand is on its way up.
+    if carry > 0.0 && !pounce { beats.push((off - 0.12, mix(crouch, Pose { croup: 0.66, withers: 0.98, neck: -6.0, head: -4.0, flex: 16.0, tail: -2.0, ear: 14.0 }, carry))) }
     beats.append_move(move more)
     let y = y1 + s.body.ground * s.scale
+    let arc = Arc { off: start + off * k, on: start + on * k, x0, x1, y0, y1, top, before: (0.16 + 0.14 * carry) * k, after: 0.3 * k, carry }
     let steps: Vec<Step> = []
     let late: f64 = if pounce { 0.1 } else { 0.03 }
     for i in 0..4u64 {
         let far = if i % 2 == 0 { 0.0 } else { 0.03 }
-        let (from, to, up, curl) = if i < 2 { (off - 0.12 - far, on - 0.07 + far, 0.3f64, 78.0f64) } else { (off - 0.01 - 0.5 * far, on + late + far, 0.2f64, 40.0f64) }
+        let (from, to, up, curl) = if i < 2 { (off - 0.12 - far, on - 0.07 * (1.0 - carry) + far, 0.3f64, 78.0f64) } else { (off - 0.01 - 0.5 * far, on + late + far, 0.2f64, 40.0f64) }
         // `curl` here only says how far the foot folds up on the way.
-        steps.push(Step { leg: i, from, to, x: x1 + s.face * (s.home(i) + (if i % 2 == 0 { 0.05 } else { -0.05 }) * unit), y, up: up * unit * (0.6 + 0.4 * wide), curl: curl })
+        steps.push(Step { leg: i, from, to, x: x1 + s.face * (s.home(i) + (if i % 2 == 0 { 0.05 } else { -0.05 }) * unit), y, up: up * unit * (0.6 + 0.4 * wide) * (1.0 + (if i < 2 { 0.9 } else { 1.2 }) * carry), curl: curl })
     }
     let timed: Vec<Step> = []
-    for q in steps { timed.push(Step { from: start + q.from * k, to: start + q.to * k, ..q }) }
+    for q in steps {
+        let own = Step { from: start + q.from * k, to: start + q.to * k, ..q }
+        if carry == 0.0 { timed.push(own) } else { s.run_through(own, arc, mut timed) }
+    }
     let list: Vec<(f64, Pose)> = []
     for (at, p) in beats { list.push((start + at * k, p)) }
     Score {
         start, end: start + long * k, kind: .Plain, beats: list, steps: timed, feet: s.feet.clone(), energy: e, then: .Stand,
-        arc: .Some(Arc { off: start + off * k, on: start + on * k, x0, x1, y0, y1, top, before: 0.16 * k, after: 0.3 * k }),
+        arc: .Some(arc),
     }
 }
 
@@ -397,6 +448,16 @@ fn Arc.x(a: Arc, t: f64) -> f64 {
 }
 
 /// The root's height over the line from take-off to landing, and that line.
+/// The first tick from `t` on at which the root is `d` pixels further on than it is at `t`, or `last`.
+fn Arc.passes(a: Arc, t: f64, d: f64, last: f64) -> f64 {
+    let at = t
+    while at < last {
+        if bm.num.abs(a.x(at) - a.x(t)) >= d { return at }
+        at += 0.25
+    }
+    last
+}
+
 fn Arc.y(a: Arc, t: f64) -> (f64, f64) {
     let u = bm.num.unit((t - a.off) / (a.on - a.off))
     let (up, down) = (bm.num.sqrt0(a.y0 - a.top), bm.num.sqrt0(a.y1 - a.top))
@@ -532,8 +593,10 @@ fn Score.foot(q: Score, leg: u64, t: f64, fps: f64, unit: f64) -> Foot {
         let u = bm.num.unit((t - s.from) / (s.to - s.from))
         let k = bm.num.smooth(u)
         let leap = if q.arc is .Some(_) { s.curl } else { 0.0 }
+        // Only the way through the air of a long leap, and not the steps before and after it.
+        let long = if q.arc is .Some(a) && s.from <= a.off && s.to > a.off { a.carry } else { 0.0 }
         // In a leap the forefeet reach out at once, and the hind ones trail before they swing under.
-        if leap > 0.0 { k = bm.num.smooth(std.f64.pow(u, if leg < 2 { 0.75 } else { 1.7 })) }
+        if leap > 0.0 { k = bm.num.smooth(std.f64.pow(u, if leg < 2 { 0.75 - 0.2 * long } else { 1.7 + 0.9 * long })) }
         let high = k
         if q.kind is .Scratch && leg == 2 && s.to - s.from > 0.0 && (s.rest > 0.0 || f.lift > 0.0) {
             // Round the front of the haunch: out and then up, and back the same way.
@@ -546,7 +609,10 @@ fn Score.foot(q: Score, leg: u64, t: f64, fps: f64, unit: f64) -> Foot {
                 high = first
             }
         }
-        f.x = bm.num.lerp(f.x, s.x, k)
+        let gone = if q.arc is .Some(a) { a.carry * (a.x(t) - bm.num.lerp(a.x(s.from), a.x(s.to), k)) } else { 0.0 }
+        f.x = bm.num.lerp(f.x, s.x, k) + if u < 1.0 { gone } else { 0.0 }
+        // It stretches there: the forelegs ahead, the hind ones behind.
+        if q.arc is .Some(a) { f.x += long * (if a.x1 < a.x0 { -1.0 } else { 1.0 }) * (if leg < 2 { 0.3 } else { -0.28 }) * unit * hump(u) }
         f.y = bm.num.lerp(f.y, s.y, k)
         f.lift = bm.num.lerp(f.lift, s.rest, high) + s.up * hump(u)
         f.pitch = bm.num.lerp(f.pitch, s.pitch, k) + (24.0 + 0.6 * leap) * bump(u, -0.1, 0.95) * (if s.up > 0.0 { 1.0 } else { 0.0 })
