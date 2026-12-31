@@ -1,0 +1,566 @@
+/// People who do not look alike. One table of traits in, a rig out: the build, the age, the hair, the face and the
+/// clothes. The skeleton, the hands, the eyes and the mouth are those of the starter, so all of them act alike.
+namespace bm.preset
+
+/// The traits of somebody. A field left empty is drawn by lot from the seed, among what fits `kind`.
+pub struct Person {
+    id: str
+    kind: str = ""
+    seed: u32 = 1
+    hair: str = ""
+    wear: str = ""
+    build: str = ""
+    extra: Vec<str> = []
+    /// Colours by name, over those that the lot gave.
+    palette: Map<str, str> = Map.new()
+}
+
+pub const PEOPLE: [str; 13] = ["woman", "man", "girl", "boy", "teen", "teacher", "scientist", "grandma", "grandpa", "fighter", "swordsman", "hero", "boss"]
+pub const HAIR: [str; 13] = ["ponytail", "bob", "long", "bun", "curly", "spiky", "short", "swept", "buzz", "bald", "pigtails", "wisps", "topknot"]
+pub const WEAR: [str; 10] = ["jacket", "cardigan", "tee", "hoodie", "suit", "dress", "gi", "coat", "lab", "vest"]
+pub const BUILDS: [str; 6] = ["slim", "broad", "round", "tall", "small", "old"]
+pub const EXTRAS: [str; 7] = ["glasses", "beard", "moustache", "headband", "earrings", "scarf", "cap"]
+
+/// A number from 0 up to `n`, from a seed and what it is for.
+pub fn lot(seed: u32, what: u32, n: u64) -> u64 { std.num.min((bm.brush.rand(seed, what, 977) * n.to_f64()).to_u64(), n - 1) }
+
+priv fn one_of(seed: u32, what: u32, list: Vec<str>) -> str { list[lot(seed, what, list.len())].clone() }
+
+// ---- colour ----
+
+priv fn hex2(v: f64) -> str {
+    let n = (bm.num.unit(v) * 255.0 + 0.5).to_u64()
+    let d = "0123456789abcdef"
+    "${d[n / 16..n / 16 + 1]}${d[n % 16..n % 16 + 1]}"
+}
+
+/// `c` on the way `k` to `to`.
+pub fn blend_hex(c: str, to: str, k: f64) -> str {
+    let (a, b) = (bm.check.parse_color(c) ?? 255, bm.check.parse_color(to) ?? 255)
+    let out = "#"
+    for s in [24u32, 16, 8] { out.push(hex2(bm.num.lerp((a >> s & 255).to_f64(), (b >> s & 255).to_f64(), k) / 255.0)) }
+    out
+}
+
+/// A colour in shade: darker and a little toward violet.
+pub fn dim_hex(c: str, k: f64 = 0.26) -> str { blend_hex(c, "#2a1040", k) }
+
+/// Skins: their colour, and what blushes on them.
+const SKINS: [(str, str); 7] = [
+    ("#f8d3b6", "#f0826a66"), ("#f3c19a", "#ec7a6066"), ("#e3a878", "#e0664e5c"), ("#c98a5c", "#d8604a58"), ("#a5683f", "#d0604a50"), ("#7d4a2e", "#c0503c4c"), ("#5c3524", "#a8403048"),
+]
+const HAIRS: [str; 9] = ["#2a1c20", "#4a2b22", "#7a4526", "#b8652c", "#e0a245", "#1d1b2a", "#8c2f2a", "#5a3a68", "#3a2c28"]
+/// A top, its trim, the shirt below it, the trousers, the shoes and the accent.
+const SUITS: [(str, str, str, str, str, str); 10] = [
+    ("#ef5b4a", "#b23a3a", "#fff6e8", "#2f3b63", "#f4efe6", "#f7b733"), ("#2a9d8f", "#1b6b66", "#fdf3df", "#4a3f5e", "#f4efe6", "#ff8a5c"),
+    ("#f2b134", "#c27f1c", "#fffaf0", "#345a7a", "#7a4a36", "#e4572e"), ("#5b7fd6", "#38539c", "#f5f7ff", "#3a3550", "#e9e4f2", "#ffd166"),
+    ("#8e5bb5", "#5f3a84", "#fbeefb", "#2e3350", "#f4efe6", "#5fd0b8"), ("#e98aa4", "#b85a78", "#fff4f2", "#6a5a8a", "#ffffff", "#4f86c6"),
+    ("#6a994e", "#456b35", "#f8f4e3", "#6b4a3a", "#e6dcc8", "#f2cc8f"), ("#33415c", "#1f2940", "#eef2f7", "#7d8597", "#f8f9fa", "#ef476f"),
+    ("#c8553d", "#8f3626", "#f6e7cb", "#588b8b", "#3a2f2a", "#ffd5c2"), ("#118ab2", "#0b5f7c", "#f1fbff", "#073b4c", "#ffffff", "#ffd166"),
+]
+
+// ---- hair ----
+
+/// The crown of a head seen from `yaw`: a cap from one temple over the top to the other, open along the line of the
+/// hair. That line runs from the left to the right as `(degrees away from the nose, height)`.
+priv fn cap_of(line: Vec<(f64, f64)>, wide: f64, top: f64, wave: f64, waves: u64, yaw: f64) -> str {
+    let s = std.f64.sin(bm.num.rad(yaw))
+    let cx = -5.6 * s
+    let across: fn(f64, f64, f64) -> f64 = { w, t, y => w * (if y < 0.0 { bm.num.sqrt0(1.0 - (y / t) * (y / t) * 0.999) } else { 1.0 - 0.0002 * y * y }) }
+    let p: Vec<(f64, f64)> = []
+    for (a, y) in line {
+        let to = bm.num.clamp(a + yaw, -90.0, 90.0)
+        // What has gone round to the back stays at the edge, and a little apart so that the line keeps its order.
+        let over = bm.num.max(0.0, bm.num.abs(a + yaw) - 90.0) * 0.012
+        p.push((cx + across(wide, top, y) * std.f64.sin(bm.num.rad(to)) * (1.0 + 0.0 * over), y - over * 6.0))
+    }
+    let (first, last) = (p[0], p[p.len() - 1])
+    let n = waves
+    for i in 1..n {
+        let u = i.to_f64() / n.to_f64()
+        // From the right end over the top to the left one.
+        let from = std.f64.atan2(-last.1 / top, 1.0)
+        let to = bm.num.PI + std.f64.atan2(first.1 / top, 1.0)
+        let a = bm.num.lerp(bm.num.max(from, -0.2), bm.num.min(to, bm.num.PI + 0.2), u)
+        let r = 1.0 + (if i % 2 == 1 { wave } else { -0.25 * wave })
+        p.push((cx + wide * std.f64.cos(a) * r, -top * std.f64.sin(a) * r))
+    }
+    loop_of(p, if wave > 0.2 { 0.16 } else { 0.92 })
+}
+
+/// What hangs behind the head: half its width at each height, from the crown down.
+priv fn fall_of(rows: Vec<(f64, f64)>, yaw: f64, soft: f64) -> str {
+    let s = std.f64.sin(bm.num.rad(yaw))
+    let cx = -5.6 * s
+    let p: Vec<(f64, f64)> = []
+    for (y, w) in rows { p.push((cx + w * bm.num.lerp(1.0, 0.24, s), y)) }
+    let i = rows.len()
+    while i > 0 { i -= 1; p.push((cx - rows[i].1 * bm.num.lerp(1.0, 1.1, s), rows[i].0)) }
+    loop_of(p, soft)
+}
+
+/// A place on the head as it looks from `yaw`.
+priv fn on_head(a: f64, y: f64, r: f64, yaw: f64) -> (f64, f64) {
+    (-5.6 * std.f64.sin(bm.num.rad(yaw)) + r * std.f64.sin(bm.num.rad(bm.num.clamp(a + yaw, -90.0, 90.0))), y)
+}
+
+const FACES: [(str, f64); 3] = [("front", 0.0), ("quarter", 42.0), ("side", 82.0)]
+
+/// The hair before and behind the head. `locks` says whether the tail of the starter stays.
+priv struct Style { line: Vec<(f64, f64)>, wide: f64 = 29.0, top: f64 = 38.0, wave: f64 = 0.0, waves: u64 = 9, back: Vec<(f64, f64)>, soft: f64 = 1.0, locks: bool = false }
+
+priv fn style_of(hair: str) -> Style {
+    let near: Vec<(f64, f64)> = [(26.0, 24.0), (4.0, 28.0), (-20.0, 25.0)]
+    let snug: Vec<(f64, f64)> = [(-33.0, 12.0), (-22.0, 25.0), (0.0, 28.0), (12.0, 23.0), (19.0, 11.0)]
+    match hair {
+        "bob" => Style {
+            line: [(-112.0, 20.0), (-88.0, 24.0), (-70.0, 20.0), (-61.0, 2.0), (-48.0, -11.0), (-22.0, -18.0), (4.0, -21.0), (26.0, -17.0), (46.0, -9.0), (59.0, 3.0), (70.0, 20.0), (88.0, 24.0), (112.0, 20.0)],
+            wide: 31.0, back: [(-35.0, 12.0), (-20.0, 29.0), (0.0, 34.0), (16.0, 35.0), (28.0, 31.0), (31.0, 18.0)],
+        },
+        "long" => Style {
+            line: [(-110.0, 16.0), (-80.0, 20.0), (-68.0, 6.0), (-52.0, -10.0), (-26.0, -20.0), (0.0, -25.0), (26.0, -20.0), (52.0, -10.0), (68.0, 6.0), (80.0, 20.0), (110.0, 16.0)],
+            wide: 30.5, back: [(-35.0, 12.0), (-20.0, 29.0), (4.0, 34.0), (28.0, 35.0), (52.0, 33.0), (70.0, 27.0), (76.0, 12.0)],
+        },
+        "bun" => Style { line: [(-104.0, 4.0), (-78.0, 2.0), (-62.0, -10.0), (-34.0, -20.0), (0.0, -23.0), (34.0, -20.0), (62.0, -10.0), (78.0, 2.0), (104.0, 4.0)], wide: 27.5, top: 35.5, back: snug },
+        "curly" => Style {
+            line: [(-108.0, 12.0), (-88.0, 16.0), (-72.0, 2.0), (-54.0, -8.0), (-34.0, -20.0), (-12.0, -14.0), (8.0, -21.0), (30.0, -14.0), (52.0, -10.0), (72.0, 2.0), (88.0, 16.0), (108.0, 12.0)],
+            wide: 33.0, top: 42.0, wave: 0.09, waves: 14, back: [(-40.0, 10.0), (-33.0, 28.0), (-16.0, 38.0), (2.0, 41.0), (17.0, 38.0), (27.0, 28.0), (30.0, 12.0)],
+        },
+        "spiky" => Style {
+            line: [(-108.0, 2.0), (-86.0, 14.0), (-74.0, -6.0), (-58.0, 0.0), (-46.0, -14.0), (-24.0, 0.0), (-14.0, -18.0), (8.0, -4.0), (18.0, -19.0), (42.0, -4.0), (52.0, -14.0), (74.0, 4.0), (84.0, -6.0), (108.0, 4.0)],
+            wide: 30.0, top: 39.0, wave: 0.34, waves: 15, back: [(-30.0, 26.0), (-18.0, 40.0), (-8.0, 28.0), (4.0, 38.0), (10.0, 25.0), (20.0, 27.0), (22.0, 10.0)], soft: 0.14,
+        },
+        "swept" => Style {
+            line: [(-104.0, 6.0), (-80.0, 4.0), (-66.0, -8.0), (-50.0, -20.0), (-20.0, -27.0), (12.0, -22.0), (36.0, -14.0), (54.0, -4.0), (62.0, -12.0), (80.0, 2.0), (104.0, 6.0)],
+            wide: 29.0, top: 41.0, back: snug,
+        },
+        "buzz" => Style { line: [(-104.0, 2.0), (-78.0, 0.0), (-66.0, -14.0), (-40.0, -21.0), (0.0, -23.0), (40.0, -21.0), (66.0, -14.0), (78.0, 0.0), (104.0, 2.0)], wide: 26.4, top: 32.6, back: [(-28.0, 14.0), (-14.0, 25.0), (0.0, 25.6), (10.0, 20.0), (15.0, 9.0)] },
+        "bald" => Style { line: [(-90.0, -8.0), (-89.0, -7.0), (-88.0, -8.0)], wide: 0.1, top: 0.1, back: [(-6.0, 26.0), (2.0, 27.4), (12.0, 25.0), (17.0, 12.0)] },
+        "wisps" => Style { line: [(-112.0, 8.0), (-92.0, 8.0), (-78.0, -2.0), (-84.0, -12.0), (-96.0, -10.0), (-110.0, -4.0)], wide: 28.0, top: 34.0, back: [(-12.0, 26.0), (0.0, 32.0), (12.0, 31.0), (20.0, 22.0), (23.0, 9.0)] },
+        "pigtails" => Style {
+            line: [(-106.0, 6.0), (-80.0, 6.0), (-66.0, -4.0), (-50.0, -12.0), (-24.0, -10.0), (0.0, -12.0), (24.0, -10.0), (50.0, -12.0), (66.0, -4.0), (80.0, 6.0), (106.0, 6.0)], wide: 28.5, top: 37.0, back: snug,
+        },
+        "topknot" => Style { line: [(-106.0, 10.0), (-84.0, 14.0), (-72.0, 0.0), (-60.0, -12.0), (-30.0, -22.0), (-8.0, -12.0), (0.0, -25.0), (30.0, -22.0), (60.0, -12.0), (72.0, 0.0), (84.0, 14.0), (106.0, 10.0)], wide: 28.5, top: 36.0, back: snug },
+        _ => Style { line: near, back: snug, locks: true },
+    }
+}
+
+/// What a hair style adds: buns and tails, as `(degrees, height, radius)` on the head.
+priv fn balls_of(hair: str) -> Vec<(f64, f64, f64)> {
+    match hair { "bun" => [(168.0, -40.0, 13.0)], "topknot" => [(180.0, -37.0, 10.0)], "pigtails" => [(-100.0, -18.0, 14.0), (100.0, -18.0, 14.0)], _ => [] }
+}
+
+priv fn hair_parts(hair: str, mut out: Vec<bm.spec.Part>) {
+    let st = style_of(hair)
+    let extra = balls_of(hair)
+    for (name, yaw) in FACES {
+        let s = std.f64.sin(bm.num.rad(yaw))
+        let front: Vec<bm.spec.ShapePart> = [filled(cap_of(st.line, st.wide, st.top, st.wave, st.waves, yaw), "$$hair")]
+        if hair != "bald" && hair != "wisps" {
+            // A band of light over the crown.
+            let r = st.wide * 0.86
+            let lift = st.top * 0.72
+            front.push(blob([(-5.6 * s - r * 0.7, -lift * 0.8), (-5.6 * s - r * 0.2, -lift * 1.13), (-5.6 * s + r * 0.42, -lift * 1.06), (-5.6 * s + r * 0.76, -lift * 0.7), (-5.6 * s + r * 0.36, -lift * 0.86), (-5.6 * s - r * 0.2, -lift * 0.94)], "$$hairlight"))
+        }
+        out.push(part("hair", name, shape(front)))
+        let behind: Vec<bm.spec.ShapePart> = []
+        for (a, y, r) in extra {
+            let x = if bm.num.abs(a) > 120.0 { -5.6 * s - 24.0 * s } else { on_head(a, y, 32.0, yaw * 0.8).0 }
+            behind.push(oval(x, y, r, r * 0.96, "$$hair"))
+            behind.push(oval(x - r * 0.24, y - r * 0.32, r * 0.5, r * 0.28, "$$hairlight"))
+        }
+        behind.push(filled(fall_of(st.back, yaw, st.soft), "$$hairdark"))
+        let far = [(25.0f64, 3.0f64), (14.0, 3.0), (-6.0, 4.0)][if yaw == 0.0 { 0 } else if yaw < 60.0 { 1 } else { 2 }]
+        behind.push(oval(far.0, far.1, 4.6, 6.8, "$$skinshade"))
+        out.push(part("hair_back", name, shape(behind)))
+    }
+}
+
+/// What is worn on the head. Each piece turns with it.
+priv fn extra_parts(extra: str, mut out: Vec<bm.spec.Part>) {
+    for (name, yaw) in FACES {
+        let s = std.f64.sin(bm.num.rad(yaw))
+        let cx = -5.6 * s
+        let list: Vec<bm.spec.ShapePart> = match extra {
+            "glasses" => {
+                let (l, r) = (on_head(-24.0, 2.0, 25.5, yaw), on_head(24.0, 2.0, 25.5, yaw))
+                let (wl, wr) = (9.2 * bm.num.max(0.3, std.f64.cos(bm.num.rad(yaw - 24.0))), 9.2 * bm.num.max(0.16, std.f64.cos(bm.num.rad(yaw + 24.0))))
+                [
+                    oval(l.0, 2.0, wl, 8.8, "#ffffff2c"),
+                    oval(r.0, 2.0, wr, 8.8, "#ffffff2c"),
+                    stroked(oval(l.0, 2.0, wl, 8.8, "").d, "$$frame", 1.9),
+                    stroked(oval(r.0, 2.0, wr, 8.8, "").d, "$$frame", 1.9),
+                    stroked("M${r2(l.0 + wl)} 1Q${r2((l.0 + wl + r.0 - wr) / 2.0)} -1.6 ${r2(r.0 - wr)} 1", "$$frame", 1.9), stroked("M${r2(l.0 - wl)} 1L${r2(bm.num.min(l.0 - wl, cx - 24.0 * (1.0 - s) - 2.0))} 0", "$$frame", 1.7),
+                ]
+            }
+            "beard" => {
+                let p: Vec<(f64, f64)> = []
+                for (a, y, r) in [(-86.0f64, 0.0f64, 26.0f64), (-88.0, 13.0, 24.0), (-62.0, 27.0, 22.0), (-22.0, 35.0, 21.0), (12.0, 36.0, 21.0), (44.0, 30.0, 22.0), (84.0, 14.0, 23.0), (86.0, 0.0, 25.6), (60.0, 9.0, 23.0), (34.0, 12.4, 24.0), (0.0, 11.6, 24.0), (-34.0, 12.4, 24.0), (-60.0, 9.0, 23.0)] {
+                    let q = on_head(a, y, r, yaw)
+                    p.push((q.0 + 5.6 * s, q.1))
+                }
+                [filled(loop_of(p), "$$hair")]
+            }
+            "moustache" => {
+                let m = on_head(0.0, 13.0, 25.0, yaw).0 + 2.0 * s
+                let (a, b) = (11.0 * bm.num.lerp(1.0, 0.9, s), 11.0 * bm.num.lerp(1.0, 0.18, s))
+                [blob([(m, 11.4), (m + b * 0.5, 11.0), (m + b, 15.6), (m + b * 0.6, 15.4), (m, 13.8), (m - a * 0.6, 15.8), (m - a, 16.0), (m - a * 0.5, 11.2)], "$$hair")]
+            }
+            "headband" => [blob([(cx - 27.6, -12.0), (cx - 25.0, -22.0), (cx - 12.0, -31.0), (cx + 6.0, -32.6), (cx + 20.0, -27.0), (cx + 27.0, -14.0), (cx + 27.8, -21.0), (cx + 20.0, -34.0), (cx + 4.0, -40.0), (cx - 14.0, -38.6), (cx - 27.0, -28.0), (cx - 29.8, -15.0)], "$$accent")],
+            "earrings" => [
+                oval(if yaw == 0.0 { -25.6 } else if yaw < 60.0 { -14.0 } else { -6.0 }, 14.0, 2.7, 2.7, "$$accent"),
+                oval(if yaw == 0.0 { 25.6 } else { 0.0 }, if yaw == 0.0 { 14.0 } else { -10.0 }, if yaw == 0.0 { 2.7 } else { 0.01 }, if yaw == 0.0 { 2.7 } else { 0.01 }, "$$accent"),
+            ],
+            _ => {
+                // A cap with its peak over the brow.
+                let f = on_head(0.0, 0.0, 25.0, yaw).0
+                [
+                    blob([(cx - 29.4, -12.0), (cx - 28.0, -28.0), (cx - 13.0, -41.0), (cx + 8.0, -41.4), (cx + 24.0, -31.0), (cx + 28.4, -13.0), (cx + 10.0, -17.0), (cx - 10.0, -17.0)], "$$accent"),
+                    blob([(cx - 20.0 + 26.0 * s, -15.0), (f * 0.6, -21.0), (cx + 24.0 + 6.0 * s, -15.6), (f * 0.9 + 22.0 * (0.3 + s * 0.7), -9.6), (f * 0.6, -9.0), (cx - 18.0 + 28.0 * s, -10.0)], "$$trim"),
+                ]
+            }
+        }
+        out.push(part("on_$extra", name, shape(list)))
+    }
+}
+
+// ---- clothes ----
+
+/// Cloth from the hips to the knees, which swings with the thighs.
+priv fn skirt(rows: Vec<(f64, f64, f64)>, fill: bm.spec.Paint, open: bool) -> bm.spec.Attachment {
+    let vertices: Vec<Vec<f64>> = []
+    let weights: Vec<Vec<bm.spec.Weight>> = []
+    let triangles: Vec<Vec<i64>> = []
+    let first = rows[0].0
+    for (y, a, b) in rows {
+        let down = bm.num.smooth((y - first) / 56.0) * 0.72
+        for i in 0..5u64 {
+            let u = i.to_f64() / 4.0
+            vertices.push([r2(bm.num.lerp(a, b, u)), y])
+            let list: Vec<bm.spec.Weight> = []
+            for (id, w) in [("hip", 1.0 - down), ("thigh_l", down * (1.0 - u)), ("thigh_r", down * u)] { if w > 0.0005 { list.push(bm.spec.Weight { bone: id.clone(), weight: w }) } }
+            weights.push(move list)
+        }
+    }
+    for r in 0..rows.len() - 1 {
+        for k in 0..4u64 {
+            // An open coat shows what is below it in front.
+            if open && k == 2 { continue }
+            let i = (r * 5 + k).to_i64()
+            triangles.push([i, i + 1, i + 6])
+            triangles.push([i, i + 6, i + 5])
+        }
+    }
+    bm.spec.Attachment.Mesh { asset: .None, fill: .Some(fill.clone()), vertices, uvs: [], triangles, weights }
+}
+
+priv fn sided(top: str, shade: str, at: f64 = 0.35) -> bm.spec.Paint {
+    bm.spec.Paint.Linear { x1: -22.0, y1: 0.0, x2: 22.0, y2: 0.0, stops: [
+        bm.spec.Stop { at: 0.0, color: shade.clone() }, bm.spec.Stop { at: at - 0.08, color: shade.clone() }, bm.spec.Stop { at: at + 0.08, color: top.clone() }, bm.spec.Stop { at: 1.0, color: top.clone() },
+    ] }
+}
+
+/// The trunk of the starter, `k` times as wide, with a belly `more` wide.
+priv fn trunk_rows(k: f64, chest: f64, more: f64) -> Vec<(f64, f64, f64)> {
+    rows([
+        (-142.0, -17.6 * k - more * 0.7, 16.6 * k + more), (-152.0, -18.2 * k - more * 0.8, 17.2 * k + more * 1.35), (-166.0, -15.8 * k - more * 0.6, 15.4 * k + more * 1.5), (-184.0, -17.6 * k * chest - more * 0.3, 17.4 * k * chest + more * 0.8),
+        (-204.0, -21.4 * k * chest, 20.8 * k * chest), (-220.0, -22.0 * k * chest, 21.0 * k * chest), (-230.0, -15.0 * k * chest, 15.0 * k * chest), (-236.0, -7.0, 8.6),
+    ])
+}
+
+/// A strip along the front, by rows `(y, left, right)`.
+priv fn strip(list: Vec<(f64, f64, f64)>, c: str) -> bm.spec.Attachment { cloth(rows(list), paint(c)) }
+
+priv fn arm_parts(wear: str, mut out: Vec<bm.spec.Part>) {
+    let sleeve: Vec<(f64, f64)> = [(-8.6, -5.0), (0.0, -10.0), (14.0, -9.4), (30.0, -8.2), (44.0, -7.6), (48.0, 0.0), (44.0, 7.8), (28.0, 9.0), (12.0, 9.8), (-1.0, 9.6), (-9.4, 4.0)]
+    let lower: Vec<(f64, f64)> = [(-7.6, 0.0), (-3.0, -7.2), (6.0, -8.4), (20.0, -8.0), (34.0, -6.8), (36.0, 0.0), (34.0, 6.8), (20.0, 8.4), (6.0, 8.8), (-3.0, 7.4)]
+    let skin_upper: Vec<(f64, f64)> = [(-7.0, -4.0), (0.0, -8.0), (14.0, -7.6), (30.0, -6.8), (43.0, -6.4), (46.0, 0.0), (43.0, 6.4), (28.0, 7.4), (12.0, 8.0), (-1.0, 7.6), (-7.6, 3.6)]
+    let skin_lower: Vec<(f64, f64)> = [(-6.4, 0.0), (-3.0, -6.2), (6.0, -7.2), (20.0, -6.4), (34.0, -4.8), (37.0, 0.0), (34.0, 4.8), (20.0, 6.8), (6.0, 7.6), (-3.0, 6.4)]
+    let bare = wear == "tee" || wear == "dress" || wear == "gi" || wear == "vest"
+    if bare {
+        let end: f64 = if wear == "gi" { 14.0 } else if wear == "vest" { 6.0 } else { 23.0 }
+        out.push(both("upper_arm", "arm", shape([
+            blob(skin_upper, "$$skin"), blob([(-9.0, -5.0), (0.0, -11.0), (end * 0.6, -11.0), (end, -10.4), (end + 1.6, 0.0), (end, 10.6), (end * 0.6, 11.0), (-1.0, 10.4), (-9.8, 4.0)], "$$sleeve"),
+            stroked("M${end} -9.4C${end + 1.6} -3 ${end + 1.6} 3 ${end} 9.6", "$$shade", 1.6),
+        ])))
+        let wraps: Vec<bm.spec.ShapePart> = [blob(skin_lower, "$$skin")]
+        if wear == "gi" {
+            wraps.push(blob([(10.0, -7.6), (22.0, -7.4), (36.0, -6.0), (38.0, 0.0), (36.0, 6.0), (22.0, 7.6), (10.0, 8.2), (9.0, 0.0)], "$$shirt"))
+            wraps.push(stroked("M14 -7.4L18 7.6M21 -7.2L25 7.2M28 -6.8L32 6.4", "$$wrapline", 1.3))
+        }
+        out.push(both("forearm", "arm", shape(wraps)))
+        return
+    }
+    out.push(both("upper_arm", "arm", shape([blob(sleeve, "$$sleeve"), blob([(-4.0, 8.2), (10.0, 5.4), (28.0, 4.2), (46.0, 4.0), (44.0, 7.8), (28.0, 9.0), (12.0, 9.8), (-1.0, 9.6)], "$$shade")])))
+    let cuff = if wear == "suit" || wear == "lab" { "$$shirt" } else { "$$trim" }
+    out.push(both("forearm", "arm", shape([
+        blob(lower, "$$sleeve"), blob([(-4.0, 6.6), (6.0, 5.0), (20.0, 4.0), (34.0, 3.6), (34.0, 6.8), (20.0, 8.4), (6.0, 8.8)], "$$shade"), block(if wear == "suit" { 33.0 } else { 30.0 }, -7.4, if wear == "suit" { 4.6 } else { 7.0 }, 14.8, 2.2, cuff),
+    ])))
+}
+
+/// The clothes. `k` widens the trunk, `chest` the shoulders and `belly` the middle.
+priv fn dressed(wear: str, k: f64, chest: f64, belly: f64, mut out: Vec<bm.spec.Part>) {
+    let body = trunk_rows(k, chest, belly)
+    let c = k * chest
+    let b = belly
+    out.push(part("torso", "torso", cloth(body, sided("$$top", "$$shade"))))
+    let none = shape([])
+    let (shirt, lapel, hem, fall) = (none.clone(), none.clone(), none.clone(), none.clone())
+    let waist: [f64; 2] = [-17.6 * k - b * 0.7, 16.6 * k + b]
+    let neckline: Vec<bm.spec.ShapePart> = [blob([(-3.0, -9.0), (2.0, -11.0), (7.0, -7.0), (8.0, 1.0), (6.0, 9.0), (1.0, 11.6), (-3.6, 9.0), (-5.4, 0.0)], "$$trim")]
+    match wear {
+        "cardigan" | "lab" | "coat" => {
+            let long: f64 = if wear == "cardigan" { -112.0 } else { -84.0 }
+            shirt = strip([(-141.0, -1.0 + b * 0.2, 13.0 + b), (-162.0, -1.4, 12.4 + b * 1.4), (-184.0, -2.4, 13.6 * c + b * 0.7), (-206.0, -4.0, 15.4 * c), (-226.0, -5.0, 14.0), (-236.0, -4.0, 9.0)], "$$shirt")
+            lapel = strip([(-141.0, -3.4 + b * 0.2, 14.4 + b), (-162.0, -3.8, 13.8 + b * 1.45), (-184.0, -4.8, 15.4 * c + b * 0.75), (-206.0, -7.0, 17.4 * c), (-226.0, -8.0, 15.6), (-236.0, -6.0, 10.0)], "$$trim")
+            fall = skirt([(-148.0, waist[0] - 0.4, waist[1] + 0.4), (-134.0, waist[0] - 1.6, waist[1] + 1.8), (-116.0, waist[0] - 3.4, waist[1] + 3.6), (long, waist[0] - 5.6, waist[1] + 5.6)], sided("$$top", "$$shade"), true)
+            neckline = if wear == "coat" { [
+                blob([(-5.0, -13.0), (3.0, -14.0), (11.0, -9.0), (12.0, 0.0), (9.0, 11.0), (2.0, 14.0), (-5.0, 11.0), (-8.0, 0.0)], "$$trim"), blob([(-1.0, -10.0), (5.0, -11.0), (11.0, -7.0), (11.6, 1.0), (9.0, 9.0), (4.0, 11.0), (4.0, 4.0), (5.0, -3.0)], "$$top"),
+            ].to_vec() } else { [blob([(-3.0, -8.0), (2.0, -9.0), (6.0, -6.0), (7.0, 1.0), (5.0, 8.0), (1.0, 9.6), (-3.0, 8.0), (-5.0, 0.0)], "$$shirtshade")].to_vec() }
+        }
+        "suit" => {
+            shirt = strip([(-180.0, 3.4, 5.6), (-190.0, 1.4, 8.4), (-206.0, -1.0, 12.4 * c), (-226.0, -3.0, 13.0), (-236.0, -4.0, 9.0)], "$$shirt")
+            lapel = strip([(-168.0, 3.6, 5.0), (-182.0, -1.6, 9.0), (-204.0, -6.6, 17.0 * c), (-226.0, -8.0, 16.0), (-236.0, -6.0, 10.0)], "$$trim")
+            hem = strip([(-181.0, 3.6, 5.2), (-190.0, 1.8, 7.4), (-206.0, 1.8, 6.8), (-224.0, 2.2, 6.2), (-231.0, 1.2, 7.4)], "$$accent")
+            neckline = [blob([(-2.0, -10.0), (4.0, -11.0), (8.0, -6.0), (9.0, 2.0), (6.0, 9.0), (0.0, 10.0), (-3.0, 5.0), (-3.6, -4.0)], "$$shirt")]
+        }
+        "hoodie" => {
+            hem = strip([(-138.0, waist[0], waist[1]), (-142.0, waist[0] - 1.0, waist[1] + 1.0), (-149.0, waist[0] - 1.0, waist[1] + 1.0)], "$$trim")
+            shirt = strip([(-152.0, -4.0, 14.0 + b), (-168.0, -2.0, 12.6 + b * 1.3), (-172.0, 0.0, 11.0 + b)], "$$shade")
+            neckline = [
+                blob([(-4.0, -19.0), (6.0, -17.0), (13.0, -9.0), (14.0, 2.0), (10.0, 14.0), (2.0, 18.0), (-7.0, 15.0), (-11.0, 0.0), (-9.0, -13.0)], "$$shade"), blob([(2.0, -11.0), (8.0, -9.0), (11.0, 0.0), (8.0, 9.0), (2.0, 11.0), (0.0, 0.0)], "$$trim"),
+                stroked("M2 7C-6 8 -12 7 -17 8M5 2C-4 3 -10 1 -15 2", "$$shirt", 1.9),
+            ]
+        }
+        "dress" => {
+            fall = skirt([(-154.0, waist[0] + 0.6, waist[1] - 0.6), (-140.0, waist[0] - 3.0, waist[1] + 3.0), (-118.0, waist[0] - 9.0, waist[1] + 9.0), (-92.0, waist[0] - 14.0, waist[1] + 14.0), (-84.0, waist[0] - 15.0, waist[1] + 15.0)], sided("$$top", "$$shade"), false)
+            hem = strip([(-150.0, waist[0] - 0.4, waist[1] + 0.4 + b * 0.3), (-154.0, waist[0] - 0.4, waist[1] + 0.4 + b * 0.35), (-159.0, waist[0] + 0.4, waist[1] - 0.4 + b * 0.4)], "$$accent")
+        }
+        "gi" | "vest" => {
+            shirt = strip([(-184.0, 4.6, 6.4), (-196.0, 1.0, 10.0 * c), (-212.0, -3.0, 14.0 * c), (-226.0, -5.0, 14.0), (-236.0, -4.0, 9.0)], if wear == "gi" { "$$skin" } else { "$$shirt" })
+            lapel = strip([(-172.0, 3.4, 6.4), (-186.0, 0.0, 10.6), (-206.0, -5.4, 16.4 * c), (-226.0, -8.4, 16.4), (-236.0, -6.0, 10.4)], "$$trim")
+            hem = strip([(-138.0, waist[0] - 0.8, waist[1] + 0.8), (-144.0, waist[0] - 1.4, waist[1] + 1.4), (-154.0, waist[0] - 1.0, waist[1] + 1.0 + b * 0.3)], "$$accent")
+            neckline = []
+        }
+        "tee" => {
+            hem = none.clone()
+        }
+        _ => {
+            shirt = strip([(-143.0, 4.0, 10.6 + b), (-162.0, 3.6, 9.8 + b * 1.4), (-184.0, 2.6, 11.6 + b * 0.7), (-206.0, 0.4, 14.4 * c), (-226.0, -2.0, 14.0), (-236.0, -3.0, 9.0)], "$$shirt")
+            lapel = strip([(-143.0, 1.8, 12.4 + b), (-162.0, 1.2, 11.6 + b * 1.45), (-184.0, 0.0, 13.6 + b * 0.75), (-206.0, -2.8, 16.8 * c), (-226.0, -5.4, 16.0), (-236.0, -5.0, 10.0)], "$$trim")
+            hem = strip([(-138.0, waist[0] + 0.4, waist[1] - 0.4), (-142.0, waist[0] - 1.0, waist[1] + 1.0), (-147.0, waist[0] - 1.0, waist[1] + 1.0)], "$$trim")
+        }
+    }
+    out.push(part("shirt", "shirt", shirt))
+    out.push(part("lapel", "lapel", lapel))
+    out.push(part("hem", "hem", hem))
+    out.push(part("fall", "fall", fall))
+    out.push(part("collar", "collar", shape(neckline)))
+    arm_parts(wear, mut out)
+}
+
+/// Sets the part of a slot, or adds it.
+priv fn put_part(mut list: Vec<bm.spec.Part>, move p: bm.spec.Part) {
+    let i = list.find_index { x => x.slot == p.slot && x.name == p.name }
+    if i is .Some(k) { list[k] = move p } else { list.push(move p) }
+}
+
+/// Puts a slot just before another.
+priv fn slip(mut list: Vec<bm.spec.Slot>, before: str, move s: bm.spec.Slot) {
+    let i = list.find_index { x => x.id == before } ?? list.len()
+    list.insert(i, move s) ?? ()
+}
+
+/// Makes a drawing `k` times as thick across its bone.
+priv fn thicker(p: bm.spec.Part, k: f64) -> bm.spec.Part {
+    let q = p.clone()
+    if p.shape is .Shape { x, y, rotation, scale_x, scale_y, parts, .. } { q.shape = bm.spec.Attachment.Shape { x, y, rotation, scale_x, scale_y: scale_y * k, parts: parts.clone() } }
+    q
+}
+
+// ---- somebody ----
+
+/// What the kinds are likely to be: hair, clothes, builds and what else they wear.
+priv fn likely(kind: str) -> (Vec<str>, Vec<str>, Vec<str>, Vec<str>) {
+    match kind {
+        "man" => (["swept", "short", "buzz", "curly", "bald"], ["jacket", "tee", "hoodie", "cardigan", "suit"], ["broad", "slim", "tall", "round"], ["", "beard", "glasses", ""]),
+        "girl" => (["pigtails", "bob", "ponytail", "long"], ["dress", "tee", "hoodie"], ["small"], ["", "headband"]),
+        "boy" => (["short", "swept", "curly", "spiky"], ["tee", "hoodie", "jacket"], ["small"], ["", "cap"]),
+        "teen" => (["swept", "curly", "bob", "ponytail"], ["hoodie", "tee", "jacket"], ["slim"], ["", "glasses", "cap"]),
+        "teacher" => (["bun", "swept", "bob", "curly"], ["cardigan", "vest", "suit"], ["slim", "round"], ["glasses"]),
+        "scientist" => (["curly", "bun", "wisps", "swept"], ["lab"], ["slim", "tall"], ["glasses"]),
+        "grandma" => (["bun", "curly"], ["cardigan", "dress"], ["old"], ["glasses", "earrings"]),
+        "grandpa" => (["wisps", "bald"], ["cardigan", "vest"], ["old"], ["beard", "moustache"]),
+        "fighter" => (["spiky", "buzz", "curly"], ["gi"], ["broad"], ["scarf"]),
+        "swordsman" => (["topknot", "long"], ["coat"], ["tall"], [""]),
+        "hero" => (["swept", "spiky", "ponytail"], ["jacket", "coat"], ["broad", "tall"], ["scarf"]),
+        "boss" => (["bald", "swept"], ["suit"], ["round"], ["beard", "moustache"]),
+        _ => (["bob", "long", "bun", "ponytail", "curly"], ["cardigan", "jacket", "tee", "dress", "suit"], ["slim", "tall", "round"], ["", "headband", "earrings", "glasses"]),
+    }
+}
+
+/// How tall somebody of a rig is in its own pixels, from the soles to the crown.
+pub fn person_height(r: bm.spec.Rig) -> f64 {
+    let head: f64 = 1.0
+    for b in r.bones { if b.id == "head" { head = b.scale ?? 1.0 } }
+    (-HIP + SPINE + CHEST + 11.0 + 67.0 * head) * (r.scale ?? 1.0)
+}
+
+/// Where the eyes of somebody are above the soles, and how wide the face is, in the pixels of the rig.
+pub fn eye_line(r: bm.spec.Rig) -> (f64, f64) {
+    let (head, neck) = (1.0f64, 11.0f64)
+    for b in r.bones { if b.id == "head" { head = b.scale ?? 1.0 }; if b.id == "neck" { neck = b.length } }
+    let k = r.scale ?? 1.0
+    ((-HIP + SPINE + CHEST + neck + 29.0 * head) * k, 50.0 * head * k)
+}
+
+pub fn person_rig(p: Person) -> bm.spec.Rig {
+    let s = p.seed
+    let (hairs, wears, builds, extras) = likely(p.kind)
+    let hair = if p.hair.is_empty() { one_of(s, 1, hairs) } else { p.hair.clone() }
+    let wear = if p.wear.is_empty() { one_of(s, 2, wears) } else { p.wear.clone() }
+    let build = if p.build.is_empty() { one_of(s, 3, builds) } else { p.build.clone() }
+    let extra: Vec<str> = [x.clone() for x in p.extra if !x.is_empty()]
+    if p.extra.is_empty() { let x = one_of(s, 4, extras); if !x.is_empty() { extra.push(x) } }
+    let male = p.kind == "man" || p.kind == "boy" || p.kind == "grandpa" || p.kind == "fighter" || p.kind == "swordsman" || p.kind == "boss"
+    let old = build == "old"
+    let r = humanoid_rig()
+    r.id = p.id.clone()
+    let parts: Vec<bm.spec.Part> = [q.clone() for q in r.skins[0].parts]
+    // The trunk: how wide, how broad in the shoulders, and the belly. Then limbs, head and the whole.
+    let (k, chest, belly, limb, head, whole): (f64, f64, f64, f64, f64, f64) = match build {
+        "broad" => (1.12, 1.32, 0.0, 1.34, 0.92, 1.04), "round" => (1.34, 1.02, 11.0, 1.36, 1.06, 0.94), "tall" => (1.0, 1.08, 0.0, 1.02, 0.88, 1.08),
+        "small" => (1.02, 0.9, 2.0, 1.12, 1.5, 0.66), "old" => (1.08, 0.94, 3.5, 1.0, 1.02, 0.92), _ => (if male { 1.02 } else { 0.94 }, if male { 1.1 } else { 0.95 }, 0.0, if male { 1.04 } else { 0.9 }, if male { 0.94 } else { 1.0 }, 1.0),
+    }
+    let list: Vec<bm.spec.Part> = []
+    dressed(wear, k, chest, belly, mut list)
+    let scarf = extra.contains("scarf")
+    if !scarf { for i in 1..4u64 { list.push(part("tail_$i", "tail", shape([]))) } }
+    let tail = hair == "ponytail"
+    if !tail {
+        hair_parts(hair, mut list)
+        for i in 1..4u64 { list.push(part("lock_$i", "lock", shape([]))) }
+        list.push(part("tie", "tie", shape([])))
+    }
+    // Skirts show the legs, and boots go with coats.
+    if wear == "dress" {
+        list.push(both("thigh", "leg", shape([blob([(-9.0, -5.0), (-4.0, -10.6), (14.0, -11.0), (36.0, -9.4), (62.0, -7.4), (74.0, -5.0), (75.0, 4.0), (64.0, 7.0), (36.0, 9.6), (12.0, 11.6), (-6.0, 11.0), (-10.0, 5.0)], "$$skin")])))
+        list.push(both("shin", "leg", shape([
+            blob([(-7.0, 0.0), (-4.0, -6.6), (8.0, -7.4), (26.0, -6.6), (48.0, -5.2), (58.0, 0.0), (48.0, 5.6), (28.0, 8.8), (12.0, 8.8), (-4.0, 7.0)], "$$skin"), blob([(40.0, -6.4), (52.0, -6.6), (66.0, -7.6), (67.0, 7.6), (52.0, 7.4), (40.0, 7.2)], "$$shirt"),
+            filled("M56 -8.4C60 -9.2 63 -9 67 -8.6L67 8.8C63 9.6 60 9.4 56 9C54.6 4 54.6 -4 56 -8.4Z", "$$shoe"),
+        ])))
+    }
+    if wear == "coat" || wear == "gi" {
+        list.push(both("shin", "leg", shape([
+            blob([(-8.4, 0.0), (-4.0, -9.0), (8.0, -10.4), (26.0, -10.6), (44.0, -8.0), (50.0, 0.0), (44.0, 9.4), (28.0, 12.6), (12.0, 12.0), (-4.0, 9.0)], "$$pants"), blob([(-2.0, 7.0), (12.0, 6.4), (28.0, 6.0), (46.0, 4.0), (44.0, 9.4), (28.0, 12.6), (12.0, 12.0)], "$$pantshade"),
+            blob([(26.0, -9.2), (42.0, -8.2), (58.0, -8.0), (68.0, -8.4), (68.0, 8.8), (58.0, 9.0), (42.0, 9.8), (27.0, 11.0), (25.0, 0.0)], "$$shoe"), stroked("M30 -9L31 10.6M38 -8.6L39 10", "$$shoeline", 1.5),
+        ])))
+    }
+    for q in list { put_part(mut parts, q.clone()) }
+    if limb != 1.0 {
+        for q in mut parts {
+            if q.slot.starts_with("upper_arm") || q.slot.starts_with("forearm") || q.slot.starts_with("thigh") || q.slot.starts_with("shin") {
+                q = thicker(q, if q.slot.starts_with("thigh") || q.slot.starts_with("shin") { 0.5 + 0.5 * limb } else { limb })
+            }
+        }
+    }
+    // The jaw: a chin that is fuller or finer, for men squarer.
+    let jaw = (if male { 1.08 } else { 0.96 }) + 0.08 * (bm.brush.rand(s, 5, 977) - 0.5) + (if build == "round" { 0.08 } else { 0.0 })
+    for q in mut parts {
+        if q.slot == "head" && q.shape is .Shape { x, y, rotation, scale_x, scale_y, parts: list, .. } {
+            q.shape = bm.spec.Attachment.Shape { x, y, rotation, scale_x: scale_x * (0.5 + 0.5 * jaw), scale_y: scale_y * (if male { 1.03 } else { 1.0 }), parts: list.clone() }
+        }
+    }
+    // Brows and lashes.
+    let brow: f64 = 0.92 + 0.3 * (bm.brush.rand(s, 6, 977) - 0.5)
+    for q in mut parts {
+        if q.slot.starts_with("brow_") {
+            if male {
+                // Straight and heavy.
+                let t: f64 = if q.slot == "brow_l" { 1.0 } else { -1.0 }
+                q.shape = shape([blob([(t * 6.9, -1.7), (t * 1.4, -3.1), (-t * 4.6, -2.7), (-t * 9.0, 0.3), (-t * 4.4, 0.5), (t * 1.4, 0.8), (t * 6.7, 1.7)], "$$brow")])
+            } else { q = thicker(q, brow) }
+        }
+        if male && q.slot.starts_with("lid_") && q.shape is .Shape { x, y, rotation, scale_x, scale_y, parts: list, .. } {
+            let plain: Vec<bm.spec.ShapePart> = list.clone()
+            if plain.len() == 3 { plain[2].stroke_width = 0.01; plain[1].stroke_width = 1.9 }
+            q.shape = bm.spec.Attachment.Shape { x, y, rotation, scale_x, scale_y, parts: plain }
+        }
+    }
+    let eye = (if male { 0.84 } else { 0.98 }) + 0.12 * (bm.brush.rand(s, 7, 977) - 0.5) - (if old { 0.1 } else { 0.0 }) + (if build == "small" { 0.06 } else { 0.0 })
+    let apart = 1.0 + 0.1 * (bm.brush.rand(s, 8, 977) - 0.5)
+    for b in mut r.bones {
+        if b.id.starts_with("eye_") { b.scale = .Some(eye); b.x *= apart }
+        if b.id.starts_with("brow_") { b.x *= apart }
+        if b.id == "head" { b.scale = .Some(head) }
+        if b.id == "neck" { b.length *= bm.num.clamp(head, 0.6, 1.0) * 0.8 }
+        // Broad shoulders stand further out.
+        if b.id.starts_with("upper_arm_") { b.y *= chest * k }
+        if b.id.starts_with("thigh_") { b.x *= 0.5 + 0.5 * k }
+    }
+    if whole != 1.0 { r.scale = .Some(whole) }
+    // New slots: the skirt or the tails of a coat, and what is on the head.
+    slip(mut r.slots, "neck", slot("fall", "hip", "fall"))
+    for x in extra {
+        if x == "scarf" { continue }
+        extra_parts(x, mut parts)
+        let before = if x == "beard" { "mouth" } else if x == "moustache" { "nose" } else if x == "headband" || x == "cap" { "brow_r" } else { "upper_arm_l" }
+        slip(mut r.slots, before, turning("on_$x"))
+    }
+    if scarf {
+        let list: Vec<bm.spec.Part> = []
+        clothes(mut list)
+        for q in list { if q.slot == "collar" || q.slot.starts_with("tail_") { put_part(mut parts, q.clone()) } }
+    }
+    if old {
+        for (name, yaw) in FACES {
+            let (a, b) = (on_head(-34.0, 9.0, 22.0, yaw), on_head(34.0, 9.0, 22.0, yaw))
+            parts.push(part("lines", name, shape([stroked("M${r2(a.0 + 1.0)} 9q-4 3 -4 7", "$$skinline", 1.2), stroked("M${r2(b.0 - 1.0)} 9q4 3 4 7", "$$skinline", if yaw > 60.0 { 0.01 } else { 1.2 })])))
+        }
+        slip(mut r.slots, "mouth", turning("lines"))
+    }
+    r.skins = [bm.spec.Skin { id: "default", parts }]
+    r.palette = colours(p, wear, old, extra)
+    r
+}
+
+priv fn hue(m: Map<str, str>, id: str) -> str { (m.lookup(id) ?? "#808080").clone() }
+
+priv fn pair(a: str, b: str) -> (str, str) { (a.clone(), b.clone()) }
+
+/// The colours of somebody, by lot and by kind.
+priv fn colours(p: Person, wear: str, old: bool, extra: Vec<str>) -> Map<str, str> {
+    let s = p.seed
+    let out = palette_of("ember")
+    let (skin, blush) = SKINS[lot(s, 11, 7)]
+    let tone = lot(s, 11, 7)
+    let hair = if old { ["#d9d6de", "#c4bfc8", "#efece8"][lot(s, 12, 3)] } else if tone >= 4 { ["#1d1719", "#2a1c20", "#3a2620", "#1d1b2a", "#4a2a22"][lot(s, 12, 5)] } else { HAIRS[lot(s, 12, 9)] }
+    let (top, trim, shirt, pants, shoe, accent) = SUITS[lot(s, 13, 10)]
+    let iris = ["#3fa7a0", "#5a8fd6", "#6b8f3a", "#8a5a2c", "#6a4a8a", "#4a6a7a"][lot(s, 14, 6)]
+    let list: Vec<(str, str)> = [pair("skin", skin), pair("blush", blush), pair("hair", hair), pair("top", top), pair("trim", trim), pair("shirt", shirt), pair("pants", pants), pair("shoe", shoe), pair("accent", accent), pair("scarf", accent), pair("iris", iris), pair("frame", "#3a2c3a")]
+    match wear {
+        "lab" => { list.push(pair("top", "#f6f8fb")); list.push(pair("trim", "#c9d3e0")); list.push(pair("shirt", top)) }
+        "suit" => { let dark = ["#2b3350", "#3d3a46", "#4a3138", "#27424a"][lot(s, 15, 4)]; list.push(pair("top", dark)); list.push(pair("trim", dim_hex(dark, 0.4))); list.push(pair("pants", dark)); list.push(pair("shoe", "#2a2024")); list.push(pair("shirt", "#f7f5f0")) }
+        "gi" => { list.push(pair("trim", accent)); list.push(pair("shirt", "#efe6d6")); list.push(pair("shoe", "#3a2a30")) }
+        "coat" => { list.push(pair("shoe", "#2a2430")) }
+        _ => {}
+    }
+    match p.kind {
+        "swordsman" => { list.push(pair("hair", ["#e8e6f2", "#23202c", "#9fb4d8"][lot(s, 12, 3)])); list.push(pair("top", ["#28305a", "#3a2440", "#1f4a4a"][lot(s, 13, 3)])); list.push(pair("trim", "#c23a4a")); list.push(pair("pants", "#20223a")); list.push(pair("shirt", "#e9e6f2")); list.push(pair("iris", "#5a8ff0")) }
+        "fighter" => { list.push(pair("hair", ["#f08a2a", "#d8402f", "#f2c23a", "#2a2430"][lot(s, 12, 4)])); list.push(pair("top", "#f6f0e4")); list.push(pair("trim", "#d8342f")); list.push(pair("accent", "#d8342f")); list.push(pair("scarf", "#e23a34")); list.push(pair("pants", ["#1f8a86", "#3a4a8a", "#7a3a5a"][lot(s, 13, 3)])); list.push(pair("iris", "#c8642a")) }
+        _ => {}
+    }
+    for (a, b) in list { out.insert(a.clone(), b.clone()) }
+    for id in p.palette.keys_view() { out.insert(id.clone(), p.palette.lookup(id) ?? "") }
+    // Shades follow from their colours, unless they are given too.
+    let own = p.palette
+    let warm = blend_hex(hue(out, "skin"), "#b03a30", 0.3)
+    let shades: Vec<(str, str)> = [
+        ("skinshade", warm.clone()), ("skinline", dim_hex(warm, 0.3)), ("lid", blend_hex(hue(out, "skin"), "#b0503a", 0.18)), ("blushline", blend_hex(hue(out, "skin"), "#a03a2a", 0.34)),
+        ("hairlight", blend_hex(hue(out, "hair"), "#ffffff", 0.24)), ("hairdark", dim_hex(hue(out, "hair"), 0.34)), ("brow", dim_hex(hue(out, "hair"), if old { 0.2 } else { 0.42 })), ("irisdark", dim_hex(hue(out, "iris"), 0.62)),
+        ("sleeve", hue(out, "top").clone()), ("shade", dim_hex(hue(out, "top"), 0.2)), ("shirtshade", dim_hex(hue(out, "shirt"), 0.16)), ("wrapline", dim_hex(hue(out, "shirt"), 0.3)), ("scarfshade", dim_hex(hue(out, "scarf"), 0.24)),
+        ("pantshade", dim_hex(hue(out, "pants"), 0.24)), ("shoetoe", blend_hex(hue(out, "shoe"), "#ffffff", 0.4)), ("shoeline", dim_hex(hue(out, "shoe"), 0.24)), ("sole", if hue(out, "shoe") == "#2a2024" { "#17121a" } else { dim_hex(hue(out, "shoe"), 0.36) }),
+    ]
+    for (id, c) in shades { if !own.contains(id) { out.insert(id.clone(), c.clone()) } }
+    out
+}

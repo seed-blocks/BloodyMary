@@ -3,12 +3,12 @@
 namespace bm.preset
 
 /// Where bones are at rest, so that a body can be written as points on the canvas.
-priv struct Kit { bones: Vec<bm.spec.Bone>, start: Vec<bm.num.Vec2>, tip: Vec<bm.num.Vec2>, way: Vec<f64> }
+struct Kit { bones: Vec<bm.spec.Bone>, start: Vec<bm.num.Vec2>, tip: Vec<bm.num.Vec2>, way: Vec<f64> }
 
-priv fn Kit.find(k: Kit, id: str) -> u64 { k.bones.find_index { b => b.id == id } ?? 0 }
+fn Kit.find(k: Kit, id: str) -> u64 { k.bones.find_index { b => b.id == id } ?? 0 }
 
 /// Adds the bone from `a` to `b`, given in the rig's own space, under `parent`.
-priv fn Kit.add(mut k: Kit, id: str, parent: str, a: bm.num.Vec2, b: bm.num.Vec2) {
+fn Kit.add(mut k: Kit, id: str, parent: str, a: bm.num.Vec2, b: bm.num.Vec2) {
     let way = bm.num.deg(std.f64.atan2(b.y - a.y, b.x - a.x))
     let (tip, turn) = (bm.num.vec2(0.0, 0.0), 0.0f64)
     if !parent.is_empty() {
@@ -34,7 +34,7 @@ priv fn thin(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
 /// A place along a chain of bones, as the bone's number and the way along it, with the skin above the
 /// bone (to its left-hand side) and below it.
 @derive(Copy)
-priv struct Ring { at: f64, over: f64, under: f64 }
+struct Ring { at: f64, over: f64, under: f64 }
 
 priv fn ring(at: f64, over: f64, under: f64) -> Ring { Ring { at, over, under } }
 
@@ -142,11 +142,11 @@ priv fn down(y0: f64, y1: f64, stops: Vec<(f64, str)>) -> bm.spec.Paint {
 // ---- proportions ----
 
 @derive(Copy, std.Eq)
-priv enum Ears { Prick, Flop, Leaf }
+enum Ears { Prick, Flop, Leaf }
 
 /// An animal at rest that faces right, with the withers at height 1 and the hip joint at `x` 0. Points are
 /// `(x, height)`.
-priv struct Form {
+struct Form {
     id: str
     /// Pixels to the withers.
     size: f64
@@ -182,7 +182,17 @@ priv struct Form {
     /// Laid over the far ear and the far legs.
     shade: str
     palette: Vec<(str, str)>
+    /// A round head that turns, in place of the one in profile.
+    pet: Option<Pet> = .None
+    /// The size of the paws, and the end of a tail in the light colour.
+    paws: f64 = 1.0
+    tipped: bool = false
+    /// Places along the trunk and up from its bones where the coat has a dark spot, and how wide each is.
+    spots: Vec<(f64, f64, f64)> = []
 }
+
+/// How many withers' heights a bone of the trunk is long, about.
+priv fn Form.long(f: Form) -> f64 { (f.withers.0 - f.croup.0) / (f.back + 2).to_f64() }
 
 priv fn Form.at(f: Form, p: (f64, f64)) -> bm.num.Vec2 { bm.num.vec2(f.size * (p.0 - 0.5 * f.fore[0].0), -f.size * p.1) }
 
@@ -407,12 +417,20 @@ priv fn four_rig(f: Form) -> bm.spec.Rig {
     let root = f.at(f.neck[2])
     let long = f.head * z
     let (c, s) = (std.f64.cos(bm.num.rad(f.nose)), std.f64.sin(bm.num.rad(f.nose)))
-    k.add("head", "neck_top", root, bm.num.vec2(root.x + long * c, root.y + long * s))
+    let own = f.pet ?? pup_head()
+    let skull_r = own.skull * z
+    // The head of a pet sits on the end of the neck, and its bone runs to the nose.
+    let middle = bm.num.vec2(root.x + 0.2 * skull_r, root.y - 0.38 * skull_r)
+    let reach = (own.out + 0.9 * own.muzzle.2) * skull_r
+    k.add("head", "neck_top", root, if f.pet.is_some() { bm.num.vec2(middle.x + reach, middle.y + (own.low - 0.2) * skull_r) } else { bm.num.vec2(root.x + long * c, root.y + long * s) })
     for id in ["neck", "neck_top", "head"] { line.push(id.clone()) }
-    let (skull, jaw, hinge, eye) = head_art(f.id)
+    let (skull, jaw, hinge, eye) = head_art(if f.hoof { "horse" } else { f.id })
     let u = long / 100.0
     let on: fn(bm.num.Vec2, f64, f64, f64, f64) -> bm.num.Vec2 = { o, c, s, x, y => bm.num.vec2(o.x + x * c - y * s, o.y + x * s + y * c) }
-    k.add("jaw", "head", on(root, c, s, hinge.0 * u, hinge.1 * u), on(root, c, s, (hinge.0 + 60.0) * u, hinge.1 * u))
+    let own_head = f.pet.is_none()
+    let (pet_slots, pet_far, pet_parts): (Vec<bm.spec.Slot>, Vec<bm.spec.Slot>, Vec<bm.spec.Part>) = ([], [], [])
+    if f.pet is .Some(h) { let _ = pet_head(h, f.ears, skull_r, middle, mut k, mut pet_slots, mut pet_parts, mut pet_far) }
+    if own_head { k.add("jaw", "head", on(root, c, s, hinge.0 * u, hinge.1 * u), on(root, c, s, (hinge.0 + 60.0) * u, hinge.1 * u)) }
     // Ears: the root on the skull, the length and the way.
     let (ex, ey, el, ew) = match f.ears { .Prick => if f.id == "cat" { (6.0f64, -29.0f64, 38.0f64, -88.0f64) } else { (2.0f64, -27.0f64, 42.0f64, -112.0f64) }, .Leaf => (0.0f64, -20.0f64, 34.0f64, -86.0f64), .Flop => (4.0f64, -24.0f64, 58.0f64, 106.0f64) }
     let ears: Vec<str> = []
@@ -420,7 +438,7 @@ priv fn four_rig(f: Form) -> bm.spec.Rig {
         let shift: f64 = if side == "l" { 0.0 } else if f.ears is .Flop { 14.0 } else { 17.0 }
         let from = on(root, c, s, (ex + shift) * u, (ey + (if side == "l" { 0.0 } else { -2.0 })) * u)
         let way = f.nose + ew + if side == "l" { 0.0 } else { 9.0 }
-        k.add("ear_$side", "head", from, bm.num.vec2(from.x + el * u * std.f64.cos(bm.num.rad(way)), from.y + el * u * std.f64.sin(bm.num.rad(way))))
+        if own_head { k.add("ear_$side", "head", from, bm.num.vec2(from.x + el * u * std.f64.cos(bm.num.rad(way)), from.y + el * u * std.f64.sin(bm.num.rad(way)))) }
         ears.push("ear_$side")
     }
     // The tail.
@@ -465,22 +483,27 @@ priv fn four_rig(f: Form) -> bm.spec.Rig {
         let tint: Option<str> = if side == "r" { .Some(f.shade.clone()) } else { .None }
         if side == "l" {
             slots.push(slot("tail", "tail_1", "tail"))
-            slots.push(bm.spec.Slot { tint: .Some(f.shade.clone()), ..slot("ear_r", "ear_r", "ear") })
+            if own_head { slots.push(bm.spec.Slot { tint: .Some(f.shade.clone()), ..slot("ear_r", "ear_r", "ear") }) }
+            if f.tipped { slots.push(slot("tip", "tail_1", "tip")) }
             // It fills the crook of the neck, which opens when the head goes down.
             slots.push(slot("breast", "withers", "breast"))
             slots.push(slot("body", "croup", "body"))
             slots.push(slot("belly", "croup", "belly"))
             slots.push(slot("saddle", "croup", "saddle"))
+            for i in 0..f.spots.len() { slots.push(slot("spot_$i", "croup", "spot")) }
         }
         // The hind feet swing past the outside of the fore ones, on both sides.
         for end in if side == "r" { ["b", "f"] } else { ["f", "b"] } {
             let (names, rings) = if end == "b" { (["thigh", "shin", "hock"], f.haunch.clone()) } else { (["arm", "forearm", "wrist"], f.arm.clone()) }
             let chain: Vec<str> = ["${q}_$side" for q in names]
             let id = if end == "b" { "hind_$side" } else { "fore_$side" }
-            slots.push(bm.spec.Slot { tint: tint.clone(), ..slot("paw_$end$side", "paw_$end$side", "paw") })
-            slots.push(bm.spec.Slot { tint: tint.clone(), ..slot(id, chain[0], "leg") })
+            // Hooves stand out of the leg, and soft paws lie before it.
+            for paw_now in [!f.pet.is_some(), f.pet.is_some()] {
+                if paw_now { slots.push(bm.spec.Slot { tint: tint.clone(), ..slot("paw_$end$side", "paw_$end$side", "paw") }) }
+                else { slots.push(bm.spec.Slot { tint: tint.clone(), ..slot(id, chain[0], "leg") }) }
+            }
             let way = k.way[k.find("paw_$end$side")]
-            parts.push(part("paw_$end$side", "paw", bm.spec.Attachment.Shape { x: 0.0, y: 0.0, rotation: thin(-way), scale_x: z, scale_y: z, parts: paw.clone() }))
+            parts.push(part("paw_$end$side", "paw", bm.spec.Attachment.Shape { x: 0.0, y: 0.0, rotation: thin(-way), scale_x: z * f.paws, scale_y: z * f.paws, parts: paw.clone() }))
             parts.push(part(id, "leg", k.skin(chain, rings, leg_paint, z, 3)))
         }
     }
@@ -489,11 +512,22 @@ priv fn four_rig(f: Form) -> bm.spec.Rig {
     let turned = bm.num.rad(k.way[ribs])
     let (gx, gy) = (chest.x - k.start[ribs].x, chest.y - k.start[ribs].y)
     parts.push(part("breast", "breast", shape([
-        ball(thin(gx * std.f64.cos(turned) + gy * std.f64.sin(turned) - 0.03 * z), thin(gy * std.f64.cos(turned) - gx * std.f64.sin(turned) - 0.02 * z), thin(0.13 * z), thin(0.12 * z), if f.hoof { "$$coat" } else { "$$light" }),
+        ball(thin(gx * std.f64.cos(turned) + gy * std.f64.sin(turned) - 0.03 * z), thin(gy * std.f64.cos(turned) - gx * std.f64.sin(turned) - 0.02 * z), thin((if f.hoof && f.size > 180.0 { 0.16 } else { 0.13 }) * z), thin((if f.hoof && f.size > 180.0 { 0.15 } else { 0.12 }) * z), if f.hoof { "$$coat" } else { "$$light" }),
     ])))
     parts.push(part("body", "body", k.skin(line, f.body, coat, z)))
     parts.push(part("belly", "belly", k.skin(line, patch(f.body, f.belly, false), plain("$$light"), z, 1)))
     parts.push(part("saddle", "saddle", k.skin(line, patch(f.body, f.saddle, true), plain("$$dark"), z, 1)))
+    for i in 0..f.spots.len() {
+        let (at, up, w) = f.spots[i]
+        // A round spot is a short piece of skin that is widest in its middle.
+        let rings: Vec<Ring> = [ring(at + w * x, up + w * 0.72 * y * f.long(), -(up - w * 0.72 * y * f.long())) for (x, y) in [(-1.0f64, 0.05f64), (-0.86, 0.5), (-0.5, 0.88), (0.0, 1.0), (0.5, 0.86), (0.86, 0.5), (1.0, 0.05)]]
+        parts.push(part("spot_$i", "spot", k.skin(line, rings, plain("$$spot"), z, 2)))
+    }
+    if f.tipped {
+        let last = (f.links - 1).to_f64()
+        let own = finer(f.brush, 4)
+        parts.push(part("tip", "tip", k.skin(tail, [ring(r.at, r.over + 0.004, r.under + 0.004) for r in own if r.at > last * 0.72], plain("$$light"), z, 1)))
+    }
     let hair = if f.hoof { "$$hair" } else { "$$coat" }
     parts.push(part("tail", "tail", k.skin(tail, f.brush, if f.hoof { plain(hair) } else { plain("$$dark") }, z, 3)))
     let springs: Vec<bm.spec.Spring> = [
@@ -515,34 +549,55 @@ priv fn four_rig(f: Form) -> bm.spec.Rig {
             springs.push(bm.spec.Spring { id: id.clone(), bones: [id.clone(), "${id}_tip"], stiffness: 0.55, bend: 0.7, gravity: 0.2, drag: 0.25 })
         }
     }
-    slots.push(slot("jaw", "jaw", "jaw"))
-    parts.push(part("jaw", "jaw", sized(jaw, u)))
-    slots.push(slot("head", "head", "head"))
-    parts.push(part("head", "head", sized(skull, u)))
-    slots.push(slot("eye", "head", "open"))
-    for (name, list) in eyes(f.id) {
-        parts.push(part("eye", name, bm.spec.Attachment.Shape { x: thin(eye.0 * u), y: thin(eye.1 * u), rotation: 0.0, scale_x: thin3(u), scale_y: thin3(u), parts: list.clone() }))
+    if f.pet is .Some(h) {
+        if h.collar {
+            slots.push(slot("collar", "neck", "collar"))
+            let size = thin3(h.throat * z / 100.0)
+            parts.push(part("collar", "collar", bm.spec.Attachment.Shape { x: thin(0.8 * k.start[k.find("neck")].dist(k.tip[k.find("neck")])), y: 0.0, rotation: 0.0, scale_x: size, scale_y: size, parts: collar() }))
+        }
+        slots.append_move(pet_far)
+        slots.append_move(pet_slots)
+        parts.append_move(pet_parts)
+    } else {
+        slots.push(slot("jaw", "jaw", "jaw"))
+        parts.push(part("jaw", "jaw", sized(jaw, u)))
+        slots.push(slot("head", "head", "head"))
+        parts.push(part("head", "head", sized(skull, u)))
+        slots.push(slot("eye", "head", "open"))
+        for (name, list) in eyes(if f.hoof { "horse" } else { f.id }) {
+            parts.push(part("eye", name, bm.spec.Attachment.Shape { x: thin(eye.0 * u), y: thin(eye.1 * u), rotation: 0.0, scale_x: thin3(u), scale_y: thin3(u), parts: list.clone() }))
+        }
+        if f.hoof {
+            slots.push(slot("forelock", "head", "forelock"))
+            parts.push(part("forelock", "forelock", sized([filled("M-12 -20C4 -34 20 -30 34 -8C26 -12 22 -8 20 -2C12 -10 2 -12 -12 -20Z", hair)], u)))
+        }
+        slots.push(slot("ear_l", "ear_l", "ear"))
+        parts.push(part("ear_l", "ear", sized(ear_art(f.ears, true), el * u / 100.0)))
+        parts.push(part("ear_r", "ear", sized(ear_art(f.ears, false), el * u / 100.0)))
     }
-    if f.hoof {
-        slots.push(slot("forelock", "head", "forelock"))
-        parts.push(part("forelock", "forelock", sized([filled("M-12 -20C4 -34 20 -30 34 -8C26 -12 22 -8 20 -2C12 -10 2 -12 -12 -20Z", hair)], u)))
-    }
-    slots.push(slot("ear_l", "ear_l", "ear"))
-    parts.push(part("ear_l", "ear", sized(ear_art(f.ears, true), el * u / 100.0)))
-    parts.push(part("ear_r", "ear", sized(ear_art(f.ears, false), el * u / 100.0)))
-    if f.ears is .Flop { for e in ears { springs.push(bm.spec.Spring { id: e.clone(), bones: [e.clone()], stiffness: 0.35, gravity: 0.2, drag: 0.12 }) } }
-    parts.push(part("head", "mouth", bm.spec.Attachment.Point { x: thin(88.0 * u), y: thin(12.0 * u) }))
+    if f.ears is .Flop { for e in ears { springs.push(bm.spec.Spring { id: e.clone(), bones: [e.clone()], stiffness: if f.pet.is_some() { 0.6 } else { 0.35 }, gravity: 0.2, drag: 0.12 }) } }
+    if own_head { parts.push(part("head", "mouth", bm.spec.Attachment.Point { x: thin(88.0 * u), y: thin(12.0 * u) })) }
     let ik: Vec<bm.spec.Ik> = []
     for (end, last) in [("f", "wrist"), ("b", "hock")] {
         for side in ["l", "r"] { ik.push(bm.spec.Ik { id: "foot_$end$side", tip: "${last}_$side", length: 3, foot: .Some("paw_$end$side") }) }
     }
     let ear_back: Map<str, bm.spec.BonePose> = Map.new()
     if !(f.ears is .Flop) { for e in ears { ear_back.insert(e.clone(), turn(-32.0)) } }
-    let expressions: Vec<bm.spec.Expression> = [
+    let agape: Map<str, bm.spec.BonePose> = Map.new()
+    agape.insert("jaw", bm.spec.BonePose { pitch: .Some(-17.0) })
+    let expressions: Vec<bm.spec.Expression> = if f.pet.is_some() { [
+        bm.spec.Expression { id: "neutral" }, bm.spec.Expression { id: "happy", slots: names([("tongue", "out")]), bones: agape },
+        bm.spec.Expression { id: "blink", slots: names([("lid_l", "closed"), ("lid_r", "closed")]) },
+    ].to_vec() } else { [
         bm.spec.Expression { id: "neutral" }, bm.spec.Expression { id: "happy", slots: names([("eye", "happy")]) },
         bm.spec.Expression { id: "angry", slots: names([("eye", "fierce")]), bones: ear_back }, bm.spec.Expression { id: "blink", slots: names([("eye", "closed")]) },
-    ]
+    ].to_vec() }
+    let face: Option<bm.spec.Face> = if f.pet.is_none() { .None } else { .Some(bm.spec.Face {
+        head: .Some("face"), brow_l: .Some("brow_l"), brow_r: .Some("brow_r"), eye_l: .Some("eye_l"), eye_r: .Some("eye_r"),
+        lid_l: .Some(bm.spec.Lids { upper: .Some("lid_l") }), lid_r: .Some(bm.spec.Lids { upper: .Some("lid_r") }),
+    }) }
     bm.spec.Rig {
+        face,
         id: f.id.clone(), bones: k.bones.clone(), slots, skins: [bm.spec.Skin { id: "default", parts }], expressions, ik, springs,
         roles: .Some(bm.spec.Roles {
             hip: "croup", chest: "withers", neck: .Some("neck"), head: "head", jaw: .Some("jaw"), tail, ears,
@@ -708,6 +763,7 @@ pub fn animal_rig(kind: str) -> Option<bm.spec.Rig> {
         "wolf" => .Some(four_rig(wolf_form())),
         "cat" => .Some(four_rig(cat_form())),
         "horse" => .Some(four_rig(horse_form())),
+        "puppy" => .Some(four_rig(pup_form())),
         "bird" => .Some(bird_rig()),
         "spider" => .Some(spider_rig()),
         _ => .None,
