@@ -12,6 +12,8 @@ bm render scene.json -o out.mp4
 
 Work in that order: **check, pose, sheet, render**. `bm schema` prints the full JSON Schema.
 
+`bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
+
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
 ## The smallest scene
@@ -51,7 +53,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 
 - **Bones** are a flat list with parent names. A bone starts at its parent's tip, moved by `x, y, z` in the parent's own direction, and its `angle` counts from the parent's direction. A bone with no parent starts at the actor's origin.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
-- **Skins** say what each slot can show, by name. The skin `default` must hold **every name that can be selected**. To show nothing by default, give the name a `shape` with empty `parts`.
+- **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
 - **`limit`** keeps a bone's angle in a range. **`stretch`** lets a bone change length, as multiples of its own. Without it a bone's length is fixed, even if a key asks for another.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
@@ -73,7 +75,7 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset |
-| `brush` | freehand strokes with pressure |
+| `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
 
@@ -123,6 +125,27 @@ Key the foot targets in world space, or use a clip with actor-space targets and 
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
+Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
+
+All but filters also take `time_scale` (0.1 to 4), `delay` (ticks to the first particle), `step` (1, 2 or 3: move on every tick, on twos or on threes), `unique` (copies with other ids or actors look different) and `prefill` (in full swing on the first tick; not for explosions).
+
+| Effect | Pieces to switch, and counts |
+|---|---|
+| `explosion` | `flash`, `ring`, `fireball` (its puffs, discs or bolts), `sparks` and `dust` (dust and smoke puffs), all true. `debris` and `smoke` are amounts |
+| `aura` | `flames`, `glow` and `trail` (false: particles go along with the actor), all true; `embers` and `dust`, false. `width` sizes the particles, `height` says how far they rise |
+| `beam` | `arcs` 3, the strands of `lightning` |
+| `smoke` | `amount` 3 puffs a tick, and `count` 0 more at once at the start |
+
+In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `trail` works as for an aura. Particles start where the target is when they are born. An explosion stays where it went off.
+
+| Filter | Fields and defaults |
+|---|---|
+| `blur` | `radius` 4, `mode` `gaussian`, `directional` (with `angle`), `zoom` or `radial` (round `center_x`, `center_y`, shares of the canvas, 0.5; pixels half a canvas away move by `radius`) |
+| `glow` | `color`, `radius` 12, `intensity` 0.8, `spread` 0, `falloff` 1, `blend`, `mode` `outer`, `inner` or `both`, `source` `color` or `artwork` (the art's own colours), `core_mix` 0 toward `core_color` where the glow is strongest |
+| `shadow` | `color`, `radius` 8, `offset_x`, `offset_y` 8, `opacity` 0.5, `spread` 0, `mode` `outer` or `inner` |
+| `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
+| `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
+
 ## Notes from `bm check`
 
 | Code | Meaning |
@@ -130,7 +153,7 @@ Key the foot targets in world space, or use a clip with actor-space targets and 
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one |
 | `duplicate_id`, `cycle` | a name used twice; something that hangs on itself |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
-| `missing_attachment` | a name that the `default` skin lacks |
+| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
 | `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
 | `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
@@ -148,5 +171,7 @@ The same scene always gives the same pixels on the same kind of processor.
 ## Other programs' files
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
+
+A Stick Nodes project holds shapes, brush strokes and images as pictures in front of or behind the lines of their actor. A `.nodes` figure has no pictures.
 
 Files for Stick Nodes have only been read back by `bm` itself. No Stick Nodes app has confirmed them yet.

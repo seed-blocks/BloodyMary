@@ -80,6 +80,12 @@ test "camera transform vectors 33 and 34" {
     let r = bm.camera.View { x: 320.0, y: 240.0, span: 1.0, angle: -bm.num.PI / 2.0 }
     let b = r.transform(640.0, 480.0).apply(420.0, 240.0)
     assert near(b.x, 320.0, 0.000001) && near(b.y, 340.0, 0.000001)
+    // Our camera has no mirror, so the second half of 34 is a mirrored actor about the same point.
+    let p = walked("{}", 320, 320, 60, 240, ",\"flip_x\":true")?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    let c = f.actors[0].world.apply(220.0 - 320.0, 100.0 - 240.0)
+    assert near(c.x, 420.0, 0.000001) && near(c.y, 100.0, 0.000001)
 }
 
 test "parallax vectors 23 to 25" {
@@ -88,12 +94,17 @@ test "parallax vectors 23 to 25" {
     assert bm.camera.parallax(0.5, 60.0, 0.0) == 30.0
 }
 
+/// A figure that walks right from the middle, `speed` pixels a tick, for the whole scene.
 fn walker(camera: str, speed: u64) -> bm.eval.Prepared fails { std.json.Bad } {
-    let end = speed * 60
-    let text = "{\"canvas\":{\"width\":960,\"height\":540},\"duration\":61,\"layers\":[{\"id\":\"l\"},{\"id\":\"far\",\"parallax\":{\"x\":0.5,\"y\":0.5}}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"x\":-10,\"length\":20}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"c\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"c\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":480,\"y\":270},{\"t\":60,\"x\":${480 + end}}]}],\"camera\":$camera}"
+    walked(camera, 480, 480 + speed * 60, 60, 270, "")?
+}
+
+/// A figure at height `y` that goes from `x` to `to` in `stop` ticks and then stands. `more` goes in its first key.
+fn walked(camera: str, x: u64, to: u64, stop: u64, y: u64, more: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let text = "{\"canvas\":{\"width\":960,\"height\":540},\"duration\":61,\"layers\":[{\"id\":\"l\"},{\"id\":\"far\",\"parallax\":{\"x\":0.5,\"y\":0.5}}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"x\":-10,\"length\":20}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"c\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"c\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":$x,\"y\":$y$more},{\"t\":$stop,\"x\":$to}]}],\"camera\":$camera}"
     let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
     for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
-    let .Some(m) = move c.model else { assert false; return walker(camera, speed)? }
+    let .Some(m) = move c.model else { assert false; return walked(camera, x, to, stop, y, more)? }
     bm.eval.prepare(move m)
 }
 
@@ -109,6 +120,12 @@ fn follow(more: str) -> str {
     "{\"follow\":[{\"targets\":[{\"actor\":\"x\"}],\"duration\":61,\"fade_in\":0,\"fade_out\":0$more}]}"
 }
 
+fn view_at(p: bm.eval.Prepared, t: f64) -> bm.camera.View {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    f.view
+}
+
 test "camera follow vectors 18 to 22" {
     let rigid = walker(follow(",\"lag\":0"), 20)?
     for t in [0.0f64, 7.0, 15.0, 29.0, 45.0] {
@@ -117,18 +134,23 @@ test "camera follow vectors 18 to 22" {
     }
     let left = walker(follow(",\"lag\":0,\"offset_x\":-120"), 20)?
     assert near(seen(left, 20.0).x, 360.0, 2.0)
+    // The figure walks 100 below the middle. Our camera counts from the canvas, so 0 is its middle, 270.
+    let level = walked(follow(",\"lag\":0,\"follow_y\":0"), 480, 1680, 60, 370, "")?
+    assert view_at(level, 20.0).y == 270.0 && near(view_at(level, 20.0).x, 880.0, 2.0)
+    assert near(view_at(walked(follow(",\"lag\":0"), 480, 1680, 60, 370, "")?, 20.0).y, 370.0, 2.0)
     let ahead = walker(follow(",\"lag\":0,\"look_ahead\":5"), 20)?
     assert near(seen(ahead, 10.0).x, 380.0, 2.0)
-    let slow = walker(follow(",\"lag\":10"), 0)?
-    assert near(seen(slow, 20.0).x, 480.0, 0.001)
-    let still = walker(follow(",\"lag\":0,\"dead_zone\":0.5"), 0)?
-    assert near(seen(still, 30.0).x, 480.0, 0.001)
+    // Walks for 30 ticks and stands. The gap is to where a rigid follow would hold it.
+    let slow = walked(follow(",\"lag\":10"), 480, 1080, 30, 270, "")?
+    assert seen(slow, 20.0).x - 480.0 > 20.0 && bm.num.abs(seen(slow, 59.0).x - 480.0) < 6.0
+    // Still, and 100 beside the middle, where the dead zone reaches to 240.
+    let still = walked(follow(",\"lag\":0,\"dead_zone\":0.5"), 580, 580, 60, 270, "")?
+    assert view_at(still, 30.0).x == 480.0
     let loose = walker(follow(",\"lag\":0,\"dead_zone\":0.5"), 20)?
     assert near(seen(loose, 30.0).x, 480.0 + 240.0, 2.0)
 }
 
-test "a lagging follow falls behind and catches up" {
-    // Walks for 30 ticks, then stands.
+test "a lagging follow stays a lag behind a steady walk" {
     let p = walker(follow(",\"lag\":10"), 20)?
     assert seen(p, 20.0).x > 500.0
     let steps = p.follows[0]
@@ -138,9 +160,9 @@ test "a lagging follow falls behind and catches up" {
 }
 
 test "shakes end cleanly, vectors 26 and 27" {
-    let p = walker("{\"motion\":[{\"type\":\"shake\",\"start\":10,\"duration\":40}]}", 0)?
+    let p = walker("{\"motion\":[{\"type\":\"shake\",\"start\":10,\"duration\":48}]}", 0)?
     let f = bm.eval.Frame.new()
-    bm.eval.frame(p, 50.0, mut f)
+    bm.eval.frame(p, 58.0, mut f)
     assert f.view.x == 480.0 && f.view.y == 270.0 && f.view.angle == 0.0 && f.view.span == 1.0
     bm.eval.frame(p, 22.0, mut f)
     assert f.view.x != 480.0 && f.calm.x == 480.0

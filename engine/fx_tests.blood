@@ -92,3 +92,102 @@ test "particles start where their source is at their own birth time" {
     assert held == 160 && seen.len() == 160
     for k in 0..160u64 { assert seen[k] >= k.to_f64() * 10.0 - 0.01 && seen[k] <= k.to_f64() * 10.0 + 10.01 }
 }
+
+/// The drawing steps of one effect at `t`, on an actor that moves right by 10 pixels a tick.
+fn steps(effect: str, t: f64) -> Vec<bm.draw.Item> fails { std.json.Bad } {
+    let text = "{\"canvas\":{\"width\":99,\"height\":99},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"skins\":[{\"id\":\"default\"}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":0},{\"t\":50,\"x\":500}]}],\"effects\":[{\"duration\":50,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},$effect}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return [] }
+    let out: Vec<bm.draw.Item> = []
+    bm.fx.draw(bm.eval.prepare(move m), t, 0, svg.tf_identity(), mut out)
+    out
+}
+
+/// The middle of each filled shape along x.
+fn places(items: Vec<bm.draw.Item>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in items {
+        if i is .Fill { path, .. } {
+            let b = svg.path_bbox(path)
+            out.push((b.min_x + b.max_x) / 2.0)
+        }
+    }
+    out
+}
+
+/// One dot that leaves at 3 pixels a tick, or rests, with more fields for the emitter.
+fn dot(speed: u64, more: str) -> str {
+    "\"kind\":{\"type\":\"emitter\",\"emitters\":[{\"burst\":1,\"life\":[40,40],\"speed\":[$speed,$speed],\"direction\":0,\"spread\":0,\"size\":[2,2]$more}]}"
+}
+
+fn only(x: Vec<f64>) -> f64 { if x.len() == 1 { x[0] } else { -1.0 } }
+
+test "a delayed burst starts where its target is by then, and an explosion does not" {
+    assert near(only(places(steps("\"id\":\"e\",${dot(0, ",\"delay\":4")}", 6.0)?)), 40.0, 0.001)
+    assert near(only(places(steps("\"id\":\"e\",${dot(0, ",\"trail\":false")}", 6.0)?)), 60.0, 0.001)
+    // The smoke of a fireball leaves 6 ticks in, but from the place of the explosion.
+    let quiet = "\"flash\":false,\"ring\":false,\"fireball\":false,\"sparks\":false,\"debris\":0"
+    let smoke = places(steps("\"id\":\"e\",\"kind\":{\"type\":\"explosion\",$quiet}", 7.0)?)
+    assert smoke.len() == 14
+    for x in smoke { assert x < 4.0 && x > -4.0 }
+}
+
+test "a jittered burst is born bit by bit" {
+    let many = dot(0, ",\"jitter\":10").replace("\"burst\":1", "\"burst\":100")
+    let early = places(steps("\"id\":\"e\",$many", 3.0)?).len()
+    assert early > 15 && early < 45 && places(steps("\"id\":\"e\",$many", 11.0)?).len() == 100
+}
+
+fn at_rest(more: str, t: f64) -> f64 fails { std.json.Bad } {
+    only(places(steps("\"id\":\"e\"$more,${dot(3, "")}", t)?))
+}
+
+test "an effect can run fast, late and on twos" {
+    assert near(at_rest("", 5.0)?, 15.0, 0.001)
+    assert near(at_rest(",\"time_scale\":2", 5.0)?, 30.0, 0.001)
+    // Born at tick 2, where the target is at 20.
+    assert near(at_rest(",\"delay\":2", 5.0)?, 29.0, 0.001) && at_rest(",\"delay\":2", 1.0)? == -1.0
+    assert at_rest(",\"step\":2", 5.0)? == at_rest("", 4.0)? && at_rest(",\"step\":3", 5.0)? == at_rest("", 3.0)?
+}
+
+test "a prefilled effect is in full swing on its first tick" {
+    let smoke = "\"kind\":{\"type\":\"smoke\"}"
+    assert steps("\"id\":\"e\",$smoke", 0.0)?.len() < 4
+    let first = steps("\"id\":\"e\",\"prefill\":true,$smoke", 0.0)?.len()
+    let later = steps("\"id\":\"e\",\"prefill\":true,$smoke", 20.0)?.len()
+    assert first > 120 && later > first - 40 && later < first + 40
+}
+
+fn look(id: str, more: str) -> Vec<f64> fails { std.json.Bad } {
+    places(steps("\"id\":\"$id\"$more,\"kind\":{\"type\":\"smoke\"}", 20.0)?)
+}
+
+test "copies of a unique effect differ by their name" {
+    assert look("one", "")? == look("two", "")?
+    assert look("one", ",\"unique\":true")? != look("two", ",\"unique\":true")?
+    assert look("one", ",\"unique\":true")? == look("one", ",\"unique\":true")?
+}
+
+fn boom(more: str) -> Vec<f64> fails { std.json.Bad } {
+    places(steps("\"id\":\"e\",\"kind\":{\"type\":\"explosion\"$more}", 7.0)?)
+}
+
+fn bolts(arcs: u64) -> u64 fails { std.json.Bad } {
+    steps("\"id\":\"e\",\"kind\":{\"type\":\"beam\",\"style\":\"lightning\",\"charge\":0,\"sparks\":0,\"arcs\":$arcs,\"aim\":{\"x\":900,\"y\":0}}", 9.0)?.len()
+}
+
+fn aura(more: str) -> u64 fails { std.json.Bad } {
+    steps("\"id\":\"e\",\"kind\":{\"type\":\"aura\"$more}", 30.0)?.len()
+}
+
+test "switches take single pieces away and leave the rest as it was" {
+    let (all, bare) = (boom("")?, boom(",\"fireball\":false")?)
+    assert all.len() == bare.len() + 16
+    for x in bare { assert all.contains(x) }
+    // Each strand is a glow and a core.
+    assert bolts(5)? == bolts(3)? + 4
+    assert aura(",\"flames\":false")? == 0 && aura(",\"embers\":true")? > aura("")? + 20 && aura(",\"dust\":true")? > aura("")? + 20
+    let cloud = "\"id\":\"e\",\"kind\":{\"type\":\"smoke\",\"amount\":0,\"count\":16}"
+    assert steps(cloud, 1.0)?.len() == 16 && steps(cloud, 30.0)?.len() == 16
+}

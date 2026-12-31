@@ -44,6 +44,13 @@ fn random_scene(mut t: std.Tape, fixed: bool) -> bm.spec.Scene {
         let k = bm.spec.Key { t: tick, ease: ease(mut t), x: .Some(num(mut t, -500, 500)), y: .Some(num(mut t, -500, 500)) }
         if t.pick(3) == 0 { k.rotation = .Some(num(mut t, -400, 400)); k.scale = .Some(num(mut t, 0, 5)) }
         if t.pick(4) == 0 { k.flip_x = .Some(true) }
+        if t.pick(4) == 0 { k.visible = .Some(t.pick(2) == 0); k.opacity = .Some(num(mut t, 0, 1)); k.z = .Some(num(mut t, -5, 5)) }
+        if t.pick(4) == 0 { k.tint = .Some(["#ff000080", "#00ff00ff", "#0000ff00"][t.pick(3)].clone()) }
+        if t.pick(3) == 0 {
+            k.slots.insert("s${t.pick(n)}", bm.spec.SlotPose {
+                attachment: .Some(["", "@auto", "a"][t.pick(3)].clone()), z: .Some(num(mut t, -9, 9)), opacity: .Some(num(mut t, 0, 1)),
+            })
+        }
         let b = t.pick(n)
         k.bones.insert("b$b", bm.spec.BonePose { angle: .Some(num(mut t, -720, 720)), length: .Some(num(mut t, 0, 9000)) })
         if t.pick(2) == 0 {
@@ -95,6 +102,24 @@ test "sampled: valid scenes give finite frames at any tick" {
     }
 }
 
+fn same_place(a: svg.Transform, b: svg.Transform) -> bool {
+    a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d && a.e == b.e && a.f == b.f
+}
+
+/// Whether two frames agree in every field, to the last bit.
+fn same(f: bm.eval.Frame, g: bm.eval.Frame) -> bool {
+    if f.tick != g.tick || f.view != g.view || f.calm != g.calm || f.actors.len() != g.actors.len() { return false }
+    for i in 0..f.actors.len() {
+        let a = f.actors[i]
+        let b = g.actors[i]
+        if a.visible != b.visible || a.opacity != b.opacity || a.tint != b.tint || a.z != b.z || a.scale != b.scale ||
+            a.skins != b.skins || a.expression != b.expression || a.order != b.order || a.bounds != b.bounds { return false }
+        if !same_place(a.world, b.world) || !same_place(a.basis, b.basis) { return false }
+        if a.bones != b.bones || a.slots != b.slots || a.iks != b.iks { return false }
+    }
+    true
+}
+
 @timeout(ms: 120000)
 test "sampled: a frame alone equals the frame after all before it" {
     verify.property(seed: 12, trials: 500) { mut t =>
@@ -103,11 +128,7 @@ test "sampled: a frame alone equals the frame after all before it" {
         let (walked, alone) = (bm.eval.Frame.new(), bm.eval.Frame.new())
         for i in 0..=last { bm.eval.frame(p, i.to_f64(), mut walked) }
         bm.eval.frame(p, last.to_f64(), mut alone)
-        let a = walked.actors[0]
-        let b = alone.actors[0]
-        let same = walked.view.x == alone.view.x && walked.view.span == alone.view.span && a.order == b.order
-        for i in 0..a.bones.len() { same = same && a.bones[i].tip.x == b.bones[i].tip.x && a.bones[i].tip.y == b.bones[i].tip.y }
-        same
+        same(walked, alone)
     }
 }
 
@@ -143,27 +164,42 @@ test "sampled: every ease rises from 0 to 1, and a bezier meets its ends" {
     }
 }
 
-test "sampled: the two-bone triangle and the step-by-step solver reach the same end" {
-    verify.property(seed: 15, trials: 500) { mut t =>
+/// A limb of two bones, bent to the right side by `turn` degrees, and a target.
+@derive(std.Show)
+struct Limb { a: f64, b: f64, turn: f64, goal: bm.num.Vec2 }
+
+fn Limb.joints(l: Limb) -> Vec<bm.num.Vec2> {
+    let way = bm.num.rad(l.turn)
+    [bm.num.vec2(0.0, 0.0), bm.num.vec2(l.a, 0.0), bm.num.vec2(l.a + l.b * std.f64.cos(way), l.b * std.f64.sin(way))]
+}
+
+/// Where a limb ends up. Two are equal when their joints are within a tenth of a pixel.
+@derive(std.Show)
+struct Reached { knee: bm.num.Vec2, end: bm.num.Vec2 }
+
+impl std.Eq for Reached {
+    fn eq(a: Reached, b: Reached) -> bool { a.knee.dist(b.knee) < 0.1 && a.end.dist(b.end) < 0.01 }
+}
+
+test "sampled: the step-by-step solver puts two bones where the triangle does" {
+    verify.compare(.{ seed: 15, trials: 500 }, { mut t =>
         let (a, b) = (num(mut t, 10, 60), num(mut t, 10, 60))
         let turn = num(mut t, 30, 120)
-        let start: Vec<bm.num.Vec2> = [
-            bm.num.vec2(0.0, 0.0), bm.num.vec2(a, 0.0),
-            bm.num.vec2(a + b * std.f64.cos(bm.num.rad(turn)), b * std.f64.sin(bm.num.rad(turn))),
-        ]
-        // A joint of no length in the middle sends the same limb through the general solver.
-        let longer: Vec<bm.num.Vec2> = [start[0], start[1], start[1], start[2]]
-        // From a limb bent to the right side, to targets ahead of it in the middle of its range. Elsewhere the
-        // general solver's 32 passes can run out, and then it says how far off it is.
-        let (fold, full) = (bm.num.abs(a - b), a + b)
-        let far = bm.num.lerp(fold, full, 0.4 + 0.4 * num(mut t, 0, 1))
-        let way = bm.num.rad(turn / 2.0 + num(mut t, -90, 90))
-        let goal = bm.num.vec2(far * std.f64.cos(way), far * std.f64.sin(way))
-        let (p, q): (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) = ([], [])
-        let exact = bm.ik.solve(start, [a, b].to_vec(), goal, .Right, mut p)
-        let steps = bm.ik.solve(longer, [a, 0.0, b].to_vec(), goal, .Right, mut q)
-        exact.error < 0.000001 && steps.error < 0.01 && p[1].dist(q[1]) < 0.1
-    }
+        // Targets in the middle of the limb's range, with the knee to their right already, as `solve` would
+        // turn it. Elsewhere the 32 passes can run out, and then the solver says how far off it is.
+        let far = bm.num.lerp(bm.num.abs(a - b), a + b, 0.4 + 0.4 * num(mut t, 0, 1))
+        let way = bm.num.rad(num(mut t, -90, -10))
+        Limb { a, b, turn, goal: bm.num.vec2(far * std.f64.cos(way), far * std.f64.sin(way)) }
+    }, { l =>
+        let far = bm.num.hypot(l.goal.x, l.goal.y)
+        let out = l.joints()
+        let _ = bm.ik.relax([l.a, l.b].to_vec(), l.goal, l.goal.x / far, l.goal.y / far, mut out)
+        Reached { knee: out[1], end: out[2] }
+    }, { l =>
+        let out: Vec<bm.num.Vec2> = []
+        let _ = bm.ik.solve(l.joints(), [l.a, l.b].to_vec(), l.goal, .Right, mut out)
+        Reached { knee: out[1], end: out[2] }
+    })
 }
 
 test "sampled: any bytes as a scene are answered, never a trap" {

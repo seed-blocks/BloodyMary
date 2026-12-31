@@ -10,18 +10,56 @@ priv struct RigNames {
     clips: Names
     palette: Names
     attachments: Names
+    /// Every list of skins that an actor of this rig can wear.
+    worn: Vec<Vec<str>>
+}
+
+/// Every list of skins that an actor of `r` starts in, or takes in its own keys or those of its clips.
+/// A rig that nobody uses is worn plain.
+priv fn worn_skins(s: bm.spec.Scene, r: bm.spec.Rig) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let seen: Set<str> = Set.new()
+    for a in s.actors {
+        if a.rig != r.id { continue }
+        wear(a.skins, mut out, mut seen)
+        for k in a.keys { if k.skins is .Some(list) { wear(list, mut out, mut seen) } }
+        for c in r.clips {
+            let played = false
+            for p in a.play { played = played || p.clip == c.id }
+            if !played { continue }
+            for k in c.keys { if k.skins is .Some(list) { wear(list, mut out, mut seen) } }
+        }
+    }
+    if out.is_empty() { out.push([]) }
+    out
+}
+
+priv fn wear(list: Vec<str>, mut out: Vec<Vec<str>>, mut seen: Set<str>) {
+    if seen.insert(std.json.encode(list)) { out.push(list.clone()) }
+}
+
+/// Whether skin number `skin` has `name` on `slot`.
+priv fn skin_has(rig: bm.model.Rig, skin: u32, slot: u32, name: u32) -> bool {
+    skin.to_u64() < rig.skins.len() && rig.skins[skin.to_u64()].parts.contains(part_key(slot, name))
 }
 
 priv fn part_key(slot: u32, name: u32) -> u64 { (slot.to_u64() << 32) | name.to_u64() }
 
-/// The shape of attachment `name` on `slot` must be in the default skin, which every lookup ends at.
+/// Attachment `name` on `slot` must be in the default skin, which every lookup ends at, or in a skin of
+/// every list that an actor of the rig can wear.
 pub fn Notes.attachment(
     mut n: Notes, rig: bm.model.Rig, rn: RigNames, slot: u32, name: str, at: str, field: str,
 ) -> u32 {
     if name.is_empty() { return bm.model.NAME_NONE }
     if rn.attachments.index.lookup(name) is .Some(i) {
-        if rig.default_skin.to_u64() < rig.skins.len() &&
-            rig.skins[rig.default_skin.to_u64()].parts.contains(part_key(slot, i)) { return i }
+        if skin_has(rig, rig.default_skin, slot, i) { return i }
+        let everywhere = true
+        for list in rn.worn {
+            let here = false
+            for id in list { if rn.skins.index.lookup(id) is .Some(k) { here = here || skin_has(rig, k, slot, i) } }
+            everywhere = everywhere && here
+        }
+        if everywhere { return i }
     }
     let on = Names.new()
     if rig.default_skin.to_u64() < rig.skins.len() {
@@ -33,7 +71,7 @@ pub fn Notes.attachment(
     }
     let near = on.near(name)
     n.err(.MissingAttachment, "$at/$field",
-        "slot \"${rn.slots.list[slot.to_u64()]}\" has no attachment \"$name\" in the default skin",
+        "slot \"${rn.slots.list[slot.to_u64()]}\" has no attachment \"$name\" in the default skin, nor in a skin that every actor always wears",
         "$near (a shape with no parts shows nothing)")
     bm.model.NAME_NONE
 }
@@ -224,30 +262,36 @@ priv fn mesh(
     bm.model.Mesh { image: img, fill: fill.clone(), vertices: vs, uvs: tex, triangles: tris, first, influences, outline }
 }
 
-priv fn brush_ok(mut n: Notes, b: bm.spec.Brush, at: str) {
-    let unit_fields = [
-        (b.opacity, "opacity"), (b.flow, "flow"), (b.hardness, "hardness"), (b.size_jitter, "size_jitter"),
-        (b.opacity_jitter, "opacity_jitter"), (b.angle_jitter, "angle_jitter"), (b.texture, "texture"),
-    ]
-    for (v, name) in unit_fields { let _ = n.unit(v, at, name) }
-    let _ = n.range(b.size, 0.5, 8192.0, at, "size")
-    let _ = n.range(b.size_curve, 0.1, 4.0, at, "size_curve")
-    let _ = n.range(b.opacity_curve, 0.1, 4.0, at, "opacity_curve")
-    let _ = n.range(b.stabilization, 0.0, 0.95, at, "stabilization")
-    let _ = n.range(b.spacing, 0.01, 1.0, at, "spacing")
-    let _ = n.range(b.roundness, 0.05, 1.0, at, "roundness")
-    let _ = n.angle(b.angle, at, "angle")
-    let _ = n.range(b.scatter, 0.0, 4.0, at, "scatter")
-    let _ = n.range(b.taper_in, 0.0, 100000.0, at, "taper_in")
-    let _ = n.range(b.taper_out, 0.0, 100000.0, at, "taper_out")
-    let _ = n.range(b.grain_scale, 0.05, 64.0, at, "grain_scale")
-    let _ = n.seed(b.seed, at)
-    if !b.pressure_curve.is_empty() && b.pressure_curve.len() != 4 {
+priv fn brush(mut n: Notes, b: bm.spec.Brush, at: str) -> bm.model.Brush {
+    let curve: Option<bm.model.Curve> = .None
+    if b.pressure_curve.len() == 4 {
+        let c: Vec<bm.num.Unit> = []
+        for i in 0..4u64 { c.push(n.unit(b.pressure_curve[i], at, "pressure_curve/$i")) }
+        curve = .Some(bm.model.Curve { x1: c[0], y1: c[1], x2: c[2], y2: c[3] })
+    } else if !b.pressure_curve.is_empty() {
         n.err(.OutOfRange, "$at/pressure_curve", "write [x1, y1, x2, y2]")
     }
-    for i in 0..b.pressure_curve.len() { let _ = n.unit(b.pressure_curve[i], at, "pressure_curve/$i") }
     if b.blend is .Smudge {
         n.err(.OutOfRange, "$at/blend", "a smudge edits pixels that exist, which a stroke cannot do")
+    }
+    bm.model.Brush {
+        size: bm.num.Len.check(n.range(b.size, 0.5, 8192.0, at, "size")) ?? 1.0,
+        opacity: n.unit(b.opacity, at, "opacity"), flow: n.unit(b.flow, at, "flow"),
+        hardness: n.unit(b.hardness, at, "hardness"), pressure_size: b.pressure_size,
+        pressure_opacity: b.pressure_opacity, pressure_flow: b.pressure_flow, pressure_curve: curve,
+        size_curve: bm.num.Gain.check(n.range(b.size_curve, 0.1, 4.0, at, "size_curve")) ?? 1.0,
+        opacity_curve: bm.num.Gain.check(n.range(b.opacity_curve, 0.1, 4.0, at, "opacity_curve")) ?? 1.0,
+        stabilization: bm.num.Unit.check(n.range(b.stabilization, 0.0, 0.95, at, "stabilization")) ?? 0.0,
+        stabilizer: b.stabilizer, spacing: bm.num.Unit.check(n.range(b.spacing, 0.01, 1.0, at, "spacing")) ?? 1.0,
+        tip: b.tip, roundness: bm.num.Unit.check(n.range(b.roundness, 0.05, 1.0, at, "roundness")) ?? 1.0,
+        angle: n.angle(b.angle, at, "angle"), angle_mode: b.angle_mode,
+        scatter: bm.num.Gain.check(n.range(b.scatter, 0.0, 4.0, at, "scatter")) ?? 0.0,
+        size_jitter: n.unit(b.size_jitter, at, "size_jitter"),
+        opacity_jitter: n.unit(b.opacity_jitter, at, "opacity_jitter"),
+        angle_jitter: n.unit(b.angle_jitter, at, "angle_jitter"), taper_in: n.len(b.taper_in, at, "taper_in"),
+        taper_out: n.len(b.taper_out, at, "taper_out"), texture: n.unit(b.texture, at, "texture"), grain: b.grain,
+        grain_scale: bm.num.Gain.check(n.range(b.grain_scale, 0.05, 64.0, at, "grain_scale")) ?? 1.0, blend: b.blend,
+        seed: n.seed(b.seed, at),
     }
 }
 
@@ -358,18 +402,23 @@ priv fn attachment(
                 let s = strokes[i]
                 let here = "$at/strokes/$i"
                 let before = n.errors
-                brush_ok(mut n, s.brush, "$here/brush")
+                let settings = brush(mut n, s.brush, "$here/brush")
                 let ps: Vec<bm.num.Vec2> = []
                 let pressure: Vec<bm.num.Unit> = []
+                let tilt: Vec<bm.num.Rad> = []
                 for k in 0..s.points.len() {
                     let p = s.points[k]
                     let there = "$here/points/$k"
-                    if p.len() != 2 && p.len() != 3 { n.err(.OutOfRange, there.clone(), "write [x, y, pressure]"); continue }
+                    if p.len() < 2 || p.len() > 4 { n.err(.OutOfRange, there.clone(), "write [x, y, pressure, tilt]"); continue }
+                    if s.brush.angle_mode is .Tilt && p.len() < 4 {
+                        n.err(.OutOfRange, there.clone(), "the tilt angle mode needs [x, y, pressure, tilt]")
+                    }
                     ps.push(bm.num.vec2(n.coord(p[0], there, "0"), n.coord(p[1], there, "1")))
-                    pressure.push(if p.len() == 3 { n.unit(p[2], there, "2") } else { 1.0 })
+                    pressure.push(if p.len() > 2 { n.unit(p[2], there, "2") } else { 1.0 })
+                    tilt.push(if p.len() > 3 { n.angle(p[3], there, "3") } else { 0.0 })
                 }
                 let color = n.color(s.brush.color, rn.palette, "$here/brush", "color")
-                let made = bm.model.BrushStroke { points: ps, pressure, brush: s.brush.clone(), color }
+                let made = bm.model.BrushStroke { points: ps, pressure, tilt, brush: settings, color }
                 if n.errors == before && bm.brush.dabs(made).len() >= bm.brush.MAX_DABS {
                     n.err(.OutOfRange, "$here/points", "the stroke needs over ${bm.brush.MAX_DABS} marks",
                         "use a larger size or spacing, or split the stroke")
@@ -467,10 +516,12 @@ priv fn bone_add(mut n: Notes, bone: u32, p: bm.spec.BonePose, at: str) -> bm.mo
     }
 }
 
-priv fn compile_rig(mut n: Notes, r: bm.spec.Rig, scope: Scope, at: str) -> (bm.model.Rig, RigNames) {
+priv fn compile_rig(
+    mut n: Notes, r: bm.spec.Rig, scope: Scope, move worn: Vec<Vec<str>>, at: str,
+) -> (bm.model.Rig, RigNames) {
     let rn = RigNames {
         bones: Names.new(), slots: Names.new(), skins: Names.new(), expressions: Names.new(), iks: Names.new(),
-        clips: Names.new(), palette: Names.new(), attachments: Names.new(),
+        clips: Names.new(), palette: Names.new(), attachments: Names.new(), worn,
     }
     let _ = rn.attachments.intern("")
     let _ = rn.attachments.intern("@auto")
