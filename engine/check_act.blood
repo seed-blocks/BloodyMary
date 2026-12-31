@@ -46,6 +46,9 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
     for i in 0..a.actions.len() {
         let here = "$at/$i"
         let c = bm.act.Common.of(a.actions[i])
+        // A rehearsal finds out what these stand on.
+        if c.start == .Some(bm.beats.WAITING) { if !scope.rehearsal { let _ = n.wait(bm.beats.WAITING, "$here/start") }; c.start = .None }
+        if c.duration == .Some(bm.beats.WAITING) { if !scope.rehearsal { let _ = n.wait(bm.beats.WAITING, "$here/duration") }; c.duration = .None }
         if c.start is .Some(t) {
             let _ = n.tick(t, here, "start")
             if t < last { n.err(.KeyOrder, "$here/start", "tick $t comes before tick $last", "sort the actions by start") }
@@ -145,38 +148,71 @@ priv fn repeat(mut written: Vec<bm.model.Channel>, own: Vec<bm.model.Channel>, r
     }
 }
 
-/// Adds one freeze to a clock, in the order of their starts.
-priv fn stop_at(mut clock: Vec<bm.model.Freeze>, at: f64, ticks: i64) {
-    let f = bm.model.Freeze { start: bm.num.Coord.check(at) ?? 0.0, ticks: bm.num.Coord.check(ticks.to_f64()) ?? 0.0 }
-    clock.push(f)
-    let k = clock.len() - 1
-    while k > 0 && clock[k - 1].start > at {
-        clock[k] = clock[k - 1]
-        k -= 1
+/// The next stop of an actor and when it comes on the screen, as far as is known. `t` counts in sixteenths,
+/// below zero, so the first on the screen comes out of the heap first.
+@derive(Copy, std.Eq, std.Ord)
+priv struct Turn { t: i64, actor: i64 }
+
+/// How far the walk through the stops has come on one actor: `clock` holds the freezes it has passed.
+priv struct Pass { clock: Vec<bm.model.Freeze>, said: Vec<bm.model.Freeze>, freezes: u64, stops: Vec<bm.act.Stop>, next: u64 }
+
+/// Takes the actor's own freezes before scene tick `t`, and answers what its clock shows then.
+priv fn Pass.to(mut p: Pass, t: f64) -> f64 {
+    while p.freezes < p.said.len() && bm.model.tick_of(p.clock, 0.0 + p.said[p.freezes].start) < t {
+        bm.model.freeze(mut p.clock, 0.0 + p.said[p.freezes].start, 0.0 + p.said[p.freezes].ticks)
+        p.freezes += 1
     }
-    clock[k] = f
+    bm.model.own_time(p.clock, t)
 }
 
-/// Holds the actors of each blow, and those it names, from the moment it lands. A stop makes what comes
-/// after it late, so the first one on the screen goes first.
-priv fn hold(mut actors: Vec<bm.model.Actor>, scope: Scope, stops: Vec<(u64, f64, i64, Vec<str>)>) {
-    let done = Vec.filled(stops.len(), false)
-    for _ in 0..stops.len() {
-        let first: u64 = 0
-        while done[first] { first += 1 }
-        for i in first + 1..stops.len() {
-            if !done[i] && actors[stops[i].0].tick_of(stops[i].1) < actors[stops[first].0].tick_of(stops[first].1) { first = i }
-        }
-        done[first] = true
-        let (who, own, ticks) = (stops[first].0, stops[first].1, stops[first].2)
-        let tick = actors[who].tick_of(own)
-        stop_at(mut actors[who].freezes, own, ticks)
-        for id in stops[first].3 {
-            let .Some(i) = scope.actors.index.lookup(id) else { continue }
-            let k = i.to_u64()
-            if k != who { let at = actors[k].time(tick); stop_at(mut actors[k].freezes, at, ticks) }
-        }
+/// When the next stop comes. A freeze of the actor's own before it makes it late.
+priv fn Pass.turn(mut p: Pass, actor: u64) -> Option<Turn> {
+    if p.next >= p.stops.len() { return .None }
+    let own = p.stops[p.next].at
+    // The freezes still to come before it. Those that were passed are on the clock already.
+    let passed = if p.freezes == 0 { 0.0 } else { p.said[p.freezes - 1].late + p.said[p.freezes - 1].ticks }
+    let late = bm.num.max(0.0, bm.model.tick_of(p.said, own) - own - passed)
+    .Some(Turn { t: -(16.0 * (bm.model.tick_of(p.clock, own) + late)).round().to_i64(), actor: -actor.to_i64() })
+}
+
+/// Holds the actors of each blow, and those it names, from the moment it lands, and answers every clock. A stop makes what comes
+/// after it late, so they are walked once, in the order of the screen.
+pub fn hold(freezes: Vec<Vec<bm.model.Freeze>>, names: Map<str, u32>, move stops: Vec<Vec<bm.act.Stop>>) -> Vec<Vec<bm.model.Freeze>> {
+    let all: Vec<Pass> = []
+    let heap = std.BinaryHeap.new<Turn>()
+    let who: u64 = 0
+    for list in move stops {
+        list.sort_by { a, b => a.at.cmp(b.at) }
+        let p = Pass { clock: [], said: [], freezes: 0, stops: list, next: 0 }
+        for f in freezes[who] { bm.model.freeze(mut p.said, 0.0 + f.start, 0.0 + f.ticks) }
+        if p.turn(who) is .Some(x) { heap.push(x) }
+        all.push(p)
+        who += 1
     }
+    while heap.pop() is .Some(x) {
+        let i = (-x.actor).to_u64()
+        let .Some(now) = all[i].turn(i) else { continue }
+        // Another blow has made this one late since.
+        if now.t != x.t { heap.push(now); continue }
+        let tick = -now.t.to_f64() / 16.0
+        let blow = all[i].stops[all[i].next].clone()
+        all[i].next += 1
+        let held: Vec<u64> = [i]
+        for id in blow.others {
+            if names.lookup(id) is .Some(k) && !held.contains(k.to_u64()) { held.push(k.to_u64()) }
+        }
+        for k in held {
+            let own = if k == i { let _ = all[k].to(tick); blow.at } else { all[k].to(tick) }
+            bm.model.freeze(mut all[k].clock, own, blow.ticks.to_f64())
+        }
+        if all[i].turn(i) is .Some(y) { heap.push(y) }
+    }
+    let out: Vec<Vec<bm.model.Freeze>> = []
+    for p in mut all {
+        let _ = p.to(1.0e12)
+        out.push(p.clock.clone())
+    }
+    out
 }
 
 /// Whether moment `name` belongs to a freeze of this actor.
@@ -210,6 +246,17 @@ priv fn blows(mut out: Vec<(u64, f64, f64)>, actor: u64, list: Vec<bm.spec.Actio
     }
 }
 
+/// The actions up to the first that still waits for a moment. What is wrong with them is why it waits.
+priv fn known(list: Vec<bm.spec.Action>) -> Vec<bm.spec.Action> {
+    let out: Vec<bm.spec.Action> = []
+    for a in list {
+        let c = bm.act.Common.of(a)
+        if c.start == .Some(bm.beats.WAITING) || c.duration == .Some(bm.beats.WAITING) { break }
+        out.push(a.clone())
+    }
+    out
+}
+
 /// Writes the keys of every actor's actions.
 priv fn act(
     mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, mut planned: f64,
@@ -230,8 +277,8 @@ priv fn act(
             }
         }
     }
-    if n.errors > 0 { return [] }
-    let stops: Vec<(u64, f64, i64, Vec<str>)> = []
+    if n.errors > 0 || scope.rehearsal { return [] }
+    let stops: Vec<Vec<bm.act.Stop>> = [[] for _ in 0..actors.len()]
     let marks: Vec<(u64, str, f64)> = []
     let hurt: Vec<(u64, f64, f64)> = []
     // Whom a gesture points at may still be acting out a move of its own. So those who point act once for nothing,
@@ -239,19 +286,27 @@ priv fn act(
     let placed: Vec<bm.act.Root> = [bm.act.Root.of(a, a.channels, rigs[a.rig.to_u64()]) for a in actors]
     let order: Vec<u64> = []
     for last in [false, true] { for i in 0..actors.len() { if !s.actors[i].actions.is_empty() && bm.act.aims(s.actors[i].actions) == last { order.push(i) } } }
+    // One count for all of them, since this is work as well.
+    let spent: f64 = 0.0
     for i in order {
         if !bm.act.aims(s.actors[i].actions) { continue }
-        let (quiet, spent) = (Notes { items: [], errors: 0 }, 0.0f64)
+        let quiet = Notes { items: [], errors: 0 }
         let laid = actors[i].channels.clone()
         if rigs[actors[i].rig.to_u64()].beast.is_some() {
-            lay(mut laid, bm.beast.write(mut quiet, s, actors, i, rigs, scope.actors.index, false, mut spent, "").channels.clone())
+            lay(mut laid, bm.beast.write(mut quiet, s, actors, i, rigs, scope.actors.index, false, mut spent, "/actors/$i/actions").channels.clone())
         } else {
-            lay(mut laid, bm.act.write(mut quiet, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, false, mut spent, placed, scope.actors.index, 0, "").channels.clone())
+            lay(mut laid, bm.act.write(mut quiet, s, actors[i], rigs[actors[i].rig.to_u64()], known(s.actors[i].actions), false, mut spent, placed, scope.actors.index, bm.act.seed_of(i), "/actors/$i/actions").channels.clone())
         }
+        // Too much is too much for the real pass as well. Its other notes come from there.
+        let much = false
+        for x in quiet.items { if x.level is .Error && x.code is .OutOfRange { n.err(x.code, x.path.clone(), x.message.clone(), x.hint.clone()); much = true } }
+        if much { return [] }
         placed[i] = bm.act.Root.of(actors[i], laid, rigs[actors[i].rig.to_u64()])
     }
     for i in order {
         if rigs[actors[i].rig.to_u64()].beast.is_some() {
+            // An animal that waits is not acted: the scene is refused anyway.
+            if known(s.actors[i].actions).len() < s.actors[i].actions.len() { continue }
             let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, s.actors[i].settle, mut planned, "/actors/$i/actions")
             lay(mut actors[i].channels, w.channels)
             actors[i].freezes = w.freezes
@@ -260,7 +315,9 @@ priv fn act(
             blows(mut hurt, i, s.actors[i].actions, w.moments)
             continue
         }
-        let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, placed, scope.actors.index, i.to_u32() * 977 + 11, "/actors/$i/actions")
+        let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], known(s.actors[i].actions), s.actors[i].settle, mut planned, placed, scope.actors.index, bm.act.seed_of(i), "/actors/$i/actions")
+        // It has said so itself.
+        if n.errors > 0 && planned > bm.act.MAX_SCENE { return [] }
         if w.breath is .Some(r) { repeat(mut w.channels, actors[i].channels, r, s.duration.to_f64(), mut planned) }
         if planned > bm.act.MAX_SCENE {
             n.err(.OutOfRange, "/actors/$i/actions", "the actions of the scene come to more than ${bm.act.MAX_SCENE} ticks with what settles after them", "use fewer actors that act, or \"settle\": false")
@@ -272,10 +329,11 @@ priv fn act(
         placed[i] = bm.act.Root.of(actors[i], actors[i].channels, rigs[actors[i].rig.to_u64()])
         for x in w.moments { if bm.act.id_of(s.actors[i].actions[x.action]) is .Some(id) { marks.push((i, "$id.${x.phase}", x.at)) } }
         blows(mut hurt, i, s.actors[i].actions, w.moments)
-        for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
+        stops[i] = w.stops.clone()
     }
     if n.errors > 0 { return [] }
-    hold(mut actors, scope, stops)
+    let clocks = hold([a.freezes.clone() for a in actors], scope.actors.index, move stops)
+    for i in 0..actors.len() { actors[i].freezes = clocks[i].clone() }
     let out: Vec<bm.model.Moment> = []
     // When the ticks of all freezes are known, and by the clock on the screen.
     for (i, at, force) in hurt {
@@ -284,19 +342,18 @@ priv fn act(
     for x in marks {
         let tick = actors[x.0].tick_of(x.2)
         // A freeze ends when its actor goes on.
-        if x.1.ends_with(".end") { for f in actors[x.0].freezes { if f.start == x.2 && frozen(s.actors[x.0], x.1) { tick += f.ticks } } }
+        if x.1.ends_with(".end") { if frozen(s.actors[x.0], x.1) { tick = actors[x.0].tick_of(x.2 + 0.5) - 0.5 } }
         out.push(bm.model.Moment { name: x.1.clone(), tick: tick.to_i64() })
     }
     out
 }
 
-/// Plays the actions of a scene through for when things happen. Only what can move a root or a foot is
-/// kept of it, so that it needs no files. Ticks that wait for a moment end what is known of their actor.
-pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
+/// What a scene needs for finding out when its actions happen: the actors with their own keys, and no action
+/// written. Only what can move a root or a foot is kept, so that it needs no files. `.None` when it has faults.
+pub fn skeleton(s: bm.spec.Scene) -> Option<bm.model.Model> {
     let t = bm.spec.Scene {
         canvas: s.canvas.clone(), duration: 20000, layers: s.layers.clone(), folders: s.folders.clone(), paths: s.paths.clone(),
     }
-    let out = bm.beats.Moments { list: [], clocks: [], sound: true }
     for r in s.rigs {
         t.rigs.push(bm.spec.Rig {
             id: r.id.clone(), bones: r.bones.clone(), ik: r.ik.clone(), poses: r.poses.clone(), roles: r.roles.clone(), scale: r.scale,
@@ -305,38 +362,18 @@ pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
         })
     }
     for a in s.actors {
-        let b = bm.spec.Actor { id: a.id.clone(), rig: a.rig.clone(), layer: a.layer.clone(), settle: false }
+        let b = bm.spec.Actor { id: a.id.clone(), rig: a.rig.clone(), layer: a.layer.clone(), settle: false, actions: a.actions.clone() }
         for k in a.keys { if k.t != bm.beats.WAITING { b.keys.push(bare(k)) } }
         b.keys.sort_by { x, y => x.t.cmp(y.t) }
         for p in a.play { if p.start != bm.beats.WAITING && p.duration != .Some(bm.beats.WAITING) { b.play.push(p.clone()) } }
-        for x in a.actions {
-            let c = bm.act.Common.of(x)
-            if c.start == .Some(bm.beats.WAITING) || c.duration == .Some(bm.beats.WAITING) { break }
-            b.actions.push(x.clone())
-        }
         t.actors.push(b)
     }
-    let c = compile(t, Assets.none())
-    let .Some(m) = c.model else { return bm.beats.Moments { sound: false, ..out } }
-    for a in m.actors { out.clocks.push(a.freezes.clone()) }
-    for i in 0..s.actors.len() {
-        for x in s.actors[i].actions {
-            let .Some(id) = bm.act.id_of(x) else { continue }
-            // Of an animal only the start and the end of an action are known.
-            let phases: Vec<str> = if m.rigs[m.actors[i].rig.to_u64()].beast.is_some() { ["start", "end"] } else { bm.act.phases(x) }
-            for phase in phases {
-                let name = "$id.$phase"
-                let tick: Option<i64> = .None
-                for k in m.moments { if k.name == name { tick = .Some(k.tick) } }
-                out.list.push(bm.beats.Moment { name, tick })
-            }
-        }
-    }
-    out
+    let c = compile(t, Assets { files: Map.new(), rehearsal: true })
+    c.model
 }
 
 /// A key without what only shows.
-priv fn bare(k: bm.spec.Key) -> bm.spec.Key {
+pub fn bare(k: bm.spec.Key) -> bm.spec.Key {
     bm.spec.Key { slots: Map.new(), skins: .None, expression: .None, tint: .None, face: .None, hands: .None, gaze: .None, alive: .None, ..k.clone() }
 }
 

@@ -50,6 +50,19 @@ fn stage(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64
 
 fn errors(c: bm.check.Compiled) -> str { std.text.join(["${n.code.text()} ${n.path} ${n.message} ${n.hint}" for n in c.notes if n.level is .Error], "\n") }
 
+/// The same figure with a line for each drawing. Bones, chains, springs, the face and every name are as they were, so
+/// what a test measures on the bones is too, and nobody works out thousands of points of art for it.
+fn undrawn(move r: bm.spec.Rig) -> bm.spec.Rig {
+    for k in mut r.skins {
+        for x in mut k.parts {
+            if x.shape is .Shape { .. } | .Mesh { .. } | .Polygon { .. } | .Brush { .. } {
+                x.shape = bm.spec.Attachment.Shape { parts: [bm.spec.ShapePart { d: "M0 0L9 0", stroke: .Some(bm.spec.Paint.Solid { color: "#336699" }) }] }
+            }
+        }
+    }
+    r
+}
+
 fn play(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
     let c = bm.check.compile(stage(rig, actions, keys, duration, fps)?, bm.check.Assets.none())
     assert errors(c) == ""
@@ -95,7 +108,7 @@ fn tip(a: bm.eval.Actor, b: u64) -> bm.num.Vec2 {
 struct Beat { lands: [f64; 4], duty: [f64; 4], flights: f64 }
 
 fn beat(kind: str, style: str, lead: str) -> Option<Beat> fails { std.json.Bad } {
-    let .Some(p) = play(figure(kind), "{\"type\":\"move\",\"to\":${if style == "stalk" { 6000u64 } else { 14000u64 }},\"style\":\"$style\",\"lead\":\"$lead\"}", START, 1300, 120)? else { return .None }
+    let .Some(p) = play(undrawn(figure(kind)), "{\"type\":\"move\",\"to\":${if style == "stalk" { 6000u64 } else { 14000u64 }},\"style\":\"$style\",\"lead\":\"$lead\"}", START, 1300, 120)? else { return .None }
     let feet = legs(p)
     let n = 800u64
     let down: Vec<Vec<bool>> = [[], [], [], []]
@@ -217,23 +230,46 @@ fn fail_with(e: std.json.Bad) -> Option<bm.eval.Prepared> {
     .None
 }
 
-@timeout(ms: 280000)
-test "sampled: planted feet stay, joints keep their side and every leg reaches, on six rigs in every gait" {
+fn paws_stay(mut t: std.Tape) -> bool {
+    let kind = KINDS[t.pick(6)]
+    let style = ["walk", "trot", "canter", "gallop", "stalk", "bound"][t.pick(6)]
+    let speed = 0.5 + t.pick(9).to_f64() / 10.0
+    let scale = [0.6f64, 1.0, 1.8][t.pick(3)]
+    let to = 300.0 + (if t.pick(2) == 0 { -1.0 } else { 1.0 }) * (20.0 + t.pick(2200).to_f64()) * scale
+    let lead = ["near", "far"][t.pick(2)]
+    let face = ["", ",\"face\":\"left\"", ",\"face\":\"right\""][t.pick(3)]
+    let fps = [12i64, 24, 30, 60][t.pick(4)]
+    let text = "{\"type\":\"move\",\"to\":$to,\"style\":\"$style\",\"speed\":$speed,\"lead\":\"$lead\"$face}"
+    let .Some(p) = (play(undrawn(figure(kind)), text, "{\"t\":0,\"x\":300,\"y\":400,\"scale\":$scale}", 700, fps) catch { e => fail_with(e) }) else { return false }
+    let r = follow(p, 700, toes(p, 0.0))
+    let good = r.drift < 0.5 && r.sunk < 0.5 && r.back < 1.0 && r.short < 0.5 && (r.ends == to || shown(p, 640.0).world.e != r.ends)
+    if !good { let _ = dbg("$kind $text $scale $fps drift ${r.drift} sunk ${r.sunk} back ${r.back} short ${r.short} ends ${r.ends}") }
+    good
+}
+
+@timeout(ms: 120000)
+test "sampled: planted feet stay, joints keep their side and every leg reaches, on six rigs in every gait, part 1" {
+    let (n, bad) = (0u64, false)
     verify.property(seed: 17, trials: 120) { mut t =>
-        let kind = KINDS[t.pick(6)]
-        let style = ["walk", "trot", "canter", "gallop", "stalk", "bound"][t.pick(6)]
-        let speed = 0.5 + t.pick(9).to_f64() / 10.0
-        let scale = [0.6f64, 1.0, 1.8][t.pick(3)]
-        let to = 300.0 + (if t.pick(2) == 0 { -1.0 } else { 1.0 }) * (20.0 + t.pick(2200).to_f64()) * scale
-        let lead = ["near", "far"][t.pick(2)]
-        let face = ["", ",\"face\":\"left\"", ",\"face\":\"right\""][t.pick(3)]
-        let fps = [12i64, 24, 30, 60][t.pick(4)]
-        let text = "{\"type\":\"move\",\"to\":$to,\"style\":\"$style\",\"speed\":$speed,\"lead\":\"$lead\"$face}"
-        let .Some(p) = (play(figure(kind), text, "{\"t\":0,\"x\":300,\"y\":400,\"scale\":$scale}", 700, fps) catch { e => fail_with(e) }) else { return false }
-        let r = follow(p, 700, toes(p, 0.0))
-        let good = r.drift < 0.5 && r.sunk < 0.5 && r.back < 1.0 && r.short < 0.5 && (r.ends == to || shown(p, 640.0).world.e != r.ends)
-        if !good { let _ = dbg("$kind $text $scale $fps drift ${r.drift} sunk ${r.sunk} back ${r.back} short ${r.short} ends ${r.ends}") }
-        good
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 2 != 0 { return true }
+        let ok = paws_stay(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: planted feet stay, joints keep their side and every leg reaches, on six rigs in every gait, part 2" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 17, trials: 120) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 2 != 1 { return true }
+        let ok = paws_stay(mut t)
+        bad = bad || !ok
+        ok
     }
 }
 
@@ -242,21 +278,34 @@ fn faults(p: bm.eval.Prepared) -> str {
     std.text.join(["${f.code.text()} ${f.part} ${f.from}:${f.to} ${f.message}" for f in r.findings if f.level is .Fault], "\n")
 }
 
-@timeout(ms: 280000)
-test "no starter has a fault in any gait or action" {
+fn starter_is_sound(kind: str) fails { std.json.Bad } {
     let go = ["walk", "trot", "canter", "gallop", "stalk", "bound"]
     let act = ["idle", "sit", "lie", "shake", "sniff", "bark", "howl", "scratch", "eat", "stretch", "jump", "pounce"]
-    for kind in ["dog", "wolf", "cat", "horse"] {
-        for style in go {
-            let .Some(p) = play(figure(kind), "{\"type\":\"move\",\"to\":1500,\"style\":\"$style\"}", START, 190, 24)? else { assert false; return }
-            assert faults(p) == ""
-        }
-        for name in act {
-            // From lying down too, and off again afterwards.
-            let .Some(p) = play(figure(kind), "{\"type\":\"$name\"},{\"type\":\"lie\"},{\"type\":\"$name\"},{\"type\":\"move\",\"to\":700}", START, 330, 24)? else { assert false; return }
-            assert faults(p) == ""
-        }
+    for style in go {
+        let .Some(p) = play(figure(kind), "{\"type\":\"move\",\"to\":1500,\"style\":\"$style\"}", START, 190, 24)? else { assert false; return }
+        assert faults(p) == ""
     }
+    for name in act {
+        // From lying down too, and off again afterwards.
+        let .Some(p) = play(figure(kind), "{\"type\":\"$name\"},{\"type\":\"lie\"},{\"type\":\"$name\"},{\"type\":\"move\",\"to\":700}", START, 330, 24)? else { assert false; return }
+        assert faults(p) == ""
+    }
+}
+
+@timeout(ms: 120000)
+test "no starter has a fault in any gait or action: dog" { starter_is_sound("dog")? }
+
+@timeout(ms: 120000)
+test "no starter has a fault in any gait or action: wolf" { starter_is_sound("wolf")? }
+
+@timeout(ms: 120000)
+test "no starter has a fault in any gait or action: cat" { starter_is_sound("cat")? }
+
+@timeout(ms: 120000)
+test "no starter has a fault in any gait or action: horse" { starter_is_sound("horse")? }
+
+@timeout(ms: 120000)
+test "no starter has a fault in any gait or action: bird and spider" {
     let fly = "{\"type\":\"move\",\"to\":500,\"style\":\"hop\"},{\"type\":\"peck\"},{\"type\":\"fly\",\"to\":1100,\"height\":200,\"glide\":true},{\"type\":\"idle\"},{\"type\":\"fly\",\"to\":1500},{\"type\":\"move\",\"to\":1700}"
     for (kind, text) in [("bird", fly), ("spider", "{\"type\":\"move\",\"to\":700},{\"type\":\"idle\"},{\"type\":\"move\",\"to\":1500,\"style\":\"run\"}")] {
         let .Some(p) = play(bm.preset.animal_rig(kind) ?? plain_rig(), text, START, 480, 24)? else { assert false; return }
@@ -546,7 +595,7 @@ fn schedule(mut t: std.Tape, kind: str) -> Plan {
 fn trouble(kind: str, plan: Plan, fps: i64) -> str fails { std.json.Bad } {
     let rig = bm.preset.animal_rig(kind) ?? plain_rig()
     rig.id = "beast"
-    let c = bm.check.compile(stage(rig, plan.text, START, 700, fps)?, bm.check.Assets.none())
+    let c = bm.check.compile(stage(undrawn(rig), plan.text, START, 700, fps)?, bm.check.Assets.none())
     if errors(c) != "" { return errors(c) }
     let .Some(m) = c.model else { return "no model" }
     for (i, at) in plan.starts { for k in m.moments { if k.name == "a$i.start" && k.tick != at { return "a$i starts at ${k.tick}, not at $at" } } }
@@ -557,15 +606,64 @@ fn trouble(kind: str, plan: Plan, fps: i64) -> str fails { std.json.Bad } {
     ""
 }
 
-@timeout(ms: 280000)
-test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing" {
+fn start_holds(mut t: std.Tape) -> bool {
+    let kind = ["dog", "bird", "horse", "spider", "cat", "bird"][t.pick(6)]
+    let fps = [24i64, 30, 60][t.pick(3)]
+    let plan = schedule(mut t, kind)
+    let bad = trouble(kind, plan, fps) catch { e => "$e" }
+    if bad != "" { let _ = dbg("$kind $fps $bad [${plan.text}]") }
+    bad == ""
+}
+
+@timeout(ms: 120000)
+test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 1" {
+    let (n, bad) = (0u64, false)
     verify.property(seed: 45, trials: 150) { mut t =>
-        let kind = ["dog", "bird", "horse", "spider", "cat", "bird"][t.pick(6)]
-        let fps = [24i64, 30, 60][t.pick(3)]
-        let plan = schedule(mut t, kind)
-        let bad = trouble(kind, plan, fps) catch { e => "$e" }
-        if bad != "" { let _ = dbg("$kind $fps $bad [${plan.text}]") }
-        bad == ""
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 0 { return true }
+        let ok = start_holds(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 2" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 45, trials: 150) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 1 { return true }
+        let ok = start_holds(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 3" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 45, trials: 150) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 2 { return true }
+        let ok = start_holds(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 4" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 45, trials: 150) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 3 { return true }
+        let ok = start_holds(mut t)
+        bad = bad || !ok
+        ok
     }
 }
 

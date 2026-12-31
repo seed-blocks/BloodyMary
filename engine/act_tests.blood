@@ -35,6 +35,19 @@ fn figure(kind: u64) -> bm.spec.Rig {
     }
 }
 
+/// The same figure with a line for each drawing. Bones, chains, springs, the face and every name are as they were, so
+/// what a test measures on the bones is too, and nobody works out thousands of points of art for it.
+fn undrawn(move r: bm.spec.Rig) -> bm.spec.Rig {
+    for k in mut r.skins {
+        for x in mut k.parts {
+            if x.shape is .Shape { .. } | .Mesh { .. } | .Polygon { .. } | .Brush { .. } {
+                x.shape = bm.spec.Attachment.Shape { parts: [bm.spec.ShapePart { d: "M0 0L9 0", stroke: .Some(bm.spec.Paint.Solid { color: "#336699" }) }] }
+            }
+        }
+    }
+    r
+}
+
 fn stage(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> bm.spec.Scene fails { std.json.Bad } {
     let text = "{\"canvas\":{\"width\":640,\"height\":360,\"fps\":$fps},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[$keys],\"settle\":false,\"actions\":[$actions]}]}"
     let s = bm.spec.parse(text)?
@@ -44,8 +57,20 @@ fn stage(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64
 
 fn errors(c: bm.check.Compiled) -> str { std.text.join(["${n.code.text()} ${n.path} ${n.message} ${n.hint}" for n in c.notes if n.level is .Error], "\n") }
 
-fn play(kind: u64, actions: str, keys: str, duration: i64, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
-    let c = bm.check.compile(stage(figure(kind), actions, keys, duration, fps)?, bm.check.Assets.none())
+fn play(kind: u64, actions: str, keys: str, duration: i64, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } { play_on(figure(kind), actions, keys, duration, fps)? }
+
+/// A scene that ends soon after its one trip does. Hair and cloth are worked out for every tick of a scene.
+fn play_trip(move rig: bm.spec.Rig, actions: str, keys: str, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
+    let c = bm.check.compile(stage(rig, actions, keys, 4000, fps)?, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { return .None }
+    let end = m.actors[0].channels.fold(0.0) { m, c => bm.num.max(m, 0.0 + c.keys[c.keys.len() - 1].t) }
+    m.duration = std.num.min(m.duration, end.to_u32() + 5)
+    .Some(bm.eval.prepare(m.clone()))
+}
+
+fn play_on(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
+    let c = bm.check.compile(stage(rig, actions, keys, duration, fps)?, bm.check.Assets.none())
     assert errors(c) == ""
     let .Some(m) = c.model else { return .None }
     .Some(bm.eval.prepare(m.clone()))
@@ -141,24 +166,73 @@ fn follow(p: bm.eval.Prepared, kind: u64, ticks: u64, floor: f64) -> Trip {
     out
 }
 
-@timeout(ms: 280000)
-test "sampled: a foot on the ground stays where it is, in every style, at every speed, on three figures" {
+fn feet_stays(mut t: std.Tape) -> bool {
+    let kind = t.pick(3)
+    let style = ["walk", "run", "sneak", "march", "sprint"][t.pick(5)]
+    let speed = 0.4 + t.pick(13).to_f64() / 10.0
+    let scale = [0.5f64, 1.0, 1.7][t.pick(3)]
+    let to = 100.0 + (if t.pick(2) == 0 { -1.0 } else { 1.0 }) * ((30.0 + t.pick(900).to_f64()) * (if kind == 2 { 0.4 } else { 1.0 }) * scale)
+    let face = ["", ",\"face\":\"left\"", ",\"face\":\"right\""][t.pick(3)]
+    let fps = [12i64, 24, 30, 60][t.pick(4)]
+    let text = "{\"type\":\"move\",\"to\":$to,\"style\":\"$style\",\"speed\":$speed$face}"
+    let keys = "{\"t\":0,\"x\":100,\"y\":300,\"scale\":$scale}"
+    let .Some(p) = (play_trip(undrawn(figure(kind)), text, keys, fps) catch { e => fail_with(e) }) else { return false }
+    let ground = 300.0 + if kind == 1 { 226.8 * scale } else { 0.0 }
+    let end = p.model.actors[0].channels.fold(0.0) { m, c => bm.num.max(m, 0.0 + c.keys[c.keys.len() - 1].t) }
+    let r = follow(p, kind, end.to_u64() + 3, ground)
+    if r.slide >= 0.5 || r.sunk > 0.6 { let _ = dbg("$kind $text $scale $fps slide ${r.slide} sunk ${r.sunk}") }
+    r.slide < 0.5 && r.sunk < 0.6 && bm.num.abs(r.ends - to) < 0.001
+}
+
+@timeout(ms: 120000)
+test "sampled: a foot on the ground stays where it is, in every style, at every speed, on three figures, part 1" {
+    let (n, bad) = (0u64, false)
     verify.property(seed: 41, trials: 400) { mut t =>
-        let kind = t.pick(3)
-        let style = ["walk", "run", "sneak", "march", "sprint"][t.pick(5)]
-        let speed = 0.4 + t.pick(13).to_f64() / 10.0
-        let scale = [0.5f64, 1.0, 1.7][t.pick(3)]
-        let to = 100.0 + (if t.pick(2) == 0 { -1.0 } else { 1.0 }) * ((30.0 + t.pick(900).to_f64()) * (if kind == 2 { 0.4 } else { 1.0 }) * scale)
-        let face = ["", ",\"face\":\"left\"", ",\"face\":\"right\""][t.pick(3)]
-        let fps = [12i64, 24, 30, 60][t.pick(4)]
-        let text = "{\"type\":\"move\",\"to\":$to,\"style\":\"$style\",\"speed\":$speed$face}"
-        let keys = "{\"t\":0,\"x\":100,\"y\":300,\"scale\":$scale}"
-        let .Some(p) = (play(kind, text, keys, 4000, fps) catch { e => fail_with(e) }) else { return false }
-        let ground = 300.0 + if kind == 1 { 226.8 * scale } else { 0.0 }
-        let end = p.model.actors[0].channels.fold(0.0) { m, c => bm.num.max(m, 0.0 + c.keys[c.keys.len() - 1].t) }
-        let r = follow(p, kind, end.to_u64() + 3, ground)
-        if r.slide >= 0.5 || r.sunk > 0.6 { let _ = dbg("$kind $text $scale $fps slide ${r.slide} sunk ${r.sunk}") }
-        r.slide < 0.5 && r.sunk < 0.6 && bm.num.abs(r.ends - to) < 0.001
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 0 { return true }
+        let ok = feet_stays(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: a foot on the ground stays where it is, in every style, at every speed, on three figures, part 2" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 41, trials: 400) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 1 { return true }
+        let ok = feet_stays(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: a foot on the ground stays where it is, in every style, at every speed, on three figures, part 3" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 41, trials: 400) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 2 { return true }
+        let ok = feet_stays(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: a foot on the ground stays where it is, in every style, at every speed, on three figures, part 4" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 41, trials: 400) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 3 { return true }
+        let ok = feet_stays(mut t)
+        bad = bad || !ok
+        ok
     }
 }
 
@@ -222,8 +296,8 @@ test "sampled: one action flows into the next, wherever it is cut" {
         // One that has to start while the figure lies is warned about, and is rough.
         if a.contains("\"fall\"") && !whole && cut > 12 { return true }
         let next = if whole { b.clone() } else { b.replace("{\"type\"", "{\"start\":$cut,\"type\"") }
-        let .Some(p) = (play(0, "$a,$next", START, cut.to_i64() + 4, 24) catch { e => fail_with(e) }) else { return false }
-        let .Some(q) = (play(0, a, START, cut.to_i64() + 4, 24) catch { e => fail_with(e) }) else { return false }
+        let .Some(p) = (play_on(undrawn(figure(0)), "$a,$next", START, cut.to_i64() + 4, 24) catch { e => fail_with(e) }) else { return false }
+        let .Some(q) = (play_on(undrawn(figure(0)), a, START, cut.to_i64() + 4, 24) catch { e => fail_with(e) }) else { return false }
         let now = bm.num.max(1.0, cut.to_f64())
         let frames: Vec<bm.eval.Actor> = [shown(p, now - 1.0 + k.to_f64()) for k in 0..3u64]
         let alone: Vec<bm.eval.Actor> = [shown(q, now - 1.0 + k.to_f64()) for k in 0..3u64]
@@ -316,7 +390,7 @@ test "no style of any figure at any natural speed gives the critique a finding" 
             for speed in [0.7f64, 1.0, 1.4] {
                 let far = [1500.0f64, 2400.0, 800.0][kind]
                 let text = "{\"type\":\"move\",\"to\":$far,\"style\":\"$style\",\"speed\":$speed}"
-                let s = stage(figure(kind), text, "{\"t\":0,\"x\":200,\"y\":420}", 4000, 24)?
+                let s = stage(undrawn(figure(kind)), text, "{\"t\":0,\"x\":200,\"y\":420}", 4000, 24)?
                 s.canvas.width = 2700
                 s.canvas.height = [600i64, 700, 420][kind]
                 s.actors[0].settle = true
@@ -502,13 +576,18 @@ test "a freeze between two trips does not change how they join" {
 /// A random run of actions: trips, and blows laid over them or put after them.
 struct Schedule { base: Vec<str>, over: Vec<str>, last: i64, trips: Vec<(i64, i64)> }
 
-const LIGHT: [str; 7] = [
+const LIGHT: [str; 24] = [
     "\"type\":\"punch\"", "\"type\":\"punch\",\"hand\":\"b\"", "\"type\":\"slash\"", "\"type\":\"thrust\"", "\"type\":\"block\"", "\"type\":\"draw\"",
     "\"type\":\"hit\"",
+    "\"type\":\"wave\"", "\"type\":\"nod\"", "\"type\":\"shake_head\"", "\"type\":\"shrug\"", "\"type\":\"beckon\"", "\"type\":\"clap\"",
+    "\"type\":\"salute\"", "\"type\":\"cheer\"", "\"type\":\"count\"", "\"type\":\"talk\"", "\"type\":\"laugh\"", "\"type\":\"facepalm\"",
+    "\"type\":\"point\",\"at\":{\"x\":900,\"y\":100}", "\"type\":\"look\",\"at\":{\"x\":-300,\"y\":300}", "\"type\":\"wave\",\"hand\":\"b\"", "\"type\":\"present\"", "\"type\":\"gasp\"",
 ]
-const WHOLE: [str; 9] = [
+const WHOLE: [str; 18] = [
     "\"type\":\"crouch\"", "\"type\":\"kick\"", "\"type\":\"jump\"", "\"type\":\"slam\"", "\"type\":\"slash\",\"direction\":\"up\"", "\"type\":\"land\"",
     "\"type\":\"fall\"", "\"type\":\"get_up\"", "\"type\":\"thrust\"",
+    "\"type\":\"sit\"", "\"type\":\"bow\"", "\"type\":\"kneel\"", "\"type\":\"think\"", "\"type\":\"cross_arms\"", "\"type\":\"push\"",
+    "\"type\":\"pull\"", "\"type\":\"cry\"", "\"type\":\"wave\"",
 ]
 
 fn schedule(mut t: std.Tape) -> Schedule {
@@ -526,11 +605,11 @@ fn schedule(mut t: std.Tape) -> Schedule {
             out.last = start + time
             // Sometimes the next one cuts it off.
             if t.pick(4) == 0 { out.last = start + time / 2 }
-            else if t.pick(2) == 0 { out.over.push("{\"start\":${start + t.pick((time / 2).to_u64()).to_i64()},${LIGHT[t.pick(7)]}}") }
+            else if t.pick(2) == 0 { out.over.push("{\"start\":${start + t.pick((time / 2).to_u64()).to_i64()},${LIGHT[t.pick(24)]}}") }
             // A freeze in the middle of a blow is a jolt, which `stop` is for.
             else if t.pick(4) == 0 { out.base.push("{\"type\":\"freeze\",\"start\":${out.last},\"duration\":${t.pick(9) + 1}}") }
         } else {
-            let what = WHOLE[t.pick(9)]
+            let what = WHOLE[t.pick(18)]
             out.base.push("{\"start\":$start,$what}")
             out.last = start + 64
         }
@@ -565,59 +644,119 @@ fn merged(s: Schedule) -> str {
     std.text.join(all, ",")
 }
 
-fn staged(actions: str, keys: str, duration: i64, settle: bool) -> Option<bm.eval.Prepared> {
-    let s = stage(figure(0), actions, keys, duration, 24) catch { e => { let _ = dbg("$e"); return .None } }
+fn staged(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, settle: bool) -> Option<bm.eval.Prepared> {
+    let .Some(m) = cast(rig, actions, keys, duration, settle) else { return .None }
+    .Some(bm.eval.prepare(m))
+}
+
+fn cast(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, settle: bool) -> Option<bm.model.Model> {
+    let s = stage(rig, actions, keys, duration, 24) catch { e => { let _ = dbg("$e"); return .None } }
     s.actors[0].settle = settle
     s.canvas.width = 5000
     s.canvas.height = 700
     let c = bm.check.compile(s, bm.check.Assets.none())
     if errors(c) != "" { let _ = dbg(errors(c)) }
     let .Some(m) = c.model else { return .None }
-    .Some(bm.eval.prepare(m.clone()))
+    .Some(m.clone())
 }
 
-@timeout(ms: 280000)
-test "sampled: actions together keep the feet down, the joints whole and the root on its way" {
+/// Where the actor's own place is at a tick of the screen.
+fn root_x(m: bm.model.Model, t: f64) -> f64 {
+    for c in m.actors[0].channels { if c.prop is .X { return bm.channel.sample(c, m.actors[0].time(t)) ?? 0.0 } }
+    0.0
+}
+
+fn holds_together(mut t: std.Tape) -> bool {
+    let s = schedule(mut t)
+    let end = s.last + 70
+    let settle = t.pick(2) == 0
+    let all = named(merged(s))
+    let .Some(p) = staged(undrawn(figure(0)), all, START.replace("300", "500"), end, settle) else { return false }
+    // Every action begins when the scene says so.
+    for m in p.model.moments {
+        if !m.name.ends_with(".start") { continue }
+        let said = stated(all, m.name[0..m.name.len() - 6].clone())
+        if m.tick != p.model.actors[0].tick_of(said.to_f64()).to_i64() { let _ = dbg("${m.name} is ${m.tick}, not $said $all"); return false }
+    }
+    // No property has more keys than the ticks that were counted and a last one for each action, and no more than the scene may have.
+    for x in p.model.actors[0].channels {
+        if x.keys.len().to_f64() > p.model.acted + all.split("},{").len().to_f64() || p.model.acted > bm.act.MAX_SCENE { let _ = dbg("${p.model.acted} counted, ${x.keys.len()} keys $all"); return false }
+    }
+    let r = follow(p, 0, end.to_u64(), 500.0)
+    // The starter's own rest pose stands 2 px deep.
+    let ok = r.slide < 0.5 && r.sunk < 2.0
+    if !ok { let _ = dbg("slide ${r.slide} sunk ${r.sunk} $all") }
+    for f in bm.critique.watch(p, 0, end.to_u64()).findings {
+        if f.level is .Fault { ok = false; let _ = dbg("${f.code.text()} ${f.from}: ${f.message} $all") }
+    }
+    // An own key after the last action has begun, which can wait for a get-up, holds to the end.
+    let from = s.last + 35 + t.pick(25).to_i64()
+    let keys = "${START.replace("300}", "500,\"alive\":false}")},{\"t\":$from,\"bones\":{\"chest\":{\"angle\":21}}}"
+    let .Some(own) = staged(undrawn(figure(0)), all, keys, end, settle) else { return false }
+    let (chest, spine) = (bone(own, "chest"), bone(own, "spine"))
+    for k in own.model.actors[0].tick_of(from.to_f64()).to_u64()..end.to_u64() {
+        let b = shown(own, k.to_f64()).bones
+        if bm.num.abs(bm.num.deg(bm.num.wrap_pi(b[chest].m.heading() - b[spine].m.heading())) - 21.0) > 0.0001 {
+            let _ = dbg("own key lost at $k $all")
+            return false
+        }
+    }
+    // Only the upper body acts over a trip, so the root goes as if it did not.
+    let .Some(q) = cast(undrawn(figure(0)), std.text.join(s.base, ","), START.replace("300", "500"), end, settle) else { return false }
+    for k in 0..end.to_u64() {
+        if bm.num.abs(root_x(p.model, k.to_f64()) - root_x(q, k.to_f64())) > 0.000001 { let _ = dbg("root off at $k $all"); return false }
+    }
+    ok
+}
+
+@timeout(ms: 120000)
+test "sampled: actions together keep the feet down, the joints whole and the root on its way, part 1" {
+    let (n, bad) = (0u64, false)
     verify.property(seed: 44, trials: 250) { mut t =>
-        let s = schedule(mut t)
-        let end = s.last + 70
-        let settle = t.pick(2) == 0
-        let all = named(merged(s))
-        let .Some(p) = staged(all, START.replace("300", "500"), end, settle) else { return false }
-        // Every action begins when the scene says so.
-        for m in p.model.moments {
-            if !m.name.ends_with(".start") { continue }
-            let said = stated(all, m.name[0..m.name.len() - 6].clone())
-            if m.tick != p.model.actors[0].tick_of(said.to_f64()).to_i64() { let _ = dbg("${m.name} is ${m.tick}, not $said $all"); return false }
-        }
-        // No property has more keys than the ticks that were counted and a last one for each action, and no more than the scene may have.
-        for x in p.model.actors[0].channels {
-            if x.keys.len().to_f64() > p.model.acted + all.split("},{").len().to_f64() || p.model.acted > bm.act.MAX_SCENE { let _ = dbg("${p.model.acted} counted, ${x.keys.len()} keys $all"); return false }
-        }
-        let r = follow(p, 0, end.to_u64(), 500.0)
-        // The starter's own rest pose stands 2 px deep.
-        let ok = r.slide < 0.5 && r.sunk < 2.0
-        if !ok { let _ = dbg("slide ${r.slide} sunk ${r.sunk} $all") }
-        for f in bm.critique.watch(p, 0, end.to_u64()).findings {
-            if f.level is .Fault { ok = false; let _ = dbg("${f.code.text()} ${f.from}: ${f.message} $all") }
-        }
-        // An own key after the last action has begun, which can wait for a get-up, holds to the end.
-        let from = s.last + 35 + t.pick(25).to_i64()
-        let keys = "${START.replace("300}", "500,\"alive\":false}")},{\"t\":$from,\"bones\":{\"chest\":{\"angle\":21}}}"
-        let .Some(own) = staged(all, keys, end, settle) else { return false }
-        let (chest, spine) = (bone(own, "chest"), bone(own, "spine"))
-        for k in own.model.actors[0].tick_of(from.to_f64()).to_u64()..end.to_u64() {
-            let b = shown(own, k.to_f64()).bones
-            if bm.num.abs(bm.num.deg(bm.num.wrap_pi(b[chest].m.heading() - b[spine].m.heading())) - 21.0) > 0.0001 {
-                let _ = dbg("own key lost at $k $all")
-                return false
-            }
-        }
-        // Only the upper body acts over a trip, so the root goes as if it did not.
-        let .Some(q) = staged(std.text.join(s.base, ","), START.replace("300", "500"), end, settle) else { return false }
-        for k in 0..end.to_u64() {
-            if bm.num.abs(shown(p, k.to_f64()).world.e - shown(q, k.to_f64()).world.e) > 0.000001 { let _ = dbg("root off at $k $all"); return false }
-        }
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 0 { return true }
+        let ok = holds_together(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: actions together keep the feet down, the joints whole and the root on its way, part 2" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 44, trials: 250) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 1 { return true }
+        let ok = holds_together(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: actions together keep the feet down, the joints whole and the root on its way, part 3" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 44, trials: 250) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 2 { return true }
+        let ok = holds_together(mut t)
+        bad = bad || !ok
+        ok
+    }
+}
+
+@timeout(ms: 120000)
+test "sampled: actions together keep the feet down, the joints whole and the root on its way, part 4" {
+    let (n, bad) = (0u64, false)
+    verify.property(seed: 44, trials: 250) { mut t =>
+        n += 1
+        // A failed trial is made smaller whichever part it is from.
+        if !bad && n % 4 != 3 { return true }
+        let ok = holds_together(mut t)
+        bad = bad || !ok
         ok
     }
 }
@@ -714,7 +853,10 @@ test "moves of a pixel count against the budget too" {
 }
 
 test "a crowd that settles for the rest of a long scene repeats one breath" {
-    let crowd = stage(figure(0), "{\"type\":\"punch\"}", START, 20000, 24)?
+    // Hair would be worked out for each of 180,000 ticks, and has no breath of its own.
+    let bald = undrawn(figure(0))
+    bald.springs = []
+    let crowd = stage(bald, "{\"type\":\"punch\"}", START, 20000, 24)?
     crowd.actors[0].settle = true
     crowd.actors[0].keys[0].alive = .Some(false)
     for i in 0..8u64 {
@@ -746,7 +888,13 @@ test "a crowd that settles for the rest of a long scene repeats one breath" {
 }
 
 /// Schedules that the random test has found at fault, by the seed it had then.
-const FOUND: [str; 11] = [
+const FOUND: [str; 14] = [
+    // Seed 55.
+    "{\"type\":\"jump\",\"start\":0},{\"type\":\"move\",\"start\":64,\"to\":-96,\"style\":\"walk\",\"duration\":46},{\"type\":\"move\",\"start\":87,\"to\":457,\"style\":\"march\",\"duration\":106}",
+    // Seeds 47, 48 and 50.
+    "{\"type\":\"move\",\"start\":0,\"to\":704,\"style\":\"sneak\",\"duration\":215},{\"type\":\"move\",\"start\":107,\"to\":1012,\"style\":\"run\",\"duration\":29},{\"type\":\"move\",\"start\":136,\"to\":1228,\"style\":\"sneak\",\"duration\":86},{\"type\":\"punch\",\"start\":161,\"hand\":\"b\"}",
+    "{\"type\":\"move\",\"start\":0,\"to\":457,\"style\":\"march\",\"duration\":73},{\"type\":\"fall\",\"start\":36}",
+    "{\"type\":\"jump\",\"start\":0},{\"type\":\"fall\",\"start\":64},{\"type\":\"fall\",\"start\":128},{\"type\":\"move\",\"start\":192,\"to\":-469,\"style\":\"run\",\"duration\":42}",
     // Seed 46.
     "{\"type\":\"move\",\"start\":0,\"to\":-108,\"style\":\"run\",\"duration\":24},{\"type\":\"move\",\"start\":12,\"to\":153,\"style\":\"run\",\"duration\":27}",
     "{\"type\":\"move\",\"start\":0,\"to\":300,\"style\":\"walk\",\"duration\":47},{\"type\":\"move\",\"start\":23,\"to\":516,\"style\":\"run\",\"duration\":24}",
@@ -759,15 +907,14 @@ const FOUND: [str; 11] = [
     // Seed 45.
     "{\"type\":\"move\",\"start\":0,\"to\":453,\"style\":\"run\",\"duration\":31},{\"type\":\"move\",\"start\":15,\"to\":-115,\"style\":\"walk\",\"duration\":108},{\"type\":\"move\",\"start\":123,\"to\":52,\"style\":\"sneak\",\"duration\":69}",
     "{\"type\":\"move\",\"start\":0,\"to\":558,\"style\":\"run\",\"duration\":36},{\"type\":\"fall\",\"start\":18}",
-    // Seeds 47 and 50.
-    "{\"type\":\"move\",\"start\":0,\"to\":704,\"style\":\"sneak\",\"duration\":215},{\"type\":\"move\",\"start\":107,\"to\":1012,\"style\":\"run\",\"duration\":29},{\"type\":\"move\",\"start\":136,\"to\":1228,\"style\":\"sneak\",\"duration\":86},{\"type\":\"punch\",\"start\":161,\"hand\":\"b\"}",
+    // Seed 50.
     "{\"type\":\"move\",\"start\":0,\"to\":297,\"style\":\"sneak\",\"duration\":79},{\"type\":\"thrust\",\"start\":19},{\"type\":\"move\",\"start\":79,\"to\":-83,\"style\":\"walk\",\"duration\":77},{\"type\":\"jump\",\"start\":117}",
 ]
 
 fn faults_in(all: [str]) -> u64 fails { std.json.Bad } {
     let bad: u64 = 0
     for text in all {
-        let .Some(p) = staged(text, START.replace("300", "500"), 360, true) else { bad += 1; continue }
+        let .Some(p) = staged(figure(0), text, START.replace("300", "500"), 360, true) else { bad += 1; continue }
         if follow(p, 0, 360, 500.0).slide >= 0.5 { bad += 1; let _ = dbg("slides $text") }
         for f in bm.critique.watch(p, 0, 360).findings { if f.level is .Fault { bad += 1; let _ = dbg("${f.code.text()} ${f.from} ${f.message} $text") } }
     }
@@ -776,12 +923,102 @@ fn faults_in(all: [str]) -> u64 fails { std.json.Bad } {
 
 test "schedules that were once at fault are not any more" { assert faults_in(FOUND)? == 0 }
 
-/// Still at fault: a thigh jumps as a march falls (seed 48), and a foot sinks where a run gets up from a second fall
-/// (seed 50). Take the skip away with the fix.
-const OPEN: [str; 2] = [
-    "{\"type\":\"move\",\"start\":0,\"to\":457,\"style\":\"march\",\"duration\":73},{\"type\":\"fall\",\"start\":36}",
-    "{\"type\":\"jump\",\"start\":0},{\"type\":\"fall\",\"start\":64},{\"type\":\"fall\",\"start\":128},{\"type\":\"move\",\"start\":192,\"to\":-469,\"style\":\"run\",\"duration\":42}",
-]
+/// Still at fault, seed 81: a thigh jumps as somebody who kneels gets up. Take the skip away with the fix.
+const OPEN: [str; 1] = ["{\"type\":\"kneel\",\"start\":0},{\"type\":\"get_up\",\"start\":64}"]
 
-@skip("two joins of actions are still rough")
+@skip("getting up from the knees is still rough")
 test "schedules that are still at fault" { assert faults_in(OPEN)? == 0 }
+
+test "a stated start before an implicit one is refused, not moved" {
+    let list = "{\"type\":\"idle\",\"start\":0,\"duration\":100},{\"type\":\"punch\"},{\"type\":\"block\",\"start\":20,\"id\":\"guard\"}"
+    let c = bm.check.compile(stage(figure(0), list, START, 200, 24)?, bm.check.Assets.none())
+    assert c.model.is_none() && c.notes.len() == 1
+    assert c.notes[0].code is .KeyOrder && c.notes[0].path == "/actors/0/actions/2/start" && c.notes[0].message.contains("100")
+}
+
+test "a blow that is cut off before it lands stops nobody" {
+    for (what, many) in [("block", 0u64), ("kick", 0), ("idle", 1)] {
+        let .Some(p) = play(0, "{\"type\":\"slash\",\"start\":0,\"stop\":8},{\"type\":\"$what\",\"start\":5,\"duration\":40}", START, 90, 24)? else { assert false; return }
+        assert p.model.actors[0].freezes.len() == many
+    }
+}
+
+@timeout(ms: 20000)
+test "thousands of stops are walked once, count as work, and leave every clock right" {
+    let list: Vec<str> = ["{\"type\":\"punch\",\"start\":${i * 2},\"duration\":2,\"stop\":1,\"stops\":[\"foe\",\"foe\"]}" for i in 0..4000i64]
+    let s = pair(std.text.join(list, ","), "{\"type\":\"freeze\",\"start\":100,\"duration\":50}", 9000)?
+    let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+    let (hero, foe) = (m.actors[0].freezes.clone(), m.actors[1].freezes.clone())
+    // One freeze for each, also where a name is given twice.
+    assert hero.len() > 3000 && foe.len() == hero.len() + 1
+    assert m.acted >= 8000.0 + hero.len().to_f64()
+    // The clocks as a walk through every freeze has them.
+    for clock in [hero, foe] {
+        let late: f64 = 0.0
+        for k in 0..clock.len() {
+            if k > 0 { assert clock[k].start >= 0.0 + clock[k - 1].start }
+            let at = clock[k].start + late
+            assert bm.model.own_time(clock, at) == 0.0 + clock[k].start && bm.model.own_time(clock, at + clock[k].ticks) == 0.0 + clock[k].start
+            late += clock[k].ticks
+            if k + 1 == clock.len() || clock[k + 1].start > 0.0 + clock[k].start { assert bm.model.tick_of(clock, clock[k].start + 0.5) == clock[k].start + 0.5 + late }
+        }
+    }
+}
+
+/// How far down the lower foot reaches.
+fn lowest(a: bm.eval.Actor, l: Legs) -> f64 {
+    let y: f64 = -1.0e9
+    for side in 0..2u64 { for q in sole(a, l, side) { y = bm.num.max(y, q.y) } }
+    y
+}
+
+test "whoever changes the stance keeps one foot on the ground" {
+    for what in ["crouch", "draw", "slash", "slash\",\"direction\":\"up", "slash\",\"direction\":\"across", "slash\",\"heavy\":true,\"hand\":\"f", "thrust", "block", "punch", "slam", "hit", "hit\",\"from\":\"back"] {
+        for k in 0..4u64 {
+            // The last one is the starter, whose feet stand close together.
+            let rig = if k < 3 { figure(k) } else { bm.preset.humanoid_rig() }
+            let c = bm.check.compile(stage(rig, "{\"type\":\"$what\"}", START, 70, 24)?, bm.check.Assets.none())
+            let .Some(m) = c.model else { assert false; return }
+            let p = bm.eval.prepare(m.clone())
+            let l = legs(p, if k < 3 { k } else { 0 })
+            // Of each foot the lower of heel and ball, so that a raised heel is no hop.
+            let ground = lowest(shown(p, 0.0), l)
+            for t in 1..60u64 {
+                let up = ground - lowest(shown(p, t.to_f64()), l)
+                if up > 2.0 { let _ = dbg("$what on figure $k: both feet $up up at $t"); assert false; return }
+            }
+        }
+    }
+}
+
+test "a figure moves the same without its art" {
+    let text = "{\"type\":\"move\",\"to\":420,\"style\":\"run\"},{\"type\":\"slash\"},{\"type\":\"fall\"},{\"type\":\"wave\"},{\"type\":\"jump\",\"to_x\":200}"
+    let .Some(p) = play(0, text, START, 260, 24)? else { assert false; return }
+    let .Some(q) = play_on(undrawn(figure(0)), text, START, 260, 24)? else { assert false; return }
+    for t in 0..260u64 {
+        let (a, b) = (shown(p, t.to_f64()), shown(q, t.to_f64()))
+        for k in 0..a.bones.len() { assert tip(a, k).dist(tip(b, k)) < 0.000001 }
+    }
+}
+
+@timeout(ms: 60000)
+test "finding out where those who point are going has a budget too" {
+    let s = stage(undrawn(figure(0)), "{\"type\":\"move\",\"to\":9000,\"style\":\"walk\",\"duration\":10000},{\"type\":\"point\",\"start\":20,\"at\":{\"actor\":\"a1\"}}", START, 10000, 24)?
+    for i in 1..100u64 { s.actors.push(bm.spec.Actor { id: "a$i", ..s.actors[0].clone() }) }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert c.model.is_none() && c.notes.len() == 1 && c.notes[0].code is .OutOfRange && c.notes[0].message.contains("240000")
+}
+
+test "a trip goes over into a jump wherever it is cut off" {
+    let bad: u64 = 0
+    for (style, far, ticks) in [("walk", 660i64, 107u64), ("run", 900, 46), ("march", 560, 90), ("sneak", 420, 140)] {
+        let cut: u64 = 4
+        while cut + 6 < ticks {
+            let text = "{\"type\":\"move\",\"start\":0,\"to\":$far,\"style\":\"$style\",\"duration\":$ticks},{\"type\":\"jump\",\"start\":$cut}"
+            let .Some(p) = staged(undrawn(figure(0)), text, START.replace("300", "500"), cut.to_i64() + 60, true) else { assert false; return }
+            for f in bm.critique.watch(p, 0, cut + 60).findings { if f.level is .Fault { bad += 1; let _ = dbg("$style $cut: ${f.message}") } }
+            cut += 4
+        }
+    }
+    assert bad == 0
+}

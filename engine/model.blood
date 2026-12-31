@@ -513,8 +513,15 @@ pub struct Actor {
     hidden: bool = false
 }
 
+/// `late` is how far the clock is behind the screen when it comes to `start`. `freeze` works it out.
 @derive(Copy)
-pub struct Freeze { start: bm.num.Coord, ticks: bm.num.Coord }
+pub struct Freeze { start: bm.num.Coord, ticks: bm.num.Coord, late: bm.num.Coord = 0.0 }
+
+/// Puts one more freeze at the end of a clock. It starts no earlier than the last one.
+pub fn freeze(mut clock: Vec<Freeze>, start: f64, ticks: f64) {
+    let late: f64 = if clock.is_empty() { 0.0 } else { clock[clock.len() - 1].late + clock[clock.len() - 1].ticks }
+    clock.push(Freeze { start: bm.num.Coord.check(start) ?? 0.0, ticks: bm.num.Coord.check(ticks) ?? 0.0, late: bm.num.Coord.check(late) ?? 0.0 })
+}
 
 /// What bends a body on purpose: a sneaking walk, a gesture such as a bow, or a mood.
 @derive(Copy, std.Eq)
@@ -538,19 +545,24 @@ pub fn Actor.leaning(a: Actor, tick: f64) -> bool {
 
 /// The scene tick at which a clock with these freezes first comes to `own`.
 pub fn tick_of(freezes: Vec<Freeze>, own: f64) -> f64 {
-    let t = own
-    for f in freezes { if own > f.start { t += f.ticks } }
-    t
+    let (lo, hi) = (0u64, freezes.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if own > freezes[mid].start { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { own } else { own + freezes[lo - 1].late + freezes[lo - 1].ticks }
 }
 
 /// What such a clock shows at scene tick `t`: it stands still in each freeze and is late from then on.
 pub fn own_time(freezes: Vec<Freeze>, t: f64) -> f64 {
-    let own = t
-    for f in freezes {
-        if own <= f.start { break }
-        own = bm.num.max(0.0 + f.start, own - f.ticks)
+    let (lo, hi) = (0u64, freezes.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if t > freezes[mid].start + freezes[mid].late { lo = mid + 1 } else { hi = mid }
     }
-    own
+    if lo == 0 { return t }
+    let f = freezes[lo - 1]
+    bm.num.max(0.0 + f.start, t - f.late - f.ticks)
 }
 
 pub fn Actor.tick_of(a: Actor, own: f64) -> f64 { tick_of(a.freezes, own) }

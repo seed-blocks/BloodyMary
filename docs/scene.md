@@ -297,13 +297,13 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
 - All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
 - A blow, a block or a draw during a `move` uses the upper body, and the legs go on. A jump, a kick or a fall ends the move.
-- An action with an `id` names its **moments**, and any tick in the scene can stand on them: `"start": "cut.contact"` for an effect or a shake, `"duration": "cut.end-cut.start"`. The table below lists them. They count the ticks that freezes add. Animals have only `start` and `end`.
-- `stop` on `slash`, `thrust`, `punch`, `kick`, `slam` and `land` holds the actor for that many ticks as the blow lands, and `stops` names other actors to hold with it. Use it for hit-stop, not a `freeze`: one that starts in full swing jolts the limb, and gives a warning.
+- An action with an `id` names its **moments**, and any tick in the scene can stand on them: `"start": "cut.contact"` for an effect or a shake, `"duration": "cut.end-cut.start"`. The table below lists them. They count the ticks that freezes add. Actions can stand on each other in chains of any length, and only one that waits for itself is refused. Animals have only `start` and `end`.
+- `stop` on `slash`, `thrust`, `punch`, `kick`, `slam` and `land` holds the actor for that many ticks as the blow lands, and `stops` names other actors to hold with it. A blow that another action cuts off before it lands stops nobody. Use it for hit-stop, not a `freeze`: one that starts in full swing jolts the limb, and gives a warning.
 - `freeze` stops the actor for `duration` ticks, with its keys and clips, and everything after it comes that much later. Write every other `start` as if there were no freeze.
 - Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
-- A stated `start` is never moved. After a `fall` the figure gets up by itself in the time there is. If that is less than about a second, the next action starts from the ground, and a warning says when the figure would have been up.
+- A stated `start` is never moved. One that comes before the action ahead of it in the list, when that has no `start` of its own, is refused with the tick it could have. After a `fall` the figure gets up by itself in the time there is. If that is less than about a second, the next action starts from the ground, and a warning says when the figure would have been up.
 - One actor can act for 60,000 ticks and a scene for 240,000. Actions that others cut off count too.
-- Let a trip end before the figure turns back or falls. About three in a thousand random schedules still slide or sink a foot, or jolt a limb; `bm critique` finds it. Moving the start by a few ticks, or adding ticks to the turn, helps.
+- Let a trip end before something else takes the legs: another trip, a fall, a kick, sitting down. About one cut in a hundred still jolts a knee or slides a foot; `bm critique` finds it, and moving the cut by a tick or two helps. A jump goes over from a trip almost anywhere.
 
 Ticks from the start of each action to its moments, at 24 frames a second, without `duration`. A dash changes with its distance and a jump with its height.
 
@@ -320,13 +320,13 @@ Ticks from the start of each action to its moments, at 24 frames a second, witho
 | `fall` | 4 | 13 | 18 | 27 |
 | `dash` (4 legs far) | 10 | 16 | 19 | 32 |
 | `jump` | 7 | 27 | 38 | 48 |
-| `block` | | 6 | 21 | 35 |
+| `block` | | 6 | 22 | 35 |
 | `crouch` | | 6 | 6 | 16 |
 | `land` | | 2 | 11 | 21 |
-| `hit` | | 2 | 9 | 26 |
+| `hit` | | 2 | 10 | 27 |
 | `get_up` | | 22 | 30 | 46 |
 
-Every action also has `start`. `jump` has `takeoff` (9), `apex` (18) and `land` (27), `dash` has `takeoff` and `land`, `idle` only `start` and `end`, and `move` has `settle`, `arrive` and `end`.
+Every action also has `start`. Gestures have `start`, `settle` and `end`, and take a little longer or shorter from one actor to the next. `jump` has `takeoff` (9), `apex` (18) and `land` (27), `dash` has `takeoff` and `land`, `idle` only `start` and `end`, and `move` has `settle`, `arrive` and `end`.
 
 ### Animals
 

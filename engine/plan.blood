@@ -1,0 +1,402 @@
+/// When everything in a scene happens, worked out before anything is written. A tick that stands on a moment waits for
+/// it, and each moment wakes what waits. An actor goes on from where it stopped, so a chain of actions costs no more
+/// than the actions do. What nothing ever wakes stands on itself.
+namespace bm.beats
+
+@derive(Copy)
+priv enum Place { Beat { i: u64 }, Action { actor: u64, item: u64 }, Key { actor: u64, item: u64 }, Play { actor: u64, item: u64 } }
+
+/// Something that stands on names, and the sum of them, which counts on the screen when it is a moment.
+priv struct Node { terms: Vec<Term>, place: Place, value: Option<i64> }
+
+/// One actor on its way. `names` holds the first name of each action with an id, and `own` the place of each named
+/// moment on the actor's clock.
+priv struct Part {
+    list: Vec<bm.spec.Action>
+    names: Vec<Option<u64>>
+    phases: Vec<Vec<str>>
+    scribe: Option<bm.act.Scribe>
+    /// Moments and verdicts read from the scribe.
+    read: u64
+    judged: u64
+    beast: bool
+    said: Vec<bm.model.Freeze>
+    stops: Vec<bm.act.Stop>
+    /// The action of each of `stops`.
+    by: Vec<i64>
+    /// The names and nodes that a later freeze can still move.
+    open: Vec<u64>
+    hung: Vec<u64>
+    dirty: bool
+    /// Its keys changed since its actor was read.
+    keyed: bool
+    /// An action was refused, and why.
+    bad: bool
+    faults: Vec<bm.check.Note>
+    spent: f64
+}
+
+priv struct Plan {
+    b: Beats
+    /// Per name: what waits for it, the actor whose clock it is on, or -1, its tick there, and whether a freeze ends then.
+    wakes: Vec<Vec<u64>>
+    owner: Vec<i64>
+    own: Vec<f64>
+    thaw: Vec<bool>
+    nodes: Vec<Node>
+    queue: std.VecDeque<u64>
+    parts: Vec<Part>
+    todo: std.VecDeque<u64>
+    names: Map<str, u32>
+    /// Where the own keys put each actor. Whoever points at one takes as long wherever it is.
+    placed: Vec<bm.act.Root>
+    /// Counts how often something was worked out, so that what never settles ends.
+    turns: u64
+    spent: f64
+}
+
+/// The tick of name `i` on the screen, once its own clock has it.
+priv fn Plan.show(mut p: Plan, i: u64) {
+    let k = p.owner[i].to_u64()
+    let clock = p.b.clocks[k]
+    let tick = if p.thaw[i] { bm.model.tick_of(clock, p.own[i] + 0.5) - 0.5 } else { bm.model.tick_of(clock, p.own[i]) }
+    p.tell(i, tick.round().to_i64())
+}
+
+/// Name `i` is at `tick`. Whoever waits for it is worked out again.
+priv fn Plan.tell(mut p: Plan, i: u64, tick: i64) {
+    if p.b.values[i] == .Some(tick) { return }
+    p.b.values[i] = .Some(tick)
+    for k in p.wakes[i] { p.queue.push_back(k) }
+}
+
+/// Puts moment `i` of actor `k` at `own` on its clock.
+priv fn Plan.mark(mut p: Plan, k: u64, i: u64, own: f64, thaw: bool) {
+    if p.owner[i] >= 0 && p.own[i] == own && p.b.values[i].is_some() { return }
+    p.owner[i] = k.to_i64()
+    p.own[i] = own
+    p.thaw[i] = thaw
+    p.parts[k].open.push(i)
+    p.show(i)
+}
+
+/// What an action says about time by itself: a stated start is never moved, and a freeze has an end too.
+priv fn Plan.stated(mut p: Plan, k: u64, j: u64) {
+    let .Some(i) = p.parts[k].names[j] else { return }
+    let a = p.parts[k].list[j].clone()
+    let .Some(start) = bm.act.Common.of(a).start else { return }
+    if start == WAITING { return }
+    let ice = a is .Freeze { .. }
+    p.mark(k, i, start.to_f64(), false)
+    if ice { p.mark(k, i + 1, start.to_f64(), true) }
+}
+
+/// Works every clock out from the beginning.
+priv fn Plan.wind(mut p: Plan) {
+    p.b.clocks = bm.check.hold([x.said.clone() for x in p.parts], p.names, [x.stops.clone() for x in p.parts])
+    for i in 0..p.owner.len() { if p.owner[i] >= 0 { p.show(i) } }
+    for i in 0..p.nodes.len() { if !(p.nodes[i].place is .Beat { .. }) && p.nodes[i].value.is_some() { p.queue.push_back(i) } }
+}
+
+/// Adds a stop of actor `k`. One that comes after everything on the clocks it holds only makes them longer.
+priv fn Plan.stop(mut p: Plan, k: u64, x: bm.act.Stop) -> bool {
+    let tick = bm.model.tick_of(p.b.clocks[k], x.at)
+    let held: Vec<u64> = [k]
+    for id in x.others { if p.names.lookup(id) is .Some(o) && !held.contains(o.to_u64()) { held.push(o.to_u64()) } }
+    let at: Vec<f64> = [if h == k { x.at } else { bm.model.own_time(p.b.clocks[h], tick) } for h in held]
+    for i in 0..held.len() {
+        let c = p.b.clocks[held[i]]
+        if !c.is_empty() && !(at[i] > c[c.len() - 1].start) { return false }
+    }
+    for i in 0..held.len() {
+        let h = held[i]
+        bm.model.freeze(mut p.b.clocks[h], at[i], x.ticks.to_f64())
+        // Only what comes after it is late, and no later freeze can move the rest.
+        let open = move std.mem.take(mut p.parts[h].open)
+        for m in open {
+            if p.own[m] > at[i] || (p.thaw[m] && p.own[m] == at[i]) { p.parts[h].open.push(m); p.show(m) }
+        }
+        let hung = move std.mem.take(mut p.parts[h].hung)
+        for m in hung { if (p.nodes[m].value ?? 0).to_f64() > tick { p.queue.push_back(m) } }
+    }
+    true
+}
+
+/// Lets actor `k` act as far as its starts are known.
+priv fn Plan.act(mut p: Plan, k: u64, s: bm.spec.Scene, m: bm.model.Model) {
+    p.parts[k].dirty = false
+    if p.parts[k].bad { return }
+    let n = bm.check.Notes { items: [], errors: 0 }
+    p.spent -= p.parts[k].spent
+    let known: u64 = 0
+    let len = p.parts[k].list.len()
+    while known < len {
+        let c = bm.act.Common.of(p.parts[k].list[known])
+        if c.start == .Some(WAITING) || c.duration == .Some(WAITING) { break }
+        known += 1
+    }
+    let a = m.actors[k]
+    let rig = m.rigs[a.rig.to_u64()]
+    let news: Vec<bm.act.Moment> = []
+    if p.parts[k].beast {
+        // An animal begins again each time.
+        let alone = bm.spec.Scene { canvas: s.canvas.clone(), duration: s.duration }
+        for i in 0..s.actors.len() { alone.actors.push(bm.spec.Actor { id: "", rig: "", layer: "", actions: if i == k { [p.parts[k].list[j].clone() for j in 0..known] } else { [] } }) }
+        let spent: f64 = 0.0
+        news = bm.beast.write(mut n, alone, m.actors, k, m.rigs, p.names, false, mut spent, "/actors/$k/actions").moments
+        p.parts[k].spent = spent
+    } else {
+        if p.parts[k].scribe.is_none() {
+            p.parts[k].scribe = bm.act.Scribe.new(s.canvas, s.duration.to_f64(), a, rig, false, 0.0, p.placed, p.names, bm.act.seed_of(k))
+            p.parts[k].read = 0
+            p.parts[k].judged = 0
+        }
+        let .Some(w) = std.mem.take(mut p.parts[k].scribe) else { return }
+        let _ = w.go(mut n, a, rig, p.parts[k].list, known, "/actors/$k/actions")
+        for i in p.parts[k].read..w.out.moments.len() { news.push(w.out.moments[i].clone()) }
+        p.parts[k].read = w.out.moments.len()
+        p.parts[k].spent = w.planned()
+        let (list, seen) = w.verdicts(p.parts[k].judged)
+        p.parts[k].judged = seen
+        p.parts[k].scribe = .Some(move w)
+        p.judge(k, list)
+    }
+    p.parts[k].bad = n.errors > 0
+    p.parts[k].faults = [x.clone() for x in n.items if x.level is .Error]
+    p.spent += p.parts[k].spent
+    for x in news {
+        let .Some(first) = p.parts[k].names[x.action] else { continue }
+        for q in 0..p.parts[k].phases[x.action].len() {
+            if p.parts[k].phases[x.action][q] == x.phase { p.mark(k, first + q, x.at, x.phase == "end" && p.parts[k].list[x.action] is .Freeze { .. }) }
+        }
+    }
+}
+
+/// Takes in which blows of actor `k` land.
+priv fn Plan.judge(mut p: Plan, k: u64, list: Vec<(i64, bm.act.Stop, bool)>) {
+    let again = false
+    for x in list {
+        let (action, stop, lands) = (x.0, x.1.clone(), x.2)
+        // It is one of the last, if it is there.
+        let i = p.parts[k].by.len()
+        while i > 0 && p.parts[k].by[i - 1] > action { i -= 1 }
+        let there = i > 0 && p.parts[k].by[i - 1] == action
+        if there && (!lands || p.parts[k].stops[i - 1].at != stop.at) {
+            let _ = p.parts[k].by.remove(i - 1) ?? 0
+            let _ = p.parts[k].stops.remove(i - 1) ?? stop.clone()
+            again = true
+            there = false
+            i -= 1
+        }
+        if lands && !there {
+            if !again && i == p.parts[k].by.len() && p.stop(k, stop) {
+                p.parts[k].by.push(action)
+                p.parts[k].stops.push(stop)
+            } else {
+                p.parts[k].by.push(action)
+                p.parts[k].stops.push(stop)
+                let j = p.parts[k].by.len() - 1
+                while j > 0 && p.parts[k].by[j - 1] > p.parts[k].by[j] {
+                    p.parts[k].by.swap(j - 1, j)
+                    p.parts[k].stops.swap(j - 1, j)
+                    j -= 1
+                }
+                again = true
+            }
+        }
+    }
+    if again { p.wind() }
+}
+
+/// Forgets what actor `k` has done, since something that it built on is different now. Its moments and stops stay until
+/// it comes to others.
+priv fn Plan.restart(mut p: Plan, k: u64) {
+    p.parts[k].scribe = .None
+    p.parts[k].bad = false
+    p.parts[k].faults = []
+}
+
+priv fn Plan.wake(mut p: Plan, k: u64) {
+    if p.parts[k].dirty { return }
+    p.parts[k].dirty = true
+    p.todo.push_back(k)
+}
+
+/// Reads the freezes that actor `k` asks for, as far as they are known.
+priv fn Plan.freezes(mut p: Plan, k: u64) {
+    let out: Vec<bm.model.Freeze> = []
+    for a in p.parts[k].list {
+        if a is .Freeze { start, duration, .. } && start != WAITING && duration != WAITING { bm.model.freeze(mut out, start.to_f64(), duration.to_f64()) }
+    }
+    p.parts[k].said = out
+}
+
+/// Finds every tick of an actor that is a text.
+priv fn Plan.refer(mut p: Plan, v: std.json.Value) {
+    let .Some(.List { items }) = v.get_view("actors") else { return }
+    for k in 0..items.len() {
+        for (what, fields) in [("actions", ["start", "duration"]), ("keys", ["t", "t"]), ("play", ["start", "duration"])] {
+            let .Some(.List { items: list }) = items[k].get_view(what) else { continue }
+            for j in 0..list.len() {
+                for q in 0..2u64 {
+                    if what == "keys" && q == 1 { continue }
+                    let .Some(.Str { value }) = list[j].get_view(fields[q]) else { continue }
+                    let .Some(sum) = terms(value) else { continue }
+                    let place: Place = if what == "actions" { .Action { actor: k, item: j } } else if what == "keys" { .Key { actor: k, item: j } } else { .Play { actor: k, item: j } }
+                    p.nodes.push(Node { terms: sum, place, value: .None })
+                }
+            }
+        }
+    }
+}
+
+/// Part `j` of a list of actor `k`, with the ticks that are known by now.
+priv fn Plan.item(p: Plan, v: std.json.Value, what: str, k: u64, j: u64) -> Option<str> {
+    let quiet = bm.check.Notes { items: [], errors: 0 }
+    let count: u64 = 0
+    let .Some(.List { items }) = v.get_view("actors") else { return .None }
+    let .Some(.List { items: list }) = items[k].get_view(what) else { return .None }
+    .Some(put(list[j], p.b, false, false, k.to_i64(), mut count, mut quiet).encode())
+}
+
+/// Works node `i` out, if all it stands on is known, and passes it on.
+priv fn Plan.settle(mut p: Plan, i: u64, v: std.json.Value, mut s: bm.spec.Scene) {
+    // What it waits for wakes it again, and what is wrong with it has a note when the scene is read.
+    let .Ok(sum) = (try p.b.sum(p.nodes[i].terms)) else { return }
+    p.nodes[i].value = .Some(sum)
+    let moment = p.b.on_screen(p.nodes[i].terms)
+    match p.nodes[i].place {
+        .Beat { i: name } => {
+            if moment { p.b.screen[name] = true }
+            p.tell(name, sum)
+        }
+        .Action { actor: k, item: j } => {
+            if moment { p.parts[k].hung.push(i) }
+            let .Some(text) = p.item(v, "actions", k, j) else { return }
+            let .Ok(a) = move (try std.json.decode<bm.spec.Action>(text)) else { return }
+            let (was, now) = (bm.act.Common.of(p.parts[k].list[j]), bm.act.Common.of(a))
+            if was.start == now.start && was.duration == now.duration { return }
+            let next = if p.parts[k].scribe is .Some(w) { w.next } else { 0 }
+            let ice = a is .Freeze { .. }
+            p.parts[k].list[j] = a
+            // A trip looks ahead to the freezes after it.
+            if j < next || (ice && next > 0) {
+                p.restart(k)
+            }
+            if ice { p.freezes(k); p.wind() }
+            // No length of time that an action can have, which is refused when the scene is compiled.
+            if now.duration is .Some(d) && d != WAITING && (d < 1 || d > 100000) { p.parts[k].bad = true }
+            p.stated(k, j)
+            p.wake(k)
+        }
+        .Key { actor: k, item: j } => {
+            if moment { p.parts[k].hung.push(i) }
+            let .Some(text) = p.item(v, "keys", k, j) else { return }
+            let .Ok(x) = move (try std.json.decode<bm.spec.Key>(text)) else { return }
+            if x.t == s.actors[k].keys[j].t { return }
+            s.actors[k].keys[j] = x
+            if moves(s.actors[k].keys[j]) { p.parts[k].keyed = true }
+        }
+        .Play { actor: k, item: j } => {
+            if moment { p.parts[k].hung.push(i) }
+            let .Some(text) = p.item(v, "play", k, j) else { return }
+            let .Ok(x) = move (try std.json.decode<bm.spec.Play>(text)) else { return }
+            if x.start == s.actors[k].play[j].start && x.duration == s.actors[k].play[j].duration { return }
+            s.actors[k].play[j] = x
+            p.parts[k].keyed = true
+        }
+    }
+}
+
+priv fn roots(m: bm.model.Model) -> Vec<bm.act.Root> { [bm.act.Root.of(a, a.channels, m.rigs[a.rig.to_u64()]) for a in m.actors] }
+
+/// Whether a key can change where an actor is or how it stands and goes.
+priv fn moves(k: bm.spec.Key) -> bool {
+    k.mood.is_some() || k.x.is_some() || k.y.is_some() || k.rotation.is_some() || k.scale.is_some() || k.flip_x.is_some() || k.flip_y.is_some() ||
+        k.pose.is_some() || k.path.is_some() || !k.bones.is_empty() || !k.ik.is_empty()
+}
+
+/// The first `count` names, which are those of actions, and the clocks.
+priv fn Plan.told(p: Plan, count: u64, sound: bool, settled: bool) -> Moments {
+    let faults: Vec<bm.check.Note> = []
+    for x in p.parts { for f in x.faults { faults.push(f.clone()) } }
+    Moments { list: [Moment { name: p.b.names.list[i].clone(), tick: p.b.values[i] } for i in 0..count], clocks: p.b.clocks.clone(), sound, settled, faults }
+}
+
+/// Works out when everything happens. `.None` when `v` is no scene.
+priv fn plan(v: std.json.Value, takes: bm.voice.Takes) -> Option<Moments> {
+    let quiet = bm.check.Notes { items: [], errors: 0 }
+    let count: u64 = 0
+    // The names first, then the scene with every tick that waits.
+    let bare = gather(v, Moments { list: [], clocks: [], sound: true }, takes, mut quiet)
+    let .Ok(s) = move (try std.json.decode<bm.spec.Scene>(put(v, bare, true, false, -1, mut count, mut quiet).encode())) else { return .None }
+    s.duration = 20000
+    let faulty = Moments { list: [], clocks: [], sound: false }
+    let .Some(m) = bm.check.skeleton(s) else { return .Some(faulty) }
+    let b = Beats { names: bm.check.Names.new(), values: [], screen: [], clocks: [[] for _ in s.actors] }
+    let p = Plan {
+        b, wakes: [], owner: [], own: [], thaw: [], nodes: [], queue: std.VecDeque.new(), parts: [], todo: std.VecDeque.new(), names: Map.new(), placed: roots(m), turns: 0, spent: 0.0,
+    }
+    for k in 0..s.actors.len() {
+        p.names.insert(s.actors[k].id.clone(), k.to_u32())
+        let x = Part {
+            list: s.actors[k].actions.clone(), names: [], phases: [], scribe: .None, read: 0, judged: 0, beast: m.rigs[m.actors[k].rig.to_u64()].beast.is_some(),
+            said: [], stops: [], by: [], open: [], hung: [], dirty: true, keyed: false, bad: false, faults: [], spent: 0.0,
+        }
+        for a in x.list {
+            // Of an animal only the start and the end of an action are known.
+            let phases: Vec<str> = if x.beast { ["start", "end"] } else { bm.act.phases(a) }
+            if bm.act.id_of(a) is .Some(id) {
+                x.names.push(.Some(p.b.values.len()))
+                for phase in phases {
+                    let _ = p.b.names.intern("$id.$phase")
+                    p.b.values.push(.None)
+                    p.b.screen.push(true)
+                }
+            } else { x.names.push(.None) }
+            x.phases.push(phases)
+        }
+        p.parts.push(x)
+        p.todo.push_back(k)
+    }
+    let moments = p.b.values.len()
+    // An id that is there twice is a fault of the scene.
+    if p.b.names.list.len() != moments { return .Some(faulty) }
+    let sums: Vec<Vec<Term>> = [[] for _ in p.b.values]
+    let _ = collect(v, takes, mut p.b, mut sums, mut quiet)
+    for _ in p.b.values { p.wakes.push([]); p.owner.push(-1); p.own.push(0.0); p.thaw.push(false) }
+    for i in 0..sums.len() {
+        if !sums[i].is_empty() { p.nodes.push(Node { terms: sums[i].clone(), place: .Beat { i }, value: .None }) }
+    }
+    p.refer(v)
+    for i in 0..p.nodes.len() {
+        for x in p.nodes[i].terms { if x is .Beat { name, .. } && p.b.names.index.lookup(name) is .Some(k) { p.wakes[k.to_u64()].push(i) } }
+        p.queue.push_back(i)
+    }
+    for k in 0..p.parts.len() { p.freezes(k) }
+    p.wind()
+    for k in 0..p.parts.len() { for j in 0..p.parts[k].list.len() { p.stated(k, j) } }
+    let most = 1000 + 64 * (p.nodes.len() + p.parts.len())
+    while p.turns < most {
+        p.turns += 1
+        if p.queue.pop_front() is .Some(i) { p.settle(i, v, mut s); continue }
+        if p.todo.pop_front() is .Some(k) {
+            p.act(k, s, m)
+            // Too much to act, which the scene is refused for.
+            if p.spent > bm.act.MAX_SCENE { return .Some(p.told(moments, false, true)) }
+            continue
+        }
+        if !p.parts.any({ x => x.keyed }) { return .Some(p.told(moments, !p.parts.any({ x => x.bad }), true)) }
+        // Keys that move an actor change what its actions build on. They are read together.
+        let .Some(next) = bm.check.skeleton(s) else { return .Some(p.told(moments, false, true)) }
+        m = next
+        p.placed = roots(m)
+        for k in 0..p.parts.len() {
+            if !p.parts[k].keyed { continue }
+            p.parts[k].keyed = false
+            p.restart(k)
+            p.wake(k)
+        }
+    }
+    .Some(p.told(moments, true, false))
+}
