@@ -23,14 +23,37 @@ priv fn matches(r: bm.model.Rig, left: i32, right: i32) -> bool {
     true
 }
 
-priv fn picture(r: bm.model.Rig, part: i32, mirror: bool) -> bm.model.Picture {
-    let p = bm.model.Picture { part, mirror }
-    if part < 0 { return p }
+/// Only distinct art needs a bounds scan. Budget the scan before walking
+/// paths or strokes. Triangle comparisons can recur for each view pair.
+priv struct Pictures {
+    centres: Map<i32, bm.num.Vec2>
+    left: u64
+}
+
+priv fn Pictures.pay(mut p: Pictures, cost: u64) -> bool {
+    if cost > p.left { return false }
+    p.left -= cost
+    true
+}
+
+priv fn Pictures.get(mut p: Pictures, r: bm.model.Rig, part: i32, mirror: bool) -> Option<bm.model.Picture> {
+    if part < 0 { return .Some(bm.model.Picture { part, mirror }) }
     let a = r.parts[part.to_u64()].attachment
-    let b = bm.eval.part_box(a)
-    if a is .Mesh { mesh, .. } { for v in r.meshes[mesh.to_u64()].vertices { b = b.add(v.x, v.y, 0.0) } }
-    if b.valid { p.x = (b.x0 + b.x1) * (if mirror { -0.5 } else { 0.5 }); p.y = (b.y0 + b.y1) * 0.5 }
-    p
+    if a is .Mesh { mesh, .. } && !p.pay(r.meshes[mesh.to_u64()].triangles.len()) { return .None }
+    let c = if p.centres.lookup(part) is .Some(found) { found } else {
+        match a {
+            .Mesh { mesh, .. } => { if !p.pay(r.meshes[mesh.to_u64()].vertices.len()) { return .None } }
+            .Shape { parts, .. } => { for s in parts { if !p.pay(1 + s.path.cmds.len()) { return .None } } }
+            .Brush { strokes } => { for s in strokes { if !p.pay(1 + s.points.len()) { return .None } } }
+            _ => {}
+        }
+        let b = bm.eval.part_box(a)
+        if a is .Mesh { mesh, .. } { for v in r.meshes[mesh.to_u64()].vertices { b = b.add(v.x, v.y, 0.0) } }
+        let c = if b.valid { bm.num.vec2((b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5) } else { bm.num.vec2(0.0, 0.0) }
+        p.centres.insert(part, c)
+        c
+    }
+    .Some(bm.model.Picture { part, mirror, x: if mirror { -c.x } else { c.x }, y: c.y })
 }
 
 priv fn parent_axes(frames: Vec<bm.pose.Frame>, b: bm.model.BoneRest) -> bm.pose.Mat3 {
@@ -51,7 +74,7 @@ priv fn reflected(mut n: Notes, r: bm.model.Rig, frames: Vec<bm.pose.Frame>, sou
     d.yaw = bm.num.Rad.check(-d.yaw) ?? 0.0
 }
 
-priv fn directions(mut n: Notes, q: bm.spec.Turnaround, rn: RigNames, r: bm.model.Rig, at: str) -> Option<bm.model.Atlas> {
+priv fn directions(mut n: Notes, q: bm.spec.Turnaround, rn: RigNames, r: bm.model.Rig, at: str, limit: u64 = 16000000) -> Option<bm.model.Atlas> {
     let count = q.views.len()
     let sets = std.num.max(1u64, r.skin_sets.len())
     if count > 32 || count * sets * r.slots.len() > 131072 {
@@ -91,7 +114,8 @@ priv fn directions(mut n: Notes, q: bm.spec.Turnaround, rn: RigNames, r: bm.mode
         bm.pose.forward(r, bm.pose.held(r), [bm.pose.Bone.rest(b) for b in r.bones], svg.tf_identity(), mut frames)
     }
     let views: Vec<bm.model.Direction> = []
-    let work: u64 = 0
+    let pictures = Pictures { centres: Map.new(), left: limit }
+    let expensive = "more than 16 million skin lookups, points and triangles across this turnaround"
     for (a, source, mirrored) in ring {
         let id = q.views[source].id
         let name = rn.attachments.index.lookup(id) ?? 0
@@ -120,24 +144,23 @@ priv fn directions(mut n: Notes, q: bm.spec.Turnaround, rn: RigNames, r: bm.mode
         }
         let parts: Vec<bm.model.Picture> = []
         for set in 0..sets {
-            if set < r.skin_sets.len() { work += r.skin_sets[set].len() * r.slots.len() }
+            let lookups = if set < r.skin_sets.len() { r.skin_sets[set].len() + 1 } else { 1 }
+            if !pictures.pay(lookups * r.slots.len()) { n.err(.OutOfRange, "$at/views", expensive); return .None }
             for i in 0..r.slots.len() {
                 let slot = if mirrored { pairs[i] } else { i.to_u32() }
                 let p = bm.eval.lookup(r, set.to_u32(), slot, name)
                 let flip = mirrored
                 if p < 0 && q.mirror && a < 0.0 && !mirrored {
                     for v in q.views {
-                        if v.at == -a { p = bm.eval.lookup(r, set.to_u32(), pairs[i], rn.attachments.index.lookup(v.id) ?? 0); flip = true }
+                        if v.at == -a {
+                            if !pictures.pay(lookups) { n.err(.OutOfRange, "$at/views", expensive); return .None }
+                            p = bm.eval.lookup(r, set.to_u32(), pairs[i], rn.attachments.index.lookup(v.id) ?? 0)
+                            flip = true
+                        }
                     }
                 }
-                if p >= 0 && r.parts[p.to_u64()].attachment is .Mesh { mesh, .. } {
-                    work += r.meshes[mesh.to_u64()].vertices.len() + r.meshes[mesh.to_u64()].triangles.len()
-                }
-                if work > 16000000 {
-                    n.err(.OutOfRange, "$at/views", "more than 16 million skin lookups and mesh corners across this turnaround")
-                    return .None
-                }
-                parts.push(picture(r, p, flip))
+                let .Some(pic) = pictures.get(r, p, flip) else { n.err(.OutOfRange, "$at/views", expensive); return .None }
+                parts.push(pic)
             }
         }
         views.push(bm.model.Direction { at: bm.num.rad(a), rest, order, parts })
