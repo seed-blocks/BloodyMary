@@ -1,0 +1,30 @@
+namespace bm.check
+
+const TWO: str = "{\"canvas\":{\"width\":200,\"height\":200,\"fps\":10},\"duration\":300,\"captions\":true,\"lines\":[{\"id\":\"a\",\"start\":10,\"text\":\"One two three four five six seven eight nine ten eleven twelve thirteen fourteen\"},{\"id\":\"b\",\"gap\":0,\"text\":\"Then this\"}]ASSETS}"
+
+/// The text that the captions show at a tick.
+fn shown(s: bm.spec.Scene, tick: i64) -> str {
+    let rig = s.rigs[s.rigs.len() - 1]
+    let name = ""
+    for k in s.actors[s.actors.len() - 1].keys {
+        if k.t <= tick && k.slots.lookup("text") is .Some(p) { name = p.attachment ?? "" }
+    }
+    for p in rig.skins[0].parts { if p.slot == "text" && p.name == name && p.shape is .Text { text, .. } { return text.clone() } }
+    ""
+}
+
+test "captions show each line while it is spoken, two rows at a time, in the font of the scene" {
+    let s = bm.spec.parse(TWO.replace("ASSETS", ",\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}]"))?
+    let c = captioned(s, bm.voice.Takes.none())
+    let spans = bm.voice.spans(s, bm.voice.wants_of(s), bm.voice.Takes.none())
+    let end = spans[1].start
+    assert shown(c, 9) == "" && shown(c, 10).starts_with("One two") && !shown(c, 10).contains("fourteen") && shown(c, end - 1).ends_with("fourteen")
+    for t in 10..end { assert shown(c, t).split("\n").len() <= 2 }
+    assert shown(c, end) == "Then this" && shown(c, end + spans[1].length) == ""
+    assert c.layers[c.layers.len() - 1].space is .Screen
+}
+
+test "captions without a font are an error that says what to add" {
+    let c = compile(bm.spec.parse(TWO.replace("ASSETS", ""))?, Assets.none())
+    assert c.model is .None && c.notes[0].code == .BadAsset && c.notes[0].path == "/captions"
+}
