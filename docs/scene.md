@@ -6,11 +6,12 @@ A scene is one JSON file. `bm` checks it, tells you where everything is, and ren
 bm new humanoid -o scene.json          # a character with a walk, faces and two skins
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
+bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
 bm render scene.json -o out.mp4
 ```
 
-Work in that order: **check, pose, sheet, render**. `bm schema` prints the full JSON Schema.
+Work in that order: **check, pose, critique, sheet, render**. `bm schema` prints the full JSON Schema.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
 
@@ -197,7 +198,40 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
 | `empty_scene` | a warning: there is nothing to see |
 
-Exit codes: 0 done, 1 invalid scene or file, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something. With `--json`, an error is one JSON object.
+Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something. With `--json`, an error is one JSON object.
+
+## Notes from `bm critique`
+
+`bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `foot_slide` | a foot moves along the ground, or along the support its contact names | move the actor at the clip's speed, or pin the foot with `contacts` |
+| `pop` | a part jumps for one tick, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
+| `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
+| `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
+| `slouch` | the line from hip to head leans over 20 degrees in a walk or a stand | bring the spine angles closer to upright |
+| `bent_knees`, `stiff_legs` | the standing knee never gets nearly straight; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
+| `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
+| `frozen` | a large figure does not move for 24 ticks | loop a clip that breathes, or add a blink |
+| `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
+| `off_screen`, `tiny` | the camera misses the figure, its head or its feet; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
+| `unread` | an attachment, expression or skin shows for under 3 ticks | hold it for 3 ticks |
+| `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
+
+`--strict` exits with 1 when there is a fault, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
+
+`--json` adds `metrics` for each character. Lengths are in leg lengths, so rigs compare, and a number that the scene does not show is null.
+
+| Field | Meaning |
+|---|---|
+| `legs`, `leg_length` | how many were found, and their length in pixels |
+| `stride`, `cadence` | landing to landing of one foot, and steps a minute |
+| `contact` | share of the time that a foot is down while the actor travels; about 0.6 in a walk, under 0.5 in a run |
+| `mean_speed`, `top_speed` | leg lengths a second |
+| `hip_rise` | how far the hip goes up and down within a step |
+| `lean` | mean degrees from hip to head off the vertical, positive to the right |
+| `in_frame` | share of its visible ticks that the actor is on screen |
 
 ## Rendering
 
