@@ -1589,7 +1589,7 @@ The top of a liquid at rest at `y`. With `to` it rises or falls there in `durati
 - **height**! number, -10000 to 10000 [px]: from the middle to the crest
 - **length** number `= 300.0`, 4 to 100000 [px]: from crest to crest
 - **speed** number `= 3.0`, -1000 to 1000 [px/tick]: to the right
-- **phase** number `= 0.0`, -1e6 to 1e6 [share]: where in its cycle it begins
+- **phase** number `= 0.0`, -1e6 to 1e6 [deg]: where in its cycle it begins
 
 ## Splash
 
