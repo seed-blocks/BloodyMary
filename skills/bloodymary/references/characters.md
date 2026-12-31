@@ -13,6 +13,7 @@ Contents: [Make one](#make-one) · [Move](#move) · [Gestures](#gestures) · [Fa
 - `cast` draws somebody from a kind and a seed; `docs/scene.md`, The short way, lists kinds, hair, clothes, builds, places, looks and shots. Keep the seed to have the same person in the next film.
 - Whoever talks to us and stays is built from the front (`"view": "front"`), close when alone. `"view": "side"` for profile.
 - `"prop": "chair"` makes an actor a thing, `"holds": "book"` puts one in the hand, and `ahead` starts an actor in the middle of what it does.
+- A ball, a cup, a hat in the air: `"flights"` on the thing and the shot `flight`; `examples/studio/trick.json` has a flick, a volley and a goal.
 - Shots in one line: `{"type": "two", "on": ["ana", "rex"]}`, `close`, `push_in`, `follow`, `eyes`, `impact`, `slow`.
 
 The older way, for a figure whose every part you want to change:
