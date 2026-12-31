@@ -1,0 +1,176 @@
+namespace bmcli.library_tests
+
+const REST: str = "\"canvas\":{\"width\":40,\"height\":40},\"duration\":2,\"layers\":[{\"id\":\"l\"}]"
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(bmcli.library.folder_of(path))?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+fn picture(shade: u8) -> Vec<u8> {
+    image.png_encode(image.Image { w: 2, h: 2, pixels: Vec.filled(16, shade) }) ?? []
+}
+
+/// A rig that shows one picture.
+fn rig(id: str, path: str) -> str {
+    let shape = "{\"type\":\"sprite\",\"asset\":\"$id-pic\"}"
+    "{\"assets\":[{\"id\":\"$id-pic\",\"type\":\"image\",\"path\":\"$path\"}],\"rigs\":[{\"id\":\"$id\",\"bones\":[{\"id\":\"a\",\"length\":9}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":$shape}]}]}"
+}
+
+fn using(what: str, rig: str) -> str {
+    "{\"use\":[$what],$REST,\"actors\":[{\"id\":\"x\",\"rig\":\"$rig\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":20,\"y\":20}]}]}"
+}
+
+fn add(file: str, move name: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
+    bmcli.shelf.add(bmcli.LibAdd { file: file.clone(), name, about: .None, json: false, lib: .Some("/lib"), global: false })?
+}
+
+/// The notes of a scene, compiled.
+fn check(path: str) -> bm.check.Compiled needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
+    bmcli.command.checked(bmcli.library.open(path, .Some("/lib"))?)
+}
+
+fn blobs() -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("/lib/blobs") ?? []).len() }
+
+test "an item comes from the first folder that has it, and then from the binary" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        std.sys.Env.Test.set("BM_LIB", "/env")
+        std.sys.Env.Test.set("HOME", "/me")
+        let dirs = bmcli.library.folders(.Some("/flag"), "/work")
+        assert dirs == ["/flag", "/env", "/work/.bm/lib", "/me/.bm/lib"]
+        for d in dirs { put("$d/items/stick/@1.json", "{}")? }
+        for i in 0..dirs.len() {
+            let .Some(f) = bmcli.library.find(dirs, bmcli.library.Ref { id: "stick", version: 0 })? else { assert false; return }
+            assert f.root == dirs[i]
+            std.sys.Fs.remove_tree("${dirs[i]}/items")?
+        }
+        let .Some(last) = bmcli.library.find(dirs, bmcli.library.Ref { id: "stick", version: 0 })? else { assert false; return }
+        assert last.text.contains("upper_arm_l")
+    }
+}
+
+test "a crafted name reaches nothing outside the folders" {
+    for bad in ["../x", "/etc/x", "a//b", "a/../b", ".x", "a/.x", "Hero", "a\\b", "", "x@0", "x@", "x@1/../y", "x@99999999999"] {
+        assert bmcli.library.parse_ref(bad) is .None
+    }
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/secret.json", rig("cat", "p.png"))?
+        std.sys.Fs.write("/secret.png", picture(9))?
+        // A use that leaves the scene's folder, by every way in.
+        put("/work/sub/pack.json", "{\"use\":[\"../../secret.json\"]}")?
+        for (from, file) in [("../secret.json", ""), ("/secret.json", ""), ("lib:../../secret", ""), ("sub/pack.json", "sub/pack.json")] {
+            put("/work/s.json", using("\"$from\"", "cat"))?
+            let c = check("/work/s.json")?
+            assert c.model.is_none() && c.notes.len() == 1 && c.notes[0].path == "/use/0" && c.notes[0].file == file
+        }
+        // An item that was put in the library by hand and names a file above it.
+        put("/lib/items/cat/@1.json", rig("cat", "../../../secret.png"))?
+        put("/work/s.json", using("\"lib:cat\"", "cat"))?
+        let c = check("/work/s.json")?
+        assert c.notes.len() == 1 && c.notes[0].code == .BadAsset && c.notes[0].file == "lib:cat@1"
+        put("/work/cat.json", rig("cat", "p.png"))?
+        std.sys.Fs.write("/work/p.png", picture(9))?
+        let out: Result<(), bmcli.Failure> = try add("/work/cat.json", .Some("../../out"))
+        assert out is .Err(_) && !std.sys.Fs.exists("/out")?
+    }
+}
+
+test "equal files are stored once, a changed item is a new version, and gc frees what is left over" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work")?
+        put("/work/cat.json", rig("cat", "a.png"))?
+        put("/work/dog.json", rig("dog", "b.png"))?
+        std.sys.Fs.write("/work/a.png", picture(9))?
+        std.sys.Fs.write("/work/b.png", picture(9))?
+        add("/work/cat.json", .None)?
+        add("/work/dog.json", .None)?
+        add("/work/cat.json", .None)?
+        assert blobs() == 1 && bmcli.library.versions("/lib", "cat")? == [1]
+        std.sys.Fs.write("/work/a.png", picture(200))?
+        add("/work/cat.json", .None)?
+        assert blobs() == 2 && bmcli.library.versions("/lib", "cat")? == [1, 2]
+        for (what, shade) in [("lib:cat@1", 9u8), ("lib:cat@2", 200), ("lib:cat", 200)] {
+            put("/work/s.json", using("\"$what\"", "cat"))?
+            let o = bmcli.library.open("/work/s.json", .Some("/lib"))?
+            assert o.files.files.lookup("cat-pic") == .Some(picture(shade)) && o.bytes > picture(shade).len()
+        }
+        // The dog still names the first picture.
+        bmcli.shelf.remove(bmcli.LibRemove { id: "cat", lib: .Some("/lib"), global: false })?
+        std.sys.Stdio.Capture.clear_stdout()
+        let sweep = bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false }
+        bmcli.shelf.sweep(sweep)?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(" ${picture(200).len()} bytes freed") && blobs() == 1
+        let kept = bmcli.library.catalog("/lib")?
+        assert kept == ["dog"]
+        // With an item that cannot be read, nothing is safe to remove.
+        std.sys.Fs.remove_tree("/lib/items/dog")?
+        put("/lib/items/bad/@1.json", "{\"assets\":")?
+        let stopped: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(sweep)
+        assert stopped is .Err(_) && blobs() == 1
+    }
+}
+
+test "removing an item leaves the items below its name" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/lib/items/city/@1.json", "{}")?
+        put("/lib/items/city/street/@1.json", "{}")?
+        bmcli.shelf.remove(bmcli.LibRemove { id: "city", lib: .Some("/lib"), global: false })?
+        assert bmcli.library.catalog("/lib")? == ["city/street"]
+        bmcli.shelf.remove(bmcli.LibRemove { id: "city/street@1", lib: .Some("/lib"), global: false })?
+        assert !std.sys.Fs.exists("/lib/items/city")?
+    }
+}
+
+test "what is kept needs nothing else, and what is wrong is not kept" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/work/base.json", "{\"beats\":{\"hit\":4},\"rigs\":[{\"id\":\"cat\",\"bones\":[{\"id\":\"a\",\"length\":9}],\"skins\":[{\"id\":\"default\"}],\"clips\":[{\"id\":\"c\",\"duration\":\"hit+1\",\"keys\":[]}]}]}")?
+        put("/work/tom.json", "{\"use\":[\"base.json\"],\"rigs\":[{\"id\":\"tom\",\"extends\":\"cat\",\"scale\":2}]}")?
+        add("/work/tom.json", .None)?
+        std.sys.Fs.remove_tree("/work")?
+        put("/work/s.json", using("\"lib:tom\"", "tom"))?
+        let .Some(m) = check("/work/s.json")?.model else { assert false; return }
+        assert m.rigs[0].bones[0].length == 18.0 && m.rigs[0].clips[0].duration == 5.0
+        for wrong in ["{\"rigs\":[{\"id\":\"mog\"}]}", "{\"rigs\":[{\"id\":\"mog\",\"extends\":\"cat\"}]}", "{\"motions\":[{\"id\":\"mog\",\"duration\":4,\"keys\":[{\"t\":0,\"ik\":{\"paw\":{\"x\":1}}}]}]}"] {
+            put("/work/w.json", wrong)?
+            let got: Result<(), bmcli.Failure> = try add("/work/w.json", .None)
+            assert got is .Err(_)
+        }
+        assert bmcli.library.catalog("/lib")? == ["tom"]
+        put("/work/w.json", "{\"motions\":[{\"id\":\"dip\",\"duration\":4,\"keys\":[{\"t\":0,\"bones\":{\"hip\":{\"y\":0.1}}}]}]}")?
+        add("/work/w.json", .None)?
+        assert bmcli.library.catalog("/lib")? == ["dip", "tom"]
+    }
+}
+
+test "a bundle is the same scene without the library, and a scene that uses it is far smaller" {
+    let cast = "{\"use\":[\"lib:humanoid\",\"lib:cat\"],\"canvas\":{\"width\":640,\"height\":360},\"duration\":48,\"layers\":[{\"id\":\"main\"}],\"rigs\":[{\"id\":\"ana\",\"extends\":\"humanoid\",\"palette\":{\"top\":\"#2a9d8f\"}},{\"id\":\"kid\",\"extends\":\"humanoid\",\"scale\":0.6,\"bones\":{\"head\":{\"scale\":1.4}}}],\"actors\":[{\"id\":\"ana\",\"rig\":\"ana\",\"layer\":\"main\",\"play\":[{\"clip\":\"walk\"}]},{\"id\":\"kid\",\"rig\":\"kid\",\"layer\":\"main\",\"play\":[{\"clip\":\"idle\"}]},{\"id\":\"cat\",\"rig\":\"cat\",\"layer\":\"main\"}]}"
+    let whole = ""
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/work/cat.json", rig("cat", "p.png"))?
+        std.sys.Fs.write("/work/p.png", picture(77))?
+        add("/work/cat.json", .None)?
+        put("/work/s.json", cast)?
+        bmcli.shelf.bundle(bmcli.Bundle { scene: "/work/s.json", out: "/work/whole.json", json: false, lib: .Some("/lib") })?
+        whole = std.sys.Fs.read_text("/work/whole.json")?
+    }
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        put("/other/whole.json", whole)?
+        let .Some(m) = check("/other/whole.json")?.model else { assert false; return }
+        assert m.rigs.len() == 3 && m.images[0].file == picture(77)
+    }
+    assert whole.len() > 80 * cast.len()
+}
+
+test "gc removes nothing when it cannot see what the items name" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/work/cat.json", rig("cat", "a.png"))?
+        std.sys.Fs.write("/work/a.png", picture(9))?
+        add("/work/cat.json", .None)?
+        // The folder of items is there and cannot be listed.
+        std.sys.Fs.remove_tree("/lib/items")?
+        put("/lib/items", "x")?
+        let got: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false })
+        let .Err(e) = got else { assert false; return }
+        assert e.exit == bmcli.IO && blobs() == 1
+    }
+}

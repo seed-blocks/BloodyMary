@@ -221,3 +221,74 @@ test "wrong springs are named" {
     for i in 0..9 { crowd.push(",{\"id\":\"c$i\",\"rig\":\"r\",\"layer\":\"l\"}") }
     assert notes(scene(9, "", "", crowd).replace("\"duration\":200", "\"duration\":1000000"))?[0].path == "/duration"
 }
+
+/// `n` ropes of one link, and `n` connectors from each rope to the next, before or after the ropes.
+fn net(n: u64, first: bool) -> str {
+    let (ropes, spans) = ("", "")
+    let (springs, connectors) = ("", "")
+    for i in 0..n {
+        ropes.push(",{\"id\":\"r$i\",\"parent\":\"post\",\"x\":$i,\"length\":10}")
+        spans.push(",{\"id\":\"c$i\",\"length\":1},{\"id\":\"d$i\",\"parent\":\"c$i\",\"length\":5}")
+        let comma = if i == 0 { "" } else { "," }
+        springs.push("$comma{\"id\":\"s$i\",\"bones\":[\"r$i\"],\"stiffness\":0.1}")
+        connectors.push("$comma{\"bone\":\"c$i\",\"from\":\"r$i\",\"to\":\"r${(i + 1) % n}\"}")
+    }
+    let bones = if first { "$spans$ropes" } else { "$ropes$spans" }
+    "{\"canvas\":{\"width\":640,\"height\":480},\"duration\":100,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"post\",\"length\":20}$bones],\"skins\":[{\"id\":\"default\"}],\"springs\":[$springs],\"connectors\":[$connectors]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":0},{\"t\":20,\"x\":200}]}]}"
+}
+
+fn same(a: bm.pose.Vec3, b: bm.pose.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+@timeout(ms: 20000)
+test "connectors span springs, however many there are" {
+    for first in [true, false] {
+        let p = ready(net(4, first))?
+        let f = shot(p, 15.0)
+        let names = p.model.rigs[0].bone_names
+        for c in p.model.rigs[0].connectors {
+            let b = f.actors[0].bones
+            assert same(b[c.bone.to_u64()].start, b[c.from_bone.to_u64()].tip)
+            assert same(b[c.bone.to_u64()].tip, b[c.to_bone.to_u64()].tip)
+            let id = names[c.bone.to_u64()].replace("c", "d")
+            let hung = names.find_index { q => q == id } ?? 0
+            assert same(b[hung].start, b[c.bone.to_u64()].tip)
+        }
+    }
+    // Placing the whole rig again for each spring and connector would take minutes here.
+    let p = ready(net(340, true))?
+    assert p.tracks[0].len() == 340
+}
+
+test "a rigid bone below the middle of a deep view keeps its angle" {
+    let text = scene(1, ",\"stiffness\":1,\"gravity\":0", "", actor(""))
+        .replace("{\"id\":\"r0\",\"parent\":\"post\",\"length\":10,\"angle\":180}", "{\"id\":\"r0\",\"y\":100,\"length\":100,\"yaw\":-30}")
+        .replace("\"springs\":", "\"perspective\":{\"strength\":1,\"distance\":100},\"springs\":")
+    let p = ready(text)?
+    let to = tip(p, shot(p, 5.0), 0, 1)
+    assert to.dist(bm.num.vec2(173.2050808, 200.0)) < 0.001
+}
+
+test "a rigid spring is the keyed pose in depth too, and a free one still hangs down" {
+    // Each bone leaves the plane, off the middle of the view.
+    for (spring, rigid) in [
+        (",\"stiffness\":1,\"gravity\":0", true), (",\"stiffness\":0.9,\"gravity\":0", true),
+        (",\"stiffness\":0,\"bend\":0", false),
+    ] {
+        for flip in [false, true] {
+            let text = scene(4, spring, ",\"yaw\":-20,\"z\":2", actor(",\"keys\":[{\"t\":0,\"x\":200,\"y\":100,\"flip_x\":$flip}]"))
+                .replace("\"angle\":180", "\"angle\":130")
+                .replace("\"springs\":", "\"perspective\":{\"strength\":1,\"distance\":100},\"springs\":")
+            let p = ready(text)?
+            let f = shot(p, 5.0)
+            for b in 1..5u64 {
+                let g = f.actors[0].bones[b]
+                if rigid { assert bm.num.abs(bm.num.shortest(g.m.heading(), p.rigs[0].rest[b].m.heading())) < 0.0000001 }
+            }
+            if !rigid {
+                let (from, to) = (tip(p, f, 0, 0), tip(p, f, 0, 3))
+                assert to.y > from.y + 10.0
+                assert bm.num.abs(to.x - from.x) < 1.0
+            }
+        }
+    }
+}

@@ -157,6 +157,11 @@ pub struct Rig {
     perspective: Option<Perspective> = .None
     @std.Json(omit_empty)
     speech: Option<Speech> = .None
+    @std.Json(omit_empty)
+    roles: Option<Roles> = .None
+    /// Makes the whole rig larger or smaller: bones, art, and the places in its poses and clips.
+    @std.Json(omit_empty)
+    scale: Option<f64> = .None
 }
 
 @derive(Copy, std.Json, std.JsonSchema)
@@ -184,6 +189,12 @@ pub struct Bone {
     inherit_angle: bool = true
     @std.Json(rename: "static")
     fixed: bool = false
+    /// Makes this bone, its art and all that hangs on it larger or smaller.
+    @std.Json(omit_empty)
+    scale: Option<f64> = .None
+    /// The length that the art was drawn for, when that is not `length`. The art stretches to fit.
+    @std.Json(omit_empty)
+    drawn: Option<f64> = .None
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -343,7 +354,7 @@ pub enum Tip { Round, Chalk, Bristle, Sponge }
 
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
-pub enum AngleMode { Fixed, Direction }
+pub enum AngleMode { Fixed, Direction, Tilt }
 
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
@@ -395,7 +406,8 @@ pub struct Brush {
 @derive(std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
 pub struct Stroke {
-    /// Each point is `[x, y]` or `[x, y, pressure]`.
+    /// Each point is `[x, y]`, `[x, y, pressure]` or `[x, y, pressure, tilt]`, where `tilt` is the way
+    /// that the pen leans, in degrees. The `tilt` angle mode needs it.
     points: Vec<Vec<f64>>
     brush: Brush
 }
@@ -545,6 +557,104 @@ pub struct Key {
     ik: Map<str, IkPose> = Map.new()
 }
 
+// ---- acting ----
+
+/// Bones and IK chains by what they do, so that an action works on any rig that faces right.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Roles {
+    hip: str
+    spine: str
+    chest: str
+    @std.Json(omit_empty)
+    neck: Option<str> = .None
+    head: str
+    /// IK chains: `f` is the near or leading side, `b` the other.
+    hand_f: str
+    hand_b: str
+    foot_f: str
+    foot_b: str
+    /// A bone that is held in the front hand.
+    @std.Json(omit_empty)
+    weapon: Option<str> = .None
+    /// From the ankle down to the ground. Without it, the height of the ankle at rest.
+    @std.Json(omit_empty)
+    sole: Option<f64> = .None
+}
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Style { Walk, Run, Sneak, March, Sprint }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Facing { Left, Right }
+
+/// The front or the back one of a pair.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Limb { F, B }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Air { Tuck, Arch, Reach, Flip }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Cut { Down, Up, Across }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Origin { Front, Back }
+
+/// The ground is at `y` where the actor is at `x`.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Ground { x: f64, y: f64 }
+
+/// One line of acting. Without `start` it begins when the one before it in the list ends.
+/// `duration` stretches every phase, and `intensity` 0 to 2 makes the poses smaller or larger.
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "type", rename_all: "snake_case", deny_unknown_fields)
+pub enum Action {
+    Move {
+        start: Option<i64> = .None, duration: Option<i64> = .None, @std.Json(rename: "from") origin: Option<f64> = .None,
+        to: f64, style: Style = .Walk, speed: f64 = 1.0, lean: f64 = 0.0, energy: f64 = 1.0,
+        face: Option<Facing> = .None, path: Vec<Ground> = []
+    }
+    Dash {
+        start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, to: f64,
+        face: Option<Facing> = .None
+    }
+    /// `height` is the rise in pixels.
+    Jump {
+        start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, to_x: Option<f64> = .None,
+        to_y: Option<f64> = .None, height: Option<f64> = .None, air: Air = .Tuck, face: Option<Facing> = .None
+    }
+    Idle { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Land { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Crouch { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Draw { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Sheathe { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Slash {
+        start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, direction: Cut = .Down,
+        hand: Limb = .F, heavy: bool = false
+    }
+    Thrust { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, hand: Limb = .F }
+    Block { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Punch { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, hand: Limb = .F }
+    Kick { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, foot: Limb = .B }
+    Slam { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    Hit {
+        start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0,
+        @std.Json(rename: "from") origin: Origin = .Front, force: f64 = 1.0
+    }
+    Fall { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    GetUp { start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    /// Stops the actor for `duration` ticks. Everything after it on this actor comes that much later.
+    Freeze { start: i64, duration: i64 }
+}
+
 // ---- actors ----
 
 @derive(std.Json, std.JsonSchema)
@@ -596,6 +706,10 @@ pub struct Actor {
     keys: Vec<Key> = []
     @std.Json(omit_empty)
     play: Vec<Play> = []
+    @std.Json(omit_empty)
+    actions: Vec<Action> = []
+    /// Breathe and shift a little whenever no action runs, from the first one on.
+    settle: bool = true
     @std.Json(omit_empty)
     contacts: Vec<Contact> = []
     @std.Json(omit_empty)
@@ -873,6 +987,10 @@ pub struct Emitter {
     look: Look = .Disc
     blend: Blend = .Normal
     turbulence: f64 = 0.0
+    /// Ticks over which a `burst` is born.
+    jitter: f64 = 0.0
+    /// Particles stay where they were born. Without it they go along with the target.
+    trail: bool = true
     source: Source = .Point
     @std.Json(omit_empty)
     outline: Option<str> = .None
@@ -888,20 +1006,53 @@ pub struct Emitter {
     spin: Vec<f64> = []
 }
 
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum BlurMode { Gaussian, Directional, Zoom, Radial }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum GlowMode { Outer, Inner, Both }
+
+/// Where a glow takes its colour from.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum GlowSource { Color, Artwork }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum ShadowMode { Outer, Inner }
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum OutlineMode { Outside, Inside, Center }
+
+/// `color` keeps the brightness of the art.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum TintBlend { Normal, Multiply, Screen, Overlay, Color, Add }
+
 @derive(std.Json, std.JsonSchema)
 @std.Json(tag: "type", rename_all: "lowercase", deny_unknown_fields)
 pub enum Filter {
-    Blur { radius: f64 = 4.0 }
+    /// `angle` is for `directional`. `center_x, center_y` are shares of the canvas, for `zoom` and `radial`.
+    Blur { radius: f64 = 4.0, mode: BlurMode = .Gaussian, angle: f64 = 0.0, center_x: f64 = 0.5, center_y: f64 = 0.5 }
+    /// `core_mix` moves the colour to `core_color` where the glow is strongest.
     Glow {
         color: str = "#66ccff", radius: f64 = 12.0, intensity: f64 = 0.8, spread: f64 = 0.0,
-        falloff: f64 = 1.0, blend: Blend = .Normal
+        falloff: f64 = 1.0, blend: Blend = .Normal, mode: GlowMode = .Outer, core_color: str = "#ffffff",
+        core_mix: f64 = 0.0, source: GlowSource = .Color
     }
     Shadow {
         color: str = "#000000", radius: f64 = 8.0, offset_x: f64 = 8.0, offset_y: f64 = 8.0,
-        opacity: f64 = 0.5, spread: f64 = 0.0
+        opacity: f64 = 0.5, spread: f64 = 0.0, mode: ShadowMode = .Outer
     }
-    Outline { color: str = "#111111", width: f64 = 3.0, opacity: f64 = 1.0 }
-    Tint { color: str = "#66ccff", mix: f64 = 0.5, blend: Blend = .Normal }
+    /// `only` leaves out the art itself. `softness` blurs the line, in pixels.
+    Outline {
+        color: str = "#111111", width: f64 = 3.0, opacity: f64 = 1.0, mode: OutlineMode = .Outside,
+        rounded: bool = true, only: bool = false, softness: f64 = 0.0
+    }
+    Tint { color: str = "#66ccff", mix: f64 = 0.5, blend: TintBlend = .Normal }
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -909,20 +1060,23 @@ pub enum Filter {
 pub enum EffectKind {
     Explosion {
         style: ExplosionStyle = .Fireball, color: Option<str> = .None, size: f64 = 1.0,
-        intensity: f64 = 1.0, density: f64 = 1.0, debris: f64 = 1.0, smoke: f64 = 1.0
+        intensity: f64 = 1.0, density: f64 = 1.0, debris: f64 = 1.0, smoke: f64 = 1.0, sparks: bool = true,
+        dust: bool = true, flash: bool = true, ring: bool = true, fireball: bool = true
     }
     Aura {
         style: AuraStyle = .Fire, color: Option<str> = .None, size: f64 = 1.0,
-        intensity: f64 = 1.0, density: f64 = 1.0, turbulence: f64 = 1.0
+        intensity: f64 = 1.0, density: f64 = 1.0, turbulence: f64 = 1.0, width: f64 = 1.0, height: f64 = 1.0,
+        flames: bool = true, glow: bool = true, trail: bool = true, embers: bool = false, dust: bool = false
     }
     Beam {
         style: BeamStyle = .Energy, color: Option<str> = .None, width: f64 = 16.0,
-        charge: f64 = 12.0, travel: f64 = 6.0, wobble: f64 = 1.0, sparks: f64 = 1.0, aim: Target
+        charge: f64 = 12.0, travel: f64 = 6.0, wobble: f64 = 1.0, sparks: f64 = 1.0,
+        arcs: i64 = 3, aim: Target
     }
     Smoke {
         style: SmokeStyle = .Soft, color: Option<str> = .None, amount: f64 = 3.0, size: Option<f64> = .None,
         opacity: Option<f64> = .None, rise: f64 = 1.2, direction: f64 = -90.0, wind: f64 = 0.0, life: f64 = 60.0,
-        spread: f64 = 12.0, growth: f64 = 3.0, turbulence: f64 = 1.0
+        spread: f64 = 12.0, growth: f64 = 3.0, turbulence: f64 = 1.0, count: f64 = 0.0
     }
     Emitter { emitters: Vec<Emitter> }
     /// Earlier poses of the target actor, with all that hangs on it, drawn below it.
@@ -940,12 +1094,29 @@ pub struct Effect {
     layer: str
     place: Place = .Front
     seed: i64 = 1
+    /// Particles run this many times as fast.
+    time_scale: f64 = 1.0
+    /// Ticks from `start` to the first particle.
+    delay: f64 = 0.0
+    /// Particles move on every tick, on twos or on threes.
+    step: i64 = 1
+    /// Mixes the id and the actor into the seed, so that copies look different.
+    unique: bool = false
+    /// The effect is in full swing when it starts.
+    prefill: bool = false
+    /// How much of the effect shows, 0 to 1. A filter is mixed with the art that it was given.
+    strength: f64 = 1.0
+    /// Ticks to grow to `strength` after the start, and to shrink from it before the end.
+    fade_in: f64 = 0.0
+    fade_out: f64 = 0.0
     kind: EffectKind
 }
 
-pub fn schema() -> std.json.Value { bm.beats.describe(std.JsonSchema.json_schema<Scene>()) }
+/// The JSON Schema of scene files, with the beats, packs and variants that are gone from a `Scene`.
+pub fn schema() -> std.json.Value { bm.pack.describe(bm.beats.describe(std.JsonSchema.json_schema<Scene>())) }
 
-/// Decodes a scene whose ticks are all numbers. `bm.beats.read` also takes beats.
+/// Decodes a scene that is written out in full. `bm.beats.read` also takes beats, and `bm.pack.merge`
+/// takes scenes that use packs.
 pub fn parse(text: str) -> Scene fails { std.json.Bad } { std.json.decode<Scene>(text)? }
 
 pub fn write(s: Scene) -> str { std.json.encode(s) }

@@ -8,7 +8,7 @@ const TICKS: [str; 5] = ["t", "start", "duration", "end", "every"]
 /// Objects whose members are named by the scene and hold text of their own.
 const NAMED: [str; 2] = ["palette", "slots"]
 
-const PATTERN: str = "^[A-Za-z_][A-Za-z0-9_]*(\\.end)?( *[+-] *[A-Za-z0-9_]+(\\.end)?)*$"
+const PATTERN: str = "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)?( *[+-] *[A-Za-z0-9_]+(\\.[A-Za-z_][A-Za-z0-9_]*)?)*$"
 const FORM: str = "write a beat and what to add to it, as in \"impact\", \"impact+12\" or \"burst-impact\""
 
 const MAX_TERMS: u64 = 16
@@ -18,12 +18,13 @@ const FAR: i64 = 1000000000000
 /// A scene as read. `scene` is absent when a beat is wrong, and `notes` then says why.
 pub struct Read { scene: Option<bm.spec.Scene>, notes: Vec<bm.check.Note> }
 
-/// The text is not a scene. The message says where.
-pub struct Malformed { message: str }
+/// The text is not a scene. The message says where. `path` is a JSON pointer to the value in which
+/// the decoder stopped, when its place in the text is lost.
+pub struct Malformed { message: str, path: str = "" }
 
 priv enum Term { Beat { name: str, minus: bool }, Ticks { n: i64 } }
 
-priv enum Fault { Form, Unknown { name: str }, Silent }
+priv enum Fault { Form, Far, Unknown { name: str }, Silent }
 
 priv struct Beats { names: bm.check.Names, values: Vec<Option<i64>> }
 
@@ -45,6 +46,36 @@ pub fn is_name(s: str) -> bool {
     true
 }
 
+/// Whether a field of this name holds a tick.
+pub fn is_tick(field: str) -> bool { among(TICKS, field) }
+
+/// Whether the members of a field are named by the scene, so that none of them is a tick.
+pub fn is_named(field: str) -> bool { among(NAMED, field) }
+
+/// The beats that a tick stands on.
+pub fn names_in(tick: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in terms(tick) ?? [] { if x is .Beat { name, .. } { out.push(name.clone()) } }
+    out
+}
+
+/// A tick with `prefix` before each beat that is in `names`.
+pub fn rename(tick: str, names: Vec<str>, prefix: str) -> str {
+    let .Some(list) = terms(tick) else { return tick.clone() }
+    let out = ""
+    for x in list {
+        match x {
+            .Ticks { n } => out.push(if n < 0 { "$n" } else { "+$n" }),
+            .Beat { name, minus } => {
+                if minus { out.push("-") } else if !out.is_empty() { out.push("+") }
+                if names.contains(name) { out.push(prefix) }
+                out.push(name)
+            }
+        }
+    }
+    out
+}
+
 /// The terms of `a+b-12`, which starts with a beat, or `.None` when the text is something else.
 priv fn terms(s: str) -> Option<Vec<Term>> {
     let out: Vec<Term> = []
@@ -54,9 +85,12 @@ priv fn terms(s: str) -> Option<Vec<Term>> {
         while i < s.len() && s.byte(i) == ' ' { i += 1 }
         let from = i
         while i < s.len() && word(s.byte(i)) { i += 1 }
-        // The end of a spoken line is a beat of its own.
         let named = is_name(s[from..i])
-        if named && s[i..].starts_with(".end") && (i + 4 == s.len() || !word(s.byte(i + 4))) { i += 4 }
+        // A moment within something longer, such as `hello.end` for a spoken line.
+        if named && i + 1 < s.len() && s.byte(i) == '.' && word(s.byte(i + 1)) && !digit(s.byte(i + 1)) {
+            i += 1
+            while i < s.len() && word(s.byte(i)) { i += 1 }
+        }
         let text = s[from..i].clone()
         if named { out.push(.Beat { name: text, minus }) } else {
             if out.is_empty() || text.is_empty() || text.len() > 9 { return .None }
@@ -87,12 +121,14 @@ priv fn Beats.sum(b: Beats, list: Vec<Term>) -> i64 fails { Fault } {
                 total += if minus { -v } else { v }
             }
         }
+        if total > FAR || total < -FAR { fail Fault.Far }
     }
-    std.num.min(std.num.max(total, -FAR), FAR)
+    total
 }
 
 priv fn note(b: Beats, f: Fault, text: str, move path: str, mut n: bm.check.Notes) {
     match f {
+        .Far => n.err(.OutOfRange, path, "\"$text\" is further than $FAR ticks away"),
         .Form => n.err(.OutOfRange, path, "\"$text\" is not a tick", FORM.clone()),
         .Unknown { name } => n.err(.UnknownRef, path, "there is no beat \"$name\"", b.names.near(name)),
         // The beat it stands on has a note of its own.
@@ -107,7 +143,7 @@ priv fn gather(v: std.json.Value, takes: bm.voice.Takes, mut n: bm.check.Notes) 
     if v.get_view("beats") is .Some(.Object { keys, values }) { named(keys, values, mut b, mut sums, mut n) }
     let first = sums.len()
     spoken(v, takes, mut b, mut sums)
-    settle(mut b, sums, first, mut n)
+    work_out(mut b, sums, first, mut n)
     b
 }
 
@@ -120,7 +156,10 @@ priv fn named(keys: buf<str>, values: buf<std.json.Value>, mut b: Beats, mut sum
         let sum: Vec<Term> = []
         let value: Option<i64> = values[i].as_i64()
         name_ok(keys[i], mut n)
-        if value is .Some(x) { value = .Some(std.num.min(std.num.max(x, -FAR), FAR)) }
+        if value is .Some(x) && (x > FAR || x < -FAR) {
+            note(b, .Far, "$x", at.clone(), mut n)
+            value = .None
+        }
         if values[i].as_str_view() is .Some(text) {
             match terms(text) {
                 .Some(list) => { sum = list.clone() }
@@ -170,7 +209,7 @@ priv fn Beats.pointer(b: Beats, i: u64, first: u64) -> str {
 }
 
 /// Works the sums out, in an order that has each beat after those it needs.
-priv fn settle(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check.Notes) {
+priv fn work_out(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check.Notes) {
     // Each beat waits for those it names, and the last one to come wakes it.
     let wakes: Vec<Vec<u64>> = [[] for _ in 0..sums.len()]
     let waits: Vec<u64> = Vec.filled(sums.len(), 0)
@@ -190,7 +229,14 @@ priv fn settle(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check.N
         let i = ready[next]
         next += 1
         if !sums[i].is_empty() {
-            let sum: Option<i64> = try b.sum(sums[i])
+            let sum: Option<i64> = .None
+            try { sum = .Some(b.sum(sums[i])?) } catch {
+                // The names that these stand for have notes of their own.
+                Fault.Far => note(b, .Far, b.names.list[i], "/beats/${bm.check.esc(b.names.list[i])}", mut n),
+                Fault.Form => sum = .None,
+                Fault.Unknown { .. } => sum = .None,
+                Fault.Silent => sum = .None,
+            }
             b.values[i] = sum
         }
         for k in wakes[i] {
@@ -224,13 +270,13 @@ priv fn settle(mut b: Beats, sums: Vec<Vec<Term>>, first: u64, mut n: bm.check.N
 
 /// A copy of `v` with numbers in place of beats. `count` grows by one for each. A path is built only
 /// for a note, from the inside out.
-priv fn put(v: std.json.Value, b: Beats, named: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+priv fn put(v: std.json.Value, b: Beats, root: bool, named: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
     match v {
         .List { items } => {
             let out = std.buf.new<std.json.Value>()
             for i in 0..items.len() {
                 let before = n.items.len()
-                out.push(put(items[i], b, false, mut count, mut n))
+                out.push(put(items[i], b, false, false, mut count, mut n))
                 for k in before..n.items.len() { n.items[k].path = "/$i${n.items[k].path}" }
             }
             .List(move out)
@@ -242,7 +288,9 @@ priv fn put(v: std.json.Value, b: Beats, named: bool, mut count: u64, mut n: bm.
                 if !named && among(TICKS, keys[i]) && values[i] is .Str { value: s } {
                     count += 1
                     out.push(std.json.Value.from_i64(tick(b, s, mut n)))
-                } else if keys[i] == "beats" { out.push(settled(values[i], b, mut count)) } else { out.push(put(values[i], b, among(NAMED, keys[i]), mut count, mut n)) }
+                } else if root && keys[i] == "beats" { out.push(settled(values[i], b, mut count)) } else {
+                    out.push(put(values[i], b, false, among(NAMED, keys[i]), mut count, mut n))
+                }
                 for k in before..n.items.len() { n.items[k].path = "/${bm.check.esc(keys[i])}${n.items[k].path}" }
             }
             .Object { keys: keys.clone(), values: move out }
@@ -295,16 +343,75 @@ pub fn read_with(text: str, takes: bm.voice.Takes) -> Read fails { Malformed } {
     }
     let v = std.json.Value.parse(text) catch { _ => fail Malformed { message: why } }
     let n = bm.check.Notes { items: [], errors: 0 }
-    let b = gather(v, takes, mut n)
     let count: u64 = 0
-    let ticked = put(v, b, false, mut count, mut n)
+    let ticked = settle_with(v, takes, mut count, mut n)
+    if n.errors == 0 && count == 0 { fail Malformed { message: why } }
+    decoded(ticked, move n)?
+}
+/// A copy of a scene, or of a part of one that holds its beats, with a number for each tick.
+pub fn settle(v: std.json.Value, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+    settle_with(v, bm.voice.Takes.none(), mut count, mut n)
+}
+
+priv fn settle_with(v: std.json.Value, takes: bm.voice.Takes, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+    let b = gather(v, takes, mut n)
+    put(v, b, true, false, mut count, mut n)
+}
+
+/// Reads a scene that is JSON already, with its beats turned into ticks.
+pub fn read_value(v: std.json.Value) -> Read fails { Malformed } { read_value_with(v, bm.voice.Takes.none())? }
+
+pub fn read_value_with(v: std.json.Value, takes: bm.voice.Takes) -> Read fails { Malformed } {
+    let n = bm.check.Notes { items: [], errors: 0 }
+    let count: u64 = 0
+    let ticked = settle_with(v, takes, mut count, mut n)
+    decoded(ticked, move n)?
+}
+
+priv fn decoded(ticked: std.json.Value, move n: bm.check.Notes) -> Read fails { Malformed } {
     if n.errors > 0 { return Read { scene: .None, notes: n.items } }
-    if count == 0 { fail Malformed { message: why } }
     let scene = std.json.decode<bm.spec.Scene>(ticked.encode()) catch {
         // Its place in the text is lost, so the field has to do.
-        e => fail Malformed { message: "in \"${e.path() ?? ""}\": expected ${e.expected}" }
+        e => {
+            fail Malformed { message: "in \"${e.path() ?? ""}\": expected ${e.expected}", path: pointer(ticked.encode(), e.offset()) }
+        }
     }
     Read { scene: .Some(move scene), notes: [] }
+}
+
+/// The JSON pointer of the value that holds byte `end` of a JSON text.
+priv fn pointer(text: str, end: u64) -> str {
+    // For each open list or object, the index or key of the member that the scan is in.
+    let open: Vec<str> = []
+    let count: Vec<i64> = []
+    let i: u64 = 0
+    while i < end && i < text.len() {
+        let c = text.byte(i)
+        if c == '{' || c == '[' {
+            open.push(if c == '[' { "0" } else { "" })
+            count.push(if c == '[' { 0 } else { -1 })
+        }
+        if (c == '}' || c == ']') && !open.is_empty() {
+            open.truncate(open.len() - 1)
+            count.truncate(count.len() - 1)
+        }
+        if c == ',' && !open.is_empty() {
+            let top = open.len() - 1
+            if count[top] >= 0 { count[top] += 1; open[top] = "${count[top]}" } else { open[top] = "" }
+        }
+        if c == '"' {
+            let from = i + 1
+            i += 1
+            while i < text.len() && text.byte(i) != '"' { i += if text.byte(i) == '\\' { 2 } else { 1 } }
+            if i < end && !open.is_empty() && count[open.len() - 1] < 0 && i + 1 < text.len() && text.byte(i + 1) == ':' {
+                open[open.len() - 1] = bm.check.esc(text[from..i].clone())
+            }
+        }
+        i += 1
+    }
+    let out = ""
+    for x in open { if !x.is_empty() { out.push("/$x") } }
+    out
 }
 
 /// A JSON Schema that also says that every tick can be a beat.

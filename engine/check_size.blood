@@ -1,0 +1,247 @@
+/// `scale` and `drawn`: rigs and bones that are larger, smaller or longer than they were drawn. The
+/// numbers of a rig are resized before it is checked, and its art after.
+namespace bm.check
+
+const SMALLEST: f64 = 0.01
+const LARGEST: f64 = 100.0
+
+/// How the art of one bone is resized.
+priv struct Fit {
+    bone: str
+    /// The size of the bone, and of what its offset counts in.
+    size: f64
+    offset: f64
+    /// How much longer the bone is than its art was drawn for.
+    along: f64
+}
+
+priv fn resized(r: bm.spec.Rig) -> bool {
+    if r.scale.is_some() { return true }
+    for b in r.bones { if b.scale.is_some() || b.drawn.is_some() { return true } }
+    false
+}
+
+priv fn times(v: Option<f64>, k: f64) -> Option<f64> {
+    if v is .Some(x) { .Some(x * k) } else { .None }
+}
+
+priv fn grown(p: bm.spec.BonePose, f: Fit) -> bm.spec.BonePose {
+    bm.spec.BonePose {
+        x: times(p.x, f.offset), y: times(p.y, f.offset), z: times(p.z, f.offset), length: times(p.length, f.size), ..p
+    }
+}
+
+priv fn grown_all(m: Map<str, bm.spec.BonePose>, fits: Vec<Fit>, at: Map<str, u64>) -> Map<str, bm.spec.BonePose> {
+    let out: Map<str, bm.spec.BonePose> = Map.new()
+    for id in m.keys_view() {
+        let p = m.lookup(id) ?? bm.spec.BonePose {}
+        out.insert(id.clone(), if at.lookup(id) is .Some(i) { grown(p, fits[i]) } else { p })
+    }
+    out
+}
+
+/// Resizes the numbers of a rig. Answers how to resize the art of each bone, or nothing when a size
+/// is out of range.
+priv fn resize(mut r: bm.spec.Rig, mut n: Notes, at: str) -> Vec<Fit> {
+    if !resized(r) { return [] }
+    let before = n.errors
+    let whole = n.range(r.scale ?? 1.0, SMALLEST, LARGEST, at, "scale")
+    let index: Map<str, u64> = Map.new()
+    let own: Vec<f64> = []
+    for i in 0..r.bones.len() {
+        let b = r.bones[i]
+        if !index.contains(b.id) { index.insert(b.id.clone(), i) }
+        own.push(n.range(b.scale ?? 1.0, SMALLEST, LARGEST, "$at/bones/$i", "scale"))
+        if b.drawn is .Some(d) { let _ = n.range(d, 0.001, 100000.0, "$at/bones/$i", "drawn") }
+    }
+    if r.bones.len() > MAX_BONES || n.errors > before { return [] }
+    let fits: Vec<Fit> = []
+    for i in 0..r.bones.len() {
+        let above = whole
+        let k = i
+        // A loop of parents has a note of its own.
+        for _ in 0..r.bones.len() {
+            let .Some(id) = r.bones[k].parent else { break }
+            let .Some(p) = index.lookup(id) else { break }
+            k = p
+            above = bm.num.clamp(above * own[k], 0.000001, 1000000.0)
+        }
+        let size = above * own[i]
+        if size < SMALLEST || size > LARGEST {
+            n.err(.OutOfRange, "$at/bones/$i/scale", "with what it hangs on, the bone comes to $size times its size, outside $SMALLEST to $LARGEST")
+        }
+        let b = r.bones[i]
+        let along = if b.drawn is .Some(d) { bm.num.div_or(b.length, d, 1.0) } else { 1.0 }
+        fits.push(Fit { bone: b.id.clone(), size, offset: above, along: if along > 0.0 { along } else { 1.0 } })
+    }
+    if n.errors > before { return [] }
+    for i in 0..r.bones.len() {
+        let f = fits[i]
+        r.bones[i].length *= f.size
+        r.bones[i].x *= f.offset
+        r.bones[i].y *= f.offset
+        r.bones[i].z *= f.offset
+    }
+    for i in 0..r.expressions.len() { r.expressions[i].bones = grown_all(r.expressions[i].bones, fits, index) }
+    let poses: Map<str, Map<str, bm.spec.BonePose>> = Map.new()
+    for id in r.poses.keys_view() { poses.insert(id.clone(), grown_all(r.poses.lookup(id) ?? Map.new(), fits, index)) }
+    r.poses = poses
+    for i in 0..r.clips.len() {
+        // The space of a target holds from its key on.
+        let inside: Set<str> = Set.new()
+        for k in 0..r.clips[i].keys.len() {
+            r.clips[i].keys[k].bones = grown_all(r.clips[i].keys[k].bones, fits, index)
+            let ik: Map<str, bm.spec.IkPose> = Map.new()
+            for id in r.clips[i].keys[k].ik.keys_view() {
+                let p = r.clips[i].keys[k].ik.lookup(id) ?? bm.spec.IkPose {}
+                if p.space is .Some(s) { if s is .Actor { let _ = inside.insert(id.clone()) } else { let _ = inside.remove(id) } }
+                ik.insert(id.clone(), if inside.contains(id) { bm.spec.IkPose { x: times(p.x, whole), y: times(p.y, whole), ..p } } else { p })
+            }
+            r.clips[i].keys[k].ik = ik
+        }
+    }
+    if r.roles is .Some(x) { r.roles = .Some(bm.spec.Roles { sole: times(x.sole, whole), ..x.clone() }) }
+    if r.speech is .Some(x) && index.lookup(x.jaw ?? "") is .Some(i) { r.speech = .Some(bm.spec.Speech { open: grown(x.open, fits[i]), ..x.clone() }) }
+    if r.perspective is .Some(p) {
+        r.perspective = .Some(bm.spec.Perspective { distance: bm.num.clamp(p.distance * whole, 10.0, 100000.0), ..p })
+    }
+    // Strokes are resized here, because their marks are checked by their size.
+    let slots: Map<str, u64> = Map.new()
+    for s in r.slots { if index.lookup(s.bone) is .Some(b) { slots.insert(s.id.clone(), b) } }
+    for i in 0..r.slots.len() {
+        if slots.lookup(r.slots[i].id) is .Some(b) && r.slots[i].shape is .Some(a) { r.slots[i].shape = .Some(grown_brush(a, fits[b], true)) }
+    }
+    for i in 0..r.skins.len() {
+        for k in 0..r.skins[i].parts.len() {
+            let p = r.skins[i].parts[k]
+            if !(p.shape is .Brush { .. }) { continue }
+            if slots.lookup(p.slot) is .Some(b) { r.skins[i].parts[k].shape = grown_brush(p.shape, fits[b], p.follow_stretch) }
+        }
+    }
+    fits
+}
+
+priv fn grown_brush(a: bm.spec.Attachment, f: Fit, follow: bool) -> bm.spec.Attachment {
+    let .Brush { strokes } = a else { return a.clone() }
+    let out = strokes.clone()
+    let kx = if follow { f.size * f.along } else { f.size }
+    for i in 0..out.len() {
+        out[i].brush.size = bm.num.clamp(out[i].brush.size * f.size, 0.5, 8192.0)
+        for k in 0..out[i].points.len() {
+            if out[i].points[k].len() < 2 { continue }
+            out[i].points[k][0] *= kx
+            out[i].points[k][1] *= f.size
+        }
+    }
+    .Brush { strokes: out }
+}
+
+priv fn len_of(x: f64) -> bm.num.Len { bm.num.Len.check(bm.num.clamp(x, 0.0, 100000.0)) ?? 0.0 }
+priv fn coord_of(x: f64) -> bm.num.Coord { bm.num.Coord.check(bm.num.clamp(x, -1000000.0, 1000000.0)) ?? 0.0 }
+
+/// Resizes the art of a rig whose bones have their new sizes already.
+priv fn fit_art(mut r: bm.model.Rig, rn: RigNames, fits: Vec<Fit>) {
+    let by: Map<str, u64> = Map.new()
+    for i in 0..fits.len() { by.insert(fits[i].bone.clone(), i) }
+    let order: Vec<u64> = [by.lookup(id) ?? 0 for id in rn.bones.list]
+    if order.len() != r.bones.len() { return }
+    // Where the bones rest now, and where they rested when the art was drawn.
+    let free = bm.pose.Held { lock: Vec.filled(r.bones.len(), -1), connector: Vec.filled(r.bones.len(), -1), hangs: [] }
+    let now: Vec<bm.pose.Frame> = []
+    bm.pose.forward(r, free, [bm.pose.Bone.rest(b) for b in r.bones], svg.tf_identity(), mut now)
+    let bones = r.bones.clone()
+    for i in 0..bones.len() {
+        let f = fits[order[i]]
+        r.bones[i].length = len_of(bones[i].length / (f.size * f.along))
+        r.bones[i].min_length = len_of(0.0)
+        r.bones[i].max_length = len_of(100000.0)
+        r.bones[i].x = coord_of(bones[i].x / f.offset)
+        r.bones[i].y = coord_of(bones[i].y / f.offset)
+        r.bones[i].z = coord_of(bones[i].z / f.offset)
+    }
+    let drawn: Vec<bm.pose.Frame> = []
+    bm.pose.forward(r, free, [bm.pose.Bone.rest(b) for b in r.bones], svg.tf_identity(), mut drawn)
+    r.bones = bones
+    for i in 0..r.parts.len() {
+        let bone = r.slots[r.parts[i].slot.to_u64()].bone.to_u64()
+        let f = fits[order[bone]]
+        let kx = if r.parts[i].follow { f.size * f.along } else { f.size }
+        let tf = svg.tf_scale(kx, f.size)
+        let art: bm.model.Attachment = match r.parts[i].attachment {
+            .Capsule { width, color, cap } => .Capsule { width: len_of(width * f.size), color, cap },
+            .Disc { mode, width, color } => .Disc { mode, width: len_of(width * f.size), color },
+            .Shape { tf: own, parts } => .Shape { tf: svg.tf_mul(tf, own), parts: parts.clone() },
+            .Sprite { image, x, y, width, height, tf: own, nearest } =>
+                .Sprite { image, x, y, width, height, tf: svg.tf_mul(tf, own), nearest },
+            .Mesh { mesh } => {
+                let fill: Option<bm.model.Paint> = if mesh.fill is .Some(p) { .Some(fit_paint(p, f, drawn[bone], now[bone])) } else { .None }
+                .Mesh { mesh: fit_mesh(mesh, fill, fits, order, drawn, now) }
+            }
+            .Polygon { bones: corners, fill, rule } =>
+                .Polygon { bones: corners.clone(), fill: fit_paint(fill, f, drawn[bone], now[bone]), rule },
+            .Clip { path, until } => .Clip { path: stretched(path, kx, f.size), until },
+            .Point { x, y, rotation } => .Point { x: coord_of(x * kx), y: coord_of(y * f.size), rotation },
+            // These take their size from the bones, or have it already.
+            .Span { .. } | .Brush { .. } => continue,
+        }
+        r.parts[i].attachment = art
+    }
+}
+
+/// Carries a point of the rest pose with a bone, from where it was drawn to where it rests now.
+priv fn carried(p: bm.num.Vec2, f: Fit, r: bm.pose.Frame, to: bm.pose.Frame) -> bm.num.Vec2 {
+    let (dx, dy, dz) = (p.x - r.start.x, p.y - r.start.y, 0.0 - r.start.z)
+    let lx = (r.m.x.x * dx + r.m.x.y * dy + r.m.x.z * dz) * f.size * f.along
+    let ly = (r.m.y.x * dx + r.m.y.y * dy + r.m.y.z * dz) * f.size
+    let lz = (r.m.z.x * dx + r.m.z.y * dy + r.m.z.z * dz) * f.size
+    let q = to.m.apply(lx, ly, lz)
+    bm.num.vec2(to.start.x + q.x, to.start.y + q.y)
+}
+
+/// A paint of the rest pose moves with the bone of its slot.
+priv fn fit_paint(p: bm.model.Paint, f: Fit, r: bm.pose.Frame, to: bm.pose.Frame) -> bm.model.Paint {
+    match p {
+        .Solid { .. } => p.clone(),
+        .Linear { x1, y1, x2, y2, stops } => {
+            let a = carried(bm.num.vec2(x1, y1), f, r, to)
+            let b = carried(bm.num.vec2(x2, y2), f, r, to)
+            .Linear { x1: coord_of(a.x), y1: coord_of(a.y), x2: coord_of(b.x), y2: coord_of(b.y), stops: stops.clone() }
+        }
+        .Radial { cx, cy, r: radius, stops } => {
+            let c = carried(bm.num.vec2(cx, cy), f, r, to)
+            .Radial { cx: coord_of(c.x), cy: coord_of(c.y), r: len_of(radius * f.size), stops: stops.clone() }
+        }
+    }
+}
+
+priv fn fit_mesh(
+    m: bm.model.Mesh, fill: Option<bm.model.Paint>, fits: Vec<Fit>, order: Vec<u64>, drawn: Vec<bm.pose.Frame>, now: Vec<bm.pose.Frame>,
+) -> bm.model.Mesh {
+    let out = bm.model.Mesh { fill: fill.clone(), ..m.clone() }
+    for v in 0..m.vertices.len() {
+        let (x, y) = (0.0f64, 0.0f64)
+        for k in m.first[v].to_u64()..m.first[v + 1].to_u64() {
+            let w = m.influences[k]
+            let b = w.bone.to_u64()
+            let q = carried(m.vertices[v], fits[order[b]], drawn[b], now[b])
+            x += q.x * w.weight
+            y += q.y * w.weight
+        }
+        out.vertices[v] = bm.num.vec2(x, y)
+    }
+    out
+}
+
+priv fn stretched(p: svg.PathBuf, kx: f64, ky: f64) -> svg.PathBuf {
+    let out = svg.path_buf_new(p.cmds.len())
+    for c in p.cmds {
+        match c {
+            .Move { x, y } => out.move_to(x * kx, y * ky),
+            .Line { x, y } => out.line_to(x * kx, y * ky),
+            .Quad { cx, cy, x, y } => out.quad_to(cx * kx, cy * ky, x * kx, y * ky),
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => out.cubic_to(c1x * kx, c1y * ky, c2x * kx, c2y * ky, x * kx, y * ky),
+            .Close => out.close(),
+        }
+    }
+    out
+}

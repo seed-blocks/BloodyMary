@@ -65,15 +65,35 @@ priv struct Crew {
     count: u64
 }
 
+/// What the reduced images of all cameras may take together.
+const CACHES: u64 = 1073741824
+
+/// How many cameras fit into 3 GiB for this scene and size, besides their images: one at least.
+pub fn room_for(p: bm.eval.Prepared, w: u32, h: u32) -> u64 {
+    // A camera holds its canvas, a mask, and a sheet for each group that can be open at once: two for
+    // the layer and an effect, and two for each actor that hangs inside another.
+    let depth: u64 = 1
+    for i in 0..p.model.actors.len() {
+        let (k, n) = (i, 1u64)
+        while p.model.actors[k].attach is .Some(up) { k = up.actor.to_u64(); n += 1 }
+        depth = std.num.max(depth, n)
+    }
+    std.num.max(1, 3221225472 / (w.to_u64() * h.to_u64() * 4 * (6 + 2 * depth)))
+}
+
 /// As many cameras as `jobs` asks for, and no more than there are frames, processors or memory for.
-priv fn Crew.new(
+priv fn hire(
     p: bm.eval.Prepared, w: u32, h: u32, jobs: Option<u64>, from: u64, span: u64, count: u64,
 ) -> Crew needs { std.tasks.Tasks } fails { bmcli.Failure } {
-    // A camera holds its canvas, a mask and a sheet for each open group: about eight pictures.
-    let room = std.num.max(1, 4294967296 / (w.to_u64() * h.to_u64() * 32))
+    let room = room_for(p, w, h)
     let n = std.num.min(std.num.min(jobs ?? std.tasks.Tasks.width(), room), std.num.min(count, 64))
     let cameras: Vec<(Camera, Vec<u8>)> = []
-    for _ in 0..std.num.max(n, 1) { cameras.push((Camera.new(p, w, h)?, [])) }
+    let many = std.num.max(n, 1)
+    for _ in 0..many {
+        let c = Camera.new(p, w, h)?
+        c.renderer.keep = std.num.min(c.renderer.keep, CACHES / many)
+        cameras.push((move c, []))
+    }
     Crew { cameras, first: 0, ready: 0, from, span, count }
 }
 
@@ -140,7 +160,7 @@ priv fn sheet(
     }
     let out: Vec<u8> = Vec.filled(sw * sh * 4, 128)
     for i in 0..sw * sh { out[i * 4 + 3] = 255 }
-    let c = Crew.new(p, w, h, a.jobs, from, to - from, cols * rows)?
+    let c = hire(p, w, h, a.jobs, from, to - from, cols * rows)?
     let pixels: Vec<u8> = []
     let ticks: Vec<str> = []
     for k in 0..cols * rows {
@@ -163,7 +183,7 @@ priv fn animate(
     a: bmcli.Render, p: bm.eval.Prepared, f: Format, from: u64, to: u64, w: u32, h: u32,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { bmcli.Failure } {
     let n = to - from
-    let c = Crew.new(p, w, h, a.jobs, from, n, n)?
+    let c = hire(p, w, h, a.jobs, from, n, n)?
     let pixels: Vec<u8> = []
     match f {
         .Apng => {
@@ -179,6 +199,8 @@ priv fn animate(
             let counter = bm.gif.Counter.new()
             for k in 0..n { c.take(p, k, mut pixels); counter.add(pixels) }
             let soft = !p.model.images.is_empty() || (p.model.background.is_some() && !(p.model.background is .Some(.Solid { .. })))
+            // The first pass has taken the pictures of the last batch.
+            c.ready = 0
             let out = bm.gif.Writer.new(w, h, p.model.fps, counter.palette(), soft)
             for k in 0..n { c.take(p, k, mut pixels); out.frame(pixels) }
             bmcli.command.write(a.out, out.finish())?
@@ -210,7 +232,7 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg, .svg or .wav")
     }
     if a.quality is .Some(q) && q > 51 { fail bmcli.failure(bmcli.USAGE, "usage", "--quality is 0 to 51") }
-    let p = bmcli.command.load(a.scene)?
+    let p = bmcli.command.load(a.scene, a.lib)?
     let (from, to) = (0u64, p.model.duration.to_u64())
     if a.frames is .Some(r) {
         let (x, y) = bmcli.command.pair(r, ":", "--frames")?
@@ -256,8 +278,21 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
     if !many && a.frame is .None && a.frames.is_some() && to - from > 1 {
         fail bmcli.failure(bmcli.USAGE, "usage", "put %04d in the output name to write more than one still")
     }
-    let c = Camera.new(p, w, h)?
-    for t in from..(if many { to } else { from + 1 }) {
-        bmcli.command.write(numbered(a.out, t), still(mut c, p, f, t, w, h)?)?
+    let n = if many { to - from } else { 1 }
+    let crew = hire(p, w, h, a.jobs, from, n, n)?
+    let done: u64 = 0
+    while done < n {
+        let ready = std.num.min(crew.cameras.len(), n - done)
+        let cells = crew.cameras.slice_mut(0, ready)
+        let first = from + done
+        std.tasks.par_for_chunks_mut(mut cells, 1, { i, mut cell =>
+            // An encoder that refuses leaves nothing, which `encoded` reports below.
+            cell[0].1 = (try still(mut cell[0].0, p, f, first + i, w, h)).ok() ?? []
+        })
+        for i in 0..ready {
+            let bytes = std.mem.replace(mut crew.cameras[i].1, [])
+            bmcli.command.write(numbered(a.out, first + i), encoded(if bytes.is_empty() { .None } else { .Some(move bytes) })?)?
+        }
+        done += ready
     }
 }
