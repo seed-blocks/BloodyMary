@@ -214,3 +214,35 @@ test "an endless loop does not fade at the last tick there can be" {
     let .Some((_, w)) = bm.eval.play_at(p, 8.0, 999990.0) else { assert false; return }
     assert w == 1.0
 }
+
+/// The tip of an arm at (300, 100) whose clip keys an actor-space target and fades out over ticks 0 to 10.
+fn fading(clip: str, keys: str, t: f64) -> bm.num.Vec2 fails { std.json.Bad } {
+    let text = "{\"canvas\":{\"width\":640,\"height\":360},\"duration\":20,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"length\":50},{\"id\":\"b\",\"parent\":\"a\",\"length\":50}],\"slots\":[],\"skins\":[{\"id\":\"default\"}],\"ik\":[{\"id\":\"k\",\"tip\":\"b\",\"bend\":1}],\"clips\":[{\"id\":\"c\",\"duration\":20,\"keys\":[$clip]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":300,\"y\":100}$keys],\"play\":[{\"clip\":\"c\",\"duration\":10,\"fade_out\":10}]}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return bm.num.vec2(0.0, 0.0) }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    bm.eval.corner(p.model.rigs[0], f.actors[0], 1)
+}
+
+test "a target keeps its space while its clip fades" {
+    // At rest the arm points right. The target is straight below, so the way back only ever goes right.
+    let whole = "{\"t\":0,\"ik\":{\"k\":{\"x\":0,\"y\":90,\"space\":\"actor\"}}}"
+    let apart = "{\"t\":0,\"ik\":{\"k\":{\"space\":\"actor\"}}},{\"t\":2,\"ik\":{\"k\":{\"x\":0,\"y\":90}}}"
+    let late = "{\"t\":0,\"ik\":{\"k\":{\"x\":0,\"y\":90}}},{\"t\":2,\"ik\":{\"k\":{\"space\":\"actor\"}}}"
+    for clip in [whole.clone(), apart, late] {
+        let last = fading(clip, "", 2.0)?
+        for t in 3..11u64 {
+            let q = fading(clip, "", t.to_f64())?
+            assert q.x >= last.x && q.dist(last) < 30.0
+            last = q
+        }
+    }
+    // The actor's own key in world space replaces the clip's target and its space together.
+    for t in [0.0f64, 7.0, 9.0] {
+        let q = fading(whole, ",{\"t\":0,\"ik\":{\"k\":{\"x\":330,\"y\":160,\"space\":\"world\"}}}", t)?
+        assert near(q.x, 330.0, 0.001) && near(q.y, 160.0, 0.001)
+    }
+}
