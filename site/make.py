@@ -141,7 +141,8 @@ def table(readme):
     body = "\n".join(f'      <tr><th scope="row">{text(name)}</th>{"".join(map(number, numbers))}</tr>' for name, *numbers in map(cells, rows.splitlines()))
     columns = "".join(f'<th scope="col">{text(c)}</th>' for c in cells(head.strip())[1:])
     page = SITE / "index.html"
-    before, rest = page.read_text().split("    <caption>", 1)
+    lines = sum(len(f.read_text().splitlines()) for d in ("engine", "cli") for f in (ROOT / d).glob("*.blood"))
+    before, rest = re.sub(r"<!-- lines -->.*?<!-- /lines -->", f"<!-- lines -->{lines:,}<!-- /lines -->", page.read_text()).split("    <caption>", 1)
     after = rest.split("  </table>", 1)[1]
     page.write_text(f"""{before}    <caption>Ten requests, two films each, the same model, four blind judges, 1 January 2027. {text(notes)}</caption>
     <thead>
