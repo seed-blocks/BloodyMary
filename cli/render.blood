@@ -64,7 +64,10 @@ priv struct Crew {
     count: u64
 }
 
-/// How many cameras fit into 4 GiB for this scene and size: one at least.
+/// What the reduced images of all cameras may take together.
+const CACHES: u64 = 1073741824
+
+/// How many cameras fit into 3 GiB for this scene and size, besides their images: one at least.
 pub fn room_for(p: bm.eval.Prepared, w: u32, h: u32) -> u64 {
     // A camera holds its canvas, a mask, and a sheet for each group that can be open at once: two for
     // the layer and an effect, and two for each actor that hangs inside another.
@@ -74,17 +77,22 @@ pub fn room_for(p: bm.eval.Prepared, w: u32, h: u32) -> u64 {
         while p.model.actors[k].attach is .Some(up) { k = up.actor.to_u64(); n += 1 }
         depth = std.num.max(depth, n)
     }
-    std.num.max(1, 4294967296 / (w.to_u64() * h.to_u64() * 4 * (6 + 2 * depth)))
+    std.num.max(1, 3221225472 / (w.to_u64() * h.to_u64() * 4 * (6 + 2 * depth)))
 }
 
 /// As many cameras as `jobs` asks for, and no more than there are frames, processors or memory for.
-priv fn Crew.new(
+priv fn hire(
     p: bm.eval.Prepared, w: u32, h: u32, jobs: Option<u64>, from: u64, span: u64, count: u64,
 ) -> Crew needs { std.tasks.Tasks } fails { bmcli.Failure } {
     let room = room_for(p, w, h)
     let n = std.num.min(std.num.min(jobs ?? std.tasks.Tasks.width(), room), std.num.min(count, 64))
     let cameras: Vec<(Camera, Vec<u8>)> = []
-    for _ in 0..std.num.max(n, 1) { cameras.push((Camera.new(p, w, h)?, [])) }
+    let many = std.num.max(n, 1)
+    for _ in 0..many {
+        let c = Camera.new(p, w, h)?
+        c.renderer.keep = std.num.min(c.renderer.keep, CACHES / many)
+        cameras.push((move c, []))
+    }
     Crew { cameras, first: 0, ready: 0, from, span, count }
 }
 
@@ -151,7 +159,7 @@ priv fn sheet(
     }
     let out: Vec<u8> = Vec.filled(sw * sh * 4, 128)
     for i in 0..sw * sh { out[i * 4 + 3] = 255 }
-    let c = Crew.new(p, w, h, a.jobs, from, to - from, cols * rows)?
+    let c = hire(p, w, h, a.jobs, from, to - from, cols * rows)?
     let pixels: Vec<u8> = []
     let ticks: Vec<str> = []
     for k in 0..cols * rows {
@@ -174,7 +182,7 @@ priv fn animate(
     a: bmcli.Render, p: bm.eval.Prepared, f: Format, from: u64, to: u64, w: u32, h: u32,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { bmcli.Failure } {
     let n = to - from
-    let c = Crew.new(p, w, h, a.jobs, from, n, n)?
+    let c = hire(p, w, h, a.jobs, from, n, n)?
     let pixels: Vec<u8> = []
     match f {
         .Apng => {
@@ -262,7 +270,7 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         fail bmcli.failure(bmcli.USAGE, "usage", "put %04d in the output name to write more than one still")
     }
     let n = if many { to - from } else { 1 }
-    let crew = Crew.new(p, w, h, a.jobs, from, n, n)?
+    let crew = hire(p, w, h, a.jobs, from, n, n)?
     let done: u64 = 0
     while done < n {
         let ready = std.num.min(crew.cameras.len(), n - done)
