@@ -30,51 +30,29 @@ pub fn look(s: bm.model.BrushStroke, slot: bm.spec.Blend) -> Look {
     }
 }
 
-/// A stable random number in 0 to 1 for item `n`, use `k` and a seed (`rig.md` 6, Determinism).
-@overflow(wrap)
-pub fn rand(n: u32, k: u32, seed: u32) -> f64 {
-    pcg(pcg(n ^ (seed * 1664525)) + k * 1013904223).to_f64() / 4294967296.0
-}
-
-@overflow(wrap)
-priv fn pcg(v: u32) -> u32 {
-    let s = v * 747796405 + 2891336453
-    let w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737
-    (w >> 22) ^ w
-}
-
 // ---- points to dabs ----
 
 @derive(Copy)
 priv struct Sample { x: f64, y: f64, p: f64, tilt: f64 }
 
-/// Steps in the table of a pressure curve.
-const STEPS: u64 = 256
-
-/// The curve as a table, and straight lines between its entries. Empty for the identity.
-priv fn pressure_table(curve: Option<bm.model.Curve>) -> Vec<f64> {
-    let .Some(c) = curve else { return [] }
-    [bm.num.unit(bm.ease.bezier(c.x1, c.y1, c.x2, c.y2, i.to_f64() / STEPS.to_f64())) for i in 0..=STEPS]
+priv fn pressed(curve: Option<bm.model.Curve>, p: f64) -> f64 {
+    if curve is .Some(c) { bm.num.unit(bm.ease.bezier(c.x1, c.y1, c.x2, c.y2, p)) } else { p }
 }
 
-priv fn pressed(table: Vec<f64>, p: f64) -> f64 {
-    if table.is_empty() { return p }
-    let at = bm.num.unit(p) * STEPS.to_f64()
-    let i = std.num.min(at.floor().to_u64(), STEPS - 1)
-    bm.num.lerp(table[i], table[i + 1], at - i.to_f64())
-}
+/// How far back a full stabilizer looks, and how long its string is, in the units of the points.
+const WINDOW: f64 = 60.0
+const STRING: f64 = 50.0
 
 priv fn steady(s: bm.model.BrushStroke) -> Vec<Sample> {
     let b = s.brush
     let raw: Vec<Sample> = []
-    let table = pressure_table(b.pressure_curve)
     for i in 0..s.points.len() {
-        raw.push(Sample { x: s.points[i].x, y: s.points[i].y, p: pressed(table, s.pressure[i]), tilt: s.tilt[i] })
+        raw.push(Sample { x: s.points[i].x, y: s.points[i].y, p: pressed(b.pressure_curve, s.pressure[i]), tilt: s.tilt[i] })
     }
     if b.stabilization <= 0.0 || raw.len() < 2 { return raw }
     let out: Vec<Sample> = [raw[0]]
     if b.stabilizer is .String {
-        let rope = b.stabilization * 64.0
+        let rope = b.stabilization * STRING
         let at = raw[0]
         for i in 1..raw.len() {
             let q = raw[i]
@@ -87,16 +65,16 @@ priv fn steady(s: bm.model.BrushStroke) -> Vec<Sample> {
         }
         return out
     }
-    let window = b.stabilization * 48.0
+    let window = b.stabilization * WINDOW
     for i in 1..raw.len() {
-        // The newest sample weighs most, and samples a window's length back weigh nothing.
+        // Weights are a parabola (the Epanechnikov kernel): 1 at the newest sample, 0 a window's length back.
         let (x, y, total, back) = (raw[i].x, raw[i].y, 1.0f64, 0.0f64)
         let j = i
         while j > 0 {
             back += bm.num.hypot(raw[j].x - raw[j - 1].x, raw[j].y - raw[j - 1].y)
             if back >= window { break }
             j -= 1
-            let w = 1.0 - back / window
+            let w = 1.0 - (back / window) * (back / window)
             x += raw[j].x * w
             y += raw[j].y * w
             total += w
@@ -136,11 +114,10 @@ priv fn trace(s: Vec<Sample>) -> Vec<Sample> {
     out
 }
 
+/// The thinness of an end, which grows like a hair at first. Never quite nothing, or its marks would not end.
 priv fn taper(at: f64, length: f64) -> f64 {
-    let t = if length > 0.0 { at / length } else { 1.0 }
-    if t >= 1.0 { return 1.0 }
-    let u = 1.0 - bm.num.max(t, 0.0)
-    bm.num.max(0.02, 1.0 - u * u)
+    if length <= 0.0 || at >= length { return 1.0 }
+    bm.num.max(0.04, bm.num.smooth(at / length))
 }
 
 /// `bm.check` refuses a stroke that needs this many marks.
@@ -168,23 +145,23 @@ pub fn dabs(s: bm.model.BrushStroke) -> Vec<Dab> {
             let p = bm.num.lerp(a.p, c.p, k)
             let n = out.len().to_u32()
             let thin = taper(next, b.taper_in) * taper(total - next, b.taper_out)
-            let grow = if b.pressure_size { bm.num.max(0.05, std.f64.pow(p, b.size_curve)) } else { 1.0 }
-            let off = (rand(n, 1, seed) * 2.0 - 1.0) * b.scatter * b.size
+            let grow = if b.pressure_size { bm.num.max(0.08, std.f64.pow(p, b.size_curve)) } else { 1.0 }
+            let off = (bm.chance.pick(n, 1, seed) * 2.0 - 1.0) * b.scatter * b.size
             let turn = b.angle + (match b.angle_mode {
                     .Fixed => 0.0,
                     .Direction => way,
                     .Tilt => a.tilt + bm.num.shortest(a.tilt, c.tilt) * k,
                 }) +
-                (rand(n, 2, seed) * 2.0 - 1.0) * b.angle_jitter * bm.num.PI
+                (bm.chance.pick(n, 2, seed) * 2.0 - 1.0) * b.angle_jitter * bm.num.PI
             let cap = b.opacity * (if b.pressure_opacity { std.f64.pow(p, b.opacity_curve) } else { 1.0 }) *
-                (1.0 - b.opacity_jitter * rand(n, 3, seed))
+                (1.0 - b.opacity_jitter * bm.chance.pick(n, 3, seed))
             out.push(Dab {
                 x: bm.num.lerp(a.x, c.x, k) - std.f64.sin(way) * off,
                 y: bm.num.lerp(a.y, c.y, k) + std.f64.cos(way) * off,
-                r: b.size / 2.0 * grow * thin * (1.0 - b.size_jitter * rand(n, 0, seed)), angle: turn,
+                r: b.size / 2.0 * grow * thin * (1.0 - b.size_jitter * bm.chance.pick(n, 0, seed)), angle: turn,
                 flow: b.flow * (if b.pressure_flow { p } else { 1.0 }), cap,
             })
-            next += bm.num.max(0.25, b.size * b.spacing * grow * thin)
+            next += bm.num.max(0.3, b.size * b.spacing * grow * thin)
         }
         done += run
     }
@@ -204,14 +181,14 @@ priv fn grain_at(x: f64, y: f64, seed: u32) -> f64 {
 }
 
 @overflow(wrap)
-priv fn cell(x: u32, y: u32, dx: u32, dy: u32, seed: u32) -> f64 { rand(x + dx, y + dy, seed) }
+priv fn cell(x: u32, y: u32, dx: u32, dy: u32, seed: u32) -> f64 { bm.chance.pick(x + dx, y + dy, seed) }
 
 /// How much of the paper takes colour at a point, 0 to 1.
 priv fn paper(l: Look, x: f64, y: f64) -> f64 {
     let (u, v) = (x / l.grain_scale, y / l.grain_scale)
     match l.grain {
         .Noise => grain_at(u, v, l.seed),
-        .Paper => 0.6 * grain_at(u / 2.0, v / 2.0, l.seed) + 0.4 * grain_at(u * 1.7, v * 1.7, l.seed + 7),
+        .Paper => 0.6 * grain_at(u / 2.0, v / 2.0, l.seed) + 0.4 * grain_at(u * 1.7, v * 1.7, bm.chance.branch(l.seed, 1)),
         .Canvas => 0.5 + 0.5 * std.f64.sin(u * bm.num.PI) * std.f64.sin(v * bm.num.PI),
     }
 }
@@ -220,16 +197,16 @@ priv fn paper(l: Look, x: f64, y: f64) -> f64 {
 priv fn tip_share(l: Look, u: f64, v: f64, n: u32) -> f64 {
     match l.tip {
         .Round => 1.0,
-        .Chalk => bm.num.unit(1.6 * grain_at(u * 5.0 + n.to_f64() * 0.37, v * 5.0, l.seed + 11) - 0.2),
-        .Bristle => bm.num.unit(2.2 * grain_at(v * 9.0, 0.5, l.seed + 13) - 0.6),
-        .Sponge => if grain_at(u * 3.0, v * 3.0, l.seed + 17) > 0.45 { 1.0 } else { 0.0 },
+        .Chalk => bm.num.unit(1.6 * grain_at(u * 5.0 + n.to_f64() * 0.37, v * 5.0, bm.chance.branch(l.seed, 2)) - 0.2),
+        .Bristle => bm.num.unit(2.2 * grain_at(v * 9.0, 0.5, bm.chance.branch(l.seed, 3)) - 0.6),
+        .Sponge => if grain_at(u * 3.0, v * 3.0, bm.chance.branch(l.seed, 4)) > 0.45 { 1.0 } else { 0.0 },
     }
 }
 
 /// Adds every mark to `cov`, a `w` by `h` map of 0 to 1. `tf` maps stroke units to pixels.
 /// Marks build up to their cap and no further, so a stroke never passes its own opacity. Caps differ
 /// from mark to mark with pressure and jitter, and marks overlap, so a lighter one must not take away
-/// what is there. For one cap this is the reference's formula.
+/// what is there. For one cap this is paint laid over paint.
 pub fn accumulate(mut cov: Vec<f32>, w: u64, h: u64, tf: svg.Transform, l: Look, dabs: Vec<Dab>) {
     let .Some(inv) = tf.invert() else { return }
     let px = bm.num.sqrt0(bm.num.abs(tf.a * tf.d - tf.b * tf.c))
@@ -250,7 +227,7 @@ pub fn accumulate(mut cov: Vec<f32>, w: u64, h: u64, tf: svg.Transform, l: Look,
                 let (dx, dy) = (p.x - d.x, p.y - d.y)
                 let (u, v) = (c * dx + s * dy, (c * dy - s * dx) / l.roundness)
                 let dist = bm.num.hypot(u, v) * px
-                let edge = if l.hardness >= 1.0 { bm.num.unit(r - dist) } else {
+                let edge = if l.hardness >= 1.0 { bm.num.unit(r + 0.5 - dist) } else {
                     bm.num.smooth((1.0 - bm.num.div_or(dist, r, 1.0)) / (1.0 - l.hardness))
                 }
                 if edge <= 0.0 { continue }
