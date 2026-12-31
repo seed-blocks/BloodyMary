@@ -231,6 +231,7 @@ A motion path: SVG path data in canvas coordinates.
 - **bone**! text [name]: pivot of the head
 - **slots**! [text] [names]: slots using the direction of the head
 - **eyes** [text] [names]: slots that turn first, before the head
+- **eye_travel** number `= 0.0`, 0 to 100000 [px]: slide those eyes under holes in the head instead of changing their view
 - **range** number `= 70.0`, 0 to 180 [deg]: how far the neck turns to either side before the chest follows
 
 ## Slot

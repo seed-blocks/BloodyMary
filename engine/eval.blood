@@ -698,7 +698,14 @@ priv fn evaluate(
     if rig.turnaround { bm.turn.joints(rig, data.rest, direction, a.walking, mut s.bones) }
     let view = bm.turn.between(rig, direction.chest)
     let head_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.head) } else { view }
-    let eyes_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.eyes) } else { view }
+    let pupils = if rig.turn_head is .Some(h) { 0.0 + h.eye_travel } else { 0.0 }
+    let eyes_view = if pupils > 0.0 { head_view } else if rig.turn_head.is_some() { bm.turn.between(rig, direction.eyes) } else { view }
+    // Separate irises slide behind apertures in the head drawing. Keep the
+    // head mesh and its iris grid in the same view, even during a saccade.
+    let glance = if pupils > 0.0 {
+        let delta = bm.num.shortest(direction.head, direction.eyes)
+        pupils * bm.num.clamp(delta / bm.num.rad(35.0), -1.0, 1.0) * std.f64.cos(direction.head)
+    } else { 0.0 }
     if rig.atlas is .Some(atlas) { bm.turn.adjust(atlas, view, mut s.bones) }
     if stance > 0.0 && rig.roles is .Some(body) {
         let hip = body.hip.to_u64()
@@ -818,6 +825,12 @@ priv fn evaluate(
             let group = if rig.turn_head is .Some(h) { h.slots[i] } else { 0 }
             let which = if group == 1 { head_view } else if group == 2 { eyes_view } else { view }
             bm.turn.select(atlas, which, view, skins.to_u64() * rig.slots.len() + i, i, free, mut s.slots[i])
+            if free && group == 2 && glance != 0.0 && rig.turn_head is .Some(h) {
+                let head = h.bone.to_u64()
+                let tilt = frames[head].flat.heading() - data.rest[head].flat.heading()
+                s.slots[i].slide_x += std.f64.cos(tilt) * glance
+                s.slots[i].slide_y += std.f64.sin(tilt) * glance
+            }
         }
         let side = rig.slots[i].facing
         if !(side is .Both) && (frames[rig.slots[i].bone.to_u64()].m.z.z >= 0.0) != (side is .Front) { s.slots[i].part = -1 }

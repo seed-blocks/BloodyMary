@@ -154,6 +154,8 @@ Angles run from -180 to 180 for the drawings. With `mirror`, negative angles ref
 
 For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["head","hair"],"eyes":["pupil_l","pupil_r"],"range":65}`. List the slots that really exist. If the eyes are painted into the face, omit `eyes`: only separate eye drawings can look first. With the body at 40, try `{"t":12,"gaze":{"camera":true}}`, then `{"t":44,"gaze":{"turn":180}}`. The second number is the direction to look, not an angle to add. Eyes lead, then the head turns up to its range. The chest takes the remaining angle and the feet follow. `{"gaze":{}}` releases the look.
 
+For a close shot, cut holes inside the eyelids and put a second mesh behind the face, with whites extending past those holes. Name its slot in `eyes` and set `"eye_travel":5` on `head`. This keeps the eye mesh registered with the head view but lets the pupils move up to five rig pixels before the nose turns. Reduce the travel if an iris leaves its eye.
+
 ### One character from five drawings
 
 1. **Ask for one sheet.** “The same woman in five full-length standing drawings in one row: front, three-quarter facing right, right profile, three-quarter back, back. Identical height and proportions, one ground line. Arms away from the jacket, feet apart, no props, transparent background. Soft shapes, one tomato-red jacket, no outlines.” For other expressions, edit this sheet rather than drawing a different person.
