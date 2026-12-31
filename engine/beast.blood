@@ -1,0 +1,803 @@
+/// Acting for animals. One body model serves four legs, the two of a bird and the many of a spider:
+/// a trunk that is carried at one or two places, and legs that each reach a foot on the canvas.
+///
+/// A planted foot is a place that does not change until it lifts. The trunk is set first, then every
+/// leg is solved from its joint down to its foot, so feet cannot slide and joints keep their side.
+namespace bm.beast
+
+const MAX_TICKS: f64 = 20000.0
+/// The share of a leg's full length that it may be stretched to.
+const REACH: f64 = 0.985
+/// The same for a whole leg, whose lowest joint never goes straight.
+const LONG: f64 = 0.972
+
+/// A leg by its rest pose, in the rig's own space and in degrees. `at` is the end of the last bone
+/// above the paw, which is where the leg reaches to.
+struct Limb {
+    ik: u32
+    bones: Vec<u32>
+    /// How many of the bones the IK chain has.
+    chain: u64
+    paw: i32
+    hind: bool
+    joint: bm.num.Vec2
+    at: bm.num.Vec2
+    /// From `at` to the tip of the paw.
+    toe: bm.num.Vec2
+    long: Vec<f64>
+    /// The way of each piece, and what to add to it for the angle of its bone.
+    way: Vec<f64>
+    skew: Vec<f64>
+    /// The side that the main joint bends to: +1 or -1.
+    side: f64
+    /// How much of a foot's `curl` shows here, and to which side.
+    folds: f64
+    total: f64
+    line: f64
+}
+
+struct Body {
+    parts: bm.model.Beast
+    rest: Vec<bm.model.BoneRest>
+    legs: Vec<Limb>
+    /// Where the hind end and the fore end of the trunk are carried.
+    back: bm.num.Vec2
+    fore: bm.num.Vec2
+    two: bool
+    /// The mean height of the joints over the paws.
+    leg: f64
+    ground: f64
+    /// The headings of the withers' end, of each neck bone and of the head at rest.
+    chest: f64
+    supple: bool
+    /// How far the neck and the withers go down until the nose is at the ground.
+    graze: (f64, f64)
+    /// Where the croup and the withers are, as shares of their height, when the elbows are on the ground.
+    down: (f64, f64)
+}
+
+fn cosd(a: f64) -> f64 { std.f64.cos(bm.num.rad(a)) }
+fn sind(a: f64) -> f64 { std.f64.sin(bm.num.rad(a)) }
+fn turn(a: f64, b: f64) -> f64 { bm.num.deg(bm.num.wrap_pi(bm.num.rad(b - a))) }
+fn heading(a: bm.num.Vec2, b: bm.num.Vec2) -> f64 { bm.num.deg(std.f64.atan2(b.y - a.y, b.x - a.x)) }
+fn flat(v: bm.pose.Vec3) -> bm.num.Vec2 { bm.num.vec2(v.x, v.y) }
+
+fn limb(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32, hind: bool, many: bool) -> Limb {
+    let k = rig.iks[ik.to_u64()]
+    let bones = k.chain.clone()
+    let paw = k.foot
+    if bones.len() == 2 && paw >= 0 {
+        // A steep bone below the hock is a third piece of the leg, and what follows it is the paw.
+        let down = bm.num.abs(turn(90.0, bm.num.deg(f[paw.to_u64()].m.heading())))
+        if down < 48.0 && rig.bones[paw.to_u64()].length > 0.0 {
+            bones.push(paw.to_u32())
+            let above = paw
+            paw = -1
+            for i in 0..rig.bones.len() { if rig.bones[i].parent == above && paw < 0 { paw = i.to_i32() } }
+        }
+    }
+    let points: Vec<bm.num.Vec2> = [flat(f[b.to_u64()].start) for b in bones]
+    let last = bones.len() - 1
+    points.push(flat(f[bones[last].to_u64()].tip))
+    let (long, way, skew): (Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [])
+    let total: f64 = 0.0
+    for i in 0..bones.len() {
+        let l = bm.num.max(0.001, points[i].dist(points[i + 1]))
+        long.push(l)
+        total += l
+        way.push(heading(points[i], points[i + 1]))
+        skew.push(turn(way[i], bm.num.deg(f[bones[i].to_u64()].m.heading())))
+    }
+    let at = points[bones.len()]
+    let toe = if paw >= 0 { flat(f[paw.to_u64()].tip) } else { at }
+    let bend = turn(way[0], way[1])
+    let side: f64 = if bend > 1.0 { 1.0 } else if bend < -1.0 { -1.0 } else if hind { 1.0 } else { -1.0 }
+    Limb {
+        ik, chain: k.chain.len(), bones, paw, hind, joint: points[0], at, toe: bm.num.vec2(toe.x - at.x, toe.y - at.y),
+        long, way, skew, side, folds: if many { 0.3 * side } else { 1.0 }, total, line: heading(points[0], at),
+    }
+}
+
+fn Body.of(rig: bm.model.Rig, b: bm.model.Beast) -> Body {
+    let f = frames(rig, [bm.pose.Bone.rest(x) for x in rig.bones])
+    let legs: Vec<Limb> = []
+    for i in 0..b.legs.len() { legs.push(limb(rig, f, b.legs[i], if b.build is .Four { i >= 2 } else { true }, b.build is .Many)) }
+    let (back, fore, low) = (bm.num.vec2(0.0, 0.0), bm.num.vec2(0.0, 0.0), -1.0e9f64)
+    let two = b.build is .Four
+    for l in legs {
+        let share = if two { 0.5 } else { 1.0 / legs.len().to_f64() }
+        if l.hind { back = bm.num.vec2(back.x + share * l.joint.x, back.y + share * l.joint.y) }
+        else { fore = bm.num.vec2(fore.x + share * l.joint.x, fore.y + share * l.joint.y) }
+        low = bm.num.max(low, l.at.y + bm.num.max(0.0, l.toe.y))
+    }
+    if !two { fore = back }
+    let high = low - (back.y + fore.y) / 2.0
+    // A rig usually stands on its origin.
+    let ground = if b.sole >= 0.0 { legs[0].at.y + b.sole } else if bm.num.abs(low) < 0.3 * high { 0.0 } else { low }
+    // What swings is the leg above the paw, so that is what a stride is measured in.
+    let tall: f64 = 0.0
+    for l in legs { tall += (l.at.y - l.joint.y) / legs.len().to_f64() }
+    let out = Body {
+        rest: rig.bones.clone(), back, fore, two, leg: bm.num.max(0.01, tall), ground,
+        chest: bm.num.deg(f[b.chest.to_u64()].end.heading()), supple: b.spine.len() >= 3, graze: (60.0, 0.9),
+        down: {
+            let elbow = if two { ground - legs[0].joint.y - legs[0].long[0] * sind(legs[0].way[0]) } else { 0.0 }
+            (bm.num.clamp(1.0 - 0.95 * elbow / bm.num.max(0.01, ground - back.y), 0.36, 0.5), bm.num.clamp(1.0 - 0.93 * elbow / bm.num.max(0.01, ground - fore.y), 0.2, 0.5))
+        },
+        legs,
+        parts: bm.model.Beast { spine: b.spine.clone(), neck: b.neck.clone(), tail: b.tail.clone(), ears: b.ears.clone(), wings: b.wings.clone(), legs: b.legs.clone(), ..b },
+    }
+    out.graze = out.reach_down(rig, Pose {})
+    out
+}
+
+fn frames(rig: bm.model.Rig, values: Vec<bm.pose.Bone>) -> Vec<bm.pose.Frame> {
+    let out: Vec<bm.pose.Frame> = []
+    let free = bm.pose.Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1), hangs: [] }
+    bm.pose.forward(rig, free, values, svg.tf_identity(), mut out)
+    out
+}
+
+/// The neck angle, and the withers for a neck that is too short, that bring the nose to the ground.
+fn Body.reach_down(b: Body, rig: bm.model.Rig, still: Pose) -> (f64, f64) {
+    if b.parts.head < 0 { return (0.0, still.withers) }
+    let h = b.parts.head.to_u64()
+    let floor = bm.num.vec2(b.ground, b.ground)
+    let withers = still.withers
+    let croup = still.croup
+    loop {
+        let (lo, hi) = (0.0f64, 125.0f64)
+        for _ in 0..16u64 {
+            let mid = (lo + hi) / 2.0
+            let p = Pose { neck: mid, head: b.nose_down(rig), withers, croup, ..still }
+            if !b.two { p.tilt = 0.45 * mid }
+            let f = frames(rig, b.trunk(rig, p, floor))
+            if f[h].tip.y < b.ground - 0.05 * b.leg { lo = mid } else { hi = mid }
+        }
+        if hi < 118.0 || withers < 0.62 || !b.two { return (hi, withers) }
+        withers -= 0.06
+    }
+}
+
+/// The turn that points the head steeply at the ground.
+fn Body.nose_down(b: Body, rig: bm.model.Rig) -> f64 {
+    let f = frames(rig, [bm.pose.Bone.rest(x) for x in rig.bones])
+    turn(bm.num.deg(f[b.parts.head.to_u64()].m.heading()), 74.0)
+}
+
+/// Bone values for everything but the legs. `floor` is the ground below the croup and the withers.
+fn Body.trunk(b: Body, rig: bm.model.Rig, p: Pose, floor: bm.num.Vec2) -> Vec<bm.pose.Bone> {
+    let v = [bm.pose.Bone.rest(x) for x in rig.bones]
+    let m = b.parts
+    let hip = m.hip.to_u64()
+    for i in m.spine { v[i.to_u64()].angle += bm.num.rad(p.flex) / m.spine.len().to_f64() }
+    let f = frames(rig, v)
+    let (h, w) = (b.held(f, true), b.held(f, false))
+    let up = floor.x - p.croup * (b.ground - b.back.y)
+    let theta = bm.num.rad(p.tilt)
+    if b.two {
+        let rise = floor.y - p.withers * (b.ground - b.fore.y) - up
+        let long = bm.num.max(0.001, h.dist(w))
+        let k = bm.num.clamp(rise / long, -0.97, 0.97)
+        theta = std.f64.atan2(k, bm.num.sqrt0(1.0 - k * k)) - std.f64.atan2(w.y - h.y, w.x - h.x)
+    }
+    let s = f[hip].start
+    let (sin, cos) = (std.f64.sin(theta), std.f64.cos(theta))
+    let hx = s.x + (h.x - s.x) * cos - (h.y - s.y) * sin
+    let hy = s.y + (h.x - s.x) * sin + (h.y - s.y) * cos
+    let wx = s.x + (w.x - s.x) * cos - (w.y - s.y) * sin
+    let mx = p.dx * b.leg + bm.num.lerp(b.back.x, b.fore.x, p.pin) - bm.num.lerp(hx, wx, p.pin)
+    let my = up - hy
+    let base = if b.rest[hip].parent >= 0 { f[b.rest[hip].parent.to_u64()].end.heading() } else { 0.0 }
+    let (bs, bc) = (std.f64.sin(base), std.f64.cos(base))
+    v[hip].angle += theta
+    v[hip].x += mx * bc + my * bs
+    v[hip].y += my * bc - mx * bs
+    // The neck and the head answer to the world, so a rocking back does not throw the nose about.
+    let carried = bm.num.deg(theta) + p.flex
+    let last = 0.12 * carried
+    let above = carried
+    let n = m.neck.len()
+    for i in 0..n {
+        let share = if n == 1 { 1.0 } else { 0.75 + 0.5 * i.to_f64() / (n - 1).to_f64() }
+        let own = last + p.neck * share
+        v[m.neck[i].to_u64()].angle += bm.num.rad(own - above)
+        above = own
+    }
+    if m.head >= 0 {
+        v[m.head.to_u64()].angle += bm.num.rad(last + p.head - above)
+        v[m.head.to_u64()].pitch += bm.num.rad(p.roll)
+    }
+    if m.jaw >= 0 { v[m.jaw.to_u64()].angle += bm.num.rad(p.jaw) }
+    for i in m.ears { v[i.to_u64()].angle -= bm.num.rad(p.ear) }
+    for i in 0..m.tail.len() {
+        let more = if i == 0 { 0.75 * p.tail - 0.6 * bm.num.deg(theta) } else { 0.25 * p.tail / bm.num.max(1.0, (m.tail.len() - 1).to_f64()) + p.curl }
+        v[m.tail[i].to_u64()].angle += bm.num.rad(more)
+    }
+    for i in 0..m.wings.len() {
+        let wing = m.wings[i]
+        let first = wing[0].to_u64()
+        let above = b.rest[first].parent
+        let held = if above >= 0 { b.chest } else { 0.0 }
+        // Spread, a wing beats toward the eye and away from it, so it only seems to grow and shrink.
+        v[first].angle += p.spread * bm.num.shortest(v[first].angle, bm.num.rad(96.0 - 15.0 * i.to_f64() - held))
+        v[first].yaw = bm.num.rad(p.spread * (p.wing - 14.0 * i.to_f64()))
+        for j in 1..wing.len() { v[wing[j].to_u64()].angle *= 1.0 - p.spread }
+    }
+    v
+}
+
+/// The middle of the joints that carry one end of the trunk.
+fn Body.held(b: Body, f: Vec<bm.pose.Frame>, hind: bool) -> bm.num.Vec2 {
+    let (x, y, n) = (0.0f64, 0.0f64, 0.0f64)
+    for l in b.legs {
+        if l.hind != hind && b.two { continue }
+        let s = f[l.bones[0].to_u64()].start
+        x += s.x
+        y += s.y
+        n += 1.0
+    }
+    bm.num.vec2(x / n, y / n)
+}
+
+// ---- one leg ----
+
+/// A foot. `x` is the canvas place of the flat paw's root, `lift` its height in pixels, `pitch` tips
+/// the toes down, `curl` folds the lowest joint back and `fold` 1 lays the lowest bone on the ground.
+@derive(Copy)
+pub struct Foot { x: f64, y: f64, lift: f64 = 0.0, pitch: f64 = 0.0, curl: f64 = 0.0, fold: f64 = 0.0 }
+
+/// Where the root of a pitched paw is, seen from that of the flat one: it rolls over its toes.
+fn Limb.roll(l: Limb, pitch: f64) -> bm.num.Vec2 {
+    if pitch <= 0.0 { return bm.num.vec2(0.0, 0.0) }
+    let (s, c) = (sind(pitch), cosd(pitch))
+    bm.num.vec2(l.toe.x - (l.toe.x * c - l.toe.y * s), l.toe.y - (l.toe.x * s + l.toe.y * c))
+}
+
+/// The bend of two bones that reach over `far`, as the turns of the first off the line and of the second.
+fn two(a: f64, b: f64, far: f64, side: f64) -> (f64, f64) {
+    let d = bm.num.clamp(far, bm.num.abs(a - b) + 0.02 * (a + b), 0.9995 * (a + b))
+    let at = bm.num.deg(bm.num.acos1((a * a + d * d - b * b) / (2.0 * a * d)))
+    let to = bm.num.deg(bm.num.acos1((b * b + d * d - a * a) / (2.0 * b * d)))
+    (-side * at, side * to)
+}
+
+/// How far a leg from `j` to `g`, with its lowest bone on the way `m`, is from a stand that a leg can take:
+/// the lowest joint bent between `lo` and `hi`, and the hock neither too far from `j` nor so near that the
+/// upper bones would flip over.
+fn Limb.strain(l: Limb, j: bm.num.Vec2, g: bm.num.Vec2, m: f64, lo: f64, hi: f64) -> f64 {
+    let k = bm.num.vec2(g.x - l.long[2] * cosd(m), g.y - l.long[2] * sind(m))
+    let whole = l.long[0] + l.long[1]
+    let far = j.dist(k)
+    let (_, b) = two(l.long[0], l.long[1], far, l.side)
+    let bend = turn(heading(j, k) + b, m)
+    bm.num.max(0.0, bm.num.max(lo - bend, bend - hi)) + 90.0 * bm.num.max(0.0, bm.num.max(far - REACH * whole, 0.36 * whole - far)) / whole
+}
+
+/// Whether the lowest joint is past straight, or past its limits where it gives both ways.
+fn Limb.wrong(l: Limb, j: bm.num.Vec2, g: bm.num.Vec2, m: f64, lo: f64, hi: f64) -> bool {
+    let k = bm.num.vec2(g.x - l.long[2] * cosd(m), g.y - l.long[2] * sind(m))
+    let (_, b) = two(l.long[0], l.long[1], j.dist(k), l.side)
+    let bend = turn(heading(j, k) + b, m)
+    bend > hi + 3.0 || bend < lo - 3.0
+}
+
+/// The headings of a leg's pieces from `j` to `g`. `held` is how far the lowest bone was off its wanted way at
+/// the last tick: it stays on that side, and changes by no more than `most` degrees.
+fn Limb.solve(l: Limb, j: bm.num.Vec2, g: bm.num.Vec2, f: Foot, mut held: f64, most: f64) -> Vec<f64> {
+    let line = heading(j, g)
+    if l.bones.len() == 2 {
+        let (a, b) = two(l.long[0], l.long[1], j.dist(g), l.side)
+        return [line + a, line + b]
+    }
+    let c = l.long[2]
+    let lean = turn(l.line, line)
+    // The lowest bone tips with the whole leg, and the more it has to fold the further back it goes.
+    let want = l.way[2] + 0.9 * lean + f.curl * l.folds
+    let up = bm.num.unit(f.fold)
+    want = bm.num.lerp(want, 3.0, up)
+    // The hock closes to the front only. The wrist of a foreleg folds back and gives a little to the front.
+    let rest = turn(l.way[1], l.way[2])
+    let (lo, hi) = if l.hind {
+        if rest * l.side < -1.0 { if l.side > 0.0 { (-165.0f64, -6.0f64) } else { (6.0f64, 165.0f64) } } else if l.side > 0.0 { (-4.0f64, 150.0f64) } else { (-150.0f64, 4.0f64) }
+    } else if l.side < 0.0 { (bm.num.min(rest, 0.0) - 24.0 - 90.0 * up, 135.0f64) } else { (-135.0f64, bm.num.max(rest, 0.0) + 24.0 + 90.0 * up) }
+    if !l.hind && l.side < 0.0 && f.curl > 40.0 { hi = 150.0 }
+    // The turn nearest to the wanted one with which the joints keep their sides and the hock its distance.
+    let m = want
+    let off = l.strain(j, g, m, lo, hi)
+    if off > 0.0 {
+        let best = off
+        for i in 1..=60u64 {
+            let found = false
+            let side: f64 = if held < 0.0 { -1.0 } else { 1.0 }
+            for way in [side, -side] {
+                // The other side has to be much nearer.
+                if way != side && bm.num.abs(held) > 1.0 && i < 60 && 2.5 * i.to_f64() < 40.0 { continue }
+                let at = want + way * 2.5 * i.to_f64()
+                let bad = l.strain(j, g, at, lo, hi)
+                if bad < best {
+                    best = bad
+                    m = at
+                }
+                if bad > 0.0 { continue }
+                // The limit itself lies between this one and the last.
+                let (out, in_) = (want + way * 2.5 * (i.to_f64() - 1.0), at)
+                for _ in 0..12u64 {
+                    let mid = (out + in_) / 2.0
+                    if l.strain(j, g, mid, lo, hi) > 0.0 { out = mid } else { in_ = mid }
+                }
+                m = in_
+                found = true
+                break
+            }
+            if found { break }
+        }
+    }
+    let slow = want + bm.num.clamp(m - want, held - most, held + most)
+    if l.wrong(j, g, slow, lo, hi) && !l.wrong(j, g, m, lo, hi) {
+        // Slowly is better than at once, but no joint bends backwards for it.
+        for _ in 0..12u64 {
+            let mid = (m + slow) / 2.0
+            if l.wrong(j, g, mid, lo, hi) { slow = mid } else { m = mid }
+        }
+    } else { m = slow }
+    held = m - want
+    let k = bm.num.vec2(g.x - c * cosd(m), g.y - c * sind(m))
+    let (a, b) = two(l.long[0], l.long[1], j.dist(k), l.side)
+    let (h0, h1) = (heading(j, k) + a, heading(j, k) + b)
+    // Whatever is left goes to the lowest bone, which has to end at the foot.
+    let e = bm.num.vec2(j.x + l.long[0] * cosd(h0) + l.long[1] * cosd(h1), j.y + l.long[0] * sind(h0) + l.long[1] * sind(h1))
+    [h0, h1, heading(e, g)]
+}
+
+// ---- outputs ----
+
+struct Out {
+    prop: bm.model.Prop
+    target: u32
+    own: Option<bm.model.Channel>
+    keys: Vec<bm.model.ChannelKey>
+}
+
+/// Whether the actor's own keys hold this property at `t` over an action that began at `since`.
+fn Out.kept(o: Out, t: f64, since: f64) -> bool {
+    let .Some(c) = o.own else { return false }
+    let last: f64 = c.keys[c.keys.len() - 1].t
+    if t < c.keys[0].t { return false }
+    // Keys at the very tick that an action starts place the actor for it.
+    let root = o.prop is .X | .Y | .FlipX
+    !(since > last || (root && since == last))
+}
+
+fn Out.put(mut o: Out, t: f64, v: f64) {
+    let n = o.keys.len()
+    let key = bm.model.ChannelKey { t: bm.num.Coord.check(t) ?? 0.0, v: bm.num.Val.check(v) ?? 0.0 }
+    if n >= 2 && o.keys[n - 1].v == key.v && o.keys[n - 2].v == key.v && o.keys[n - 1].ease is .Linear {
+        // A value that rests needs only its first and last key.
+        o.keys[n - 1] = key
+        return
+    }
+    o.keys.push(key)
+}
+
+fn Out.rest(mut o: Out) { if !o.keys.is_empty() { o.keys[o.keys.len() - 1].ease = .Hold } }
+
+// ---- the stage ----
+
+@derive(Copy, std.Eq)
+pub enum Posture { Stand, Sit, Lie, Air }
+
+/// What is shown at a tick. The root's `y` is on the ground unless the animal is in the air.
+@derive(Copy)
+struct Shown { x: f64, y: f64, pose: [f64; 15] }
+
+struct Stage {
+    body: Body
+    fps: f64
+    scale: f64
+    hung: bool
+    own: Vec<bm.model.Channel>
+    outs: Vec<Out>
+    now: Shown
+    past: Shown
+    feet: Vec<Foot>
+    face: f64
+    /// The canvas y of the ground under a root that stands, and the ground named by the last path.
+    floor: f64
+    path: Vec<bm.spec.Ground>
+    posture: Posture
+    eases: Vec<bm.act.Ease>
+    /// Each foot's way down when an action left it in the air.
+    drops: Vec<bm.act.Ease>
+    seed: f64
+    since: f64
+    overs: Vec<Score>
+    /// Per leg, how far its lowest bone is off the way it would take.
+    held: Vec<f64>
+}
+
+pub fn Stage.unit(s: Stage) -> f64 { s.body.leg * s.scale }
+
+/// The ground at `x` on the canvas.
+fn Stage.ground(s: Stage, x: f64) -> f64 { bm.act.ground_at(s.path, x, s.floor) }
+
+/// How far ahead of the root a foot stands at rest, in pixels.
+fn Stage.home(s: Stage, leg: u64) -> f64 { s.body.legs[leg].at.x * s.scale }
+
+fn Stage.canvas(s: Stage, at: Shown, q: bm.num.Vec2) -> bm.num.Vec2 {
+    bm.num.vec2(at.x + s.face * s.scale * q.x, at.y + s.scale * q.y)
+}
+
+fn Stage.local(s: Stage, at: Shown, q: bm.num.Vec2) -> bm.num.Vec2 {
+    bm.num.vec2((q.x - at.x) / (s.face * s.scale), (q.y - at.y) / s.scale)
+}
+
+/// The end of the leg above a foot, in the actor's space.
+fn Stage.goal(s: Stage, at: Shown, leg: u64) -> bm.num.Vec2 {
+    let f = s.feet[leg]
+    let l = s.body.legs[leg]
+    let q = s.local(at, bm.num.vec2(f.x, f.y - f.lift))
+    let o = l.roll(f.pitch)
+    // `f.y` is the ground, and the flat paw's root is some way above it. A folded hoof lies on its front.
+    let high = s.body.ground - l.at.y
+    bm.num.vec2(q.x + o.x, q.y - bm.num.lerp(high, bm.num.min(high, 0.11 * s.body.leg), f.fold) + o.y)
+}
+
+/// Smoothly 0 below 0 and `x` above it.
+fn over(x: f64, soft: f64) -> f64 { if x <= -soft { 0.0 } else if x >= soft { x } else { (x + soft) * (x + soft) / (4.0 * soft) } }
+
+/// The place of a leg's joint. The shoulder blade slides along the ribs with the foot, and the hip a little.
+fn Stage.joint(s: Stage, f: Vec<bm.pose.Frame>, leg: u64, g: bm.num.Vec2) -> (bm.num.Vec2, f64) {
+    let l = s.body.legs[leg]
+    let j = flat(f[l.bones[0].to_u64()].start)
+    if !s.body.two { return (j, 0.0) }
+    let far = (g.x - j.x - (l.at.x - l.joint.x)) / s.body.leg
+    let glide = bm.num.clamp(far, -0.8, 0.8) * (if l.hind { 0.05 } else if far > 0.0 { 0.13 } else { 0.22 }) * s.body.leg
+    (bm.num.vec2(j.x + glide, j.y), glide)
+}
+
+/// The frames of the trunk at `at`, lowered until every planted leg reaches its foot.
+fn Stage.seat(s: Stage, rig: bm.model.Rig, mut at: Shown) -> Vec<bm.pose.Bone> {
+    let b = s.body
+    let floor = bm.num.vec2(b.ground, b.ground)
+    if !s.path.is_empty() {
+        let (h, w) = (s.canvas(at, b.back), s.canvas(at, b.fore))
+        floor = bm.num.vec2(b.ground + (s.ground(h.x) - s.ground(at.x)) / s.scale, b.ground + (s.ground(w.x) - s.ground(at.x)) / s.scale)
+    }
+    let v = b.trunk(rig, Pose.of(at.pose), floor)
+    for _ in 0..3u64 {
+        let f = frames(rig, v)
+        let (hind, fore) = (0.0f64, 0.0f64)
+        for i in 0..b.legs.len() {
+            let l = b.legs[i]
+            let g = s.goal(at, i)
+            let (j, _) = s.joint(f, i, g)
+            let dx = bm.num.abs(g.x - j.x)
+            let high = bm.num.sqrt0(LONG * LONG * l.total * l.total - dx * dx)
+            // A foot in the air may trail behind the leg's reach, and lets go as it rises.
+            let short = over(g.y - j.y - high - 5.0 * s.feet[i].lift / s.scale, 0.012 * b.leg)
+            if l.hind { hind = bm.num.max(hind, short) } else { fore = bm.num.max(fore, short) }
+        }
+        if hind + fore < 0.0005 * b.leg { break }
+        at.pose[CROUP] = bm.num.max(0.2, at.pose[CROUP] - hind / (b.ground - b.back.y))
+        if b.two { at.pose[WITHERS] = bm.num.max(0.2, at.pose[WITHERS] - fore / (b.ground - b.fore.y)) }
+        v = b.trunk(rig, Pose.of(at.pose), floor)
+    }
+    s.lift_tail(rig, mut v)
+    v
+}
+
+/// Raises a tail that would hang into the ground, as behind an animal that sits.
+fn Stage.lift_tail(s: Stage, rig: bm.model.Rig, mut v: Vec<bm.pose.Bone>) {
+    let tail = s.body.parts.tail
+    if tail.is_empty() || !s.body.two { return }
+    let floor = s.body.ground - 0.07 * s.body.leg
+    let was: Vec<f64> = [0.0 + v[b.to_u64()].angle for b in tail]
+    let (lo, hi) = (0.0f64, 110.0f64)
+    for i in 0..12u64 {
+        // Try it as it is first.
+        let mid = if i == 0 { 0.0 } else { (lo + hi) / 2.0 }
+        for j in 0..tail.len() { v[tail[j].to_u64()].angle = was[j] + bm.num.rad(mid * (if j == 0 { 0.6 } else { 0.4 / (tail.len() - 1).to_f64() })) }
+        let f = frames(rig, v)
+        let low = -1.0e9
+        for b in tail { low = bm.num.max(low, f[b.to_u64()].tip.y) }
+        if low <= floor {
+            if i == 0 { return }
+            hi = mid
+        } else { lo = mid }
+    }
+}
+
+fn Stage.write(mut s: Stage, t: f64, prop: bm.model.Prop, target: u32, v: f64, mut i: u64) {
+    if i == s.outs.len() {
+        let own: Option<bm.model.Channel> = .None
+        for c in s.own { if c.prop == prop && c.target == target { own = .Some(c.clone()) } }
+        s.outs.push(Out { prop, target, own, keys: [] })
+    }
+    if s.outs[i].kept(t, s.since) { s.outs[i].rest() } else { s.outs[i].put(t, v) }
+    i += 1
+}
+
+/// Writes the keys of what is shown at `t`.
+fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
+    let v = s.seat(rig, mut at)
+    let f = frames(rig, v)
+    let m = s.body.parts
+    let i: u64 = 0
+    s.write(t, .X, 0, at.x, mut i)
+    s.write(t, .Y, 0, at.y, mut i)
+    s.write(t, .FlipX, 0, if s.face < 0.0 { 1.0 } else { 0.0 }, mut i)
+    let hip = m.hip
+    s.write(t, .BoneX, hip, v[hip.to_u64()].x, mut i)
+    s.write(t, .BoneY, hip, v[hip.to_u64()].y, mut i)
+    let turned: Vec<u32> = [hip]
+    for list in [m.spine.clone(), m.neck.clone(), m.tail.clone(), m.ears.clone()] { for b in list { turned.push(b) } }
+    if m.head >= 0 { turned.push(m.head.to_u32()) }
+    if m.jaw >= 0 { turned.push(m.jaw.to_u32()) }
+    let wings: Vec<u32> = []
+    for w in m.wings {
+        for b in w { turned.push(b) }
+        wings.push(w[0])
+    }
+    for b in turned { s.write(t, .BoneAngle, b, v[b.to_u64()].angle, mut i) }
+    for b in wings { s.write(t, .BoneYaw, b, v[b.to_u64()].yaw, mut i) }
+    if m.head >= 0 { s.write(t, .BonePitch, m.head.to_u32(), v[m.head.to_u64()].pitch, mut i) }
+    for k in 0..s.body.legs.len() {
+        let foot = s.feet[k]
+        let g = s.goal(at, k)
+        let (j, glide) = s.joint(f, k, g)
+        let held = s.held[k]
+        let (ways, bones, chain, skew, paw, ik, first) = {
+            let l = s.body.legs[k]
+            // A foot in the air is drawn in a little before the leg goes straight.
+            let far = j.dist(g)
+            let most = LONG * l.total
+            if far > most { g = bm.num.vec2(j.x + (g.x - j.x) * most / far, j.y + (g.y - j.y) * most / far) }
+            (l.solve(j, g, foot, mut held, 380.0 / s.fps), l.bones.clone(), l.chain, l.skew.clone(), l.paw, l.ik, l.bones[0].to_u64())
+        }
+        s.held[k] = held
+        let up = rig.bones[first].parent
+        let base = if up >= 0 { bm.num.deg(f[up.to_u64()].end.heading()) } else { 0.0 }
+        s.write(t, .BoneX, first.to_u32(), rig.bones[first].x + glide * cosd(base), mut i)
+        s.write(t, .BoneY, first.to_u32(), rig.bones[first].y - glide * sind(base), mut i)
+        let end = j
+        let tip = j
+        let last: f64 = base
+        for n in 0..bones.len() {
+            let own = ways[n] + skew[n]
+            let held = if rig.bones[bones[n].to_u64()].inherit { last } else { 0.0 }
+            s.write(t, .BoneAngle, bones[n], bm.num.rad(own - held), mut i)
+            last = own
+            let long = s.body.legs[k].long[n]
+            end = bm.num.vec2(end.x + long * cosd(ways[n]), end.y + long * sind(ways[n]))
+            if n + 1 == chain { tip = end }
+        }
+        let below = if chain < bones.len() { ways[chain] + skew[chain] } else { 0.0 }
+        if paw >= 0 {
+            // The paw lies on the ground whatever the leg does, and its toes hang as it lifts.
+            let flat_way = turn(0.0, bm.num.deg(s.body.rest_way(paw)))
+            let own = bm.num.lerp(flat_way, bm.num.min(flat_way, 16.0), foot.fold) + foot.pitch
+            let held = if rig.bones[paw.to_u64()].inherit { last } else { 0.0 }
+            s.write(t, .BoneAngle, paw.to_u32(), bm.num.rad(own - held), mut i)
+            if chain == bones.len() { below = own }
+        }
+        let on = s.canvas(at, tip)
+        let q = if s.hung { tip } else { on }
+        s.write(t, .IkX, ik, q.x, mut i)
+        s.write(t, .IkY, ik, q.y, mut i)
+        s.write(t, .IkRotation, ik, bm.num.rad(if s.face < 0.0 && !s.hung { 180.0 - below } else { below }), mut i)
+        s.write(t, .IkSpace, ik, if s.hung { 1.0 } else { 0.0 }, mut i)
+        s.write(t, .IkMix, ik, 1.0, mut i)
+    }
+}
+
+/// The heading of a paw at rest, in radians.
+fn Body.rest_way(b: Body, bone: i32) -> f64 {
+    let sum: f64 = 0.0
+    let at = bone
+    while at >= 0 {
+        let r = b.rest[at.to_u64()]
+        sum += r.angle
+        if at != bone { sum += r.bend }
+        if !r.inherit { break }
+        at = r.parent
+    }
+    sum
+}
+
+/// Works out one tick of what the animal does and writes it.
+fn Stage.tick(mut s: Stage, rig: bm.model.Rig, move want: Shown, t: f64) {
+    for i in 0..FIELDS { want.pose[i] += s.eases[i].at(t) }
+    for i in 0..s.feet.len() { s.feet[i].lift = bm.num.max(0.0, s.feet[i].lift + s.drops[i].at(t)) }
+    let extra = s.over_at(t)
+    let shown = want
+    for i in 0..FIELDS { shown.pose[i] += extra[i] }
+    s.emit(rig, mut shown, t)
+    s.past = s.now
+    s.now = want
+}
+
+/// Starts something new at `t`: the pose flows into it from what was shown.
+fn Stage.enter(mut s: Stage, first: Pose, next: Pose, t: f64, again: bool) {
+    s.since = t
+    let (a, b) = (first.list(), next.list())
+    let ticks = bm.num.max(4.0, 0.3 * s.fps)
+    for i in 0..FIELDS {
+        s.eases[i] = if again { bm.act.way_in(s.now.pose[i], s.past.pose[i], a[i], b[i], t, ticks) } else { bm.act.Ease {} }
+    }
+}
+
+pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze> }
+
+/// Whether an action can go on top of a trip, since it only takes the head and the tail.
+fn on_top(a: bm.spec.Action) -> bool { a is .Look { .. } | .Bark { .. } | .Howl { .. } | .Sniff { .. } }
+
+/// Writes the keys of the actions of actor `index`. Values are checked already.
+pub fn write(
+    mut n: bm.check.Notes, scene: bm.spec.Scene, actors: Vec<bm.model.Actor>, index: u64, rigs: Vec<bm.model.Rig>,
+    names: Map<str, u32>, settle: bool, mut planned: f64, at: str,
+) -> Written {
+    let out = Written { channels: [], freezes: [] }
+    let a = actors[index]
+    let rig = rigs[a.rig.to_u64()]
+    let list = scene.actors[index].actions
+    let .Some(parts) = rig.beast else { return out }
+    let body = Body.of(rig, parts)
+    let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list() }
+    let legs = body.legs.len()
+    let s = Stage {
+        body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(), outs: [], now: first,
+        past: first, feet: Vec.filled(legs, Foot { x: 0.0, y: 0.0 }), face: 1.0, floor: 0.0, path: [], posture: .Stand,
+        eases: Vec.filled(FIELDS, bm.act.Ease {}), drops: Vec.filled(legs, bm.act.Ease {}), seed: 1.0 + 7.3 * index.to_f64(), since: 0.0, overs: [], held: Vec.filled(legs, 0.0),
+    }
+    for x in list {
+        if x is .Freeze { start, duration } {
+            out.freezes.push(bm.model.Freeze { start: bm.num.Coord.check(start.to_f64()) ?? 0.0, ticks: bm.num.Coord.check(duration.to_f64()) ?? 0.0 })
+        }
+    }
+    let last = bm.num.min(scene.duration.to_f64(), MAX_TICKS)
+    planned += last
+    if planned > bm.act.MAX_SCENE {
+        n.err(.OutOfRange, at.clone(), "the actions of the scene take more than ${bm.act.MAX_SCENE} ticks together", "act with fewer actors, or in a shorter scene")
+        return out
+    }
+    let (t, ends, begun) = (0.0f64, 0.0f64, false)
+    let i: u64 = 0
+    while i < list.len() {
+        let c = bm.act.Common.of(list[i])
+        if list[i] is .Freeze { .. } {
+            if c.start is .Some(v) { ends = bm.num.max(ends, v.to_f64()) }
+            i += 1
+            continue
+        }
+        let start = if c.start is .Some(v) { bm.num.max(v.to_f64(), t) } else { ends }
+        if start > last { break }
+        if !begun {
+            // Until then it stands and breathes, unless a clip has it.
+            let early = settle && a.plays.is_empty()
+            t = if early { 0.0 } else { start }
+            s.scale = bm.num.max(0.0001, bm.act.below(a, rig, .Scale, 0, t, 1.0) ?? 1.0)
+            if bm.act.below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) { if v >= 0.5 { s.face = -1.0 } }
+            s.stand(bm.act.below(a, rig, .X, 0, start, 0.0) ?? 0.0, bm.act.below(a, rig, .Y, 0, start, 0.0) ?? 0.0)
+            begun = early
+        }
+        if begun && start > t && !settle {
+            for o in mut s.outs { o.rest() }
+            s.past = s.now
+            t = start
+        }
+        if begun && start > t {
+            let h = s.waits(t)
+            while t < start && t <= last {
+                s.hold(rig, h, t)
+                t += 1.0
+            }
+        }
+        s.placed(t)
+        if s.first(list[i]) is .Some(before) {
+            // It gets up, sits down or lands by itself.
+            let run = s.begin([before], [0], t, NEVER, rig, actors, rigs, names)
+            let end = t + run.length(t)
+            let (p0, p1) = (s.pose_of(run, t), s.pose_of(run, t + 1.0))
+            s.enter(p0, p1, t, begun)
+            while t < end && t <= last {
+                s.hold(rig, run, t)
+                t += 1.0
+            }
+            s.leave(run, t)
+            begun = true
+        }
+        // What only takes the head goes on top of a trip that is under way, so trips look ahead for it.
+        let stop = NEVER
+        let j = i + 1
+        let moves: Vec<u64> = [i]
+        while j < list.len() {
+            let d = bm.act.Common.of(list[j])
+            if list[j] is .Freeze { .. } { j += 1; continue }
+            if list[i] is .Move { .. } && on_top(list[j]) && d.start.is_some() { j += 1; continue }
+            if d.start is .Some(v) { stop = v.to_f64() } else if list[i] is .Move { .. } && s.goes_on(list[moves[moves.len() - 1]], list[j]) {
+                moves.push(j)
+                j += 1
+                continue
+            }
+            break
+        }
+        let run = s.begin(list, moves, t, bm.num.max(stop, t + 3.0), rig, actors, rigs, names)
+        if t + run.length(t) > MAX_TICKS {
+            n.err(.OutOfRange, "$at/$i", "this action ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
+            return out
+        }
+        ends = t + run.length(t)
+        if list[i] is .Move { .. } {
+            // Those on top are known from the start of the trip. One that comes after its end is an action of its own.
+            let k = i + 1
+            while k < j {
+                let d = bm.act.Common.of(list[k])
+                if on_top(list[k]) && d.start is .Some(v) {
+                    if v.to_f64() >= ends { break }
+                    let o = s.score(list[k], v.to_f64(), rig, actors, rigs, names)
+                    s.overs.push(o)
+                }
+                k += 1
+            }
+            j = k
+        }
+        let (p0, p1) = (s.pose_of(run, t), s.pose_of(run, t + 1.0))
+        s.enter(p0, p1, t, begun)
+        begun = true
+        while t < ends && t <= last {
+            let w = s.follow(run, t)
+            s.tick(rig, w, t)
+            t += 1.0
+        }
+        s.leave(run, t)
+        i = j
+    }
+    if begun && settle {
+        // An animal that has nothing to do still breathes.
+        let h = s.waits(t)
+        while t <= last {
+            s.hold(rig, h, t)
+            t += 1.0
+        }
+    }
+    for o in mut s.outs {
+        o.rest()
+        if !o.keys.is_empty() { out.channels.push(bm.model.Channel { prop: o.prop, target: o.target, keys: o.keys.clone() }) }
+    }
+    out
+}
+
+/// Stands the animal at a place with every foot at home.
+fn Stage.stand(mut s: Stage, x: f64, y: f64) {
+    s.now.x = x
+    s.now.y = y
+    s.floor = y + s.body.ground * s.scale
+    s.path = []
+    for i in 0..s.feet.len() { s.feet[i] = Foot { x: x + s.face * s.home(i), y: s.floor } }
+    s.past = s.now
+}
+
+/// Takes the root and the feet along when an own key at `t` puts the actor somewhere new.
+fn Stage.placed(mut s: Stage, t: f64) {
+    for c in s.own.clone() {
+        if !(c.prop is .X | .Y) { continue }
+        let set = false
+        for k in c.keys { set = set || k.t == t }
+        if !set { continue }
+        let v = bm.channel.sample(c, t) ?? 0.0
+        let d = v - if c.prop is .X { s.now.x } else { s.now.y }
+        if d == 0.0 { continue }
+        if c.prop is .X {
+            s.now.x += d
+            for f in mut s.feet { f.x += d }
+        } else {
+            s.now.y += d
+            s.floor += d
+            s.path = []
+            for f in mut s.feet { f.y += d }
+        }
+        s.past.x = s.now.x
+        s.past.y = s.now.y
+    }
+}

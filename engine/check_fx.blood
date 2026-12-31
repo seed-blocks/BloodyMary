@@ -181,6 +181,7 @@ priv fn compile_effects(
         let beam: Option<bm.model.Beam> = .None
         let fil: Option<bm.model.Filter> = .None
         let echo: Option<bm.model.Echo> = .None
+        let wet: Option<bm.model.Liquid> = .None
         // A preset made from numbers out of range would only repeat the same notes.
         let list: Vec<bm.spec.Emitter> = if n.errors > before { [] } else { bm.fx.emitters(e.kind, tint) }
         let pace = bm.num.Gain.check(n.range(e.time_scale, 0.1, 4.0, at, "time_scale")) ?? 1.0
@@ -216,6 +217,29 @@ priv fn compile_effects(
             .Echo { copies, every, tint: over, opacity, fade } => {
                 echo = .Some(compile_echo(mut n, e.target, copies, every, over, opacity, fade, at))
             }
+            .Liquid { bones, slots, surface, fill, smoothing, threshold, rim, .. } => {
+                wet = .Some(bm.model.Liquid {
+                    bones: n.range(bones, 0.0, 1000.0, kind, "bones"), slots: wet_slots(mut n, slots, where_at, s, scope, rigs, names, kind),
+                    surface: if surface is .Some(q) { .Some(surface_of(mut n, q, duration, "$kind/surface")) } else { .None },
+                    fill: n.paint(fill, Names.new(), "$kind/fill"), smoothing: n.unit(smoothing, kind, "smoothing"),
+                    threshold: n.range(threshold, 0.1, 3.0, kind, "threshold"),
+                    rim: if rim is .Some(r) {
+                        .Some(bm.model.Rim {
+                            color: n.rgba(r.color, "$kind/rim", "color"), width: n.range(r.width, 0.0, 1000.0, "$kind/rim", "width"),
+                            angle: n.angle(r.angle, "$kind/rim", "angle"),
+                        })
+                    } else { .None },
+                })
+                if (bones > 0.0 || !slots.is_empty()) && e.target.actor is .None {
+                    n.err(.OutOfRange, "$at/target", "bones and slots need an actor to be found on")
+                }
+                if emitters.is_empty() && !(bones > 0.0) && slots.is_empty() && surface is .None {
+                    n.err(.OutOfRange, kind.clone(), "there is no liquid", "give it emitters, bones, slots or a surface")
+                }
+                let most: f64 = 0.0
+                for m in emitters { most += bm.fx.alive(m) }
+                if most > MAX_DROPS { n.err(.OutOfRange, "$kind/emitters", "up to ${most.ceil()} drops live together, over $MAX_DROPS", "use a lower rate or shorter lives") }
+            }
             .Filter { filter: f } => { fil = .Some(filter(mut n, f, "$kind/filter")) }
             _ => { if bm.fx.halo(e.kind, tint) is .Some(f) { fil = .Some(filter(mut n, f, kind)) } }
         }
@@ -225,7 +249,7 @@ priv fn compile_effects(
             seed: n.seed(e.seed, at), salt: if e.unique { bm.fx.salt(e.id, e.target.actor ?? "") } else { 0 }, delay, pace,
             step, ahead, anchored: e.kind is .Explosion { .. }, strength: n.unit(e.strength, at, "strength"),
             fade_in: n.len(e.fade_in, at, "fade_in"), fade_out: n.len(e.fade_out, at, "fade_out"), emitters, beam,
-            filter: fil, echo,
+            filter: fil, echo, liquid: wet,
         })
     }
     limit_echoes(mut n, out)

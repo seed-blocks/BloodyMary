@@ -23,6 +23,10 @@ pub struct ShapePart {
     cap: svg.LineCap
     join: svg.LineJoin
     rule: svg.FillRule
+    window: bm.outline.Window = bm.outline.Window {}
+    /// The window counts for each subpath by itself.
+    each: bool = false
+    dash: Vec<bm.num.Len> = []
 }
 
 @derive(Copy)
@@ -88,6 +92,117 @@ pub struct BrushStroke {
     color: Color
 }
 
+// ---- solids ----
+
+@derive(Copy, std.Eq)
+pub enum FaceLook { Front, Side, Back }
+
+/// One loop of corners, or more for a face with holes. A face with one normal is flat. `edges` are the
+/// lines that a drawn edge follows, and a `lid` closes the end of a body.
+pub struct Face { loops: Vec<Vec<u32>>, normals: Vec<u32>, look: FaceLook, edges: Vec<(u32, u32)>, lid: bool }
+
+pub struct Body { points: Vec<bm.pose.Vec3>, normals: Vec<bm.pose.Vec3>, faces: Vec<Face> }
+
+@derive(Copy)
+pub struct SolidEdge { color: Color, width: bm.num.Len }
+
+pub struct Solid {
+    body: Body
+    x: bm.num.Coord
+    y: bm.num.Coord
+    z: bm.num.Coord
+    front: Paint
+    side: Paint
+    back: Paint
+    picture: Option<Mesh>
+    edge: Option<SolidEdge>
+    shine: bm.num.Unit
+    /// A lid in sight is in front of all the other faces.
+    whole: bool
+    /// The corners of the box around the body, without its depth.
+    low: bm.num.Vec2
+    high: bm.num.Vec2
+}
+
+@derive(Copy)
+pub struct Light { yaw: bm.num.Rad = 0.0, pitch: bm.num.Rad = 0.0, color: u32 = 0xffffffff, ambient: bm.num.Unit = 1.0 }
+
+// ---- moving text ----
+
+pub struct TextStyle { fill: Paint, stroke: Option<Paint>, width: bm.num.Len }
+
+/// Outlines of one style in the space of the whole block.
+pub struct TextPiece { style: u32, path: svg.PathBuf }
+
+/// What moves as one. `middle` is what it turns about.
+pub struct TextUnit { pieces: Vec<TextPiece>, middle: bm.num.Vec2, line: u32 }
+
+/// A way in or out. Unit `i` sets off `wait[i]` ticks after the first, and the last one is there after `total`.
+pub struct TextMove {
+    x: bm.num.Coord
+    y: bm.num.Coord
+    rotation: bm.num.Rad
+    scale: bm.num.Gain
+    opacity: bm.num.Unit
+    blur: bm.num.Len
+    ease: bm.spec.Ease
+    curve: Curve
+    duration: bm.num.Coord
+    wait: Vec<f64>
+    total: f64
+}
+
+pub struct Typing {
+    start: bm.num.Coord
+    each: bm.num.Len
+    /// Where the caret stands before each character and after the last, on the baseline.
+    places: Vec<bm.num.Vec2>
+    caret: bool
+    color: Option<Color>
+    blink: bm.num.Len
+    width: bm.num.Len
+}
+
+pub struct Counter {
+    first: f64
+    last: f64
+    decimals: u32
+    start: bm.num.Coord
+    duration: bm.num.Coord
+    ease: bm.spec.Ease
+    curve: Curve
+    /// 0 to 9, the decimal point, the minus sign and the mark between thousands, each from x = 0.
+    signs: Vec<svg.PathBuf>
+    widths: Vec<f64>
+    prefix: svg.PathBuf
+    suffix: svg.PathBuf
+    before: f64
+    after: f64
+    align: bm.spec.Align
+}
+
+pub struct Text {
+    tf: svg.Transform
+    styles: Vec<TextStyle>
+    units: Vec<TextUnit>
+    /// The baseline of each line.
+    lines: Vec<f64>
+    /// How far letters reach over and under the baseline.
+    ascent: f64
+    descent: f64
+    start: bm.num.Coord
+    /// `NO_END` for text that stays.
+    end: bm.num.Val
+    enter: Option<TextMove>
+    leave: Option<TextMove>
+    mask: bool
+    typing: Option<Typing>
+    counter: Option<Counter>
+    /// The corners of the box around the text at rest.
+    low: bm.num.Vec2
+    high: bm.num.Vec2
+}
+
 pub enum Attachment {
     Capsule { width: bm.num.Len, color: Color, cap: svg.LineCap }
     Disc { mode: bm.spec.DiscMode, width: bm.num.Len, color: Color }
@@ -101,6 +216,9 @@ pub enum Attachment {
     Brush { strokes: Vec<BrushStroke> }
     Clip { path: svg.PathBuf, until: u32 }
     Point { x: bm.num.Coord, y: bm.num.Coord, rotation: bm.num.Rad }
+    /// Text that changes with the tick. Text that stands still is a `Shape`.
+    Text { text: Text }
+    Solid { solid: Solid }
 }
 
 /// `letters` counts the characters of a text.
@@ -136,7 +254,19 @@ pub struct Slot {
     tint: u32
     blend: bm.spec.Blend
     views: Vec<View>
+    repeat: Vec<Copy> = []
+    matte: Option<Matte> = .None
+    /// It is the matte of another, and is seen only as that.
+    hidden: bool = false
+    facing: bm.spec.SeenFrom = .Both
 }
+
+@derive(Copy)
+pub struct Matte { by: u32, mode: bm.spec.MatteMode }
+
+/// One copy of a repeated thing: its place about the thing's origin, and the ticks it trails.
+@derive(Copy)
+pub struct Copy { tf: svg.Transform, scale: f64, opacity: f64, delay: f64 }
 
 /// `parts` maps `slot << 32 | attachment name` to an index into `Rig.parts`.
 pub struct Skin { parts: Map<u64, u32> }
@@ -187,7 +317,7 @@ pub enum Prop {
     X, Y, Rotation, Scale, FlipX, FlipY, Opacity, Tint, Z, Visible, Skins, Expression,
     Path, PathAt, PathOrient,
     BoneAngle, BoneLength, BoneBend, BoneX, BoneY, BoneZ, BoneYaw, BonePitch,
-    SlotName, SlotZ, SlotOpacity, SlotTint, SlotWidth,
+    SlotName, SlotZ, SlotOpacity, SlotTint, SlotWidth, SlotTrimFrom, SlotTrimTo, SlotTrimOffset, SlotDash, SlotMorph, SlotMorphAt,
     IkX, IkY, IkRotation, IkMix, IkSpace,
     CameraX, CameraY, CameraSpan, CameraAngle
 }
@@ -199,7 +329,7 @@ pub fn Prop.kind(p: Prop) -> Kind {
     match p {
         .Rotation | .BoneAngle | .BoneBend | .BoneYaw | .BonePitch | .IkRotation | .CameraAngle => .Angle,
         .Tint | .SlotTint => .Color,
-        .FlipX | .FlipY | .Visible | .Skins | .Expression | .Path | .PathOrient | .SlotName | .IkSpace => .Step,
+        .FlipX | .FlipY | .Visible | .Skins | .Expression | .Path | .PathOrient | .SlotName | .SlotMorph | .IkSpace => .Step,
         _ => .Number,
     }
 }
@@ -250,6 +380,32 @@ pub struct Rig {
     distance: bm.num.Len
     /// What `actions` move. Absent on a rig that names no roles.
     roles: Option<Roles> = .None
+    /// The same for a rig that does not go on two legs with arms.
+    beast: Option<Beast> = .None
+}
+
+@derive(Copy, std.Eq)
+pub enum Build { Four, Bird, Many }
+
+/// The parts of an animal, by index. A list may be empty and a lone bone may be -1.
+pub struct Beast {
+    build: Build
+    hip: u32
+    /// The withers. The hip itself when nothing bends between the legs.
+    chest: u32
+    /// The bones after the hip, up to the withers.
+    spine: Vec<u32>
+    /// The bones between the withers and the head.
+    neck: Vec<u32>
+    head: i32
+    jaw: i32
+    tail: Vec<u32>
+    ears: Vec<u32>
+    /// Near and far, each from root to tip.
+    wings: Vec<Vec<u32>>
+    /// IK chains: near fore, far fore, near hind and far hind, or front to back in pairs.
+    legs: Vec<u32>
+    sole: f64
 }
 
 /// Bones by index, and IK chains by index.
@@ -319,6 +475,9 @@ pub struct Actor {
     speech: Option<Speech> = .None
     /// When blows reach the actor, and how hard, for those that listen.
     struck: Vec<(bm.num.Coord, bm.num.Gain)> = []
+    repeat: Vec<Copy> = []
+    matte: Option<Matte> = .None
+    hidden: bool = false
 }
 
 @derive(Copy)
@@ -372,6 +531,8 @@ pub struct Layer {
     /// Drawn straight on the screen, without the camera.
     screen: bool = false
     depth: bm.num.Unit = 1.0
+    matte: Option<Matte> = .None
+    hidden: bool = false
 }
 
 /// `file` is the source as read, kept for exact export. `pixels` is premultiplied RGBA.
@@ -523,6 +684,40 @@ pub struct Effect {
     beam: Option<Beam>
     filter: Option<Filter>
     echo: Option<Echo> = .None
+    liquid: Option<Liquid> = .None
+}
+
+@derive(Copy)
+pub struct Wave { height: f64, length: f64, speed: f64, phase: f64 }
+
+@derive(Copy)
+pub struct Splash { t: f64, x: f64, strength: f64, length: f64, speed: f64 }
+
+pub struct Surface {
+    y: f64
+    to: f64
+    duration: bm.num.Coord
+    ease: bm.spec.Ease
+    curve: Curve
+    left: f64
+    right: f64
+    depth: f64
+    waves: Vec<Wave>
+    splashes: Vec<Splash>
+}
+
+@derive(Copy)
+pub struct Rim { color: u32, width: f64, angle: f64 }
+
+/// `bones` is the thickness around the bones of the target, or 0 for none.
+pub struct Liquid {
+    bones: f64
+    slots: Vec<u32>
+    surface: Option<Surface>
+    fill: Paint
+    smoothing: f64
+    threshold: f64
+    rim: Option<Rim>
 }
 
 /// Earlier poses of an actor, one each `every` ticks back.
@@ -558,4 +753,5 @@ pub struct Model {
     effects: Vec<Effect>
     wind: Option<Wind> = .None
     audio: Option<Audio> = .None
+    light: Light = Light {}
 }

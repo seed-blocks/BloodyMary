@@ -346,7 +346,7 @@ priv fn trial(pack: std.json.Value, files: Map<str, Vec<u8>>) -> Vec<bm.check.No
     [x.clone() for x in notes if x.level is .Error]
 }
 
-pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
+pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     if a.name is .Some(id) && !bmcli.library.is_id(id) {
         fail bmcli.failure(bmcli.USAGE, "usage", "\"$id\" cannot name an item; ${bmcli.library.ID_FORM}")
     }
@@ -379,13 +379,18 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
         let files: Map<str, Vec<u8>> = Map.new()
         let to: Map<str, str> = Map.new()
         let blobs: Vec<Vec<u8>> = []
+        let sounds: Set<str> = Set.new()
+        for x in members(p.value, "assets") {
+            if x.get_view("type") is .Some(.Str { value: "audio" }) && x.get_view("id") is .Some(.Str { value }) { let _ = sounds.insert(value.clone()) }
+        }
         for id in p.files.keys_view() {
             let from = p.files.lookup(id) ?? bm.pack.File { path: "", root: "" }
             let got = bmcli.library.asset(from) ?? { fail bmcli.failure(bmcli.INVALID, "bad_asset", "a link takes asset \"$id\" out of the folder of its pack") }
             if got.is_empty() { fail bmcli.failure(bmcli.IO, "io", "could not read asset \"$id\"${if from.path.starts_with("data:") { "" } else { " from ${from.path}" }}") }
             let up = std.text.join([".." for _ in p.id.split("/")], "/")
             to.insert(id.clone(), "$up/../blobs/${hash(got)}")
-            files.insert(id.clone(), got.clone())
+            // The library keeps a sound as it came, and tries it as a scene would hear it.
+            files.insert(id.clone(), if sounds.contains(id) { bmcli.sound.as_wav(from.path, got.clone()) } else { got.clone() })
             blobs.push(got)
         }
         let wrong = trial(p.value, files)

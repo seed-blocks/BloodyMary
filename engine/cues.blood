@@ -74,6 +74,26 @@ priv fn effect_sounds(e: bm.model.Effect) -> Vec<(bm.spec.SoundKind, f64, f64, f
     []
 }
 
+/// What a moving text sounds like from one tick to the next: a key for each character that is typed, and a soft pop
+/// for the pieces that set off. Single characters that fly in are quieter than words.
+pub fn text_sound(x: bm.model.Text, now: f64, fps: f64) -> Option<(bm.spec.SoundKind, f64)> {
+    let start: f64 = x.start
+    if x.typing is .Some(q) {
+        let (from, each): (f64, f64) = (0.0 + q.start, bm.num.max(q.each, 0.01))
+        let count = x.units.len().to_f64()
+        let (a, b) = (((now - from) / each).ceil(), ((now + 1.0 - from) / each).ceil())
+        // Nobody types faster than sixteen keys in a second.
+        let gap = bm.num.max((fps / 16.0).round(), 1.0)
+        let turn = (now - from).rem_euclid(gap) < 1.0 || each >= gap
+        return if bm.num.min(b, count) > bm.num.max(a, 0.0) && turn { .Some((.Type, 0.6)) } else { .None }
+    }
+    let .Some(m) = x.enter else { return .None }
+    let n: u64 = 0
+    for w in m.wait { if start + w >= now && start + w < now + 1.0 { n += 1 } }
+    if n == 0 { return .None }
+    .Some((.Pop, if m.wait.len() > 12 { 0.25 } else { 0.45 }))
+}
+
 /// Every sound that the scene makes by itself, in the order of time.
 pub fn find(p: bm.eval.Prepared) -> Vec<Cue> {
     let m = p.model
@@ -105,6 +125,14 @@ pub fn find(p: bm.eval.Prepared) -> Vec<Cue> {
             let on = a.visible && a.opacity > 0.05
             for k in 0..a.slots.len() {
                 let part = if on && a.slots[k].opacity > 0.05 { a.slots[k].part } else { -1 }
+                if part >= 0 && rig.parts[part.to_u64()].attachment is .Text { text } {
+                    if text_sound(text, now, fps) is .Some((kind, volume)) {
+                        let q = screens[t][bm.eval.root_layer(m, i.to_u32()).to_u64()].apply(a.world.e, a.world.f)
+                        let order = bm.foley.Order { kind, seed: (t * 7 + k).to_u32(), pitch: if kind is .Pop { ((t * 5) % 7).to_f64() } else { 0.0 } }
+                        out.push(Cue { tick: now, order, volume: volume * ear.near(q), pan: ear.pan(q.x), why: .Text })
+                    }
+                    continue
+                }
                 if part == shown[i][k].0 { continue }
                 let last = shown[i][k].1
                 shown[i][k].0 = part

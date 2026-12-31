@@ -7,8 +7,9 @@ namespace bm.act
 
 /// Longest acting of one actor.
 const MAX_TICKS: f64 = 20000.0
-/// Most ticks of trips that one actor can plan, with what later actions cut off.
+/// Most ticks of actions that one actor, and a whole scene, can plan, with what later actions cut off.
 const MAX_PLANNED: f64 = 60000.0
+const MAX_SCENE: f64 = 240000.0
 /// The end of a rest that the next action ends.
 const UNTIL_NEXT: f64 = 1.0e9
 
@@ -20,6 +21,13 @@ pub struct Common { start: Option<i64>, duration: Option<i64>, intensity: f64 }
 pub fn Common.of(a: bm.spec.Action) -> Common {
     match a {
         .Move { start, duration, .. } => Common { start, duration, intensity: 1.0 },
+        .Look { start, duration, intensity, .. }
+            | .Pounce { start, duration, intensity, .. } | .Bark { start, duration, intensity, .. }
+            | .Peck { start, duration, intensity, .. } | .Fly { start, duration, intensity, .. }
+            | .Sit { start, duration, intensity } | .Lie { start, duration, intensity }
+            | .Shake { start, duration, intensity } | .Sniff { start, duration, intensity }
+            | .Howl { start, duration, intensity } | .Scratch { start, duration, intensity }
+            | .Eat { start, duration, intensity } | .Stretch { start, duration, intensity } => Common { start, duration, intensity },
         .Freeze { start, duration } => Common { start: .Some(start), duration: .Some(duration), intensity: 1.0 },
         .Dash { start, duration, intensity, .. } | .Jump { start, duration, intensity, .. } |
             .Idle { start, duration, intensity } | .Land { start, duration, intensity } |
@@ -223,19 +231,21 @@ priv struct Run {
     still: Pose
     armed: bool
     amount: f64
+    /// Nobody asked for it: the actor breathes until the next action.
+    rest: bool = false
 }
 
 /// The way from the last action into this one: an offset that fades, with its speed.
 @derive(Copy)
-priv struct Ease { o: f64 = 0.0, v: f64 = 0.0, from: f64 = 0.0, ticks: f64 = 1.0 }
+pub struct Ease { o: f64 = 0.0, v: f64 = 0.0, from: f64 = 0.0, ticks: f64 = 1.0 }
 
 /// The way in from `now`, one tick before `t`, to a move that is at `a` at `t` and at `b` a tick later.
 /// The first tick goes on as the last one went.
-priv fn way_in(now: f64, past: f64, a: f64, b: f64, t: f64, ticks: f64) -> Ease {
+pub fn way_in(now: f64, past: f64, a: f64, b: f64, t: f64, ticks: f64) -> Ease {
     Ease { o: now + (now - past) - a, v: now - past - (b - a), from: t, ticks }
 }
 
-priv fn Ease.at(e: Ease, t: f64) -> f64 {
+pub fn Ease.at(e: Ease, t: f64) -> f64 {
     let u = (t - e.from) / e.ticks
     if u >= 1.0 || (e.o == 0.0 && e.v == 0.0) { return 0.0 }
     let u2 = u * u
@@ -267,9 +277,12 @@ priv struct Stage {
     armed: bool
     /// The tick for which the actor was read and placed before its actions began.
     ready: f64
-    /// Ticks of trips planned so far.
+    /// How far the legs held the hips down in the last tick.
+    sag: f64
+    /// Ticks of actions planned so far, by this actor and by those before it.
     planned: f64
-    /// When the holder of each group began.
+    before: f64
+    /// When the last action that somebody asked for took each group. A rest in between changes nothing.
     began: Vec<f64>
     x_in: Ease
     y_in: Ease
@@ -282,7 +295,7 @@ pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Free
 // ---- reading what the actor shows without its actions ----
 
 /// The value of a property from the own keys, the clips or the rest pose.
-priv fn below(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, target: u32, t: f64, rest: f64) -> Option<f64> {
+pub fn below(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, target: u32, t: f64, rest: f64) -> Option<f64> {
     let out: Option<f64> = .None
     for p in a.plays {
         let clip = rig.clips[p.clip.to_u64()]
@@ -396,6 +409,8 @@ priv fn grip(m: Arm, group: u64, own: Vec<bm.model.Channel>) -> Out {
     Out { prop: .IkX, target: m.ik.to_i32(), group, own: mine, keys: [] }
 }
 
+const MIX_F: u64 = 17
+const MIX_B: u64 = 18
 /// The first output of each part of a pose.
 const FIRST: [u64; 15] = [3, 4, 5, 23, 6, 7, 19, 9, 10, 11, 12, 13, 14, 15, 16]
 
@@ -460,11 +475,34 @@ priv fn Stage.trip_now(s: Stage, t: f64) -> i64 {
     -1
 }
 
-/// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into.
-priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
+priv fn Stage.lying(s: Stage) -> bool { bm.num.abs(bm.num.wrap_pi(bm.num.rad(s.now.pose[TILT]))) > 0.5 }
+
+/// Counts `ticks` more of acting, or says that it is too much.
+priv fn Stage.charge(mut s: Stage, ticks: f64, mut n: bm.check.Notes, at: str) -> bool {
+    s.planned += ticks
+    if s.planned <= MAX_PLANNED && s.before + s.planned <= MAX_SCENE { return true }
+    let (who, most) = if s.planned > MAX_PLANNED { ("this actor", MAX_PLANNED) } else { ("the scene", MAX_SCENE) }
+    n.err(.OutOfRange, at.clone(), "the actions of $who come to more than $most ticks", "leave out actions that others cut off")
+    false
+}
+
+/// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into
+/// if that one need not begin after `wait`.
+priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, wait: f64, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
     let c = Common.of(a)
     let trip = s.trip_now(t)
     let (claims, light) = wants(a)
+    if trip < 0 {
+        // The last foot of a trip that ends at this very tick has just come down.
+        let landed: Option<(Foot, Foot)> = .None
+        for r in s.runs { if r.kind is .Trip && r.end == t { landed = .Some((s.foot(r, true, t, s.now), s.foot(r, false, t, s.now))) } }
+        if landed is .Some(both) {
+            s.now.front = both.0
+            s.now.back = both.1
+            s.past.front = both.0
+            s.past.back = both.1
+        }
+    }
     let v = s.now.x - s.past.x
     if trip < 0 && !(a is .Move { .. } | .Dash { .. } | .Jump { .. }) { v = 0.0 }
     let (to, face, turns): (Option<f64>, Option<bm.spec.Facing>, bool) = match a {
@@ -548,13 +586,13 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
             n.err(.OutOfRange, at.clone(), "this move ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
             return t
         }
-        s.planned += bm.num.max(ticks, (c.duration ?? 0).to_f64())
-        if s.planned > MAX_PLANNED {
-            n.err(.OutOfRange, at.clone(), "the moves of this actor come to more than $MAX_PLANNED ticks", "leave out moves that others cut off")
-            return t
-        }
+        if !s.charge(bm.num.max(ticks, (c.duration ?? 0).to_f64()), mut n, at) { return t }
         run.trip = plan(set, to, c.duration, gait(style), speed, lean, energy, path, flows, from)
         run.end = (t + run.trip.length()).ceil()
+        if flows && wait > run.end {
+            run.trip = plan(set, to, c.duration, gait(style), speed, lean, energy, path, false, from)
+            run.end = (t + run.trip.length()).ceil()
+        }
         // The trip that it takes over does not come back when this one ends.
         for r in mut s.runs { if r.kind is .Trip { r.end = bm.num.min(r.end, t - 0.5) } }
         s.upstage(t)
@@ -566,6 +604,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         run.kind = .Idle
         run.rank = -1
         run.end = t + (if c.duration is .Some(d) { d.to_f64() } else { (60.0 * run.pace).round() })
+        if !s.charge(run.end - t, mut n, at) { return t }
         if trip >= 0 { run.claims = upper(run.claims) }
         let end = run.end
         s.runs.push(run)
@@ -615,24 +654,25 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         .Kick { foot, .. } => { run.script = kick(still, foot is .F, bm.num.min(1.15, c.intensity)) }
         .Slam { .. } => { run.script = slam(still) }
         .Hit { origin, force, .. } => { run.script = hit(still, origin, force) }
-        .Fall { .. } => { run.script = fall(still) }
-        .GetUp { .. } => { run.script = get_up(still) }
+        .Fall { .. } => {
+            run.script = fall(still)
+            // A runner has more to lose before they are down.
+            if bm.num.abs(v) > 0.03 * s.reach() { run.pace *= 1.4 }
+        }
+        .GetUp { .. } => { run.script = get_up(still, s.lying()) }
         _ => {}
-    }
-    // Someone on the ground needs time to come up before the move can start.
-    let lying = s.now.pose[TILT]
-    if run.claims[HIP] && bm.num.abs(bm.num.wrap_pi(bm.num.rad(lying))) > 0.5 {
-        run.script.delay(bm.num.max(0.0, 14.0 - run.script.beats[0].t))
     }
     if c.duration is .Some(d) { run.pace = d.to_f64() / run.script.end() }
     if run.script.flight is .None {
         // What speed is left carries the body on a little before it stops.
         run.x1 = s.now.x + v + v * bm.num.max(3.0, run.script.beats[0].t * run.pace) / 3.0
         run.x0 = run.x1
-        if v != 0.0 { run.claims[ROOT_X] = true }
+        // A blow on the move has no say over the root: the trip goes on below it.
+        if v != 0.0 && run.claims[LEG_F] { run.claims[ROOT_X] = true }
     }
     run.end = t + bm.num.max(1.0, (run.script.end() * run.pace).round())
     if run.end > MAX_TICKS { n.err(.OutOfRange, at.clone(), "this action ends after tick $MAX_TICKS, the most that one actor can act"); return t }
+    if !s.charge(run.end - t, mut n, at) { return t }
     if run.claims[LEG_F] {
         run.front = stands(s, run, true)
         run.back = stands(s, run, false)
@@ -646,8 +686,11 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
 priv fn still_for(n: Pose, hand: bm.spec.Limb) -> Pose { if hand is .F { n } else { n.other() } }
 
 priv fn sided(s: Script, hand: bm.spec.Limb) -> Script {
-    let out = Script { beats: s.beats.clone(), front: s.front.clone(), back: s.back.clone(), flight: s.flight, firm: s.firm, straight: s.straight }
-    if hand is .B { for b in mut out.beats { b.p = b.p.other() } }
+    let out = s.clone()
+    if hand is .B {
+        out.swapped = true
+        for b in mut out.beats { b.p = b.p.other() }
+    }
     out
 }
 
@@ -660,7 +703,7 @@ priv fn upper(claims: Vec<bool>) -> Vec<bool> {
 /// A trip takes the legs from whatever still has them.
 priv fn Stage.upstage(mut s: Stage, t: f64) {
     for i in 0..s.runs.len() {
-        if s.runs[i].kind is .Played && s.runs[i].end > t { s.runs[i].claims = upper(s.runs[i].claims) }
+        if s.runs[i].kind is .Played && s.runs[i].end >= t { s.runs[i].claims = upper(s.runs[i].claims) }
     }
 }
 
@@ -673,6 +716,13 @@ priv fn stands(s: Stage, r: Run, front: bool) -> Vec<Stand> {
     let unit = s.reach()
     let l = if front { s.body.front_leg } else { s.body.back_leg }
     let was = if front { s.now.front } else { s.now.back }
+    if was.lift > 0.004 * unit {
+        // A foot in the air swings on to where its speed takes it, as far as the leg goes.
+        let past = if front { s.past.front } else { s.past.back }
+        let fast = was.x - past.x
+        let ticks = bm.num.clamp(0.08 * bm.num.abs(fast) / unit * s.fps * s.fps, 3.0, 0.35 * s.fps)
+        was.x = bm.num.clamp(was.x + fast * (1.0 + ticks / 3.0), r.x1 - 0.45 * unit, r.x1 + 0.45 * unit)
+    }
     let out: Vec<Stand> = [Stand { t: 0.0, air: was.lift > 0.01 * unit, x: was.x, y: was.y, ax: 0.0, ay: 0.0, pitch: was.pitch }]
     let (x, y) = (was.x, was.y)
     let floor = s.body.ground * s.scale
@@ -835,8 +885,9 @@ priv fn Stage.step(s: Stage, r: Run, front: bool, t: f64, shown: Shown) -> Foot 
     if !a.air && !b.air && a.x == b.x && a.y == b.y { return p }
     let w = bm.num.smooth(u)
     let out = Foot { x: bm.num.lerp(p.x, q.x, w), y: bm.num.lerp(p.y, q.y, w), lift: bm.num.lerp(p.lift, q.lift, w), pitch }
-    if !a.air && !b.air {
-        let high = bm.num.min(0.12, 0.03 + 0.2 * bm.num.abs(a.x - b.x) / unit)
+    // A foot that was still coming down starts its step from there.
+    if (!a.air || k == 1) && !b.air {
+        let high = bm.num.min(0.14, 0.06 + 0.2 * bm.num.abs(a.x - b.x) / unit)
         out.lift += unit * high * 4.0 * u * (1.0 - u)
     }
     out
@@ -860,10 +911,12 @@ priv fn Stage.seat(s: Stage, mut out: Shown) {
         let h = s.joint(l, p, if front { 1.0 } else { -1.0 }, out.x, out.y)
         let o = s.body.roll(f.pitch)
         let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
+        // A foot that has left the ground behind the body follows it, and hardly holds it back.
+        let slack = if (h.x - ankle.x) * (out.x - s.now.x) > 0.0 { 30.0 } else { 8.0 }
         let flat = bm.num.abs(h.x - ankle.x) / unit
         let high = bm.num.sqrt0(0.999 * 0.999 - flat * flat)
         // A foot in the air may trail behind the leg's reach a little, and lets go as it rises.
-        let room = (out.y + s.scale * (s.body.ground - s.body.sole) - ankle.y) / unit + high + 8.0 * f.lift / unit
+        let room = (out.y + s.scale * (s.body.ground - s.body.sole) - ankle.y) / unit + high + slack * f.lift / unit
         out.pose[1] = soft_min(out.pose[1], bm.num.max(0.4, room), 0.006)
     }
 }
@@ -901,7 +954,6 @@ priv fn Stage.hand_over(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f
     let same = true
     for g in 0..GROUPS { if next[g] != s.holder[g] && next[g] >= 0 { same = false } }
     if same {
-        for g in 0..GROUPS { if next[g] < 0 { s.began[g] = 1.0e9 } }
         s.holder = next
         return
     }
@@ -958,19 +1010,23 @@ priv fn Stage.hand_over(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f
                 if k == TILT { e.o = bm.num.deg(bm.num.wrap_pi(bm.num.rad(e.o))) }
                 // A long way takes longer, or the joint would snap.
                 let most: f64 = if k < 2 { 12.0 } else if k == TILT { 2600.0 } else { 5200.0 }
-                e.ticks = bm.num.min(bm.num.max(e.ticks, s.fps * bm.num.sqrt0(6.0 * bm.num.abs(e.o) / most)), bm.num.max(1.0, r.end - t))
+                e.ticks = bm.num.min(bm.num.max(e.ticks, s.fps * bm.num.sqrt0(6.0 * bm.num.abs(e.o) / most)), bm.num.max(0.25 * s.fps, r.end - t))
                 s.pose_in[k] = e
             }
         }
         s.moved[g] = true
     }
-    for g in 0..GROUPS { s.began[g] = if next[g] < 0 { 1.0e9 } else { s.runs[next[g].to_u64()].start } }
+    for g in 0..GROUPS { if next[g] >= 0 && !s.runs[next[g].to_u64()].rest { s.began[g] = s.runs[next[g].to_u64()].start } }
     s.holder = next
 }
 
 priv fn Stage.foot(s: Stage, r: Run, front: bool, t: f64, shown: Shown) -> Foot {
     if r.kind is .Trip { return r.trip.foot(if front { 0 } else { 1 }, t, r.y0 + s.body.ground * s.scale) }
-    if r.kind is .Idle { return Foot { lift: 0.0, pitch: 0.0, ..(if front { s.now.front } else { s.now.back }) } }
+    if r.kind is .Idle {
+        let f = if front { s.now.front } else { s.now.back }
+        // A rest leaves the feet of someone who lies as they are.
+        return Foot { lift: 0.0, pitch: if r.rest { f.pitch } else { 0.0 }, ..f }
+    }
     s.step(r, front, t, shown)
 }
 
@@ -999,11 +1055,17 @@ priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
         f.y += s.feet_in[at + 1].at(t)
         // A foot that still has some way to go does not touch the ground.
         let astray = bm.num.abs(s.feet_in[at].at(t)) + bm.num.abs(s.feet_in[at + 1].at(t))
-        f.lift = bm.num.max(bm.num.min(0.3 * astray, 0.06 * s.reach()), f.lift + s.feet_in[at + 2].at(t))
+        f.lift = bm.num.max(bm.num.min(0.6 * astray, 0.14 * s.reach()), f.lift + s.feet_in[at + 2].at(t))
         f.pitch += s.feet_in[at + 3].at(t)
         if front { out.front = f } else { out.back = f }
     }
-    if s.holder[HIP] >= 0 && s.moved[LEG_F] { s.seat(mut out) }
+    if s.holder[HIP] >= 0 && s.moved[LEG_F] {
+        let free = out.pose[1]
+        s.seat(mut out)
+        // The hips come up again bit by bit when a foot lets go.
+        s.sag = bm.num.max(free - out.pose[1], s.sag - 0.9 * (s.sag + 0.02) * 9.0 / s.fps)
+        out.pose[1] = free - bm.num.max(0.0, s.sag)
+    }
     if s.holder[LEG_F] >= 0 {
         let (f, b) = (out.front, out.back)
         s.soften(mut f, true, out)
@@ -1069,7 +1131,10 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
     }
     for i in 0..s.outs.len() {
         let g = s.outs[i].group
-        if s.outs[i].target < 0 || s.holder[g] < 0 { s.outs[i].rest(t); continue }
+        if s.outs[i].target < 0 { continue }
+        // Between actions an own hand target still has to get its chain back.
+        let freed = (i == MIX_F || i == MIX_B) && s.moved[g] && v[i] > 0.0
+        if s.holder[g] < 0 && !freed { s.outs[i].rest(t); continue }
         // An own key inside a trip moves the root away from its feet, but it was asked for.
         if s.outs[i].kept(t, s.since(g)) { s.outs[i].rest(t); continue }
         s.outs[i].put(t, v[i])
@@ -1084,7 +1149,7 @@ priv fn Out.rest(mut o: Out, _: f64) {
 
 /// Writes the keys of one actor's actions. Values are checked already.
 pub fn write(
-    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, at: str,
+    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, at: str,
 ) -> Written {
     let out = Written { channels: [], freezes: [], sneaks: [] }
     let .Some(roles) = rig.roles else { return out }
@@ -1093,7 +1158,7 @@ pub fn write(
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
         outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
-        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, planned: 0.0, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
+        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, sag: 0.0, planned: 0.0, before: planned, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
@@ -1125,21 +1190,55 @@ pub fn write(
             s.place(a, rig, t)
             s.ready = t
         }
-        let next: u64 = i + 1
+        // A freeze stops the clock and is no action of its own, so a trip runs on through it.
+        let (next, wait): (u64, f64) = (i + 1, 0.0)
+        while next < list.len() && list[next] is .Freeze { start: at_freeze, .. } {
+            wait = bm.num.max(wait, at_freeze.to_f64())
+            next += 1
+        }
         let follow = if next < list.len() { Option.Some(list[next].clone()) } else { Option<bm.spec.Action>.None }
         s.rest(a, rig, t, false)
         s.prune(t)
         let before = n.errors
-        ends = s.begin(list[i], follow, t, mut n, "$at/$i")
+        // Who stands has nothing to get up from.
+        if list[i] is .GetUp { .. } && !s.lying() && s.now.pose[1] > 0.85 { ends = t; continue }
+        if s.lying() && s.trip_now(t) < 0 && !(list[i] is .GetUp { .. }) {
+            // It is down already.
+            if list[i] is .Fall { .. } { ends = t; continue }
+            // Nobody can do anything else before they are up.
+            ends = s.begin(bm.spec.Action.GetUp { duration: .Some((1.2 * s.fps).to_i64()) }, .None, 0.0, t, mut n, "$at/$i")
+            if n.errors > before { return out }
+            while t < ends && t <= last {
+                s.tick(a, rig, t)
+                t += 1.0
+            }
+            if ends > last { break }
+            s.refresh(a, rig, t - 1.0)
+        }
+        ends = s.begin(list[i], follow, wait, t, mut n, "$at/$i")
         if n.errors > before { return out }
         if list[i] is .Move { style, .. } && style is .Sneak { out.sneaks.push(bm.model.Span { start: t, end: ends }) }
     }
+    planned += s.planned
     let stop: f64 = 0.0
     for r in s.runs { stop = bm.num.max(stop, r.end) }
     while t <= (if settle && s.ready >= 0.0 { last } else { bm.num.min(stop, last) }) {
         if settle { s.rest(a, rig, t, true) }
         s.tick(a, rig, t)
         t += 1.0
+    }
+    // An own hand target that comes later pulls as if nobody had acted.
+    for (i, k) in [(MIX_F, 0u64), (MIX_B, 1)] {
+        let g = s.grips[k].group
+        if s.outs[i].keys.is_empty() { continue }
+        let .Some(own) = s.grips[k].own else { continue }
+        for key in own.keys {
+            let at: f64 = key.t
+            if at < t || !s.grips[k].kept(at, s.since(g)) { continue }
+            s.outs[i].rest(t)
+            s.outs[i].put(at, 1.0)
+            break
+        }
     }
     for i in 0..s.outs.len() {
         s.outs[i].rest(t)
@@ -1165,7 +1264,7 @@ priv fn Stage.rest(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64, o
     s.runs.push(Run {
         kind: .Idle, start: t, end: UNTIL_NEXT, pace: 1.0, rank: -1, claims, script: Script { beats: [], front: [], back: [] },
         trip: Trip.none(), x0: s.now.x, y0: s.now.y, x1: s.now.x, y1: s.now.y, v0: 0.0, launch: 0.0, pull: 0.0, lift: 0.0,
-        face: s.face, front: [], back: [], still: Pose.of(s.now.pose), armed: s.armed, amount: 0.7,
+        face: s.face, front: [], back: [], still: Pose.of(s.now.pose), armed: s.armed, amount: 0.7, rest: true,
     })
 }
 

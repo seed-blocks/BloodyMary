@@ -48,6 +48,11 @@ pub struct Slot {
     opacity: f64
     tint: u32
     width: f64
+    /// What shows of its strokes.
+    window: bm.outline.Window = bm.outline.Window {}
+    /// The part it turns into, or -1 for nothing, and how far it is. At 0 there is no other part.
+    other: i32 = -1
+    mix: f64 = 0.0
 }
 
 @derive(Copy, std.Eq)
@@ -70,6 +75,17 @@ pub struct Ik {
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
+
+/// Sets the slot between its own part and `to`. The ends are the parts themselves, and what is no
+/// shape changes over at the half.
+priv fn Slot.turn_into(mut s: Slot, rig: bm.model.Rig, to: i32) {
+    let soft = shaped(rig, s.part) && shaped(rig, to)
+    if s.mix == 1.0 || (!soft && s.mix >= 0.5) { s.part = to }
+    if s.mix == 1.0 || !soft || s.part == to { s.mix = 0.0; s.other = -1 } else { s.other = to }
+}
+
+/// Nothing counts as a shape without parts.
+priv fn shaped(rig: bm.model.Rig, part: i32) -> bool { part < 0 || rig.parts[part.to_u64()].attachment is .Shape { .. } }
 
 /// How much a chain follows its target, 0 to 1.
 pub fn Ik.pull(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_x, k.hold_y) }
@@ -105,6 +121,10 @@ pub struct Frame {
     actors: Vec<Actor>
     /// An earlier pose, drawn for an echo. It has no echoes of its own.
     echo: bool = false
+    /// The actor that this frame holds one copy of, or -1.
+    copy_of: i32 = -1
+    /// The actors to draw, or empty for all. Copies pose their actor anew, so hiding it here is not enough.
+    only: Vec<bool> = []
 }
 
 pub fn Frame.new() -> Frame {
@@ -135,6 +155,12 @@ priv fn part_box(a: bm.model.Attachment) -> bm.camera.Box {
             let (w, h) = (width.to_f64(), height.to_f64())
             for (x, y) in [(0.0f64, 0.0f64), (w, 0.0), (w, h), (0.0, h)] {
                 let q = tf.apply(x, y)
+                out = out.add(q.x, q.y, 0.0)
+            }
+        }
+        .Text { text } => {
+            for (x, y) in [(text.low.x, text.low.y), (text.high.x, text.low.y), (text.high.x, text.high.y), (text.low.x, text.high.y)] {
+                let q = text.tf.apply(x, y)
                 out = out.add(q.x, q.y, 0.0)
             }
         }
@@ -244,7 +270,8 @@ priv fn view_at(channels: Vec<bm.model.Channel>, m: bm.model.Model, t: f64) -> b
         match c.prop {
             .CameraX => { v.x = x }
             .CameraY => { v.y = x }
-            .CameraSpan => { v.span = x }
+            // An ease that overshoots must not turn the picture inside out.
+            .CameraSpan => { v.span = bm.num.max(x, 0.0005) }
             .CameraAngle => { v.angle = x }
             _ => {}
         }
@@ -310,6 +337,12 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         .SlotZ => put(mut s.slots[i].z, k, v, w),
         .SlotOpacity => put(mut s.slots[i].opacity, k, v, w),
         .SlotWidth => put(mut s.slots[i].width, k, v, w),
+        .SlotTrimFrom => put(mut s.slots[i].window.from, k, v, w),
+        .SlotTrimTo => put(mut s.slots[i].window.to, k, v, w),
+        .SlotTrimOffset => put(mut s.slots[i].window.offset, k, v, w),
+        .SlotDash => put(mut s.slots[i].window.dash, k, v, w),
+        .SlotMorph => { if w >= 0.5 { s.slots[i].other = v.to_i32() } }
+        .SlotMorphAt => put(mut s.slots[i].mix, k, v, w),
         .SlotTint => { s.slots[i].tint = bm.channel.blend(k, s.slots[i].tint.to_f64(), v, w).to_u32() }
         // There is no rest target to blend from, so the first one counts whole and is held by its weight.
         .IkX => {
@@ -568,7 +601,12 @@ priv fn evaluate(
         let yaw = s.bones[rig.slots[i].bone.to_u64()].yaw
         let (name, faced) = choose(s.names[i].to_u32(), rig.slots[i], i.to_u32(), expression, yaw)
         s.slots[i].part = lookup(rig, skins, i.to_u32(), name)
+        // A faint clip can bring a share without the shape that it is a share of.
+        if s.slots[i].other < 0 { s.slots[i].mix = 0.0 }
+        if s.slots[i].mix != 0.0 { s.slots[i].turn_into(rig, lookup(rig, skins, i.to_u32(), s.slots[i].other.to_u32())) }
         s.slots[i].faced = faced
+        let side = rig.slots[i].facing
+        if !(side is .Both) && (frames[rig.slots[i].bone.to_u64()].m.z.z >= 0.0) != (side is .Front) { s.slots[i].part = -1 }
     }
     let order: Vec<u32> = [i.to_u32() for i in 0..rig.slots.len()]
     let slots = s.slots
@@ -832,7 +870,7 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.
         let r: f64 = 0.0
         match rig.parts[n].attachment {
             .Clip { .. } | .Point { .. } => continue,
-            .Shape { .. } | .Sprite { .. } | .Brush { .. } => {
+            .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } => {
                 let b = data.boxes[n]
                 if !b.valid { continue }
                 let tf = svg.tf_mul(a.world, part_plane(rig, f, i, n, a.slots[i].faced))
@@ -862,6 +900,15 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.
                 let c = a.world.apply((s.x + e.x) / 2.0, (s.y + e.y) / 2.0)
                 r = (s.dist(e) + width * a.slots[i].width * bm.pose.depth_scale(rig, f.start.z)) / 2.0 * a.scale
                 out = out.add(c.x, c.y, r)
+                continue
+            }
+            .Solid { solid } => {
+                for p in solid.body.points {
+                    let o = f.m.apply(p.x + solid.x, p.y + solid.y, p.z + solid.z)
+                    let q = bm.pose.project(rig, bm.pose.Vec3 { x: f.start.x + o.x, y: f.start.y + o.y, z: f.start.z + o.z })
+                    let c = a.world.apply(q.x, q.y)
+                    out = out.add(c.x, c.y, 0.0)
+                }
                 continue
             }
             .Mesh { mesh } => {

@@ -265,8 +265,8 @@ priv fn petal(
 }
 
 priv fn particle(
-    e: bm.model.Emitter, at: bm.num.Vec2, n: u32, seed: u32, age: f64, life: f64, tf: svg.Transform,
-    mut out: Vec<bm.draw.Item>,
+    e: bm.model.Emitter, at: bm.num.Vec2, n: u32, seed: u32, age: f64, life: f64, tf: svg.Transform, wet: bool,
+    mut drops: Vec<bm.liquid.Drop>, mut out: Vec<bm.draw.Item>,
 ) {
     let u = age / life
     let speed = bm.num.lerp(e.speed0, e.speed1, bm.brush.rand(n, 2, seed))
@@ -311,6 +311,10 @@ priv fn particle(
         _ => size / 2.0,
     }
     y = bm.num.min(y, ground - edge)
+    if wet {
+        drops.push(bm.liquid.Drop { x, y, r: size / 2.0 })
+        return
+    }
     let turning = bm.num.min(age, fall.rest)
     let spin = if e.spin is .Some(r) { bm.num.lerp(r.0, r.1, bm.brush.rand(n, 5, seed)) } else {
         (bm.brush.rand(n, 5, seed) - 0.5) * 0.5
@@ -388,7 +392,8 @@ priv fn beam_tip(p: bm.eval.Prepared, mut past: Past, e: bm.model.Effect, b: bm.
 
 /// Draws emitter `layer` of an effect. `t` is effect time.
 priv fn emit(
-    p: bm.eval.Prepared, mut past: Past, index: u64, layer: u64, t: f64, tf: svg.Transform, mut out: Vec<bm.draw.Item>,
+    p: bm.eval.Prepared, mut past: Past, index: u64, layer: u64, t: f64, tf: svg.Transform,
+    mut drops: Vec<bm.liquid.Drop>, mut out: Vec<bm.draw.Item>,
 ) {
     let fx = p.model.effects[index]
     let e = fx.emitters[layer]
@@ -439,7 +444,7 @@ priv fn emit(
         let at = if fx.beam is .Some(b) { beam_tip(p, mut past, fx, b, own) }
             else if e.bones { on_bones(p, mut past, fx.layer, fx.target, from, bm.brush.rand(n, 7, seed), bm.brush.rand(n, 8, seed)) }
             else { locate(p, mut past, fx.layer, fx.target, from) }
-        particle(e, at, n, seed, age, life, tf, mut out)
+        particle(e, at, n, seed, age, life, tf, fx.liquid is .Some(_), mut drops, mut out)
         drawn += 1.0
     }
 }
@@ -542,6 +547,76 @@ priv fn beam(
     out.push(.Stroke { path, tf, style: pen(w * core * open), paint: .Solid(0xffffffff), blend: .Normal })
 }
 
+/// Particles of an emitter that can be alive together.
+pub fn alive(e: bm.model.Emitter) -> f64 { crowd(e, if e.rate > 0.0 { e.rate * e.duration } else { e.burst }) }
+
+/// Everything of a liquid counts from its target, so its paint goes where the target goes.
+priv fn liquid(
+    p: bm.eval.Prepared, mut past: Past, fx: bm.model.Effect, l: bm.model.Liquid, drops: Vec<bm.liquid.Drop>, t: f64,
+    tf: svg.Transform, mut out: Vec<bm.draw.Item>,
+) {
+    let running = t >= fx.start + fx.delay && t < fx.start + fx.duration
+    let o = locate(p, mut past, fx.layer, fx.target, t)
+    let place = svg.tf_mul(tf, svg.tf_translate(o.x, o.y))
+    let .Some(back) = place.invert() else { return }
+    let bodies: Vec<bm.liquid.Body> = []
+    if running && fx.target.actor >= 0 {
+        let actor = fx.target.actor.to_u64()
+        let i = past.at(p, actor, t)
+        // The actor may be on a layer that sees the camera in another way.
+        let from = bm.eval.root_layer(p.model, actor.to_u32())
+        let way = bm.eval.between(p, from, fx.layer, t) ?? svg.tf_identity()
+        bodies = wet_bodies(p, past.actors[i][actor], actor, l, svg.tf_mul(svg.tf_translate(-o.x, -o.y), way))
+    }
+    let seen = bm.camera.Box.empty()
+    for (x, y) in [(-20.0f64, -20.0f64), (p.model.width.to_f64() + 20.0, -20.0), (p.model.width.to_f64() + 20.0, p.model.height.to_f64() + 20.0), (-20.0, p.model.height.to_f64() + 20.0)] {
+        let q = back.apply(x, y)
+        seen = seen.add(q.x, q.y, 0.0)
+    }
+    let near = [bm.liquid.Drop { x: d.x - o.x, y: d.y - o.y, r: d.r } for d in drops]
+    let body = bm.liquid.outline(l, near, bodies, running, t, t - fx.start - fx.delay, seen, bm.num.max(bm.draw.scale_of(tf), 0.000001))
+    bm.liquid.paint(l, move body, place, mut out)
+}
+
+/// The bones and slots of an actor that are liquid, in the space that `way` leads to from the canvas.
+priv fn wet_bodies(
+    p: bm.eval.Prepared, a: bm.eval.Actor, index: u64, l: bm.model.Liquid, way: svg.Transform,
+) -> Vec<bm.liquid.Body> {
+    let out: Vec<bm.liquid.Body> = []
+    if !a.visible { return out }
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    if l.bones > 0.0 {
+        let edges: Vec<bm.liquid.Edge> = []
+        for f in a.bones {
+            let (s, e) = bm.draw.ends(rig, a, f)
+            let (u, v) = (way.apply(s.x, s.y), way.apply(e.x, e.y))
+            edges.push(bm.liquid.Edge { a: bm.num.vec2(u.x, u.y), b: bm.num.vec2(v.x, v.y) })
+        }
+        out.push(bm.liquid.Body { edges, radius: l.bones * a.scale, filled: false })
+    }
+    for k in l.slots {
+        let s = a.slots[k.to_u64()]
+        if s.part < 0 { continue }
+        let n = s.part.to_u64()
+        if rig.parts[n].attachment is .Shape { tf, parts } {
+            let f = a.bones[rig.slots[k.to_u64()].bone.to_u64()]
+            let all = svg.tf_mul(way, svg.tf_mul(a.world, svg.tf_mul(bm.eval.part_plane(rig, f, k.to_u64(), n, s.faced), tf)))
+            let edges: Vec<bm.liquid.Edge> = []
+            for q in parts {
+                for c in bm.outline.contours(q.path, bm.num.clamp(bm.num.div_or(0.5, all.max_scale(), 0.5), 0.0001, 100.0)) {
+                    for i in 0..c.points.len() {
+                        let (g, h) = (c.points[i], c.points[(i + 1) % c.points.len()])
+                        let (u, v) = (all.apply(g.x, g.y), all.apply(h.x, h.y))
+                        edges.push(bm.liquid.Edge { a: bm.num.vec2(u.x, u.y), b: bm.num.vec2(v.x, v.y) })
+                    }
+                }
+            }
+            out.push(bm.liquid.Body { edges, radius: 0.0, filled: true })
+        }
+    }
+    out
+}
+
 /// How much of an effect shows at `t`, from its strength and its fades.
 pub fn share(e: bm.model.Effect, t: f64) -> f64 {
     let k: f64 = e.strength
@@ -560,7 +635,17 @@ pub fn draw(p: bm.eval.Prepared, t: f64, index: u64, tf: svg.Transform, mut out:
     let from = out.len()
     let past = Past.new()
     if fx.beam is .Some(b) { beam(p, mut past, fx, b, u, tf, mut out) }
-    for n in 0..fx.emitters.len() { emit(p, mut past, index, n, u, tf, mut out) }
+    let drops: Vec<bm.liquid.Drop> = []
+    for n in 0..fx.emitters.len() { emit(p, mut past, index, n, u, tf, mut drops, mut out) }
+    if fx.liquid is .Some(l) {
+        // The light lies on the fill, so the two fade as one.
+        let faint = bm.draw.plain_group()
+        faint.opacity = k
+        if k < 1.0 { out.push(.Push(move faint)) }
+        liquid(p, mut past, fx, l, drops, t, tf, mut out)
+        if k < 1.0 { out.push(.Pop) }
+        return
+    }
     if k < 1.0 { for i in from..out.len() { out[i] = dim(std.Vec.replace(mut out, i, .Pop) ?? .Pop, k) } }
 }
 

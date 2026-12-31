@@ -21,7 +21,7 @@ fn using(what: str, rig: str) -> str {
     "{\"use\":[$what],$REST,\"actors\":[{\"id\":\"x\",\"rig\":\"$rig\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":20,\"y\":20}]}]}"
 }
 
-fn add(file: str, move name: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
+fn add(file: str, move name: Option<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     bmcli.shelf.add(bmcli.LibAdd { file: file.clone(), name, about: .None, json: false, lib: .Some("/lib"), global: false })?
 }
 
@@ -293,7 +293,7 @@ test "add and rm look at the library only when they have its lock" {
 }
 
 test "nothing given to add keeps a file from outside its folder" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
         put("/far/x", "")?
         std.sys.Fs.write("/far/p.png", picture(9))?
         std.sys.Fs.make_dir_all("/work")?
@@ -317,7 +317,7 @@ test "nothing given to add keeps a file from outside its folder" {
 
 test "gc keeps what any version names, and stops at what it cannot place" {
     for moved in ["/lib/items/Hero", "/lib/items/.old", "/lib/old"] {
-        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
             put("/work/hero.json", rig("hero", "p.png"))?
             std.sys.Fs.write("/work/p.png", picture(9))?
             add("/work/hero.json", .None)?
@@ -337,5 +337,22 @@ test "gc keeps what any version names, and stops at what it cannot place" {
                 std.sys.Fs.remove(file)?
             }
         }
+    }
+}
+
+test "a sound comes from the library as a picture does, and only a sound that can be heard goes in" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/work/bell.json", "{\"about\":\"A bell\",\"assets\":[{\"id\":\"bell\",\"type\":\"audio\",\"path\":\"bell.wav\"}]}")?
+        let s = bm.wav.Stereo.new(480)
+        for i in 0..480u64 { s.l[i] = 0.5f32 }
+        std.sys.Fs.write("/work/bell.wav", bm.wav.write(s, 48000, 0, 480))?
+        add("/work/bell.json", .None)?
+        std.sys.Fs.remove("/work/bell.wav")?
+        put("/work/s.json", "{\"use\":[\"lib:bell\"],$REST,\"audio\":{\"tracks\":[{\"id\":\"t\",\"asset\":\"bell\"}]}}")?
+        let c = check("/work/s.json")?
+        let .Some(m) = c.model else { assert c.notes[0].message == ""; return }
+        assert bm.loudness.peak(bm.mix.tracks(m)) > 0.4
+        std.sys.Fs.write("/work/bell.wav", std.bytes.of_str("RIFF of nothing"))?
+        assert (try add("/work/bell.json", .None)).is_err()
     }
 }
