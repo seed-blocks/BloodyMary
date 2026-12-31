@@ -14,6 +14,16 @@ Work in that order: **check, pose, sheet, render**. `bm schema --part Bone` prin
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
+## As tools of an agent
+
+`bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
+
+```json
+{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}
+```
+
+The tools are `schema`, `new`, `patch`, `check`, `critique`, `pose`, `sheet`, `render`, `import` and `export`. `sheet` answers with the picture itself: evenly spaced frames, or one still with `frame`, `onion` and `trail`. Paths count from the root, and nothing outside of it is read or written, not even a picture that a scene names.
+
 ## The smallest scene
 
 ```json
