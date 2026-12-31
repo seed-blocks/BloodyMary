@@ -13,19 +13,20 @@ One JSON file goes in; a checked, voiced, rendered film comes out. You describe 
 ```sh
 bm --version || echo "not installed: see references/setup.md"
 S=<folder of this skill>
-cp -R $S/assets/fonts . && cp $S/assets/talk.json scene.json   # five working scenes, 1-8 KB: change the nearest one
+bm new explainer -o scene.json    # or fight, story, promo, talk, or a kind such as teacher, robot, puppy, horse: change the nearest
 python3 $S/scripts/fields.py Key SlotPose Shot                 # any part of the format, one line a field; no name: all names
 bm check scene.json
 ```
 
 | They want | Start from | Read before you write |
 |---|---|---|
-| a person who explains, presents, acts | `talk.json` | `references/characters.md` |
-| a fight, a chase, stunts | `duel.json` | `references/characters.md`, Fights |
+| a person who explains, presents, talks to us | `bm new explainer`, `talk` or `promo` | `references/characters.md`, Make one |
+| people or animals who act a story | `bm new story`, or a kind | `references/characters.md`, Make one |
+| a fight, a chase, stunts | `bm new fight` | `references/characters.md`, Fights |
 | a figure that is one picture (a mascot, a painting) | `bm rig` | `references/characters.md`, A figure from a picture |
-| an animal | `animal.json`, and `bm new cat -o cat.json` beside it | `references/characters.md`, Animals |
-| words that move, a promo, a title | `type.json` | `references/graphics.md` |
-| numbers that tell a story | `chart.json` | `references/graphics.md`, Charts |
+| an animal | `bm new puppy`, `tabby`, `horse`, `fox` | `references/characters.md`, Animals |
+| words that move, a title | `$S/assets/type.json` (copy `$S/assets/fonts` too) | `references/graphics.md` |
+| numbers that tell a story | `$S/assets/chart.json`, or `chart` in one line | `references/graphics.md`, Charts |
 | morphs, liquids, solids, masks, patterns | `type.json` | `references/graphics.md` |
 | a voice, music, captions | any | `references/sound.md` |
 | a still, a transparent overlay, frames for an editor | any | `references/setup.md`, Outputs |
@@ -50,8 +51,9 @@ All of it takes seconds, so go round again rather than guess. Two or three round
 
 The engine keeps you from being wrong; these keep you from being dull. They are what first drafts lack most often.
 
-- **Fill the frame.** The person is 310 px tall at scale 1. On 1920x1080 use a `scale` of 2 to 2.6, animals 2.5 to 4. A close shot (`camera.shots` with `zoom` 1.8 on the face) sells a feeling better than any gesture.
-- **Give it a place.** Two or three flat shapes behind the actor (wall, floor, window, hill), in one palette of four or five colours, turn a figure on a blank sheet into a scene.
+- **Fill the frame.** `size` is the height in pixels: 0.5 to 0.7 of the frame for whole figures. Somebody who talks to us alone is close by default; leave it so. A close shot (`camera.shots` with `zoom` 1.8 on the face) sells a feeling better than any gesture.
+- **Give it a place and a look.** `"place"` (`meadow street room forest stage sky studio temple`, with a `time`) and `"look"` (`soft3d ink night paper print flat`) are one line each, and nothing changes a film more. Choose both for the mood, not the first that works.
+- **Cast, do not recolour.** `"cast": {"as": "teacher", "seed": 3}`: another seed is another person. Try a few with `--frame`.
 - **Cut, but never away from the action.** Every 2 to 4 seconds a new shot, a push-in or a new card. Do not jump to a close-up during a run or a gallop, and check that a close shot does not crop the board or the hand that points at it.
 - **One idea on screen at a time**, at least a second for each 25 characters, and out before the next comes in.
 - **Hold the end.** Leave 1 to 1.5 s after the last word or move: `"duration": "last.end+30"`.
