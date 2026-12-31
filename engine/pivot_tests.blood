@@ -1,0 +1,426 @@
+namespace bm.pivot_tests
+
+fn hex(s: str) -> Vec<u8> { std.text.from_hex(s.replace(" ", "")) ?? [] }
+
+fn read(s: str) -> bm.pivot.Document { bm.pivot.read(hex(s)) ?? bm.pivot.Document.new(1, 1) }
+
+fn code(bytes: [u8]) -> Option<bm.codec.Code> {
+    match (try bm.pivot.read(bytes)) { .Ok(_) => .None, .Err(e) => .Some(e.code) }
+}
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+fn png() -> Vec<u8> {
+    image.png_encode(image.Image { w: 2, h: 2, pixels: Vec.filled(16, 200) }) ?? []
+}
+
+// ---- documents ----
+
+fn number(mut t: std.Tape, span: u64) -> f32 { ((t.pick(span * 8).to_f64() - span.to_f64() * 4.0) / 4.0).to_f32() }
+fn radians(mut t: std.Tape) -> f64 { (t.pick(20001).to_f64() - 10000.0) / 1000.0 }
+fn ink(mut t: std.Tape) -> bm.pivot.Ink {
+    let rgb = t.pick(16777216).to_u32()
+    bm.pivot.Ink { rgb, transparency: t.pick(256).to_u8() }
+}
+fn shuffled(mut t: std.Tape, n: u64) -> Vec<u16> {
+    let out: Vec<u16> = [i.to_u16() for i in 0..n]
+    for i in 0..n {
+        let k = i + t.pick(n - i)
+        let v = out[i]
+        out[i] = out[k]
+        out[k] = v
+    }
+    out
+}
+
+fn glyph(mut t: std.Tape) -> bm.pivot.Glyph {
+    let g = bm.pivot.Glyph { ops: [], points: [] }
+    let n = t.pick(5)
+    for i in 0..n {
+        let op = if i == 0 { 0 } else { t.pick(6) }
+        g.ops.push(op.to_u8())
+        let sizes: Vec<u64> = [2, 2, 6, 0, 1, 1]
+        for _ in 0..sizes[op] { g.points.push(number(mut t, 50)) }
+    }
+    g
+}
+
+fn some_text(mut t: std.Tape) -> bm.pivot.Text {
+    let content: Vec<u16> = [65, 66, 65]
+    let a = glyph(mut t)
+    let b = glyph(mut t)
+    let places: Vec<f32> = []
+    for empty in [a.ops.is_empty(), b.ops.is_empty(), a.ops.is_empty()] {
+        if empty { continue }
+        places.push(number(mut t, 50))
+        places.push(number(mut t, 50))
+    }
+    let style = t.pick(16).to_u8()
+    bm.pivot.Text { font: [84, 104], style, align: t.pick(3).to_u32(), content, glyphs: [a, b], places }
+}
+
+/// A figure with every feature the format has, or some of them.
+fn figure(mut t: std.Tape) -> bm.pivot.Figure {
+    let n = 1 + t.pick(6)
+    let list: Vec<bm.pivot.Segment> = []
+    let (pictures, writes) = (t.pick(2) == 1, t.pick(2) == 1)
+    let plain = t.pick(3) == 0
+    for i in 0..n {
+        let joint = if plain { i + 1 } else { 10 + 3 * i }
+        let up = t.pick(i + 1)
+        let parent = if up == 0 { 0 } else { list[up - 1].joint.to_u64() }
+        let s = bm.pivot.Segment {
+            parent: parent.to_u16(), joint: joint.to_u16(), length: number(mut t, 100), angle: radians(mut t),
+            thickness: number(mut t, 20),
+        }
+        if !plain {
+            s.primitive = [
+                bm.pivot.Primitive.Line, .WhiteCircle, if pictures { .Image } else { .Line }, .FilledCircle, .Ring,
+                if writes { .Text } else { .Line }, .SquareLine,
+            ][t.pick(7)]
+            s.aux = t.pick(2).to_u8()
+            s.ink = ink(mut t)
+            if t.pick(2) == 1 { s.second = .Some(ink(mut t)) }
+            if t.pick(2) == 1 { s.bend = radians(mut t) }
+            if s.primitive is .Image | .Text {
+                s.media = t.pick(2).to_u16()
+                s.reverse = t.pick(2) == 1
+                s.mirror = t.pick(2) == 1
+            }
+        }
+        list.push(s)
+    }
+    let f = bm.pivot.Figure.new("Fig \u{e9}\u{2013}", list.clone())
+    let (has_image, has_text) = (false, false)
+    for s in list {
+        has_image = has_image || s.primitive is .Image
+        has_text = has_text || s.primitive is .Text
+    }
+    if has_image {
+        for i in 0..2 {
+            let bytes: Vec<u8> = if i == 0 { png() } else { [] }
+            f.images.push(bm.pivot.Picture { ax: -3, ay: t.pick(9).to_i32(), bx: 7, by: 2, bytes })
+        }
+    }
+    if has_text { for _ in 0..2 { f.texts.push(some_text(mut t)) } }
+    let polygons = t.pick(3)
+    for _ in 0..polygons {
+        let p = bm.pivot.Polygon { ink: ink(mut t), joints: [0] }
+        for s in list { p.joints.push(s.joint) }
+        f.polygons.push(move p)
+    }
+    f.ranks = shuffled(mut t, n + polygons)
+    if t.pick(2) == 1 { f.outline = .Some(bm.pivot.Outline { thickness: 2.5, ink: ink(mut t) }) }
+    f
+}
+
+fn object(mut t: std.Tape, d: bm.pivot.Document, id: u32) -> bm.pivot.Object {
+    let kind = 1 + t.pick(d.figures.len())
+    let f = d.figures[kind - 1]
+    let o = bm.pivot.Object {
+        id, figure: kind.to_u16(), angles: [radians(mut t) for _ in f.segments], x: number(mut t, 400),
+        y: number(mut t, 400), scale: (0.25 + t.pick(8).to_f64() / 4.0).to_f32(), color: t.draw<u32>(),
+        transparency: t.pick(256).to_u8(),
+    }
+    o.mirror = (!f.images.is_empty() || !f.texts.is_empty()) && t.pick(2) == 1
+    if t.pick(2) == 1 { o.lengths = [number(mut t, 60) for _ in f.segments] }
+    if t.pick(2) == 1 { o.bends = [radians(mut t) for _ in f.segments] }
+    o
+}
+
+fn document(mut t: std.Tape) -> bm.pivot.Document {
+    let d = bm.pivot.Document.new(100 + t.pick(500).to_u32(), 100)
+    d.fps = 1 + t.pick(60).to_u32()
+    d.easing = t.pick(2) == 1
+    d.trailer = t.bytes(4)
+    let whole = png()
+    d.backgrounds = [
+        bm.pivot.Background { name: "sky", fill: .Solid { color: t.draw<u32>() } },
+        bm.pivot.Background { name: "", fill: .Image { bytes: whole } },
+        bm.pivot.Background { name: "g", fill: .Gradient {
+            radial: t.pick(2) == 1, from_color: 1, to_color: 0xffffff, x1: 0.0, y1: 0.25, x2: 1.0, y2: 0.75,
+        } },
+    ]
+    for _ in 0..t.pick(3) { d.figures.push(figure(mut t)) }
+    for _ in 0..t.pick(5) {
+        let k = bm.pivot.Keyframe { duration: t.pick(6).to_u16(), background: t.pick(4).to_u16() }
+        k.mix = t.pick(256).to_u8()
+        if k.mix != 0 { k.second = t.pick(4).to_u16() }
+        let n = t.pick(5)
+        // Signed order puts the high ids first.
+        for i in 0..n { k.objects.push(object(mut t, d, if i == 0 { 4000000000 } else { i.to_u32() * 7 })) }
+        for i in 1..n {
+            if t.pick(2) == 0 { continue }
+            let slot = t.pick(i)
+            let f = d.figures[k.objects[slot].figure.to_u64() - 1]
+            let c = t.pick(f.segments.len() + 1)
+            let joint: u16 = if c == 0 { 0 } else { f.segments[c - 1].joint }
+            k.objects[i].join = .Some(bm.pivot.Join { slot: slot.to_u16(), joint })
+        }
+        k.order = shuffled(mut t, n)
+        if t.pick(2) == 1 {
+            let x = number(mut t, 90)
+            k.camera = .Some(bm.pivot.Camera { x, y: number(mut t, 90), angle: radians(mut t), scale: 0.5 })
+        }
+        d.keys.push(move k)
+    }
+    d
+}
+
+// ---- the vectors of docs/spec/codecs.md 13 ----
+
+const BLANK: str = "05 80020000 E0010000 0100 0200 01000000 0100 00 0000 0000 01 18000000 01"
+
+test "vector 1: a blank version 5 file, byte for byte" {
+    let d = read(BLANK)
+    assert d.width == 640 && d.height == 480 && d.fps == 24 && !d.easing && !d.held
+    assert d.figures.len() == 1 && d.backgrounds.is_empty() && d.keys.len() == 1
+    assert d.keys[0].duration == 1 && d.keys[0].objects.is_empty() && d.keys[0].camera == .None
+    assert bm.pivot.payload(d) == hex(BLANK)
+}
+
+test "vectors 2 and 3: minimal versions 4 and 2" {
+    let d = read("04 80020000 E0010000 01 0200 01000000 0100 00 0000 42000000")
+    assert d.width == 640 && d.fps == 15 && d.held && !d.easing && d.keys.len() == 1 && d.keys[0].duration == 1
+    let e = read("02 00 80020000 E0010000 02 01000000 00")
+    assert e.height == 480 && e.fps == 13 && e.held && e.keys.len() == 1 && e.keys[0].objects.is_empty()
+}
+
+test "vector 4: a modern stk" {
+    let bytes = hex("7A 7801 01 1900 E6FF BF 0100 0000 00004842 0000000000000000 0000A040 0000 0000 214A022B")
+    let f = bm.pivot.read_figure(bytes, "a")?
+    assert f.name == "a" && f.segments.len() == 1
+    assert f.segments[0] == bm.pivot.Segment { joint: 1, length: 50.0, thickness: 5.0 }
+    assert bm.pivot.read_figure(bm.pivot.write_figure(f), "a")? == f
+}
+
+test "vector 5: an old stk, with and without its version byte" {
+    let text = "01 00 01 0000 00002042 182D4454FB21F9BF 00001041 00 00 0000"
+    let f = bm.pivot.read_figure(hex(text), "a")?
+    assert f.segments.len() == 1 && f.segments[0].length == 40.0 && f.segments[0].thickness == 9.0
+    assert f.segments[0].angle == -1.5707963267948966
+    assert bm.pivot.read_figure(hex("01 $text"), "a")? == f
+}
+
+test "vector 6: an object, and one with every option" {
+    let head = "05 80020000 E0010000 0100 0300 BF 0100 0000 00004842 0000000000000000 0000A040 0000 0000 0161"
+    let tail = "0000 01 18000000 01"
+    let plain = "01000000 0200 0000803F FF0000FF 00 0000000000000000 0000C842 00004842 0000 0000 00"
+    let d = read("$head 01000000 0100 00 0000 0100 $plain $tail")
+    assert d.keys.len() == 1
+    let o = d.keys[0].objects[0]
+    assert o.id == 1 && o.figure == 2 && o.scale == 1.0 && o.color == 0xff0000ff && o.transparency == 0
+    assert o.angles == [0.0] && o.x == 100.0 && o.y == 50.0
+    assert o.lengths.is_empty() && o.bends.is_empty() && o.join == .None
+    assert bm.pivot.payload(d) == hex("$head 01000000 0100 00 0000 0100 $plain $tail")
+}
+
+test "vector 7: a glyph" {
+    let segment = "0100 0000 00002041 0000000000000000 0000803F 05 0000 00 00"
+    let glyph = "03000000 10 03 00000000 00000000 00000040 00008040"
+    let words = "0100 01000000 4100 00 00000000 01000000 4100 01 $glyph 0000803F 00000040"
+    let f = bm.pivot.read_figure(pack("BE $segment 0000 $words 0000"), "t")?
+    assert f.texts.len() == 1 && f.texts[0].places == [1.0, 2.0]
+    assert f.texts[0].glyphs[0] == bm.pivot.Glyph { ops: [0, 1, 3], points: [0.0, 0.0, 2.0, 4.0] }
+}
+
+fn pack(s: str) -> Vec<u8> { std.compress.deflate.deflate_zlib(hex(s)) }
+
+// ---- reading and writing ----
+
+test "read answers what write was given" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let d = document(mut t)
+        let back = bm.pivot.read(bm.pivot.write(d)) ?? bm.pivot.Document.new(1, 1)
+        back == d
+    }
+}
+
+test "write sorts objects and keeps joins and order on the same objects" {
+    let d = bm.pivot.Document.new(640, 480)
+    let angles: Vec<f64> = Vec.filled(12, 0.5)
+    let far = bm.pivot.Object { id: 9, figure: 1, angles: angles.clone(), x: 1.0, y: 1.0 }
+    let low = bm.pivot.Object {
+        id: 2, figure: 1, angles, x: 2.0, y: 2.0, join: .Some(bm.pivot.Join { slot: 0, joint: 7 }),
+    }
+    d.keys.push(bm.pivot.Keyframe { objects: [far, low], order: [1, 0] })
+    let k = bm.pivot.read(bm.pivot.write(d))?.keys[0].clone()
+    assert k.objects[0].id == 2 && k.objects[1].id == 9 && k.order == [0, 1]
+    assert k.objects[0].join == .Some(bm.pivot.Join { slot: 1, joint: 7 })
+}
+
+test "repeated ids are told apart, the same way in every key" {
+    let d = bm.pivot.Document.new(640, 480)
+    let one = bm.pivot.Object { id: 1, figure: 1, angles: Vec.filled(12, 0.0), x: 0.0, y: 0.0 }
+    let two = bm.pivot.Object { id: 2, ..one.clone() }
+    d.keys = [
+        bm.pivot.Keyframe { objects: [one.clone(), one.clone(), two], order: [0, 1, 2] },
+        bm.pivot.Keyframe { objects: [one.clone(), one], order: [0, 1] },
+    ]
+    let back = bm.pivot.read(bm.pivot.write(d))?
+    assert [o.id for o in back.keys[0].objects] == [1, 3, 2]
+    assert [o.id for o in back.keys[1].objects] == [1, 3]
+}
+
+test "an image pointer that is missing or points at itself is an empty image" {
+    let head = "05 80020000 E0010000 0100 0300 BE 0100 0000 00004842 0000000000000000 0000A040 02 0000 00 00 0000"
+    let points = "0100 00000000 01000000 02000000 01000000"
+    let tail = "0000 0161 00000000 18000000 01"
+    let at = hex("$head $points").len()
+    let own = "${std.text.to_hex([at.to_u8()])}00000000000000"
+    for pointer in ["", own] {
+        let d = read("$head $points $pointer $tail")
+        assert d.figures.len() == 2 && d.figures[1].name == "a"
+        assert d.figures[1].images == [bm.pivot.Picture { ax: 0, ay: 1, bx: 2, by: 1, bytes: [] }]
+    }
+}
+
+// ---- old versions ----
+
+// A line and an image, without their parents and joints.
+const LINE: str = "0000 00002042 000000000000F03F 00001041 00 00 0000"
+const ART: str = "0000 00002042 000000000000F03F 00001041 02 01 0000 00"
+/// 1 by 2 pixels, red above green.
+const BMP: str = "424D 3E000000 00000000 36000000 28000000 01000000 02000000 0100 1800 00000000 08000000 00000000 00000000 00000000 00000000 00FF0000 0000FF00"
+const SIZE: str = "80020000 E0010000"
+fn old2() -> Vec<u8> {
+    let ten = std.text.join(["000000000000F03F" for _ in 0..10], "")
+    hex("02 01 $SIZE 00 $BMP 02 02000000 01 01 0000803F FF000000 $ten 0000C842 00004842 00")
+}
+
+fn old3() -> Vec<u8> {
+    let sprite = "00 0200 0100 FF000000 0000FF 00FF00"
+    let figure = "02 00 01 $LINE 01 02 $ART 01 $sprite 01 61"
+    let object = "02 00000040 00000080 01 000000000000F03F 000000000000F03F 0000C842 00004842"
+    hex("03 $SIZE 02 00 $BMP 03 736B79 03 $figure 01000000 0500 01 01 $object 64000000 01")
+}
+
+fn old4() -> Vec<u8> {
+    let figure = "02 00 01 $LINE 01 02 $ART 01 01 00FF0000 $BMP 01 E9"
+    let pose = "000000000000F03F 000000000000F03F 0000C842 00004842"
+    let one = "05000000 0200 0000803F FF000000 40 00 $pose 01 0000803F 00000040 00"
+    let two = "06000000 0200 0000803F FF000000 00 01 $pose 00 01 0000 02"
+    hex("04 $SIZE 01 0300 $figure 01000000 0300 00 0200 $one $two 0100 0000 2A000000 00")
+}
+
+fn colours(png: Vec<u8>) -> Vec<u8> {
+    match (try image.decode(png, image.Caps {})) { .Ok(i) => i.pixels.clone(), .Err(_) => [] }
+}
+
+test "version 2: its own figure, and a background for all" {
+    let d = bm.pivot.read(old2())?
+    assert d.keys.len() == 2 && d.keys[0].background == 1 && d.backgrounds.len() == 1
+    let o = d.keys[0].objects[0]
+    assert o.figure == 2 && d.figures[1] == bm.pivot.old_stickman() && o.color == 0xff0000ff && o.x == 100.0
+    // The other type numbers of version 2 do not reach it.
+    let ten = std.text.join(["000000000000F03F" for _ in 0..10], "")
+    let wrong = "02 00 $SIZE 02 01000000 01 02 0000803F FF000000 $ten 0000C842 00004842"
+    assert code(hex(wrong)) == .Some(.BadReference)
+}
+
+test "version 3: raw sprites, durations and backgrounds" {
+    let d = bm.pivot.read(old3())?
+    assert d.fps == 10 && d.keys.len() == 1 && d.keys[0].duration == 5 && d.backgrounds[0].name == "sky"
+    let f = d.figures[1]
+    assert f.name == "a" && f.segments.len() == 2 && f.segments[1].primitive is .Image && f.segments[1].aux == 1
+    assert f.images[0].ax == 0 && f.images[0].ay == 1 && f.images[0].bx == 2 && f.images[0].by == 1
+    // Red is the key colour.
+    assert colours(f.images[0].bytes) == [0, 0, 0, 0, 0, 255, 0, 255]
+    let o = d.keys[0].objects[0]
+    // The high bit of an old colour means black.
+    assert o.mirror && o.scale == 2.0 && o.color == 0xff000000
+}
+
+test "version 4: bitmap sprites, lengths, joins and draw order" {
+    let d = bm.pivot.read(old4())?
+    assert d.fps == 24 && d.figures[1].name == "\u{e9}" && d.figures[1].segments[1].mirror
+    assert colours(d.figures[1].images[0].bytes) == [255, 0, 0, 255, 0, 0, 0, 0]
+    let k = d.keys[0]
+    assert k.order == [1, 0] && k.objects[0].transparency == 64 && k.objects[0].lengths == [1.0, 2.0]
+    assert k.objects[1].join == .Some(bm.pivot.Join { slot: 0, joint: 2 }) && k.objects[1].mirror
+    // Written again, a held pose is two keys.
+    let again = bm.pivot.read(bm.pivot.write(d))?
+    assert !again.held && [q.duration for q in again.keys] == [2, 1]
+    assert again.keys[0].objects == k.objects && again.keys[1].objects == k.objects
+}
+
+test "a jpeg background loses the stale bytes behind its end" {
+    let good = image.jpeg_encode(image.Image { w: 9, h: 9, pixels: Vec.filled(324, 90) }, 90)?
+    let text = std.text.to_hex(good)
+    let head = hex("04 $SIZE 02 01").len()
+    let end = head + 8 + good.len() + 3
+    let pointer: Vec<u8> = []
+    pointer.push_u64_le(end)
+    let at = std.text.to_hex(pointer)
+    let d = read("04 $SIZE 02 01 $at $text AABBCC 00 0200 01000000 0100 01 0000 42000000")
+    assert d.backgrounds.len() == 1
+    assert d.backgrounds[0].fill == bm.pivot.Fill.Image { bytes: good }
+}
+
+// ---- refusals ----
+
+fn figure_code(rows: str) -> Option<bm.codec.Code> {
+    match (try bm.pivot.read_figure(pack(rows), "")) { .Ok(_) => .None, .Err(e) => .Some(e.code) }
+}
+
+test "files that are not right are refused with a reason" {
+    let blank = BLANK.replace(" ", "")
+    assert code([]) == .Some(.Truncated) && code([9, 9]) == .Some(.BadMagic) && code([1, 0]) == .Some(.Unsupported)
+    assert code(hex(blank[0..blank.len() - 12])) == .Some(.Truncated)
+    assert code(hex("05 00000000 E0010000")) == .Some(.BadValue)
+    let packed = std.compress.deflate.deflate_zlib(hex(blank))
+    assert code(packed) == .None
+    packed.push(0)
+    assert code(packed) == .Some(.TrailingBytes)
+    let one = "00004842 0000000000000000 0000A040"
+    assert figure_code("9F 0200 0000 0100 $one 0100 0200 $one 0000 0000") == .None
+    assert figure_code("9F 0200 0200 0100 $one 0100 0200 $one 0000 0000") == .Some(.Cycle)
+    assert figure_code("9F 0200 0000 0100 $one 0900 0200 $one 0000 0000") == .Some(.BadReference)
+    assert figure_code("9F 0200 0000 0100 $one 0000 0100 $one 0000 0000") == .Some(.BadValue)
+    assert figure_code("BF 0100 0000 0000C07F 0000000000000000 0000A040 0000 0000") == .Some(.BadValue)
+    assert figure_code("BF 0100 0000 $one 0000 0000 00") == .Some(.TrailingBytes)
+}
+
+/// Reads the bytes every way. An answer or a refusal is fine; only a trap fails the test.
+fn survives(bytes: Vec<u8>) -> bool {
+    let _ = code(bytes)
+    let _ = (try bm.pivot.read_figure(bytes, "x")).is_ok()
+    true
+}
+
+test "random bytes never trap" {
+    verify.property(seed: 12, trials: 500) { mut t =>
+        let bytes = t.bytes(200)
+        // Most random files would stop at the version, so half get a real one.
+        if !bytes.is_empty() && t.pick(2) == 1 { bytes[0] = 2 + t.pick(4).to_u8() }
+        survives(std.compress.deflate.deflate_zlib(bytes)) && survives(bytes)
+    }
+}
+
+/// Files of every version, to damage.
+fn sound(mut t: std.Tape) -> Vec<u8> {
+    match t.pick(5) {
+        0 => old2(), 1 => old3(), 2 => old4(),
+        3 => {
+            let f = figure(mut t)
+            std.compress.deflate.inflate_zlib(bm.pivot.write_figure(f)[1..], .{}) ?? []
+        }
+        _ => bm.pivot.payload(document(mut t)),
+    }
+}
+
+test "damaged files never trap" {
+    verify.property(seed: 13, trials: 500) { mut t =>
+        let bytes = sound(mut t)
+        for _ in 0..1 + t.pick(4) {
+            let at = t.pick(bytes.len())
+            match t.pick(4) {
+                0 => { bytes[at] = t.pick(256).to_u8() }
+                1 => { bytes[at] = [0u8, 1u8, 127u8, 255u8][t.pick(4)] }
+                2 => { bytes[at] ^= 1u8 << t.pick(8).to_u8() }
+                _ => bytes.truncate(at + 1),
+            }
+        }
+        survives(std.compress.deflate.deflate_zlib(bytes)) && survives(bytes)
+    }
+}

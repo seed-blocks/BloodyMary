@@ -1,0 +1,448 @@
+/// The payload of version 5, and the small readers all versions share.
+namespace bm.pivot
+
+priv fn cut(r: std.bytes.Reader) -> bm.codec.CodecError { stop(.Truncated, r.pos()) }
+
+priv fn u8_of(mut r: std.bytes.Reader) -> u8 fails { bm.codec.CodecError } {
+    let .Some(v) = r.u8() else { fail cut(r) }
+    v
+}
+priv fn u16_of(mut r: std.bytes.Reader) -> u16 fails { bm.codec.CodecError } {
+    let .Some(v) = r.u16_le() else { fail cut(r) }
+    v
+}
+priv fn u32_of(mut r: std.bytes.Reader) -> u32 fails { bm.codec.CodecError } {
+    let .Some(v) = r.u32_le() else { fail cut(r) }
+    v
+}
+priv fn u64_of(mut r: std.bytes.Reader) -> u64 fails { bm.codec.CodecError } {
+    let .Some(v) = r.u64_le() else { fail cut(r) }
+    v
+}
+/// No Pivot number may be infinite or NaN.
+priv fn f32_of(mut r: std.bytes.Reader) -> f32 fails { bm.codec.CodecError } {
+    let at = r.pos()
+    let v = std.f32.from_bits(u32_of(mut r)?)
+    if !std.f64.is_finite(v.to_f64()) { fail stop(.BadValue, at) }
+    v
+}
+priv fn f64_of(mut r: std.bytes.Reader) -> f64 fails { bm.codec.CodecError } {
+    let at = r.pos()
+    let v = std.f64.from_bits(u64_of(mut r)?)
+    if !std.f64.is_finite(v) { fail stop(.BadValue, at) }
+    v
+}
+priv fn bytes_of(mut r: std.bytes.Reader, n: u64) -> Vec<u8> fails { bm.codec.CodecError } {
+    let .Some(v) = r.take(n) else { fail cut(r) }
+    v.to_vec()
+}
+/// Red, green, blue.
+priv fn rgb_of(mut r: std.bytes.Reader) -> u32 fails { bm.codec.CodecError } {
+    let red = u8_of(mut r)?.to_u32()
+    let green = u8_of(mut r)?.to_u32()
+    red << 16 | green << 8 | u8_of(mut r)?.to_u32()
+}
+priv fn ink_of(mut r: std.bytes.Reader) -> Ink fails { bm.codec.CodecError } {
+    let rgb = rgb_of(mut r)?
+    Ink { rgb, transparency: u8_of(mut r)? }
+}
+/// A length byte and Windows text, or Latin-1 in version 4.
+priv fn name_of(mut r: std.bytes.Reader, latin: bool) -> str fails { bm.codec.CodecError } {
+    let n = u8_of(mut r)?.to_u64()
+    let out = ""
+    for b in bytes_of(mut r, n)? {
+        let c = if latin { std.text.Char.check(b.to_u32()) ?? '?' } else { std.text.windows_1252_char(b) }
+        std.text.push_char(mut out, c)
+    }
+    out
+}
+priv fn units_of(mut r: std.bytes.Reader) -> Vec<u16> fails { bm.codec.CodecError } {
+    let n = u32_of(mut r)?.to_u64()
+    if n > r.remaining() / 2 { fail cut(r) }
+    let out: Vec<u16> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(u16_of(mut r)?) }
+    out
+}
+
+priv fn primitive_of(code: u8) -> Option<Primitive> {
+    match code {
+        0 => .Some(.Line), 1 => .Some(.WhiteCircle), 2 => .Some(.Image), 3 => .Some(.FilledCircle),
+        4 => .Some(.Ring), 5 => .Some(.Text), 6 => .Some(.SquareLine), _ => .None,
+    }
+}
+
+/// The segment index of every joint. Joints must differ, and parents must exist and form trees.
+priv fn joints_of(list: Vec<Segment>, at: u64) -> Map<u16, u32> fails { bm.codec.CodecError } {
+    let index: Map<u16, u32> = Map.new()
+    for i in 0..list.len() {
+        if list[i].joint == 0 || index.contains(list[i].joint) { fail stop(.BadValue, at) }
+        index.insert(list[i].joint, i.to_u32())
+    }
+    let up: Vec<i32> = []
+    for s in list {
+        if s.parent == 0 { up.push(-1); continue }
+        let .Some(p) = index.lookup(s.parent) else { fail stop(.BadReference, at) }
+        up.push(p.to_i32())
+    }
+    if bm.check.parents_first(up).is_err() { fail stop(.Cycle, at) }
+    index
+}
+
+/// `n` slots, each used once.
+priv fn permutation(mut r: std.bytes.Reader, n: u64) -> Vec<u16> fails { bm.codec.CodecError } {
+    if n > r.remaining() / 2 { fail cut(r) }
+    let seen = Vec.filled(n, false)
+    let out: Vec<u16> = Vec.with_capacity(n)
+    for _ in 0..n {
+        let at = r.pos()
+        let v = u16_of(mut r)?
+        if v.to_u64() >= n || seen[v.to_u64()] { fail stop(.BadValue, at) }
+        seen[v.to_u64()] = true
+        out.push(v)
+    }
+    out
+}
+
+/// The bytes from here to the absolute end that the file states.
+priv fn blob(mut r: std.bytes.Reader) -> Vec<u8> fails { bm.codec.CodecError } {
+    let at = r.pos()
+    let end = u64_of(mut r)?
+    // Some files point an empty image at its own pointer.
+    if end == at { return [] }
+    if end < r.pos() || end - r.pos() > r.remaining() { fail stop(.BadReference, at) }
+    bytes_of(mut r, end - r.pos())?
+}
+
+/// True where a figure without polygons ends in its name, with no image pointer in between.
+priv fn ends_here(r: std.bytes.Reader) -> bool {
+    let q = r
+    let far = q
+    let .Some(end) = far.u64_le() else { return false }
+    if end <= r.pos() + r.remaining() { return false }
+    if q.u16_le() != .Some(0) { return false }
+    let .Some(n) = q.u8() else { return false }
+    let .Some(name) = q.take(n.to_u64()) else { return false }
+    for b in name { if b < 32 || b == 127 { return false } }
+    n > 0
+}
+
+priv fn glyph_of(mut r: std.bytes.Reader) -> Glyph fails { bm.codec.CodecError } {
+    let nodes = u32_of(mut r)?.to_u64()
+    let out = Glyph { ops: [], points: [] }
+    let numbers: u64 = 0
+    let done: u64 = 0
+    let pair: u8 = 0
+    while done < nodes {
+        let at = r.pos()
+        let high = out.ops.len() % 2 == 1
+        if !high { pair = u8_of(mut r)? }
+        let op = if high { pair >> 4 } else { pair & 15 }
+        match op {
+            0 | 1 => { numbers += 2; done += 1 }
+            2 => { numbers += 6; done += 3 }
+            3 => { done += 1 }
+            4 | 5 => { numbers += 1; done += 1 }
+            _ => fail stop(.BadValue, at),
+        }
+        out.ops.push(op)
+    }
+    if done != nodes { fail stop(.BadValue, r.pos()) }
+    if numbers > r.remaining() / 4 { fail cut(r) }
+    for _ in 0..numbers { out.points.push(f32_of(mut r)?) }
+    out
+}
+
+/// The glyph index of each distinct code unit, in order of first use.
+priv fn alphabet(content: Vec<u16>) -> Map<u16, u32> {
+    let out: Map<u16, u32> = Map.new()
+    for u in content { if !out.contains(u) { out.insert(u, out.len().to_u32()) } }
+    out
+}
+
+priv fn text_of(mut r: std.bytes.Reader) -> Text fails { bm.codec.CodecError } {
+    let font = units_of(mut r)?
+    let style = u8_of(mut r)?
+    let align = u32_of(mut r)?
+    let content = units_of(mut r)?
+    let known = alphabet(content)
+    let at = r.pos()
+    if u8_of(mut r)?.to_u64() != known.len() { fail stop(.BadValue, at) }
+    let glyphs: Vec<Glyph> = []
+    for _ in 0..known.len() { glyphs.push(glyph_of(mut r)?) }
+    let places: Vec<f32> = []
+    for u in content {
+        if glyphs[(known.lookup(u) ?? 0).to_u64()].ops.is_empty() { continue }
+        places.push(f32_of(mut r)?)
+        places.push(f32_of(mut r)?)
+    }
+    Text { font, style, align, content, glyphs, places }
+}
+
+/// A figure record. A `.stk` has it without the name.
+priv fn figure_of(mut r: std.bytes.Reader, named: bool) -> (Figure, Map<u16, u32>) fails { bm.codec.CodecError } {
+    let flags = u8_of(mut r)?
+    let at = r.pos()
+    let n = u16_of(mut r)?.to_u64()
+    if n == 0 || n > MAX_SEGMENTS { fail stop(.CountLimit, at) }
+    let f = Figure.new("", [])
+    let (pictures, writes) = (false, false)
+    for i in 0..n {
+        let parent = u16_of(mut r)?
+        let joint = if flags & 0x20 != 0 { (i + 1).to_u16() } else { u16_of(mut r)? }
+        let length = f32_of(mut r)?
+        let angle = f64_of(mut r)?
+        let s = Segment { parent, joint, length, angle, thickness: f32_of(mut r)? }
+        if flags & 1 == 0 {
+            let here = r.pos()
+            let .Some(p) = primitive_of(u8_of(mut r)?) else { fail stop(.BadValue, here) }
+            s.primitive = p
+        }
+        if flags & 2 == 0 { s.aux = u8_of(mut r)? }
+        if flags & 4 == 0 { s.ink.rgb = rgb_of(mut r)? }
+        if flags & 8 == 0 { s.ink.transparency = u8_of(mut r)? }
+        if flags & 0x80 == 0 { if u8_of(mut r)? != 0 { s.second = .Some(ink_of(mut r)?) } }
+        if s.primitive is .Image | .Text {
+            s.media = u16_of(mut r)?
+            s.reverse = u8_of(mut r)? != 0
+            s.mirror = u8_of(mut r)? != 0
+            if s.primitive is .Image { pictures = true } else { writes = true }
+        }
+        f.segments.push(s)
+    }
+    let joints = joints_of(f.segments, at)?
+    let bend_at = r.pos()
+    let bends = u16_of(mut r)?.to_u64()
+    if bends > n { fail stop(.CountLimit, bend_at) }
+    for _ in 0..bends {
+        let here = r.pos()
+        let i = u16_of(mut r)?.to_u64()
+        if i >= n { fail stop(.BadReference, here) }
+        f.segments[i].bend = f64_of(mut r)?
+    }
+    let media_at = r.pos()
+    if pictures {
+        let count = u16_of(mut r)?.to_u64()
+        for i in 0..count {
+            let ax = u32_of(mut r)?.to_i32()
+            let ay = u32_of(mut r)?.to_i32()
+            let bx = u32_of(mut r)?.to_i32()
+            let by = u32_of(mut r)?.to_i32()
+            let last = named && i + 1 == count && !writes && flags & 0x50 == 0x10
+            let bytes: Vec<u8> = if last && ends_here(r) { [] } else { blob(mut r)? }
+            f.images.push(Picture { ax, ay, bx, by, bytes })
+        }
+    }
+    if writes {
+        let count = u16_of(mut r)?.to_u64()
+        for _ in 0..count { f.texts.push(text_of(mut r)?) }
+    }
+    for s in f.segments {
+        let have = match s.primitive { .Image => f.images.len(), .Text => f.texts.len(), _ => continue }
+        if s.media.to_u64() >= have { fail stop(.BadReference, media_at) }
+    }
+    let poly_at = r.pos()
+    let polygons = u16_of(mut r)?.to_u64()
+    if polygons > MAX_POLYGONS { fail stop(.CountLimit, poly_at) }
+    for _ in 0..polygons {
+        let corners = u16_of(mut r)?.to_u64()
+        let p = Polygon { ink: ink_of(mut r)?, joints: [] }
+        for _ in 0..corners {
+            let here = r.pos()
+            let j = u16_of(mut r)?
+            if j != 0 && !joints.contains(j) { fail stop(.BadReference, here) }
+            p.joints.push(j)
+        }
+        f.polygons.push(move p)
+    }
+    f.ranks = if flags & 0x10 != 0 { ranks_in_order(n + polygons) } else { permutation(mut r, n + polygons)? }
+    if flags & 0x40 != 0 {
+        let thickness = f32_of(mut r)?
+        f.outline = .Some(Outline { thickness, ink: ink_of(mut r)? })
+    }
+    if named { f.name = name_of(mut r, false)? }
+    (f, joints)
+}
+
+priv fn modern_figure(b: [u8], name: str) -> Figure fails { bm.codec.CodecError } {
+    let r = std.bytes.Reader.new(b)
+    let (f, _) = figure_of(mut r, false)?
+    if r.remaining() > 0 { fail stop(.TrailingBytes, r.pos()) }
+    f.name = name.clone()
+    f
+}
+
+priv fn side_of(mut r: std.bytes.Reader) -> u32 fails { bm.codec.CodecError } {
+    let at = r.pos()
+    let v = u32_of(mut r)?
+    if v < 1 || v > 100000 { fail stop(.BadValue, at) }
+    v
+}
+
+priv fn background_of(mut r: std.bytes.Reader) -> Background fails { bm.codec.CodecError } {
+    let at = r.pos()
+    let kind = u8_of(mut r)?
+    let fill = match kind {
+        0 | 1 => Fill.Image { bytes: blob(mut r)? },
+        2 => Fill.Solid { color: u32_of(mut r)? },
+        3 | 4 => {
+            let from_color = u32_of(mut r)?
+            let to_color = u32_of(mut r)?
+            let x1 = f32_of(mut r)?
+            let y1 = f32_of(mut r)?
+            let x2 = f32_of(mut r)?
+            Fill.Gradient { radial: kind == 4, from_color, to_color, x1, y1, x2, y2: f32_of(mut r)? }
+        }
+        _ => fail stop(.BadValue, at),
+    }
+    Background { name: name_of(mut r, false)?, fill }
+}
+
+priv fn angles_of(mut r: std.bytes.Reader, n: u64) -> Vec<f64> fails { bm.codec.CodecError } {
+    if n > r.remaining() / 8 { fail cut(r) }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(f64_of(mut r)?) }
+    out
+}
+priv fn lengths_of(mut r: std.bytes.Reader, n: u64) -> Vec<f32> fails { bm.codec.CodecError } {
+    if n > r.remaining() / 4 { fail cut(r) }
+    let out: Vec<f32> = Vec.with_capacity(n)
+    for _ in 0..n { out.push(f32_of(mut r)?) }
+    out
+}
+
+priv fn figure_index(d: Document, kind: u16, at: u64) -> u64 fails { bm.codec.CodecError } {
+    if kind == 0 || kind.to_u64() > d.figures.len() { fail stop(.BadReference, at) }
+    kind.to_u64() - 1
+}
+
+priv fn has_media(f: Figure) -> bool { !f.images.is_empty() || !f.texts.is_empty() }
+
+priv fn object_of(mut r: std.bytes.Reader, d: Document) -> Object fails { bm.codec.CodecError } {
+    let id = u32_of(mut r)?
+    let at = r.pos()
+    let figure = u16_of(mut r)?
+    let k = figure_index(d, figure, at)?
+    let n = d.figures[k].segments.len()
+    let scale = f32_of(mut r)?
+    let color = u32_of(mut r)?
+    let transparency = u8_of(mut r)?
+    let mirror = has_media(d.figures[k]) && u8_of(mut r)? != 0
+    let angles = angles_of(mut r, n)?
+    let x = f32_of(mut r)?
+    let y = f32_of(mut r)?
+    let lengths: Vec<f32> = if u16_of(mut r)? != 0 { lengths_of(mut r, n)? } else { [] }
+    let bends: Vec<f64> = if u16_of(mut r)? != 0 { angles_of(mut r, n)? } else { [] }
+    let join: Option<Join> = .None
+    if u8_of(mut r)? != 0 {
+        let slot = u16_of(mut r)?
+        join = .Some(Join { slot, joint: u16_of(mut r)? })
+    }
+    Object { id, figure, scale, color, transparency, mirror, angles, x, y, lengths, bends, join }
+}
+
+/// The slot each object is joined to, or -1.
+priv fn holders(objects: Vec<Object>) -> Vec<i32> {
+    [if o.join is .Some(j) { j.slot.to_i32() } else { -1 } for o in objects]
+}
+
+/// Joins must name an object of the key and one of its joints, and form trees.
+priv fn check_joins(
+    d: Document, joints: Vec<Map<u16, u32>>, objects: Vec<Object>, at: u64,
+) fails { bm.codec.CodecError } {
+    let any = false
+    for o in objects {
+        let .Some(j) = o.join else { continue }
+        any = true
+        if j.slot.to_u64() >= objects.len() { fail stop(.BadReference, at) }
+        let k = figure_index(d, objects[j.slot.to_u64()].figure, at)?
+        if j.joint != 0 && !joints[k].contains(j.joint) { fail stop(.BadReference, at) }
+    }
+    if any && bm.check.parents_first(holders(objects)).is_err() { fail stop(.Cycle, at) }
+}
+
+/// Gives the second and later users of an id in one key the lowest ids the file does not use.
+/// The same repeat gets the same id in every key.
+priv fn part_twins(mut d: Document) {
+    let used: Set<u32> = Set.new()
+    let twins = false
+    for k in d.keys {
+        let here: Set<u32> = Set.new()
+        for o in k.objects {
+            if !here.insert(o.id) { twins = true }
+            let _ = used.insert(o.id)
+        }
+    }
+    if !twins { return }
+    let fresh: Map<u64, u32> = Map.new()
+    let next: u32 = 1
+    for k in mut d.keys {
+        let count: Map<u32, u32> = Map.new()
+        for o in mut k.objects {
+            let id = o.id
+            let n = count.lookup(id) ?? 0
+            count.insert(id, n + 1)
+            if n == 0 { continue }
+            let which = id.to_u64() << 32 | n.to_u64()
+            if fresh.lookup(which) is .Some(v) { o.id = v; continue }
+            while used.contains(next) { next += 1 }
+            let _ = used.insert(next)
+            fresh.insert(which, next)
+            o.id = next
+        }
+    }
+}
+
+priv fn modern(b: [u8]) -> Document fails { bm.codec.CodecError } {
+    let r = std.bytes.Reader.new(b)
+    let _ = u8_of(mut r)?
+    let width = side_of(mut r)?
+    let d = Document.new(width, side_of(mut r)?)
+    let slots_at = r.pos()
+    let slots = u16_of(mut r)?
+    if slots < 1 { fail stop(.BadValue, slots_at) }
+    for _ in 1..slots { d.backgrounds.push(background_of(mut r)?) }
+    let kinds_at = r.pos()
+    let kinds = u16_of(mut r)?
+    if kinds < 2 { fail stop(.BadValue, kinds_at) }
+    let joints: Vec<Map<u16, u32>> = [joints_of(d.figures[0].segments, 0)?]
+    for _ in 2..kinds {
+        let (f, j) = figure_of(mut r, true)?
+        d.figures.push(move f)
+        joints.push(move j)
+    }
+    let keys_at = r.pos()
+    let keys = u32_of(mut r)?.to_u64()
+    if keys > MAX_KEYS { fail stop(.CountLimit, keys_at) }
+    for _ in 0..keys {
+        let k = Keyframe { duration: u16_of(mut r)? }
+        k.mix = u8_of(mut r)?
+        let at = r.pos()
+        k.background = u16_of(mut r)?
+        if k.mix != 0 { k.second = u16_of(mut r)? }
+        if k.background >= slots || k.second >= slots { fail stop(.BadReference, at) }
+        let count = u16_of(mut r)?.to_u64()
+        for _ in 0..count { k.objects.push(object_of(mut r, d)?) }
+        check_joins(d, joints, k.objects, at)?
+        k.order = permutation(mut r, count)?
+        if u8_of(mut r)? == 0 {
+            let x = f32_of(mut r)?
+            let y = f32_of(mut r)?
+            let angle = f64_of(mut r)?
+            k.camera = .Some(Camera { x, y, angle, scale: f32_of(mut r)? })
+        }
+        d.keys.push(move k)
+    }
+    let fps_at = r.pos()
+    d.fps = u32_of(mut r)?
+    if d.fps < 1 || d.fps > 1000 { fail stop(.BadValue, fps_at) }
+    if r.remaining() > 0 {
+        let at = r.pos()
+        let off = u8_of(mut r)?
+        if off > 1 { fail stop(.BadValue, at) }
+        d.easing = off == 0
+        let rest = r.remaining()
+        d.trailer = bytes_of(mut r, rest)?
+    }
+    part_twins(mut d)
+    d
+}

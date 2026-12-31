@@ -1,0 +1,294 @@
+/// Pivot Animator files: `.piv` versions 2 to 5 and both `.stk` layouts (`docs/spec/codecs.md` 1 to 5).
+/// `Document` is a file in memory. Angles are absolute radians and y points down, as Pivot keeps them.
+namespace bm.pivot
+
+pub const MAX_FILE: u64 = 268435456
+pub const MAX_SEGMENTS: u64 = 30000
+pub const MAX_POLYGONS: u64 = 20000
+pub const MAX_KEYS: u64 = 1000000
+
+/// What a segment draws, numbered as in the file.
+@derive(Copy, std.Eq, std.Show)
+pub enum Primitive { Line, WhiteCircle, Image, FilledCircle, Ring, Text, SquareLine }
+
+/// `0xRRGGBB` with Pivot's transparency, where 255 cannot be seen.
+@derive(Copy, std.Eq, std.Show)
+pub struct Ink { rgb: u32 = 0, transparency: u8 = 0 }
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Segment {
+    /// The joint this one hangs from, or 0 for the root.
+    parent: u16 = 0
+    joint: u16
+    length: f32
+    angle: f64 = 0.0
+    thickness: f32 = 0.0
+    bend: f64 = 0.0
+    primitive: Primitive = .Line
+    /// Bit 0 is Pivot's "static". The other bits are kept as they are.
+    aux: u8 = 0
+    ink: Ink = Ink {}
+    second: Option<Ink> = .None
+    /// Index into the images or texts of the figure.
+    media: u16 = 0
+    reverse: bool = false
+    mirror: bool = false
+}
+
+/// `bytes` is the image file. The two points are the pixels at the segment's start and end.
+@derive(std.Eq, std.Show)
+pub struct Picture { ax: i32, ay: i32, bx: i32, by: i32, bytes: Vec<u8> }
+
+/// An outline. `ops` holds 0 M, 1 L, 2 C, 3 Z, 4 V and 5 H, and `points` all their numbers in order.
+@derive(std.Eq, std.Show)
+pub struct Glyph { ops: Vec<u8>, points: Vec<f32> }
+
+@derive(std.Eq, std.Show)
+pub struct Text {
+    font: Vec<u16>
+    style: u8
+    align: u32
+    /// UTF-16 code units.
+    content: Vec<u16>
+    /// One for each distinct unit of `content`, in order of first use.
+    glyphs: Vec<Glyph>
+    /// x then y, for each unit of `content` whose glyph draws something.
+    places: Vec<f32>
+}
+
+@derive(std.Eq, std.Show)
+pub struct Polygon { ink: Ink, joints: Vec<u16> }
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Outline { thickness: f32, ink: Ink }
+
+@derive(std.Eq, std.Show)
+pub struct Figure {
+    name: str
+    segments: Vec<Segment>
+    images: Vec<Picture> = []
+    texts: Vec<Text> = []
+    polygons: Vec<Polygon> = []
+    /// The place from back to front of each segment, then of each polygon.
+    ranks: Vec<u16>
+    outline: Option<Outline> = .None
+}
+
+/// Colours are `0xAARRGGBB`. Points are fractions of the canvas.
+@derive(std.Eq, std.Show)
+pub enum Fill {
+    Image { bytes: Vec<u8> }
+    Solid { color: u32 }
+    Gradient { radial: bool, from_color: u32, to_color: u32, x1: f32, y1: f32, x2: f32, y2: f32 }
+}
+
+@derive(std.Eq, std.Show)
+pub struct Background { name: str, fill: Fill }
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Join { slot: u16, joint: u16 }
+
+@derive(std.Eq, std.Show)
+pub struct Object {
+    id: u32
+    figure: u16
+    scale: f32 = 1.0
+    /// `0xKKBBGGRR`, where KK is how much of the colour covers the figure's own.
+    color: u32 = 0
+    transparency: u8 = 0
+    mirror: bool = false
+    angles: Vec<f64>
+    x: f32
+    y: f32
+    /// Empty when the figure's own values hold. So is `bends`.
+    lengths: Vec<f32> = []
+    bends: Vec<f64> = []
+    join: Option<Join> = .None
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Camera { x: f32, y: f32, angle: f64, scale: f32 }
+
+@derive(std.Eq, std.Show)
+pub struct Keyframe {
+    /// 0 is a key that Pivot hides.
+    duration: u16 = 1
+    /// `second` lies over `background` with this strength.
+    mix: u8 = 0
+    background: u16 = 0
+    second: u16 = 0
+    objects: Vec<Object> = []
+    /// Object slots from back to front.
+    order: Vec<u16> = []
+    camera: Option<Camera> = .None
+}
+
+@derive(std.Eq, std.Show)
+pub struct Document {
+    width: u32
+    height: u32
+    fps: u32 = 24
+    easing: bool = true
+    /// The poses hold without a tween, as before version 5.
+    held: bool = false
+    /// Background `i + 1`. Background 0 is white.
+    backgrounds: Vec<Background> = []
+    /// Figure type `i + 1`. Type 1 is built in and never written.
+    figures: Vec<Figure>
+    keys: Vec<Keyframe> = []
+    /// Bytes after the last known field.
+    trailer: Vec<u8> = []
+}
+
+pub fn Document.new(width: u32, height: u32) -> Document { Document { width, height, figures: [stickman()] } }
+
+pub fn Figure.new(move name: str, move segments: Vec<Segment>) -> Figure {
+    let n = segments.len()
+    Figure { name, segments, ranks: ranks_in_order(n) }
+}
+
+priv fn ranks_in_order(n: u64) -> Vec<u16> { [i.to_u16() for i in 0..n] }
+
+/// The figure every file from version 3 on has as type 1.
+pub fn stickman() -> Figure {
+    let (up, down) = (-1.5707963267948966f64, 1.5707963267948966f64)
+    let rows: Vec<(u16, f32, f64)> = [
+        (0, 32.0, up), (1, 32.0, up), (2, 33.0, up), (3, 20.0, down), (2, 38.0, 2.356194490192345),
+        (2, 38.0, 0.7853981633974483), (5, 40.0, 2.0943951023931957), (6, 40.0, 1.0471975511965979),
+        (0, 50.0, 1.9634954084936207), (0, 50.0, 1.1780972450961724), (9, 50.0, 1.9634954084936207),
+        (10, 50.0, 1.1780972450961724),
+    ]
+    let out = built_in(rows, 14.0)
+    out.segments[3] = Segment { primitive: .WhiteCircle, thickness: 20.0, aux: 1, ..out.segments[3] }
+    out
+}
+
+/// The built-in figure of version 2.
+pub fn old_stickman() -> Figure {
+    let up: f64 = 4.71238898038469
+    let rows: Vec<(u16, f32, f64)> = [
+        (0, 60.0, up), (1, 36.0, up), (1, 40.0, 2.356194490192345), (1, 40.0, 0.7853981633974483),
+        (3, 40.0, 2.0943951023931957), (4, 40.0, 1.0471975511965979), (0, 50.0, 1.9634954084936207),
+        (0, 50.0, 1.1780972450961724), (7, 50.0, 1.9634954084936207), (8, 50.0, 1.1780972450961724),
+    ]
+    let out = built_in(rows, 7.0)
+    out.segments[1] = Segment { primitive: .WhiteCircle, ..out.segments[1] }
+    out
+}
+
+priv fn built_in(rows: Vec<(u16, f32, f64)>, thickness: f32) -> Figure {
+    let list: Vec<Segment> = []
+    for i in 0..rows.len() {
+        let (parent, length, angle) = rows[i]
+        list.push(Segment { parent, joint: (i + 1).to_u16(), length, angle, thickness })
+    }
+    Figure.new("Stickman", list)
+}
+
+// ---- the container ----
+
+priv fn stop(code: bm.codec.Code, offset: u64) -> bm.codec.CodecError { bm.codec.CodecError { code, offset } }
+
+/// One zlib stream that fills all of `bytes`.
+priv fn unpack(bytes: [u8]) -> Vec<u8> fails { bm.codec.CodecError } {
+    let options = std.compress.deflate.Options { max_out: MAX_FILE, max_blocks: bytes.len() + 1 }
+    let out: Vec<u8> = []
+    match (try std.compress.deflate.inflate_zlib_consumed_into(bytes, options, mut out)) {
+        .Ok(got) => { if got.consumed != bytes.len() { fail stop(.TrailingBytes, got.consumed) } }
+        .Err(_) => fail stop(.BadCompression, 0),
+    }
+    out
+}
+
+priv fn is_zlib(b: [u8]) -> bool {
+    b.len() >= 2 && b[0] & 15 == 8 && (b[0].to_u32() * 256 + b[1].to_u32()) % 31 == 0
+}
+
+/// Reads a `.piv` of any version.
+pub fn read(bytes: [u8]) -> Document fails { bm.codec.CodecError } {
+    if bytes.is_empty() { fail stop(.Truncated, 0) }
+    if bytes.len() > MAX_FILE { fail stop(.TooLarge, 0) }
+    if bytes[0] >= 1 && bytes[0] <= 5 { return project(bytes)? }
+    if !is_zlib(bytes) { fail stop(.BadMagic, 0) }
+    let payload = unpack(bytes)?
+    project(payload)?
+}
+
+priv fn project(b: [u8]) -> Document fails { bm.codec.CodecError } {
+    if b.is_empty() { fail stop(.Truncated, 0) }
+    match b[0] {
+        5 => modern(b)?,
+        2 | 3 | 4 => legacy(b)?,
+        1 => fail stop(.Unsupported, 0),
+        _ => fail stop(.BadMagic, 0),
+    }
+}
+
+/// Reads a `.stk` of either layout. The file holds no name.
+pub fn read_figure(bytes: [u8], name: str) -> Figure fails { bm.codec.CodecError } {
+    if bytes.len() < 2 { fail stop(.Truncated, 0) }
+    if bytes.len() > MAX_FILE { fail stop(.TooLarge, 0) }
+    if (bytes[0] == 0x79 || bytes[0] == 0x7a) && bytes[1] == 0x78 {
+        let payload = unpack(bytes[1..])?
+        return bare_figure(payload, name)?
+    }
+    if is_zlib(bytes) {
+        let payload = unpack(bytes)?
+        return bare_figure(payload, name)?
+    }
+    legacy_figure(bytes, name)?
+}
+
+priv fn bare_figure(b: [u8], name: str) -> Figure fails { bm.codec.CodecError } {
+    match (try modern_figure(b, name)) {
+        .Ok(f) => f,
+        .Err(e) => legacy_figure(b, name) catch { bm.codec.CodecError { .. } => fail e },
+    }
+}
+
+/// One figure in its own pose, on a canvas with room around it.
+pub fn figure_document(move f: Figure) -> Document {
+    let pose = rest_joints(f)
+    let (x0, y0, x1, y1) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for p in pose {
+        x0 = bm.num.min(x0, p.x)
+        y0 = bm.num.min(y0, p.y)
+        x1 = bm.num.max(x1, p.x)
+        y1 = bm.num.max(y1, p.y)
+    }
+    // A figure too large for a canvas is shown smaller.
+    let k = bm.num.min(1.0, bm.num.div_or(4000.0, bm.num.max(x1 - x0, y1 - y0), 1.0))
+    let w = bm.num.clamp(((x1 - x0) * k).ceil() + 240.0, 640.0, 8000.0)
+    let h = bm.num.clamp(((y1 - y0) * k).ceil() + 240.0, 480.0, 8000.0)
+    let d = Document.new(w.to_u32(), h.to_u32())
+    let angles: Vec<f64> = [s.angle for s in f.segments]
+    d.figures.push(move f)
+    let one = Object {
+        id: 1, figure: 2, scale: k.to_f32(), angles, x: ((w - (x0 + x1) * k) / 2.0).to_f32(),
+        y: ((h - (y0 + y1) * k) / 2.0).to_f32(),
+    }
+    d.keys.push(Keyframe { objects: [move one], order: [0] })
+    d
+}
+
+/// Where each joint is in the figure's own pose, from the root.
+priv fn rest_joints(f: Figure) -> Vec<bm.num.Vec2> {
+    let up = parents_of(f)
+    let out: Vec<bm.num.Vec2> = Vec.filled(up.len(), bm.num.vec2(0.0, 0.0))
+    for i in bm.check.parents_first(up).ok() ?? [] {
+        let k = i.to_u64()
+        let s = f.segments[k]
+        let from = if up[k] < 0 { bm.num.vec2(0.0, 0.0) } else { out[up[k].to_u64()] }
+        let a = bm.pose.arc(s.length.to_f64(), s.bend)
+        let (sin, cos) = (std.f64.sin(s.angle), std.f64.cos(s.angle))
+        out[k] = bm.num.vec2(from.x + a.x * cos - a.y * sin, from.y + a.x * sin + a.y * cos)
+    }
+    out
+}
+
+/// The index of each segment's parent, or -1 at the root.
+priv fn parents_of(f: Figure) -> Vec<i32> {
+    let index: Map<u16, i32> = Map.new()
+    for i in 0..f.segments.len() { index.insert(f.segments[i].joint, i.to_i32()) }
+    [index.lookup(s.parent) ?? -1 for s in f.segments]
+}
