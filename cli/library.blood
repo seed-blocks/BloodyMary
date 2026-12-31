@@ -310,13 +310,21 @@ priv fn link(
 /// The most bytes that the files of one scene have together: an hour of stereo with 24 bits is a little less.
 pub const ALL_BYTES: u64 = 1073741824
 
-/// Reads the assets of one scene, each file once, and no more than fits in memory together.
+/// The name of a content in the library, and what tells two contents apart.
+pub fn hash(bytes: [u8]) -> str {
+    let out = ""
+    let h = std.hash.blake3(bytes)
+    std.enc.push_hex_in(mut out, h, 32, .Lower)
+    out
+}
+
+/// Reads the assets of one scene, each content once, and no more than fits in memory together.
 pub struct Reader {
     bytes: u64 = 0
     samples: u64 = 0
     most: u64 = ALL_BYTES
     budget: bm.check.Budget = bm.check.Budget {}
-    /// The asset that each file was read for.
+    /// The asset that each file, and each content by its hash, was read for.
     names: Map<str, str> = Map.new()
 }
 
@@ -347,23 +355,32 @@ pub fn Reader.raw(mut r: Reader, id: str, f: bm.pack.File, kind: str) -> Got nee
             }
         }
     }
+    let place = "$kind $real"
     if !inline {
-        let key = "$kind $real"
-        if r.names.lookup(key) is .Some(first) { return .Same { id: first } }
-        r.names.insert(key, id.clone())
+        if r.names.lookup(place) is .Some(first) { return .Same { id: first } }
+        r.names.insert(place.clone(), id.clone())
     }
     let bytes: Vec<u8> = []
     if f.path.starts_with("lib:") {
         if bm.fonts.file(f.path[4..]) is .Some(text) { bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] }
     } else if inline {
         let at = f.path.find(";base64,") catch { std.NotFound { .. } => return .Bytes { bytes: [] } }
-        if r.bytes + (f.path.len() - at) / 4 * 3 > r.most + 16 { return r.large() }
+        if (f.path.len() - at) / 4 * 3 > r.most + 16 { return r.large() }
         bytes = std.enc.base64_decode_vec(std.bytes.of_str(f.path)[at + 8..], .Standard) ?? []
     } else {
         let .Ok(s) = try std.sys.Fs.stat(real) else { return .Bytes { bytes: [] } }
-        if r.bytes + s.len > r.most { return r.large() }
-        if move (try std.sys.Fs.read_regular_bounded(real, r.most - r.bytes)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
+        if s.len > r.most { return r.large() }
+        if move (try std.sys.Fs.read_regular_bounded(real, r.most)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
     }
+    if bytes.is_empty() { return .Bytes { bytes } }
+    // What a copy holds is there already, in a file or in the scene itself.
+    let content = "$kind #${hash(bytes)}"
+    if r.names.lookup(content) is .Some(first) {
+        if !inline { r.names.insert(place, first.clone()) }
+        return .Same { id: first }
+    }
+    if r.bytes + bytes.len() > r.most { return r.large() }
+    r.names.insert(content, id.clone())
     r.bytes += bytes.len()
     .Bytes { bytes }
 }
@@ -480,6 +497,7 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
     let refused: Map<str, (bm.check.Code, str, str)> = Map.new()
     for i in 0..list.len() {
         let a = list[i]
+        if bm.pack.shared(a.path).is_some() { continue }
         // What the scene names itself can be anywhere.
         let own = bm.pack.File { path: if a.path.starts_with("data:") || a.path.starts_with("lib:") { a.path.clone() } else { std.path.join(folder, a.path) }, root: "" }
         let from: Option<bm.pack.File> = if o.merged is .Some(m) { m.files.lookup(a.id) } else { .None }
@@ -514,6 +532,29 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
         if ready.is_empty() { continue }
         if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += size }
         o.files.files.insert(a.id.clone(), ready)
+    }
+    // Those that have the content of another come when all others are there.
+    for i in 0..list.len() {
+        let .Some(id) = bm.pack.shared(list[i].path) else { continue }
+        let (code, message, hint) = (bm.check.Code.OutOfRange, "", "")
+        match list.find_index({ x => x.id == id }) {
+            .None => {
+                let ids = bm.check.Names.new()
+                for x in list { let _ = ids.intern(x.id) }
+                code = .UnknownRef
+                message = "there is no asset \"$id\" to have the content of"
+                hint = ids.near(id)
+            }
+            .Some(k) if bm.pack.shared(list[k].path).is_some() => { message = "asset \"$id\" has the content of another itself"; hint = "name the one that has a file" }
+            .Some(k) if list[k].kind != list[i].kind => { message = "asset \"$id\" is of another type"; hint = "give this one the type of that, or a file" }
+            .Some(_) => {
+                if refused.lookup(id) is .Some((c, m, h)) { code = c; message = m; hint = h }
+                else { o.files.same.insert(list[i].id.clone(), o.files.same.lookup(id) ?? id); continue }
+            }
+        }
+        let x = bm.check.Note { level: .Error, code, path: "/assets/$i/path", message, hint }
+        o.trace(mut x)
+        o.notes.push(x)
     }
     o
 }

@@ -393,7 +393,8 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
                 .Bytes { bytes } => bytes,
                 .Same { id: first } => {
                     files.same.insert(id.clone(), first.clone())
-                    if to.lookup(first) is .Some(place) { to.insert(id.clone(), place) }
+                    // A font of the program has no file here.
+                    to.insert(id.clone(), to.lookup(first) ?? (p.files.lookup(first) ?? from).path.clone())
                     continue
                 }
                 .Outside => { fail bmcli.failure(bmcli.INVALID, "bad_asset", "a link takes asset \"$id\" out of the folder of its pack") }
@@ -403,7 +404,7 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
             // A font of the program is in every library.
             if from.path.starts_with("lib:") { files.files.insert(id.clone(), got); continue }
             let up = std.text.join([".." for _ in p.id.split("/")], "/")
-            to.insert(id.clone(), "$up/../blobs/${hash(got)}")
+            to.insert(id.clone(), "$up/../blobs/${bmcli.library.hash(got)}")
             // The library keeps a sound as it came, and tries it as a scene would hear it.
             let heard = got.clone()
             if sounds.contains(id) {
@@ -415,6 +416,11 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
             }
             files.files.insert(id.clone(), heard)
             blobs.push(got)
+        }
+        for x in members(p.value, "assets") {
+            let id = if x.get_view("id") is .Some(v) { v.as_str() ?? "" } else { "" }
+            let path = if x.get_view("path") is .Some(v) { v.as_str() ?? "" } else { "" }
+            if bm.pack.shared(path) is .Some(first) { files.same.insert(id, files.same.lookup(first) ?? first) }
         }
         let wrong = trial(p.value, files)
         if !wrong.is_empty() { fail refused(a.file, wrong) }
@@ -476,18 +482,11 @@ priv fn described(pack: std.json.Value, about: Option<str>) -> std.json.Value {
     .Object { keys: names, values: move out }
 }
 
-priv fn hash(bytes: [u8]) -> str {
-    let out = ""
-    let h = std.hash.blake3(bytes)
-    std.enc.push_hex_in(mut out, h, 32, .Lower)
-    out
-}
-
 /// Stores a file under the hash of what is in it, once.
 priv fn keep(mut files: bmcli.publish.Batch, folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Failure } {
     let dir = std.path.join(folder, "blobs")
-    let path = std.path.join(dir, hash(bytes))
-    solid(folder, "blobs/${hash(bytes)}")?
+    let path = std.path.join(dir, bmcli.library.hash(bytes))
+    solid(folder, "blobs/${bmcli.library.hash(bytes)}")?
     if files.has(path) || (try std.sys.Fs.exists(path)) == .Ok(true) { return }
     files.folder(dir)?
     files.put(path, bytes)?
@@ -613,15 +612,14 @@ pub fn bundle(a: bmcli.Bundle) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         std.json.Value.parse(text) ?? std.json.Value.Null
     }
     let to: Map<str, str> = Map.new()
-    // A file has to be written once for each asset that names it.
     let whole: u64 = 0
     for id in o.files.files.keys_view() { if o.files.files.get_view(id) is .Some(b) { whole += b.len() } }
-    for id in o.files.same.keys_view() { if o.files.files.get_view(o.files.same.lookup(id) ?? "") is .Some(b) { whole += b.len() } }
-    if whole > bmcli.library.ALL_BYTES { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the bundle would hold $whole bytes of files, over ${bmcli.library.ALL_BYTES}; let assets of the same file be one asset") }
+    if whole > bmcli.library.ALL_BYTES { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the bundle would hold $whole bytes of files, over ${bmcli.library.ALL_BYTES}") }
     for id in o.files.files.keys_view() {
         to.insert(id.clone(), "data:application/octet-stream;base64,${std.enc.base64_str(o.files.files.lookup(id) ?? [], .Standard)}")
     }
-    for id in o.files.same.keys_view() { if to.lookup(o.files.same.lookup(id) ?? "") is .Some(d) { to.insert(id.clone(), d) } }
+    // Each content is there once, and the other assets lead to it.
+    for id in o.files.same.keys_view() { to.insert(id.clone(), "${bm.pack.SHARED}${o.files.same.lookup(id) ?? ""}") }
     // Lines are timed by their recordings, so without them it would be another film.
     let takes: Vec<bm.spec.Take> = if o.scene is .Some(s) { o.files.voice.keep(bm.voice.wants_of(s)) } else { [] }
     let text = "${bm.pack.with_takes(bm.pack.with_paths(value, to), takes).encode()}\n"

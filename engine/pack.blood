@@ -181,6 +181,12 @@ priv fn option(mut u: Use, name: str, v: std.json.Value, file: str, mut n: bm.ch
 /// Fields that name an asset, wherever they are in an item.
 const ASSET_FIELDS: [str; 3] = ["asset", "font", "picture"]
 
+/// What the path of an asset starts with when it has the content of another: `asset:ID`.
+pub const SHARED: str = "asset:"
+
+/// The asset whose content the one with this path has.
+pub fn shared(path: str) -> Option<str> { if path.starts_with(SHARED) { .Some(path[SHARED.len()..].clone()) } else { .None } }
+
 /// The id of a motion path that a key puts its actor on, when `v` is the field `path` of a key.
 priv fn on_path(field: str, v: std.json.Value) -> Option<str> {
     if field != "path" || !v.is_object() { return .None }
@@ -195,6 +201,7 @@ priv fn mentions(v: std.json.Value, named: bool, mut out: Vec<str>) {
             for i in 0..keys.len() {
                 if !named && values[i] is .Str { value } {
                     if among(ASSET_FIELDS, keys[i]) { out.push(key(ASSETS, value)) }
+                    else if keys[i] == "path" { if shared(value) is .Some(id) { out.push(key(ASSETS, id)) } }
                     else if keys[i] == "folder" { out.push(key(FOLDERS, value)) }
                     else if bm.beats.is_tick(keys[i]) { for w in bm.beats.names_in(value) { out.push(key(BEATS, w)) } }
                 } else {
@@ -219,6 +226,7 @@ priv fn relabel(v: std.json.Value, named: bool, shelf: Shelf, prefix: str) -> st
             let out = std.buf.new<std.json.Value>()
             for i in 0..keys.len() {
                 if !named && values[i] is .Str { value } {
+                    if keys[i] == "path" && shared(value) is .Some(id) && shelf.index.contains(key(ASSETS, id)) { out.push(.Str("$SHARED$prefix$id")); continue }
                     let hit = (among(ASSET_FIELDS, keys[i]) && shelf.index.contains(key(ASSETS, value))) ||
                         (keys[i] == "folder" && shelf.index.contains(key(FOLDERS, value)))
                     out.push(if hit { .Str("$prefix$value") } else if bm.beats.is_tick(keys[i]) { .Str(beaten(value, shelf, prefix)) }
@@ -497,6 +505,10 @@ priv fn needed(scene: std.json.Value, shelf: Shelf) -> Vec<bool> {
         if x.kind == RIGS && (out[i] || said.contains(x.id)) { out[i] = true; texts(x.body, mut said) }
     }
     for i in 0..shelf.items.len() { if said.contains(shelf.items[i].id) { out[i] = true } }
+    for i in 0..shelf.items.len() {
+        let x = shelf.items[i]
+        if x.kind == ASSETS && out[i] && shared(text_of(x.body, "path")) is .Some(id) && shelf.index.lookup(key(ASSETS, id)) is .Some(k) { out[k] = true }
+    }
     out
 }
 
@@ -570,7 +582,7 @@ priv fn Merged.mark(mut m: Merged, x: Item, here: str, sources: Vec<Source>) {
 priv fn locate(x: Item, s: Source, mut files: Map<str, File>, mut n: bm.check.Notes) {
     let .Some(v) = x.body.get_view("path") else { return }
     let .Some(path) = v.as_str() else { return }
-    if path.starts_with("data:") { return }
+    if path.starts_with("data:") || path.starts_with(SHARED) { return }
     // A font that comes with the program is the same for everybody.
     if path.starts_with("lib:") { files.insert(x.id.clone(), File { path, root: "" }); return }
     let full = std.path.normalize(std.path.join(s.dir, path))
