@@ -576,12 +576,28 @@ test "a camera that moves makes no flicker and hides none, and what it leaves un
         let lines = std.text.join(["M-70 ${8 * i - 80}h140v3h-140Z" for i in 0..20i64], "")
         for ink in ["#101418", "#7f8f98"] {
             let r = signs(-7.0, -7.0, false, false, dim, lines, ink)?
-            assert has(r, .Flicker) || r.coverage.skipped.any({ s => s.check == "flicker" && s.why.contains("the camera moves") && s.why.contains("at tick 7") })
+            assert has(r, .Flicker) || r.coverage.skipped.any({ s => s.check == "flicker" && s.why.contains("the camera moves") && s.why.contains("too fast") })
         }
         // It throws the whole picture out of the frame and brings it back.
         let far = signs(-150.0, 150.0, false, false, "")?
         assert !has(far, .Flicker)
         assert far.coverage.checks.any({ c => c.check == "flicker" && c.judged < c.due })
         assert far.coverage.skipped.any({ s => s.check == "flicker" && s.why.contains("the camera moves") })
+    }
+}
+
+@timeout(ms: 60000)
+test "a small thing that blinks while the camera goes fast is found, or its tick is not judged" {
+    provide { std.tasks.PoolTasks } {
+        // A small sign on the screen goes out for tick 7, over walls that the camera passes.
+        for (way, seen) in [(0.0f64, true), (6.0, false), (20.0, false), (45.0, false)] {
+            let keys: Vec<str> = ["{\"t\":$t,\"x\":${320.0 + way * t.to_f64()},\"y\":180}" for t in 0..24u64]
+            let walls: Vec<str> = ["{\"id\":\"w$i\",\"rig\":\"wall\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":${300 * i},\"y\":260}]}" for i in 0..6u64]
+            let box: fn(str, str, str) -> str = { id, d, ink => "{\"id\":\"$id\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",\"fill\":{\"type\":\"solid\",\"color\":\"$ink\"}}]}}]}]}" }
+            let r = report(compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#cfe0ea\"}},\"duration\":24,\"layers\":[{\"id\":\"l\"},{\"id\":\"hud\",\"parallax\":{\"x\":0,\"y\":0}}],\"rigs\":[${box("wall", "M0 0h150v100h-150Z", "#8fa3b3")},${box("sign", "M-18 -18h36v36h-36Z", "#b5533c")}],\"actors\":[${std.text.join(walls, ",")},{\"id\":\"s\",\"rig\":\"sign\",\"layer\":\"hud\",\"keys\":[{\"t\":0,\"x\":320,\"y\":90,\"ease\":\"hold\"},{\"t\":7,\"slots\":{\"s\":{\"opacity\":0}},\"ease\":\"hold\"},{\"t\":8,\"slots\":{\"s\":{\"opacity\":1}}}]}],\"camera\":{\"keys\":[${std.text.join(keys, ",")}]}}", [])?)?
+            if seen { assert has(r, .Flicker); continue }
+            assert r.coverage.checks.any({ c => c.check == "flicker" && c.judged + 20 <= c.due })
+            assert r.coverage.skipped.any({ s => s.check == "flicker" && s.why.contains("too fast") })
+        }
     }
 }

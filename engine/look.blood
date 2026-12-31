@@ -85,8 +85,8 @@ pub struct Film {
     /// Ticks on which the camera moves, and whole frames' worth of pixels that it leaves without an equal to compare.
     swung: u64
     blind: f64
-    /// The largest such share on one tick, and the tick.
-    worst: (f64, u64)
+    /// Those of them on which it moves too fast to find something small. They count as not judged, whatever was found.
+    fast: u64
     /// The one actor that is asked about, or -1.
     only: i32
     /// Changes that were smaller than all that are kept.
@@ -95,7 +95,7 @@ pub struct Film {
 
 /// `ground` is the picture of the background alone at the same size.
 pub fn Film.new(w: u32, h: u32, from: u64, move ground: Vec<u8>, only: i32 = -1) -> Film {
-    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0, hidden: 0.0, swung: 0, blind: 0.0, worst: (0.0, 0), only, lost: 0 }
+    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0, hidden: 0.0, swung: 0, blind: 0.0, fast: 0, only, lost: 0 }
 }
 
 priv fn grow(mut list: Vec<Run>, t: u64) {
@@ -275,11 +275,24 @@ priv fn Film.carried(f: Film, from: u64, to: u64, ways: Vec<svg.Transform>, i: u
     if loose { .Loose } else if vague { .Vague } else if outside { .Outside } else { .No }
 }
 
-/// Notes how much of the picture had nothing to be compared with on the tick before `t`, on which the camera moved.
-priv fn Film.unseen(mut f: Film, share: f64, t: u64) {
+/// Pixels of the film a tick. A camera that is faster takes so much from the edges of a small thing that blinks, or of
+/// what lies behind it, that nothing is left to find.
+const FAST: f64 = 1.0
+
+/// Notes a tick on which the camera moved by `way`, and how much of the picture had nothing to be compared with.
+priv fn Film.unseen(mut f: Film, share: f64, way: f64) {
     f.swung += 1
-    f.blind += share
-    if share > f.worst.0 { f.worst = (share, f.from + t - 1) }
+    if way > FAST { f.fast += 1 }
+    f.blind += if way > FAST { 1.0 } else { share }
+}
+
+/// Why flicker was not judged on all ticks on which the camera moved, on a canvas of `width`.
+priv fn Film.camera_why(f: Film, width: f64) -> str {
+    let slow = f.swung - f.fast
+    let rest = 100.0 * bm.num.div_or(f.blind - f.fast.to_f64(), slow.to_f64(), 0.0)
+    let quick = if f.fast > 0 { ". On ${f.fast} of them it goes more than ${short(FAST * width / f.w.to_f64())} px, too fast to find something small that blinks, so they are not judged" } else { "" }
+    let still = if slow > 0 && rest > 0.0 { ". On the other $slow, ${short(rest)}% of the picture has nothing to be compared with" } else { "" }
+    "the camera moves on ${f.swung} of these ticks$quick$still"
 }
 
 /// Looks for what was there for the `k` ticks before `t`, and neither before nor after.
@@ -291,9 +304,10 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
     let (into, out_of, across) = (f.carries(y, y + 1), f.carries(z, z - 1), f.carries(y, z))
     let moves = !into.0.is_empty() || !out_of.0.is_empty()
     if into.0.len() == MAX_WAYS || out_of.0.len() == MAX_WAYS || across.0.len() == MAX_WAYS {
-        if k == 1 { f.unseen(1.0, t) }
+        if k == 1 { f.unseen(1.0, 0.0) }
         return
     }
+    let way = bm.num.max(into.1, out_of.1)
     let blind: u64 = 0
     let changed: u64 = 0
     let (w, h) = (f.w.to_u64(), f.h.to_u64())
@@ -336,12 +350,11 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
         }
     }
     if moves && k == 1 {
-        f.unseen(if (changed + blind) * 2 > w * h && changed * 2 <= w * h { 1.0 } else { blind.to_f64() / (w * h).to_f64() }, t)
+        f.unseen(if (changed + blind) * 2 > w * h && changed * 2 <= w * h { 1.0 } else { blind.to_f64() / (w * h).to_f64() }, way)
     }
     if total * 1000 < w * h { return }
     // Another picture came for good, or most of it cannot be compared, and what looks alike in the two is chance.
     if moves && (changed + blind) * 2 > w * h { return }
-    let way = bm.num.max(into.1, out_of.1)
     let done = Vec.filled(bw * bh, false)
     for s in 0..bw * bh {
         if done[s] || flick[s] < 8 { continue }
@@ -384,7 +397,10 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
         // An actor that was switched off and on is no passer-by, however fast it goes.
         if who < 0 && (explained || sparks || gone * 3 > area) { continue }
         // Along an edge the camera uncovers a strip that was behind it, no wider than the way it went.
-        if moves && who < 0 && widest.to_f64() <= way + 2.0 { f.blind += area.to_f64() / (w * h).to_f64(); continue }
+        if moves && who < 0 && widest.to_f64() <= way + 2.0 {
+            if way <= FAST { f.blind += area.to_f64() / (w * h).to_f64() }
+            continue
+        }
         f.note(Event { a: t - k, b: t, share: area.to_f64() / (w * h).to_f64(), times: 1, x0, y0, x1: x1 + 1, y1: y1 + 1, who, what })
     }
 }
@@ -468,7 +484,7 @@ pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: bm.critique.Pile, mut c
     let k = m.width.to_f64() / f.w.to_f64() * BLOCK.to_f64()
     cover.count(code(.Flicker), f.ticks - std.num.min((f.hidden + f.blind).ceil().to_u64(), f.ticks), f.ticks)
     cover.count(code(.Blank), f.ticks, f.ticks)
-    if f.blind > 0.0 && f.swung > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.swung} of these ticks the camera moves, and ${short(100.0 * f.blind / f.swung.to_f64())}% of the picture has nothing there to be compared with, at most ${short(100.0 * f.worst.0)}% at tick ${f.worst.1}" }) }
+    if f.blind > 0.0 && f.swung > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: f.camera_why(m.width.to_f64()) }) }
     if f.busy > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.busy} of these ticks sparks, puffs, bolts or a beam cover ${short(100.0 * f.hidden / f.busy.to_f64())}% of the picture, and flicker by themselves; there only actors that go off and on were judged" }) }
     out.dropped += f.lost
     for e in f.events {
