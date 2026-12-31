@@ -1,0 +1,198 @@
+/// Contacts: feet that stay planted and hands that hold on.
+namespace bm.contact_tests
+
+/// A hero with one leg from (0, -60) to its ankle and a foot, and a titan with a two-bone arm.
+fn scene(hero: str, titan: str, more: str) -> str {
+    let leg = "{\"id\":\"hip\",\"y\":-60},{\"id\":\"thigh\",\"parent\":\"hip\",\"length\":40,\"angle\":110},{\"id\":\"shin\",\"parent\":\"thigh\",\"length\":40,\"angle\":-40},{\"id\":\"foot\",\"parent\":\"shin\",\"length\":12,\"angle\":-70}"
+    let arm = "{\"id\":\"upper\",\"length\":100},{\"id\":\"lower\",\"parent\":\"upper\",\"length\":80,\"angle\":20}"
+    let rope = "{\"id\":\"line\",\"bones\":[\"lower\"],\"stiffness\":0.05}"
+    "{\"canvas\":{\"width\":640,\"height\":480},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"h\",\"bones\":[$leg],\"skins\":[{\"id\":\"default\"}],\"ik\":[{\"id\":\"leg\",\"tip\":\"shin\",\"foot\":\"foot\"}]},{\"id\":\"t\",\"bones\":[$arm],\"skins\":[{\"id\":\"default\"}]},{\"id\":\"s\",\"bones\":[$arm],\"skins\":[{\"id\":\"default\"}],\"springs\":[$rope]}],\"actors\":[{\"id\":\"hero\",\"rig\":\"h\",\"layer\":\"l\",$hero},{\"id\":\"titan\",\"rig\":\"t\",\"layer\":\"l\",$titan}$more]}"
+}
+
+fn notes(text: str) -> Vec<bm.check.Note> fails { std.json.Bad } {
+    bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none()).notes
+}
+
+fn ready(text: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return ready(text)? }
+    bm.eval.prepare(move m)
+}
+
+fn shot(p: bm.eval.Prepared, t: f64) -> bm.eval.Frame {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    f
+}
+
+fn tip(p: bm.eval.Prepared, f: bm.eval.Frame, a: u64, bone: i32) -> bm.num.Vec2 {
+    bm.eval.corner(p.model.rigs[p.model.actors[a].rig.to_u64()], f.actors[a], bone)
+}
+
+/// The canvas heading of a bone.
+fn way(f: bm.eval.Frame, a: u64, bone: u64) -> f64 {
+    let (w, x) = (f.actors[a].world, f.actors[a].bones[bone].m.x)
+    std.f64.atan2(w.b * x.x + w.d * x.y, w.a * x.x + w.c * x.y)
+}
+
+const SWING: str = "\"keys\":[{\"t\":0,\"x\":120,\"y\":200,\"scale\":1.5,\"bones\":{\"upper\":{\"angle\":0},\"lower\":{\"angle\":20}}},{\"t\":50,\"x\":150,\"bones\":{\"upper\":{\"angle\":-35},\"lower\":{\"angle\":60}}}]"
+
+test "a foot stays on a moving arm, and turns with it" {
+    // The place lies 20 along and 5 across from the end of the forearm. A mirror must not matter.
+    for (flip, x, end_x) in [("", 380i64, 380i64), (",\"flip_x\":true", -140, -80)] {
+        let titan = SWING.replace("\"scale\":1.5", "\"scale\":1.5$flip")
+        let hero = "\"keys\":[{\"t\":0,\"x\":$x,\"y\":240},{\"t\":50,\"x\":$end_x,\"y\":170}],\"contacts\":[{\"ik\":\"leg\",\"start\":5,\"duration\":60,\"target\":{\"actor\":\"titan\",\"bone\":\"lower\",\"x\":-20,\"y\":-5}}]"
+        let p = ready(scene(hero, titan, ""))?
+        let first = shot(p, 5.0)
+        let lean = bm.num.shortest(way(first, 1, 1), way(first, 0, 3))
+        for i in 28..180 {
+            let f = shot(p, i.to_f64() / 4.0)
+            let end = bm.eval.place_of(p.model.rigs[1], f.actors[1], 1, -1, 0)
+            let want = end.apply(-20.0, -5.0)
+            assert tip(p, f, 0, 2).dist(bm.num.vec2(want.x, want.y)) < 0.01
+            assert f.actors[0].iks[0].error < 0.01
+            assert bm.num.abs(bm.num.shortest(lean, bm.num.shortest(way(f, 1, 1), way(f, 0, 3)))) < 0.0001
+        }
+    }
+}
+
+test "a planted foot stays from the first tick, and lets go at the end" {
+    let hero = "\"keys\":[{\"t\":0,\"x\":100,\"y\":200},{\"t\":60,\"x\":220}],\"contacts\":[{\"ik\":\"leg\",\"start\":10,\"duration\":15}]"
+    let p = ready(scene(hero, SWING, ""))?
+    let at = tip(p, shot(p, 10.0), 0, 2)
+    let free = ready(scene("\"keys\":[{\"t\":0,\"x\":100,\"y\":200},{\"t\":60,\"x\":220}]", SWING, ""))?
+    assert at.dist(tip(free, shot(free, 10.0), 0, 2)) < 0.000001
+    for i in 40..93 { assert tip(p, shot(p, i.to_f64() / 4.0), 0, 2).dist(at) < 0.01 }
+    assert tip(p, shot(p, 25.0), 0, 2).dist(tip(free, shot(free, 25.0), 0, 2)) < 0.000001
+    assert tip(p, shot(p, 25.0), 0, 2).x > at.x + 20.0
+}
+
+test "a contact takes over from a keyed target without a jump" {
+    let hero = "\"keys\":[{\"t\":0,\"x\":300,\"y\":200,\"ik\":{\"leg\":{\"x\":280,\"y\":200}}}],\"contacts\":[{\"ik\":\"leg\",\"start\":10,\"duration\":20,\"target\":{\"x\":320,\"y\":190},\"fade_in\":4,\"fade_out\":4}]"
+    let p = ready(scene(hero, SWING, ""))?
+    assert tip(p, shot(p, 10.0), 0, 2).dist(bm.num.vec2(280.0, 200.0)) < 0.01
+    assert tip(p, shot(p, 12.0), 0, 2).dist(bm.num.vec2(300.0, 195.0)) < 0.01
+    assert tip(p, shot(p, 14.0), 0, 2).dist(bm.num.vec2(320.0, 190.0)) < 0.01
+    assert tip(p, shot(p, 30.0), 0, 2).dist(bm.num.vec2(280.0, 200.0)) < 0.01
+}
+
+test "a hand on a springy bone follows it, and one actor alone is the one in the frame" {
+    let hero = "\"keys\":[{\"t\":0,\"x\":330,\"y\":290}],\"contacts\":[{\"ik\":\"leg\",\"start\":0,\"duration\":61,\"target\":{\"actor\":\"rope\",\"bone\":\"lower\"},\"fade_in\":0,\"fade_out\":0}]"
+    let rope = ",{\"id\":\"rope\",\"rig\":\"s\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":150,\"y\":200},{\"t\":9,\"x\":160},{\"t\":18,\"x\":150}]}"
+    let p = ready(scene(hero, SWING, rope))?
+    let least: f64 = 1.0e9
+    let most: f64 = -1.0e9
+    for t in 0..60 {
+        let f = shot(p, t.to_f64())
+        assert tip(p, f, 0, 2).dist(tip(p, f, 2, 1)) < 0.01
+        let sag = tip(p, f, 2, 1).y - tip(p, f, 2, 0).y
+        least = bm.num.min(least, sag)
+        most = bm.num.max(most, sag)
+        let alone: Vec<bm.eval.Actor> = []
+        bm.eval.one(p, 0, t.to_f64(), mut alone)
+        assert bm.eval.corner(p.model.rigs[0], alone[0], 2) == tip(p, f, 0, 2)
+    }
+    assert most - least > 0.5
+}
+
+/// A hero whose foot holds an actor.
+fn to(actor: str) -> str {
+    "\"contacts\":[{\"ik\":\"leg\",\"start\":0,\"duration\":9,\"target\":{\"actor\":\"$actor\"}}]"
+}
+
+test "contacts that cannot hold are named" {
+    let own = notes(scene(to("hero"), SWING, ""))?
+    assert own[0].code is .Cycle
+    assert own[0].path == "/actors/0/contacts/0/target/actor"
+    let round = notes(scene(to("titan"), "\"attach\":{\"actor\":\"hero\"}", ""))?
+    assert round.len() == 1
+    assert round[0].code is .Cycle
+    let loose = scene("\"contacts\":[{\"ik\":\"leg\",\"start\":0,\"duration\":9}]", SWING, "")
+        .replace("\"foot\":\"foot\"}]", "\"foot\":\"foot\"}],\"springs\":[{\"id\":\"q\",\"bones\":[\"hip\"]}]")
+    assert notes(loose)?[0].path == "/actors/0/contacts/0/ik"
+}
+
+fn num(mut t: std.Tape, lo: i64, hi: i64) -> f64 { lo.to_f64() + t.pick((hi - lo).to_u64() * 10 + 1).to_f64() / 10.0 }
+
+/// Three actors of random rigs that hang on and hold each other, with springs in a wind.
+fn wild(mut t: std.Tape) -> bm.spec.Scene {
+    let rigs: Vec<bm.spec.Rig> = []
+    let actors: Vec<bm.spec.Actor> = []
+    for r in 0..3 {
+        let n = t.pick(12) + 5
+        let bones: Vec<bm.spec.Bone> = []
+        for i in 0..n {
+            let b = bm.spec.Bone {
+                id: "b$i", parent: if i == 0 { .None } else { .Some("b${i - 1}") }, length: num(mut t, 0, 60),
+                angle: num(mut t, -180, 180), inherit_angle: t.pick(6) != 0,
+            }
+            if t.pick(5) == 0 { b.bend = num(mut t, -200, 200) }
+            if t.pick(5) == 0 { b.yaw = num(mut t, -180, 180); b.z = num(mut t, -90, 90) }
+            if t.pick(4) == 0 { b.limit = .Some(bm.spec.Range { min: -30.0, max: num(mut t, -30, 90) }) }
+            if t.pick(4) == 0 { b.stretch = .Some(bm.spec.Range { min: 0.0, max: 10.0 }) }
+            bones.push(b)
+        }
+        let rig = bm.spec.Rig { id: "r$r", bones, skins: [bm.spec.Skin { id: "default" }] }
+        if t.pick(3) == 0 { rig.perspective = .Some(bm.spec.Perspective { strength: 0.9, distance: 200.0 }) }
+        rig.ik.push(bm.spec.Ik { id: "k", tip: "b2", length: 2, foot: .Some("b3"), stretch: t.pick(2) == 0 })
+        rig.springs.push(bm.spec.Spring {
+            id: "s", bones: ["b$i" for i in 4..n], stiffness: num(mut t, 0, 1), bend: num(mut t, 0, 1),
+            drag: num(mut t, 0, 1), gravity: num(mut t, -3, 30), wind: num(mut t, 0, 4),
+            ground: if t.pick(3) == 0 { .Some(num(mut t, -300, 300)) } else { .None },
+        })
+        rigs.push(move rig)
+        let keys: Vec<bm.spec.Key> = []
+        for i in 0..3i64 {
+            let k = bm.spec.Key {
+                t: i * 7, ease: if t.pick(3) == 0 { .Hold } else { .Pivot }, x: .Some(num(mut t, -500, 500)),
+                y: .Some(num(mut t, -500, 500)), rotation: .Some(num(mut t, -400, 400)), scale: .Some(num(mut t, 0, 5)),
+                flip_x: .Some(t.pick(2) == 0), visible: .Some(t.pick(4) != 0),
+            }
+            k.bones.insert("b${t.pick(n)}", bm.spec.BonePose { angle: .Some(num(mut t, -720, 720)), length: .Some(num(mut t, 0, 900)) })
+            keys.push(k)
+        }
+        let a = bm.spec.Actor { id: "a$r", rig: "r$r", layer: "l", keys }
+        if r > 0 && t.pick(2) == 0 { a.attach = .Some(bm.spec.Attach { actor: "a0", bone: .Some("b${t.pick(5)}") }) }
+        if r > 0 {
+            for _ in 0..t.pick(3) {
+                let to = bm.spec.Target { actor: .Some("a${t.pick(r)}"), bone: .Some("b${t.pick(5)}"), x: num(mut t, -9, 9) }
+                a.contacts.push(bm.spec.Contact {
+                    ik: "k", start: t.pick(30).to_i64(), duration: t.pick(20).to_i64() + 1,
+                    target: if t.pick(3) == 0 { .None } else { .Some(to) }, fade_in: num(mut t, 0, 5),
+                })
+            }
+        }
+        actors.push(move a)
+    }
+    // The later an actor, the more it may need, whatever the order in the file.
+    actors.reverse()
+    bm.spec.Scene {
+        canvas: bm.spec.Canvas { width: 320, height: 240 }, duration: 25, rigs, layers: [bm.spec.Layer { id: "l" }], actors,
+        wind: .Some(bm.spec.Wind { x: num(mut t, -9, 9), y: num(mut t, -9, 9), gust: num(mut t, 0, 1) }),
+    }
+}
+
+test "sampled: random scenes with springs and contacts stay whole" {
+    verify.property(seed: 31, trials: 300) { mut t =>
+        let c = bm.check.compile(wild(mut t), bm.check.Assets.none())
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { return false }
+        let p = bm.eval.prepare(move m)
+        let f = bm.eval.Frame.new()
+        let ok = true
+        for i in 0..56 {
+            bm.eval.frame(p, i.to_f64() / 2.0, mut f)
+            for a in 0..3u64 {
+                let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
+                for b in 0..rig.bones.len() {
+                    let g = f.actors[a].bones[b]
+                    let rest = rig.bones[b]
+                    ok = ok && bm.num.finite(g.tip.x) && bm.num.finite(g.tip.y) && bm.num.finite(g.m.heading()) &&
+                        g.length >= rest.min_length && g.length <= rest.max_length
+                }
+            }
+        }
+        ok
+    }
+}

@@ -1,5 +1,5 @@
 /// The scene at a tick. A frame depends only on the model and the tick, so any frame can be made
-/// alone. Springs and camera follow have a memory, and `prepare` walks them once.
+/// alone. Springs, contacts and camera follow have a memory, and `prepare` walks them once.
 namespace bm.eval
 
 pub struct RigData {
@@ -19,7 +19,14 @@ pub struct Prepared {
     follows: Vec<Vec<bm.camera.Step>>
     /// The walked springs of each actor.
     tracks: Vec<Vec<bm.spring.Track>>
+    /// What each contact of each actor holds. `.None` until its start is reached.
+    holds: Vec<Vec<Option<Hold>>>
 }
+
+/// Where the end of a chain was at the start of its contact, on the canvas, and the turn of its
+/// foot as the target sees it.
+@derive(Copy)
+priv struct Hold { x: f64, y: f64, turn: f64 }
 
 /// What walks through the ticks in `prepare`: the springs of each actor, and their tracks so far.
 /// `on` is false for a look at a single tick, which reads the finished tracks.
@@ -147,7 +154,7 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         rigs.push(RigData { held, rest, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
-    let p = Prepared { model: m, rigs, paths, follows: [], tracks: [] }
+    let p = Prepared { model: m, rigs, paths, follows: [], tracks: [], holds: [] }
     walk(mut p)
     // Each follow sees the keyed camera and the actors, never the other follows.
     let steps: Vec<Vec<bm.camera.Step>> = []
@@ -452,6 +459,7 @@ priv fn evaluate(
 
     let frames: Vec<bm.pose.Frame> = Vec.with_capacity(rig.bones.len())
     bm.pose.forward(rig, data.held, s.bones, world, mut frames)
+    if !p.holds.is_empty() && !a.contacts.is_empty() { pin(p, index, t, world, basis, done, mut s.iks) }
     let back = world.invert()
     for k in data.iks {
         let i = k.to_u64()
@@ -507,34 +515,147 @@ priv fn evaluate(
     out
 }
 
+// ---- contacts ----
+
+/// The place a contact counts from, to canvas space, and its turn and mirror alone.
+priv fn footing(p: Prepared, c: bm.model.Contact, done: Vec<Actor>) -> (svg.Transform, svg.Transform) {
+    let .Some(to) = c.place else { return (svg.tf_identity(), svg.tf_identity()) }
+    if to.actor < 0 { return (svg.tf_identity(), svg.tf_identity()) }
+    let owner = done[to.actor.to_u64()]
+    let rig = p.model.rigs[p.model.actors[to.actor.to_u64()].rig.to_u64()]
+    let local = local_place(rig, owner, to.bone, to.slot, to.name)
+    (svg.tf_mul(owner.world, local), svg.tf_mul(owner.basis, local))
+}
+
+/// A heading in a space as a heading on the canvas.
+priv fn heading_out(tf: svg.Transform, a: f64) -> f64 {
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    std.f64.atan2(tf.b * c + tf.d * s, tf.a * c + tf.c * s)
+}
+
+/// What a contact of `a` holds from now on.
+priv fn hold(p: Prepared, rig: bm.model.Rig, a: Actor, c: bm.model.Contact, done: Vec<Actor>) -> Hold {
+    let k = rig.iks[c.ik.to_u64()]
+    let at = corner(rig, a, k.chain[k.chain.len() - 1].to_i32())
+    let turn: f64 = 0.0
+    if k.foot >= 0 {
+        let way = a.bones[k.foot.to_u64()].flat.heading()
+        turn = bm.pose.heading_in(footing(p, c, done).1, heading_out(a.basis, way))
+    }
+    Hold { x: at.x, y: at.y, turn }
+}
+
+/// Moves the targets of the chains that are in contact at `t` to the places they hold.
+priv fn pin(
+    p: Prepared, index: u64, t: f64, world: svg.Transform, basis: svg.Transform, done: Vec<Actor>, mut iks: Vec<Ik>,
+) {
+    let a = p.model.actors[index]
+    for i in 0..a.contacts.len() {
+        let c = a.contacts[i]
+        let age = t - c.start
+        if age < 0.0 { break }
+        if age >= c.duration { continue }
+        let .Some(h) = p.holds[index][i] else { continue }
+        // What stays where it is needs no way there.
+        let fade_in: f64 = if c.place.is_some() { 0.0 + c.fade_in } else { 0.0 }
+        let w = bm.camera.fades(age, c.duration, fade_in, c.fade_out)
+        if !(w > 0.0) { continue }
+        let (at, way) = footing(p, c, done)
+        let to = svg.Pt { x: h.x, y: h.y }
+        if c.place is .Some(k) { to = at.apply(k.x, k.y) }
+        let g = iks[c.ik.to_u64()]
+        let (x, y, turn) = (g.x, g.y, g.rotation)
+        if g.local {
+            let q = world.apply(x, y)
+            x = q.x
+            y = q.y
+            turn = heading_out(basis, turn)
+        }
+        // The keyed target gives way to the held one as far as it counts at all.
+        let keyed = g.pull()
+        let keyed_turn = bm.num.unit(g.mix) * bm.num.min(g.hold_turn, bm.num.min(g.hold_x, g.hold_y))
+        let mix = keyed + (1.0 - keyed) * w
+        if c.rotation {
+            let all = keyed_turn + (1.0 - keyed_turn) * w
+            turn += bm.num.shortest(turn, heading_out(way, h.turn)) * (w / all)
+            keyed_turn = all
+        }
+        iks[c.ik.to_u64()] = Ik {
+            x: bm.num.lerp(x, to.x, w / mix), y: bm.num.lerp(y, to.y, w / mix), rotation: turn, mix, local: false,
+            hold_x: 1.0, hold_y: 1.0, hold_turn: bm.num.unit(keyed_turn / mix), first: false, mixed: true, error: 0.0,
+        }
+    }
+}
+
 // ---- springs ----
 
-/// Goes through every tick once, for the actors with springs and those they hang on.
+/// Marks an actor and all that it hangs on or holds.
+priv fn mark(m: bm.model.Model, actor: u64, mut marks: Vec<bool>) {
+    let open: Vec<u64> = [actor]
+    while !open.is_empty() {
+        let i = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        if marks[i] { continue }
+        marks[i] = true
+        if m.actors[i].attach is .Some(a) { open.push(a.actor.to_u64()) }
+        for c in m.actors[i].contacts {
+            if c.place is .Some(to) && to.actor >= 0 { open.push(to.actor.to_u64()) }
+        }
+    }
+}
+
+/// Goes through the ticks once, for the actors with springs and for the starts of contacts.
 priv fn walk(mut p: Prepared) {
     let n = p.model.actors.len()
-    let needed = Vec.filled(n, false)
+    let sprung = Vec.filled(n, false)
     let any = false
-    for i in 0..n {
-        if p.model.rigs[p.model.actors[i].rig.to_u64()].springs.is_empty() { continue }
-        any = true
-        needed[i] = true
-        let at = i
-        while p.model.actors[at].attach is .Some(a) { at = a.actor.to_u64(); needed[at] = true }
-    }
-    if !any { return }
+    let starts: Vec<(u64, u64)> = []
     let w = Walk { on: true, chains: [], tracks: [] }
-    for a in p.model.actors {
+    let holds: Vec<Vec<Option<Hold>>> = []
+    for i in 0..n {
+        let a = p.model.actors[i]
         let springs = p.model.rigs[a.rig.to_u64()].springs
         w.chains.push([bm.spring.Chain.new() for _ in springs])
         w.tracks.push([bm.spring.Track.new(s.chain.len()) for s in springs])
+        holds.push([Option<Hold>.None for _ in a.contacts])
+        for c in a.contacts { starts.push(((0.0 + c.start).to_u64(), i)) }
+        if !springs.is_empty() {
+            any = true
+            mark(p.model, i, mut sprung)
+        }
     }
+    if !any && starts.is_empty() { return }
+    p.holds = move holds
+    starts.sort_by { a, b => a.0.cmp(b.0) }
     let scratch = bm.pose.Scratch.new()
+    let look = Walk.none()
     let done: Vec<Actor> = [blank() for _ in 0..n]
-    for t in 0..=p.model.duration.to_u64() {
-        for i in p.model.order {
-            if !needed[i.to_u64()] { continue }
-            let a = evaluate(p, i.to_u64(), t.to_f64(), done, mut scratch, mut w)
-            done[i.to_u64()] = move a
+    let next: u64 = 0
+    let t: u64 = 0
+    while t <= p.model.duration.to_u64() {
+        let now = sprung.clone()
+        while next < starts.len() && starts[next].0 == t {
+            mark(p.model, starts[next].1, mut now)
+            next += 1
+        }
+        for k in 0..n {
+            let i = p.model.order[k].to_u64()
+            if !now[i] { continue }
+            for c in 0..p.model.actors[i].contacts.len() {
+                let contact = p.model.actors[i].contacts[c]
+                if contact.start != t.to_f64() { continue }
+                // The pose without this contact, but with those before it.
+                let a = evaluate(p, i, t.to_f64(), done, mut scratch, mut look)
+                let held = hold(p, p.model.rigs[p.model.actors[i].rig.to_u64()], a, contact, done)
+                p.holds[i][c] = .Some(held)
+            }
+            let a = evaluate(p, i, t.to_f64(), done, mut scratch, mut w)
+            done[i] = move a
+        }
+        t += 1
+        if !any {
+            if next == starts.len() { break }
+            t = starts[next].0
         }
     }
     p.tracks = w.tracks
@@ -717,26 +838,19 @@ pub fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mes
 
 // ---- the frame ----
 
-/// One actor at `t` and those it hangs on. The other entries of `out` hold nothing of use.
+/// One actor at `t` and those it hangs on or holds. The other entries of `out` hold nothing of use.
 pub fn one(p: Prepared, actor: u64, t: f64, mut out: Vec<Actor>) {
-    let scratch = bm.pose.Scratch.new()
-    let look = Walk.none()
-    if out.len() != p.model.actors.len() {
-        out.clear()
-        for _ in p.model.actors { out.push(blank()) }
-    }
-    let chain: Vec<u64> = [actor]
-    while p.model.actors[chain[chain.len() - 1]].attach is .Some(a) { chain.push(a.actor.to_u64()) }
-    while !chain.is_empty() {
-        let i = chain[chain.len() - 1]
-        chain.truncate(chain.len() - 1)
-        let a = evaluate(p, i, t, out, mut scratch, mut look)
-        out[i] = move a
-    }
+    let marks = Vec.filled(p.model.actors.len(), false)
+    mark(p.model, actor, mut marks)
+    some(p, t, marks, mut out)
 }
 
 /// Every actor at `t`, by index, before the camera.
 pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
+    some(p, t, Vec.filled(p.model.actors.len(), true), mut out)
+}
+
+priv fn some(p: Prepared, t: f64, marks: Vec<bool>, mut out: Vec<Actor>) {
     let scratch = bm.pose.Scratch.new()
     let look = Walk.none()
     if out.len() != p.model.actors.len() {
@@ -744,6 +858,7 @@ pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
         for _ in p.model.actors { out.push(blank()) }
     }
     for i in p.model.order {
+        if !marks[i.to_u64()] { continue }
         let a = evaluate(p, i.to_u64(), t, out, mut scratch, mut look)
         out[i.to_u64()] = move a
     }
