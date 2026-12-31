@@ -971,11 +971,15 @@ const ALIKE: f64 = 45.0
 /// How much wider than the limb its round end may be.
 const BALL: f64 = 1.5
 
+priv struct Match { search: bm.fit.Search, first: i32, rest: bool, path: str }
+
 /// Puts every picture back on the whole figure, and makes the round end of a limb no wider than the limb.
 pub fn fitted(j: Joints, whole: Picture, mut pictures: Vec<Picture>, extra: Vec<(str, str)>, mut layers: Vec<(str, Picture)>) -> Made {
     let n = Log { notes: [], errors: 0 }
     let (w, h) = (whole.width.to_u64(), whole.height.to_u64())
     let .Some(plan) = planned(j, extra, layers, true, mut n) else { return Made { scene: .None, notes: n.notes } }
+    let searches: Vec<Match> = []
+    let work: u64 = 0
     for k in 0..pictures.len() + layers.len() {
         let layer = k >= pictures.len()
         let owner = if layer { k - pictures.len() + 1 } else { 0u64 }
@@ -994,12 +998,23 @@ pub fn fitted(j: Joints, whole: Picture, mut pictures: Vec<Picture>, extra: Vec<
             seen.push(bm.fit.Seen { a, b: b.b, half: b.a.dist(b.b) * BESIDE })
         }
         let at = if layer { "/layers/${layers[k - pictures.len()].0}" } else if k > 0 { "/pictures/${extra[k - 1].0}/${extra[k - 1].1}" } else { "" }
-        let p = if layer { layers[k - pictures.len()].1.clone() } else { pictures[k].clone() }
+        let p = if layer { layers[k - pictures.len()].1 } else { pictures[k] }
         if p.width != whole.width || p.height != whole.height {
             n.say(.Error, .BadAsset, at, "the picture is ${p.width} by ${p.height}, and the whole figure $w by $h", "ask for the same canvas")
             continue
         }
-        let .Some(f) = bm.fit.place(whole.pixels, p.pixels, w, h, seen) else { n.say(.Error, .BadAsset, at, "no bone of this picture can be found on the whole figure"); continue }
+        let .Some(search) = bm.fit.prepare(w, h, move seen, mut work) else {
+            n.say(.Error, .OutOfRange, "/whole", "fitting these pictures can take over ${bm.fit.MAX_WORK} comparisons", "use fewer or smaller pictures, or leave out whole for parts already in place")
+            return Made { scene: .None, notes: n.notes }
+        }
+        searches.push(Match { search, first, rest, path: at })
+    }
+    if n.errors > 0 { return Made { scene: .None, notes: n.notes } }
+    for k in 0..searches.len() {
+        let layer = k >= pictures.len()
+        let (first, rest, at) = (searches[k].first, searches[k].rest, searches[k].path.clone())
+        let p = if layer { layers[k - pictures.len()].1.clone() } else { pictures[k].clone() }
+        let .Some(f) = searches[k].search.find(whole.pixels, p.pixels) else { n.say(.Error, .BadAsset, at, "no bone of this picture can be found on the whole figure"); continue }
         if f.error > ALIKE {
             n.say(.Warning, .BadAsset, at.clone(), "the picture does not look like that part of the whole figure (${f.error.round()} of 255 off), so it was left where it is",
                 "cut the part out of the whole figure if nothing hides it, or ask for the picture again")
