@@ -111,9 +111,10 @@ priv fn chain_length(rig: bm.model.Rig, chain: Vec<u32>) -> f64 {
 }
 
 /// Whether a chain can be a leg by where it starts: a body rises above it, and no trunk leads up to it.
-/// The arms of a figure without legs fail that, however low its hands hang.
-priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, top: f64, height: f64) -> bool {
-    if f[first.to_u64()].start.y < top + 0.2 * height { return false }
+/// The arms of a figure without legs fail that, however low its hands hang. Four legs or more may carry
+/// a back with nothing above it, so for them only the trunk counts, and `top` is `.None`.
+priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, above: Option<f64>, height: f64) -> bool {
+    if above is .Some(top) && f[first.to_u64()].start.y < top + 0.2 * height { return false }
     let climbed: f64 = 0.0
     let at = rig.bones[first.to_u64()].parent
     while at >= 0 {
@@ -124,13 +125,13 @@ priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, top: f64
 }
 
 /// Legs that IK drives: chains that hang down and end near the lowest point.
-priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64) -> Vec<Leg> {
+priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
     let out: Vec<Leg> = []
     for i in 0..rig.iks.len() {
         let c = rig.iks[i].chain
         let a = f[c[0].to_u64()].start
         let e = f[c[c.len() - 1].to_u64()].tip
-        if e.y - a.y < 0.25 * height || e.y < top + 0.75 * height || !can_stand(rig, f, c[0], top, height) { continue }
+        if e.y - a.y < 0.25 * height || e.y < top + 0.75 * height || !can_stand(rig, f, c[0], if many { .None } else { .Some(top) }, height) { continue }
         out.push(Leg { chain: c.clone(), foot: rig.iks[i].foot, ik: i.to_i32(), length: chain_length(rig, c) })
     }
     out
@@ -138,7 +139,7 @@ priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: 
 
 /// Legs without IK: chains of up to four bones without side branches that end near the lowest
 /// point. One alone could be a tail or a coat, so it takes two of a length.
-priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64) -> Vec<Leg> {
+priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
     let children: Vec<u32> = Vec.filled(rig.bones.len(), 0u32)
     for b in rig.bones { if b.parent >= 0 { children[b.parent.to_u64()] += 1 } }
     let found: Vec<Leg> = []
@@ -153,7 +154,7 @@ priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height:
         while chain.len() > 1 && rig.bones[chain[chain.len() - 1].to_u64()].length <= 0.0 { chain.truncate(chain.len() - 1) }
         chain.reverse()
         if chain.len() > 4 || f[i].tip.y - f[chain[0].to_u64()].start.y < 0.25 * height
-            || !can_stand(rig, f, chain[0], top, height) { continue }
+            || !can_stand(rig, f, chain[0], if many { .None } else { .Some(top) }, height) { continue }
         let foot: i32 = -1
         let n = chain.len()
         if n >= 3 && rig.bones[chain[n - 1].to_u64()].length < 0.6 * rig.bones[chain[n - 2].to_u64()].length {
@@ -173,6 +174,20 @@ priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height:
         }
     }
     out
+}
+
+/// Legs with IK, and others beside them when those make no pair.
+priv fn legs_of(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
+    let legs = driven_legs(rig, f, top, height, many)
+    if legs.len() >= 2 && legs.len() % 2 == 0 { return legs }
+    for l in hanging_legs(rig, f, top, height, many) {
+        let fresh = true
+        for k in legs {
+            if is_under(rig, l.chain[0], k.chain[0]) || is_under(rig, k.chain[0], l.chain[0]) { fresh = false }
+        }
+        if fresh { legs.push(l.clone()) }
+    }
+    legs
 }
 
 priv fn degrees_from_up(x: f64, y: f64) -> f64 {
@@ -204,16 +219,14 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
         }
     }
     let height = low - top
-    let legs: Vec<Leg> = if height > 1.0 { driven_legs(rig, f, top, height) } else { [] }
-    if legs.len() < 2 && height > 1.0 {
-        for l in hanging_legs(rig, f, top, height) {
-            let fresh = true
-            for k in legs {
-                if is_under(rig, l.chain[0], k.chain[0]) || is_under(rig, k.chain[0], l.chain[0]) { fresh = false }
-            }
-            if fresh { legs.push(l.clone()) }
+    let legs: Vec<Leg> = []
+    if height > 1.0 {
+        for many in [true, false] {
+            legs = legs_of(rig, f, top, height, many)
+            if legs.len() >= 4 { break }
         }
     }
+
     // A fringe is not a row of legs.
     if legs.len() > 8 { legs.clear() }
     let hip = hip_of(rig, legs)
