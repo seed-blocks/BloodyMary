@@ -555,6 +555,7 @@ All steps are done or none. The file is written only when the result passes the 
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
 | `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
 | `empty_scene` | a warning: there is nothing to see |
+| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks; the hint names the actor or effect that takes most |
 
 Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
 

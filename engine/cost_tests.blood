@@ -127,3 +127,86 @@ test "echoes draw all copies again, and are counted so" {
     let drawn = steps(bm.stage_tests.items(p, 60.0))
     assert drawn > 33.0 * 500.0 && drawn <= bm.cost.frame(p.model).steps
 }
+
+/// A slot that turns one dashed line into another, `count` times. Both are 20 long and drawn `size` times as large.
+fn turning(size: i64, count: i64) -> str {
+    let line = "{\"type\":\"shape\",\"scale_x\":$size,\"parts\":[{\"d\":\"M0 0H20\",\"stroke\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"dash\":[1,1]}]}"
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"p\",\"repeat\":{\"count\":$count}}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":$line},{\"slot\":\"s\",\"name\":\"q\",\"shape\":$line}]}]",
+        ",\"keys\":[{\"t\":0,\"slots\":{\"s\":{\"morph\":{\"to\":\"q\",\"at\":0.5}}}}]")
+}
+
+test "dashes of a morph count at the size that its shapes are drawn" {
+    let p = bm.stage_tests.ready(turning(900, 2))?
+    let drawn = steps(bm.stage_tests.items(p, 0.0))
+    assert drawn > 1000.0 && drawn <= bm.cost.frame(p.model).steps
+    assert refused(turning(900, 4096))? == "/actors/0" && refused(turning(1, 4096))? == ""
+}
+
+fn wet(start: i64, drops: i64) -> str {
+    let emitters = if drops > 0 { ",\"emitters\":[{\"burst\":$drops,\"life\":[9,9],\"size\":[9,9]}]" } else { ",\"surface\":{\"y\":0}" }
+    "{\"id\":\"w$start$drops\",\"start\":$start,\"duration\":5,\"layer\":\"m\",\"target\":{\"x\":60,\"y\":40},\"kind\":{\"type\":\"liquid\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}$emitters}}"
+}
+
+fn burst(start: i64) -> str {
+    "{\"id\":\"b$start\",\"start\":$start,\"duration\":5,\"layer\":\"m\",\"target\":{\"x\":60,\"y\":40},\"kind\":{\"type\":\"emitter\",\"emitters\":[{\"burst\":65536,\"life\":[5,5],\"size\":[1,1]}]}}"
+}
+
+/// A scene with these effects on a layer that is the matte of another.
+fn show(list: Vec<str>, matte: bool = true) -> str {
+    let by = if matte { ",\"matte\":{\"by\":\"m\"}" } else { "" }
+    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":200,\"layers\":[{\"id\":\"m\"},{\"id\":\"l\"$by}],\"effects\":[${std.text.join(list, ",")}]}"
+}
+
+test "sampled: no morph draws more dashes than was counted" {
+    verify.property(seed: 3, trials: 60) { mut t =>
+        let shapes: Vec<str> = []
+        for _ in 0..2 {
+            let lines: Vec<str> = []
+            for _ in 0..1 + t.pick(3) {
+                let dash = 1 + t.pick(9)
+                lines.push("{\"d\":\"M0 0H${1 + t.pick(60)}V${t.pick(60)}\",\"stroke\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"dash\":[$dash,1]}")
+            }
+            shapes.push("\"shape\":{\"type\":\"shape\",\"scale_x\":${1 + t.pick(300)},\"scale_y\":${1 + t.pick(300)},\"parts\":[${std.text.join(lines, ",")}]},\"follow_stretch\":${t.pick(2) == 0}")
+        }
+        let at = t.pick(11).to_f64() / 10.0
+        let s = bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",${shapes[0]}},{\"slot\":\"s\",\"name\":\"q\",${shapes[1]}}]}]",
+            ",\"keys\":[{\"t\":0,\"bones\":{\"b\":{\"length\":${1 + t.pick(60)}}},\"slots\":{\"s\":{\"morph\":{\"to\":\"q\",\"at\":$at}}}}]").replace("\"length\":20}],", "\"length\":20,\"stretch\":{\"min\":0.1,\"max\":5}}],")
+        let c = bm.stage_tests.compiled(s) catch { std.json.Bad { .. } => return false }
+        let .Some(m) = move c.model else { return false }
+        let p = bm.eval.prepare(move m)
+        steps(bm.stage_tests.items(p, 0.0)) <= bm.cost.frame(p.model).steps
+    }
+}
+
+/// What the check would count for a scene, whether it is too much or not.
+fn added(s: str) -> Option<f64> {
+    let c = bm.stage_tests.compiled(s) catch { std.json.Bad { .. } => return .None }
+    if c.model is .Some(m) { return .Some(bm.cost.frame(m).extra) }
+    if c.notes.any({ n => n.message.contains("million steps") }) { .Some(bm.cost.MAX_EXTRA) } else { .None }
+}
+
+test "effects that are never seen together do not add up in a matte" {
+    assert refused(show([wet(i * 6, 0) for i in 0..30i64]))? == ""
+}
+
+test "a crowd at one time does not hide liquids at another" {
+    let list: Vec<str> = [burst(0)]
+    for i in 0..9i64 { list.push(wet(20 + i, 790 + i)) }
+    assert refused(show(list, false))?.starts_with("/effects/")
+}
+
+test "sampled: what copies and liquids add never shrinks when a scene gets more effects" {
+    verify.property(seed: 9, trials: 60) { mut t =>
+        // Often a crowd that is gone before the rest begins, which is what is left out below.
+        let list: Vec<str> = if t.pick(2) == 0 { [burst(0)] } else { [] }
+        for i in 1..2 + t.pick(8) {
+            let start = t.pick(30).to_i64() * 9 + i.to_i64()
+            list.push(match t.pick(3) { 0 => burst(start), 1 => wet(start, 1 + t.pick(200).to_i64()), _ => wet(start, 0) })
+        }
+        let matte = t.pick(2) == 0
+        let gone = if t.pick(2) == 0 { 0 } else { t.pick(list.len()) }
+        let less = [list[i].clone() for i in 0..list.len() if i != gone]
+        let (a, b) = (added(show(list, matte)) ?? -1.0, added(show(less, matte)) ?? -1.0)
+        b >= 0.0 && b <= a
+    }
+}

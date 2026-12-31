@@ -309,6 +309,12 @@ priv fn side(parts: Vec<bm.model.ShapePart>, i: u64, tf: svg.Transform, ink: bm.
     }
 }
 
+/// The dashes of one part at the size that `tf` draws them, and how far they have run on.
+priv fn dashes(s: bm.model.ShapePart, tf: svg.Transform, run: f64) -> (Vec<f64>, f64) {
+    let size = bm.draw.scale_of(tf)
+    ([d * size for d in s.dash], (s.window.dash + run) * size)
+}
+
 /// Draws the parts `a` at share `k` of their way to the parts `b`. Both transforms lead to the space
 /// that the ink's plane maps to the screen.
 pub fn draw(
@@ -323,6 +329,14 @@ pub fn draw(
         let q = side(b, i, tb, ink, bm.num.div_or(fine, tb.max_scale(), fine))
         // The pen is that of the nearer shape.
         let pen = if (k < 0.5 && i < a.len()) || i >= b.len() { a[i].clone() } else { b[i].clone() }
+        // Dashes grow with their shape, like the pen. Patterns of one length turn into each other.
+        let (dash, run_on) = if i < a.len() && i < b.len() && a[i].dash.len() == b[i].dash.len() {
+            let ((da, ra), (db, rb)) = (dashes(a[i], ta, ink.window.dash), dashes(b[i], tb, ink.window.dash))
+            let u = bm.num.unit(k)
+            ([bm.num.lerp(da[n], db[n], u) for n in 0..da.len()], bm.num.lerp(ra, rb, u))
+        } else { dashes(pen, if (k < 0.5 && i < a.len()) || i >= b.len() { ta } else { tb }, ink.window.dash) }
+        let pattern = [bm.num.Len.check(bm.num.clamp(d, 0.0, 100000.0)) ?? 0.0 for d in dash]
+        let window = bm.outline.Window { dash: run_on, ..ink.window.within(pen.window) }
         let form = between(p.rings, q.rings, k)
         // The pen thins with a contour that shrinks away, which would otherwise end as a dot.
         let runs = [(form.turning, 1.0f64), (form.going, bm.num.unit(1.0 - k)), (form.coming, bm.num.unit(k))]
@@ -337,7 +351,7 @@ pub fn draw(
         for c in paints(p.stroke, q.stroke, k) {
             for (run, share) in runs {
                 if run.is_empty() || !(width * share > 0.0) { continue }
-                let line = bm.draw.seen(run.clone(), ink.window.within(pen.window), pen.each, pen.dash, ink.plane)
+                let line = bm.draw.seen(run.clone(), window, pen.each, pattern, ink.plane)
                 let style = svg.StrokeStyle { width: width * share, cap: pen.cap, join: pen.join, miter_limit: 4.0 }
                 out.push(.Stroke { path: line, tf: ink.plane, style, paint: c.clone(), blend: ink.blend })
             }
