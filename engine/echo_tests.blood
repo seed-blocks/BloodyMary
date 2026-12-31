@@ -13,6 +13,17 @@ fn effect(more: str) -> str {
     "{\"id\":\"e\",\"duration\":30,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\"$more}}"
 }
 
+/// The opacity of each copy at `t`, the oldest first, in thousandths.
+fn copies(p: bm.eval.Prepared, t: f64) -> Vec<f64> {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let out: Vec<f64> = []
+    for i in items { if i is .Push { group } { out.push((group.opacity * 1000.0).round()) } }
+    out
+}
+
 fn ready(s: str) -> bm.eval.Prepared fails { std.json.Bad } {
     let c = bm.check.compile(bm.spec.parse(s)?, bm.check.Assets.none())
     let .Some(m) = move c.model else { assert false; return ready(s)? }
@@ -84,4 +95,26 @@ test "an echo needs a whole actor, and echoes have a limit together" {
     let many: Vec<str> = [effect(",\"copies\":12").replace("\"e\"", "\"e$i\"") for i in 0..22]
     let d = bm.check.compile(bm.spec.parse(text(std.text.join(many, ",")))?, bm.check.Assets.none())
     assert d.notes.len() == 1 && d.notes[0].path == "/effects/21/kind/copies"
+}
+
+fn timed(more: str, copies: u64) -> str {
+    effect(",\"copies\":$copies,\"every\":3,\"opacity\":0.8,\"fade\":false").replace("\"duration\":30", "\"duration\":20$more")
+}
+
+test "an echo follows the strength, fades and delay of its effect" {
+    let none: Vec<f64> = []
+    assert copies(ready(text(timed(",\"strength\":0", 1)))?, 9.0) == none
+    assert copies(ready(text(timed(",\"strength\":0.5", 2)))?, 9.0) == [400.0, 400.0]
+    let p = ready(text(timed(",\"fade_in\":10,\"fade_out\":8", 1)))?
+    assert copies(p, 5.0) == [400.0] && copies(p, 11.0) == [800.0] && copies(p, 18.0) == [200.0]
+    // The trail shows nothing from before tick 4, so its first copy comes at 7 and its second at 10.
+    let late = ready(text(timed(",\"delay\":4", 2)))?
+    assert copies(late, 6.0) == none && copies(late, 7.0).len() == 1 && copies(late, 10.0).len() == 2
+}
+
+test "controls that mean nothing for an echo are refused" {
+    for more in [",\"time_scale\":2", ",\"step\":2", ",\"unique\":true", ",\"prefill\":true"] {
+        let c = bm.check.compile(bm.spec.parse(text(timed(more, 1)))?, bm.check.Assets.none())
+        assert c.model is .None && c.notes.len() == 1 && c.notes[0].path == "/effects/0"
+    }
 }
