@@ -88,7 +88,7 @@ fn Stage.still(s: Stage) -> Pose { s.body.still(s.posture) }
 fn Body.still(b: Body, p: Posture) -> Pose {
     match p {
         .Stand => Pose {},
-        .Sit => Pose { croup: 0.45, withers: 0.98, pin: 1.0, flex: 20.0, neck: -4.0, tail: 8.0 },
+        .Sit => Pose { croup: 0.45, withers: 0.98, pin: 1.0, flex: 20.0, neck: -4.0, tail: 16.0 },
         .Lie => Pose { croup: b.down.0, withers: b.down.1, pin: 0.5, flex: 6.0, neck: -8.0, tail: -12.0 },
         .Air => Pose { tilt: 6.0, spread: 1.0, wing: 100.0 },
     }
@@ -210,7 +210,7 @@ fn Stage.score(s: Stage, a: bm.spec.Action, t: f64, rig: bm.model.Rig, actors: V
             let steps = if from is .Lie {
                 [s.step(0, 0.1, 0.5, x, 0.0, 0.12), s.step(1, 0.3, 0.7, x, 0.0, 0.12)].to_vec()
             } else {
-                [Step { fold: 1.0, ..s.step(3, 0.12, 0.5, x, 0.34, 0.12) }, Step { fold: 1.0, ..s.step(2, 0.3, 0.72, x, 0.38, 0.12) }].to_vec()
+                [Step { fold: 1.0, ..s.step(3, 0.1, 0.42, x, 0.34, 0.12) }, Step { fold: 1.0, ..s.step(2, 0.44, 0.78, x, 0.38, 0.12) }].to_vec()
             }
             s.plain(t, 1.25, d, .Plain, 1.0, [(0.0, p), (0.22, Pose { croup: 0.93, neck: -5.0, dx: -0.02 }), (0.85, Pose { croup: q.croup - 0.03, neck: 5.0, ..q }), (1.25, q)], steps, .Sit)
         }
@@ -487,7 +487,13 @@ fn Score.pose(q: Score, t: f64, fps: f64, seed: f64) -> [f64; 15] {
             v[HEAD] += 3.0 * a * std.f64.sin(bm.num.TAU * 3.6 * now)
             v[NECK] += 1.6 * a * std.f64.sin(bm.num.TAU * 1.3 * now)
         }
-        .Howl => { v[HEAD] += 1.6 * q.swell(t, 0.32, 0.76) * std.f64.sin(bm.num.TAU * 1.6 * now) }
+        .Howl => {
+            // The voice wavers in the head, and the throat goes along a little later.
+            let a = q.energy * q.swell(t, 0.32, 0.76)
+            v[HEAD] += a * (2.2 * std.f64.sin(bm.num.TAU * 1.3 * now) + 3.0 * std.f64.sin(bm.num.TAU * 0.45 * now))
+            v[NECK] += 2.6 * a * std.f64.sin(bm.num.TAU * 0.45 * now - 0.9)
+            v[FLEX] += 1.8 * a * std.f64.sin(bm.num.TAU * 0.45 * now - 1.7)
+        }
         .Scratch => {
             let a = q.energy * q.scratching(t)
             v[HEAD] += 3.0 * a * std.f64.sin(beat)
@@ -568,7 +574,8 @@ fn Score.foot(q: Score, leg: u64, t: f64, fps: f64, unit: f64) -> Foot {
 fn Flight.beat(q: Flight, t: f64, fps: f64) -> (f64, f64) {
     let u = if q.hover { 0.5 } else { bm.num.unit((t - q.start) / (q.end - q.start)) }
     let hz: f64 = bm.num.min(fps / 5.0, 3.4)
-    let at = bm.num.TAU * hz * (t - q.start) / fps
+    // On the clock of the scene, so that one flight beats on into the next.
+    let at = bm.num.TAU * hz * t / fps
     let held = if q.glide { bm.num.smooth((u - 0.2) / 0.12) * (1.0 - bm.num.smooth((u - 0.8) / 0.1)) } else { 0.0 }
     // The stroke down is quicker than the one up.
     let v = std.f64.cos(at + 0.35 * std.f64.sin(at))
@@ -587,7 +594,7 @@ fn Flight.at(q: Flight, t: f64) -> (f64, f64) {
     (x, bm.num.lerp(q.a0, q.a1, bm.num.smooth(u)) + q.bulge * std.f64.pow(s, 1.5))
 }
 
-fn Flight.pose(q: Flight, t: f64, fps: f64) -> [f64; 15] {
+fn Flight.pose(q: Flight, t: f64, fps: f64, unit: f64) -> [f64; 15] {
     let (wing, bob) = q.beat(t, fps)
     let ends = !q.hover
     // Folded wings open in the crouch before the leap and close after the landing.
@@ -595,12 +602,13 @@ fn Flight.pose(q: Flight, t: f64, fps: f64) -> [f64; 15] {
     let lands = ends && q.a1 <= 0.0
     let left = (q.end - t) / fps
     let flare = if lands { 1.0 - bm.num.smooth((left - 0.15) / 0.45) } else { 0.0 }
-    let shut = if lands { bm.num.smooth(left / 0.2) } else { 1.0 }
+    let shut = if lands { bm.num.smooth(left / 0.3) } else { 1.0 }
     let (_, a) = q.at(t - 1.0)
     let (_, b) = q.at(t + 1.0)
     let (x0, _) = q.at(t - 1.0)
     let (x1, _) = q.at(t + 1.0)
-    let climb = bm.num.deg(std.f64.atan2(b - a, bm.num.abs(x1 - x0) + 0.0001))
+    // Going straight up it stays level, or it would tip over at the top.
+    let climb = bm.num.deg(std.f64.atan2(b - a, bm.num.abs(x1 - x0) + 6.0 * unit / fps))
     let down = if ends && q.a0 <= 0.0 { bump(t, q.start, bm.num.max(1.0, q.leap - q.start) * 1.5) } else { 0.0 }
     Pose {
         croup: 1.0 + bob - 0.24 * down, tilt: bm.num.clamp(-0.35 * climb, -24.0, 18.0) * shut * (if ends { bm.num.smooth((t - q.leap + 1.0) / (0.3 * fps)) } else { 1.0 }) - 34.0 * flare * shut + 14.0 * down, neck: -10.0 * flare + 8.0 * (1.0 - flare) * open * shut,
@@ -637,7 +645,14 @@ fn Stage.turn_to(mut s: Stage, to: f64, face: Option<bm.spec.Facing>) {
     let was = s.face
     if face is .Some(f) { s.face = if f is .Left { -1.0 } else { 1.0 } }
         else if bm.num.abs(to - s.now.x) > 0.02 * s.unit() { s.face = if to < s.now.x { -1.0 } else { 1.0 } }
-    if s.face != was { s.stand_here() }
+    if s.face == was { return }
+    if !(s.posture is .Air) { s.stand_here(); return }
+    // On the wing its feet turn round with it.
+    for i in 0..s.feet.len() {
+        s.feet[i].x = 2.0 * s.now.x - s.feet[i].x
+        s.left.feet[i].x = 2.0 * s.now.x - s.left.feet[i].x
+        s.left.speed[i].x = -s.left.speed[i].x
+    }
 }
 
 /// Puts every foot home at once, for an animal that turns round.
@@ -646,6 +661,7 @@ fn Stage.stand_here(mut s: Stage) {
         let x = s.now.x + s.face * s.home(i)
         s.feet[i] = Foot { x, y: s.ground(x) }
     }
+    s.settled()
 }
 
 /// Whether trip `b` can take over from `a` without a stop.
@@ -654,6 +670,8 @@ fn Stage.goes_on(s: Stage, a: bm.spec.Action, b: bm.spec.Action) -> bool {
     let .Move { origin, to: on, face, path, .. } = b else { return false }
     let since = from ?? s.now.x
     let same = if face is .Some(f) { (f is .Left) == (on < to) } else { true }
+    // One that waits at its place for a stated time is no part of a trip.
+    if bm.num.abs(to - since) < 0.02 * s.unit() && bm.act.Common.of(a).duration.is_some() { return false }
     origin.is_none() && path.is_empty() && (on - to) * (to - since) > 0.0 && same
 }
 
@@ -665,12 +683,25 @@ fn Stage.gait(s: Stage, style: bm.spec.Style, lead: bm.spec.Lead) -> Gait {
     }
 }
 
-fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64, stop: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>) -> Run {
+fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64, stop: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>, mut spent: Spent, mut n: bm.check.Notes, here: str) -> Run {
     let a = list[moves[0]]
-    if a is .Move { origin, to, face, path, .. } {
+    if a is .Move { origin: from, to, face, path, .. } {
+        // A key at this very tick is where the move starts, whatever else the action says.
+        let (held, high) = (s.keyed(.X, t), s.keyed(.Y, t))
+        let origin = if held { Option<f64>.None } else { from }
         if !path.is_empty() {
+            let low = s.now.y + s.body.ground * s.scale
             s.path = path.clone()
-            s.now.y = s.ground(origin ?? s.now.x) - s.body.ground * s.scale
+            let x = origin ?? s.now.x
+            if high && bm.num.abs(s.ground(x) - low) > 0.01 {
+                // The ground of the path is met on the way.
+                let ahead = to >= x
+                let whole: Vec<bm.spec.Ground> = if ahead { [bm.spec.Ground { x, y: low }] } else { [] }
+                for g in path { if (g.x > x) == ahead && g.x != x { whole.push(g) } }
+                if !ahead { whole.push(bm.spec.Ground { x, y: low }) }
+                s.path = whole
+            }
+            s.now.y = s.ground(x) - s.body.ground * s.scale
         }
         if origin is .Some(x) {
             s.now.x = x
@@ -681,18 +712,42 @@ fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64,
         }
         s.turn_to(to, face)
         let wanted: Vec<Wanted> = []
+        // How many stretches of the trip each move is through with. One that is there already adds none.
+        let parts: Vec<u64> = []
+        let at = s.now.x
         for k in moves {
             if list[k] is .Move { to: x, duration, style, speed, lean, energy, lead, .. } {
+                if moves.len() > 1 && duration.is_none() && bm.num.abs(x - at) < 0.02 * s.unit() {
+                    parts.push(wanted.len())
+                    if !wanted.is_empty() { wanted[wanted.len() - 1].to = x }
+                    continue
+                }
+                parts.push(wanted.len() + 1)
+                at = x
                 let ticks: Option<f64> = if duration is .Some(d) { .Some(d.to_f64()) } else { .None }
                 wanted.push(Wanted { to: x, ticks, speed, gait: s.gait(style, lead), energy, lean })
             }
         }
-        if bm.num.abs(to - s.now.x) < 0.02 * s.unit() {
-            // It is there already.
-            return .Score(s.plain(t, 1.0, .Some(1), .Idle, 1.0, [(0.0, s.still()), (1.0, s.still())], [], s.posture))
+        if wanted.is_empty() || bm.num.abs(wanted[wanted.len() - 1].to - s.now.x) < 0.02 * s.unit() {
+            // It is there already, but for a hair.
+            for k in moves { if list[k] is .Move { to: x, .. } { s.now.x = x } }
+            let long: i64 = bm.act.Common.of(a).duration ?? 1
+            return .Score(s.plain(t, 1.0, .Some(long), .Idle, 1.0, [(0.0, s.still()), (1.0, s.still())], [], s.posture))
         }
         let feet: Vec<Begin> = [Begin { x: s.feet[i].x, home: s.home(i), hind: s.body.legs[i].hind } for i in 0..s.feet.len()]
-        return .Trip(plan(t, s.now.x, s.face, wanted, stop, feet, s.unit(), s.fps))
+        let trip = plan(t, s.now.x, s.face, wanted, stop, s.unit(), s.fps)
+        if trip.arrives > MAX_TICKS {
+            n.err(.OutOfRange, here.clone(), "this move ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
+            return s.nothing(t)
+        }
+        if !spent.on(trip.work(), mut n, here) { return s.nothing(t) }
+        trip.count(feet)
+        for k in 0..moves.len() {
+            let end = trip.start
+            for i in 0..std.num.min(parts[k], trip.legs.len()) { end += trip.legs[i].ramp + trip.legs[i].cruise }
+            trip.moves.push(if k + 1 == moves.len() { trip.end } else { bm.num.min(end, trip.end) })
+        }
+        return .Trip(trip)
     }
     if a is .Fly { to, height, glide, face, duration, intensity, .. } {
         s.turn_to(to, face)
@@ -706,16 +761,27 @@ fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64,
         return .Flight(Flight { start: t, leap: t + leap, end: t + long, x0: s.now.x, x1: to, a0, a1: height, bulge, glide, hover: false, feet: s.feet.clone() })
     }
     if s.posture is .Air {
-        // Up there it can only stay where it is.
+        // Up there it can only stay where it is, and look.
+        if a is .Look { .. } {
+            let q = s.score(a, t, rig, actors, rigs, names)
+            let end = q.end
+            s.overs.push(q)
+            if s.waits(t) is .Flight(f) { return .Flight(Flight { end, feet: f.feet.clone(), ..f }) }
+        }
         let run = s.waits(t)
         let c = bm.act.Common.of(a)
-        if run is .Flight(q) { return .Flight(Flight { end: bm.num.min(stop, t + if c.duration is .Some(d) { d.to_f64() } else { 3.0 * s.fps }), feet: q.feet.clone(), ..q }) }
+        if run is .Flight(q) { return .Flight(Flight { end: t + if c.duration is .Some(d) { d.to_f64() } else { 3.0 * s.fps }, feet: q.feet.clone(), ..q }) }
         return run
     }
     if a is .Jump { to_x, face, .. } | .Pounce { to_x, face, .. } { s.turn_to(to_x ?? s.now.x, face) }
     let out = s.score(a, t, rig, actors, rigs, names)
-    if out.arc is .None { out.end = bm.num.min(out.end, bm.num.max(t + 1.0, stop)) }
+    out.steps.append_move(s.mend(t, out.steps))
     .Score(out)
+}
+
+/// A run for an action that has been refused.
+fn Stage.nothing(s: Stage, t: f64) -> Run {
+    .Score(Score { start: t, end: t + 1.0, kind: .Idle, beats: [(t, s.still())], steps: [], feet: s.feet.clone(), energy: 1.0, then: s.posture })
 }
 
 /// What an animal does while it waits for its next action.
@@ -724,11 +790,10 @@ fn Stage.waits(mut s: Stage, t: f64) -> Run {
         let a = s.floor - s.body.ground * s.scale - s.now.y
         .Flight(Flight { start: t, leap: t, end: NEVER, x0: s.now.x, x1: s.now.x, a0: a, a1: a, bulge: 0.0, glide: false, hover: true, feet: s.feet.clone() })
     } else {
-        .Score(Score { start: t, end: NEVER, kind: .Idle, beats: [(t, s.still())], steps: [], feet: s.feet.clone(), energy: 0.6, then: s.posture })
+        .Score(Score { start: t, end: NEVER, kind: .Idle, beats: [(t, s.still())], steps: s.mend(t, []), feet: s.feet.clone(), energy: 0.6, then: s.posture })
     }
-    let (a, b) = (s.pose_of(run, t), s.pose_of(run, t + 1.0))
     let since = s.since
-    s.enter(a, b, t, true)
+    s.enter(run, t, true)
     // Nobody asked for this, so an own key that holds a part keeps it.
     s.since = since
     run
@@ -743,7 +808,7 @@ fn Stage.pose_of(s: Stage, run: Run, t: f64) -> Pose {
     match run {
         .Trip(p) => p.pose(t, Pose {}),
         .Score(q) => Pose.of(q.pose(t, s.fps, s.seed)),
-        .Flight(q) => Pose.of(q.pose(t, s.fps)),
+        .Flight(q) => Pose.of(q.pose(t, s.fps, s.unit())),
     }
 }
 
@@ -767,7 +832,7 @@ fn Stage.follow(mut s: Stage, run: Run, t: f64) -> Shown {
                 let (y, _) = a.y(t)
                 return Shown { x: a.x(t), y, pose }
             }
-            Shown { x: s.now.x, y: s.now.y, pose }
+            Shown { x: s.root.x, y: s.root.y, pose }
         }
         .Flight(q) => {
             let (x, up) = q.at(t)
@@ -810,7 +875,9 @@ fn Trip.foot(p: Trip, leg: u64, t: f64, l: Limb) -> Foot {
 fn Stage.over_at(s: Stage, t: f64) -> [f64; 15] {
     let out: [f64; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     for q in s.overs {
-        if t < q.start || t >= q.end { continue }
+        // They are in the order of their starts.
+        if t < q.start { break }
+        if t >= q.end { continue }
         let v = q.pose(t, s.fps, s.seed)
         let still = Pose {}.list()
         for i in NECK..WING { out[i] += v[i] - still[i] }
@@ -818,30 +885,89 @@ fn Stage.over_at(s: Stage, t: f64) -> [f64; 15] {
     out
 }
 
-/// Ends a run at `t`: the feet that are up come down where they are.
-fn Stage.leave(mut s: Stage, run: Run, t: f64) {
-    let then: Posture = match run {
-        .Trip(_) => .Stand,
-        .Score(q) => q.then,
-        .Flight(q) => if q.a1 > 0.0 { .Air } else { .Stand },
+/// Ends a run at `t`, and notes where the animal really is by then and how fast it goes. Cut short, it is
+/// somewhere on its way, and goes on from there.
+fn Stage.leave(mut s: Stage, run: Run, t: f64, cut: bool) {
+    let at = s.follow(run, t)
+    let low = s.body.ground * s.scale
+    let now: Vec<Foot> = [s.eased(i, t) for i in 0..s.feet.len()]
+    let (x, y) = (at.x + s.slide[0].at(t), at.y + s.slide[1].at(t))
+    // What ends by itself has come to rest.
+    let (vx, vy) = if cut { (x - s.now.x, y - s.now.y) } else { (0.0f64, 0.0f64) }
+    let speed: Vec<Foot> = []
+    for i in 0..now.len() {
+        let (f, p) = (now[i], if s.last.is_empty() { now[i] } else { s.last[i] })
+        speed.push(Foot { x: f.x - p.x, y: 0.0, lift: f.lift - p.lift, pitch: f.pitch - p.pitch, curl: f.curl - p.curl, fold: f.fold - p.fold })
     }
-    // What the run comes to at its very end, which the next one starts from.
-    if run is .Trip(_) { let _ = s.follow(run, t) }
-    if run is .Score(q) && t >= q.end - 0.5 { let _ = s.follow(run, bm.num.max(t, q.end)) }
-    if run is .Flight(q) { let at = s.follow(run, bm.num.max(t, q.end)); s.now.x = at.x; s.now.y = at.y }
-    if run is .Trip(p) { s.now.x = p.x(t); s.now.y = s.ground(s.now.x) - s.body.ground * s.scale }
-    if run is .Score(q) && q.arc is .Some(a) {
-        s.now.x = a.x1
-        s.now.y = a.y1
-        s.floor = a.y1 + s.body.ground * s.scale
-        if a.y0 != a.y1 { s.path = [] }
+    let then: Posture = .Stand
+    // Where the root is on the ground, or in the air on wings.
+    let base = y
+    match run {
+        .Trip(p) => { base = s.ground(x) - low }
+        .Score(q) => {
+            // Whoever is not half down yet has not sat down.
+            then = if !cut || t - q.start >= 0.5 * (q.end - q.start) { q.then } else { s.posture }
+            if q.arc is .Some(a) {
+                let over = if t < a.on && (x - a.x0) * (a.x1 - a.x0) < 0.5 * (a.x1 - a.x0) * (a.x1 - a.x0) && a.y0 >= y { a.y0 } else { a.y1 }
+                if over < y { over = bm.num.max(a.y0, a.y1) }
+                base = over
+                s.floor = over + low
+                if a.y0 != a.y1 { s.path = [] }
+                let pull = 10.9 * s.unit() / (s.fps * s.fps)
+                if over - y > 0.5 { s.fall = Fall { from: t, high: over - y, up: -vy, pull } }
+                for i in 0..now.len() {
+                    now[i].lift = bm.num.max(0.0, now[i].lift - (over - y))
+                    speed[i].lift += vy
+                }
+                vy = 0.0
+            }
+        }
+        .Flight(q) => {
+            if s.floor - low - y > 0.5 { then = .Air } else { base = s.floor - low }
+        }
     }
+    s.left = Left { x, y: base, vx, vy, feet: now.clone(), speed }
+    s.now.x = if cut { x } else { at.x }
+    s.now.y = base
     s.posture = then
-    if then is .Air { return }
+    s.broken = cut
+    s.overs.retain { q => q.end > t }
+    // The next action begins with every foot down, and what they were doing fades into it.
+    for i in 0..now.len() {
+        let fold: f64 = match then { .Stand | .Air => 0.0, .Sit => if s.body.legs[i].hind { 1.0 } else { 0.0 }, .Lie => 1.0 }
+        s.feet[i] = Foot { x: now[i].x, y: s.ground(now[i].x), pitch: if cut { 0.0 } else { s.feet[i].pitch }, fold: if cut { fold } else { s.feet[i].fold } }
+    }
+}
+
+/// Steps that bring feet home which an action left astray, unless the next one moves them anyway.
+fn Stage.mend(s: Stage, t: f64, steps: Vec<Step>) -> Vec<Step> {
+    let out: Vec<Step> = []
+    if !s.broken || s.posture is .Air { return out }
+    let late: f64 = 0.0
     for i in 0..s.feet.len() {
-        let up = s.feet[i].lift
-        s.drops[i] = if up > 0.0 { bm.act.Ease { o: up, v: 0.0, from: t - 1.0, ticks: 5.0 } } else { bm.act.Ease {} }
-        s.feet[i].lift = 0.0
-        s.feet[i].curl = 0.0
+        if steps.any({ q => q.leg == i }) { continue }
+        let hind = s.body.legs[i].hind
+        let ahead = match s.posture { .Sit => if hind { 0.36 } else { 0.0 }, .Lie => if hind { 0.31 } else { 0.53 }, _ => 0.0 }
+        let q = s.step(i, t + 1.0 + late, t + 1.0 + late + bm.num.max(3.0, 0.32 * s.fps), s.now.x, ahead, 0.13)
+        if bm.num.abs(q.x - s.feet[i].x) < 0.22 * s.unit() { continue }
+        out.push(Step { fold: s.feet[i].fold, ..q })
+        late += 0.17 * s.fps
+    }
+    out
+}
+
+/// How many ticks `a` takes by itself.
+fn Stage.whole(s: Stage, a: bm.spec.Action) -> f64 {
+    let secs = match a { .GetUp { .. } => if s.posture is .Lie { 1.9 } else { 1.05 }, .Sit { .. } => 1.25, _ => 1.3 }
+    (secs * s.fps).round()
+}
+
+/// One of the actions of `Stage.first` over a number of ticks.
+fn bm.spec.Action.lasts(a: bm.spec.Action, ticks: f64) -> bm.spec.Action {
+    let duration: Option<i64> = .Some(bm.num.max(1.0, ticks).to_i64())
+    match a {
+        .Fly { to, .. } => .Fly { to, duration },
+        .Sit { .. } => .Sit { duration },
+        _ => .GetUp { duration },
     }
 }
