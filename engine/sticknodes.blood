@@ -30,10 +30,16 @@ fn is_zlib(d: [u8]) -> bool {
 }
 
 fn unzip_gzip(d: [u8], cap: u64) -> Vec<u8> fails { bm.codec.CodecError } {
-    std.compress.gzip.decompress(d, cap) catch {
+    let out = std.compress.gzip.decompress(d, cap) catch {
         std.compress.gzip.Error.OutputTooLarge => fail refuse(.TooLarge),
         _ => fail refuse(.BadCompression),
     }
+    // The unpacker allows zeros after the stream. The stream ends with the size of what it held, and
+    // zeros after that cannot spell the same size, unless it is zero.
+    let last = std.bytes.Reader.new(d[d.len() - 4..])
+    let size = last.u32_le() ?? 0
+    if size.to_u64() != out.len() || out.is_empty() { fail refuse(.TrailingBytes) }
+    out
 }
 
 /// The bytes of a project or movie clip: raw, gzip, or nine marker bytes and then gzip.
@@ -75,7 +81,9 @@ pub fn unwrap_figure(d: [u8]) -> FigureRead fails { bm.codec.CodecError } {
         } else {
             let opts = std.compress.deflate.Options { max_out: 64 * MIB }
             match (try std.compress.deflate.inflate_zlib_consumed_into(rest, opts, mut plain)) {
-                .Ok(_) => {}
+                .Ok(r) => {
+                    if r.consumed < rest.len() { why = refuse(.TrailingBytes); continue }
+                }
                 .Err(e) => {
                     why = refuse(if e is .OutputTooLarge { .TooLarge } else { .BadCompression })
                     continue
