@@ -1,0 +1,51 @@
+/// `bm rig`: a rig from a picture of a whole figure and the places of its joints.
+namespace bmcli.rig
+
+/// The answer of `--json`.
+@derive(std.Json)
+pub struct Report { ok: bool, points: u64, triangles: u64, notes: Vec<bm.check.Note> }
+
+/// One picture from a file. `out` is the folder that the scene is written to, which its paths count from.
+priv fn picture(path: str, out: str, id: str, mut files: Map<str, Vec<u8>>) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
+    let bytes = bmcli.command.read(path)?
+    let img = image.decode(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
+        e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
+    }
+    files.insert(id.clone(), bytes)
+    bm.figure.Picture { file: std.path.relative(out, path), width: img.w, height: img.h, pixels: img.pixels.clone() }
+}
+
+pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let text = bmcli.command.read_text(a.joints)?
+    let j = std.json.decode<bm.figure.Joints>(text) catch {
+        e => fail bmcli.failure(bmcli.INVALID, "bad_json", "${a.joints}: ${e.format_in(std.bytes.of_str(text))}")
+    }
+    let folder = std.path.parent(a.out) ?? ""
+    let out = if folder.is_empty() { "." } else { folder }
+    let files: Map<str, Vec<u8>> = Map.new()
+    let pictures: Vec<bm.figure.Picture> = [picture(a.picture, out, j.id, mut files)?]
+    let extra: Vec<(str, str)> = []
+    let bones: Vec<str> = []
+    for b in j.pictures.keys_view() { bones.push(b.clone()) }
+    for b in bones {
+        let named: Map<str, str> = j.pictures.lookup(b) ?? Map.new()
+        for name in named.keys_view() {
+            if extra.len() >= bm.figure.MAX_PICTURES { fail bmcli.failure(bmcli.INVALID, "out_of_range", "a figure can have ${bm.figure.MAX_PICTURES} more pictures") }
+            pictures.push(picture(std.path.join(std.path.parent(a.joints) ?? "", named.lookup(name) ?? ""), out, bm.figure.asset_of(j, b, name), mut files)?)
+            extra.push((b.clone(), name.clone()))
+        }
+    }
+    let made = bm.figure.make(j, pictures, extra)
+    let .Some(scene) = made.scene else {
+        fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: made.notes.clone() }
+    }
+    // Chains, roles and groups that the caller wrote are checked as in any scene.
+    let c = bm.check.compile(scene, bm.check.Assets { files })
+    if c.model is .None {
+        fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "the rig of ${a.picture} does not pass the check", notes: c.notes.clone() }
+    }
+    bmcli.command.write(a.out, "${bm.spec.write(scene)}\n")?
+    if a.json { return bmcli.command.say(std.json.encode(Report { ok: true, points: made.points, triangles: made.triangles, notes: made.notes.clone() }))? }
+    for n in made.notes { bmcli.command.say(bmcli.command.line(n))? }
+    bmcli.command.say("wrote ${a.out}: rig \"${j.id}\" with ${scene.rigs[0].bones.len()} bones, ${made.points} points and ${made.triangles} triangles")?
+}

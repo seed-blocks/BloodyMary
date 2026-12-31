@@ -100,10 +100,10 @@ priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) 
         }
         .Image { image, x, y, w, h, tf, nearest, tone, blend } =>
             r.image(p.model.images[image.to_u64()], image, x, y, w, h, svg.tf_mul(r.fit, tf), nearest, tone, blend),
-        .Mesh { rig, part, points, paint, tone, blend } => {
+        .Mesh { rig, part, points, paint, tone, blend, texels } => {
             match p.model.rigs[rig.to_u64()].parts[part.to_u64()].attachment {
-                .Mesh { mesh } => r.mesh(p, mesh, points, paint, tone, blend),
-                .Solid { solid } => if solid.picture is .Some(mesh) { r.mesh(p, mesh, points, paint, tone, blend) },
+                .Mesh { mesh } => r.mesh(p, mesh, points, paint, tone, blend, texels),
+                .Solid { solid } => if solid.picture is .Some(mesh) { r.mesh(p, mesh, points, paint, tone, blend, texels) },
                 _ => {}
             }
         }
@@ -480,16 +480,20 @@ priv fn Renderer.image(
             put(mut r.sheets[top].canvas.pixels, i, toned(s, tone).times(share), blend)
         }
     }
-    let bytes = source.px.len()
-    if !whole && bytes <= r.keep {
-        if r.kept + bytes > r.keep {
-            r.levels = Map.new()
-            r.kept = 0
-        }
-        r.kept += bytes
-        r.levels.insert(cut, move source)
-    }
+    if !whole { r.keep_level(cut, move source) }
     wipe(mut r.mask, at)
+}
+
+/// Keeps a reduced picture for the next frame, while there is room.
+priv fn Renderer.keep_level(mut r: Renderer, cut: Cut, move l: Level) {
+    let bytes = l.px.len()
+    if bytes > r.keep { return }
+    if r.kept + bytes > r.keep {
+        r.levels = Map.new()
+        r.kept = 0
+    }
+    r.kept += bytes
+    r.levels.insert(cut, move l)
 }
 
 /// A crop at some level, widened to whole pixels and kept inside a `w` by `h` picture.
@@ -515,7 +519,7 @@ priv fn owns(a: bm.num.Vec2, b: bm.num.Vec2) -> bool { (a.y == b.y && b.x > a.x)
 
 priv fn Renderer.mesh(
     mut r: Renderer, p: bm.eval.Prepared, mesh: bm.model.Mesh, points: Vec<bm.num.Vec2>, paint: Option<bm.draw.Paint>,
-    tone: bm.draw.Tone, blend: bm.spec.Blend,
+    tone: bm.draw.Tone, blend: bm.spec.Blend, texels: f64,
 ) {
     let v: Vec<bm.num.Vec2> = Vec.with_capacity(points.len())
     for q in points {
@@ -576,6 +580,19 @@ priv fn Renderer.mesh(
         }
     }
     let shade = if paint is .Some(q) { shade_of(q, svg.tf_identity()) } else { Shade.Flat(CLEAR) }
+    // A picture that is drawn much smaller than it is gets smaller first, or it would glitter as it moves.
+    let span = if paint is .None { texels / bm.draw.scale_of(r.fit) } else { 1.0 }
+    let cut = Cut { image: 0, x: 0, y: 0, w: 1, h: 1, across: 0, down: 0 }
+    if span > 1.0 {
+        let img = p.model.images[mesh.image.to_u64()]
+        cut = Cut { image: mesh.image.to_u32(), w: img.width, h: img.height, across: halvings(img.width, span), down: halvings(img.height, span), ..cut }
+    }
+    let small = cut.across > 0 || cut.down > 0
+    let held = r.levels.remove(cut) ?? Level { w: 0, h: 0, px: [] }
+    r.kept -= held.px.len()
+    let source = if !small || held.px.len() > 0 { move held } else { reduced(p.model.images[cut.image.to_u64()], cut) }
+    let (kx, ky) = (1.0 / (1u64 << cut.across).to_f64(), 1.0 / (1u64 << cut.down).to_f64())
+    let (du, dv) = (bm.num.max(0.0, (span * kx - 1.0) / 2.0), bm.num.max(0.0, (span * ky - 1.0) / 2.0))
     let top = r.sheets.len() - 1
     for y in at.y0..at.y1 {
         for x in at.x0..at.x1 {
@@ -599,11 +616,14 @@ priv fn Renderer.mesh(
             let s = if paint is .None {
                 let img = p.model.images[mesh.image.to_u64()]
                 let (iw, ih) = (img.width.to_u64(), img.height.to_u64())
-                toned(sample(img.pixels, iw, window(0.0, 0.0, iw.to_f64(), ih.to_f64(), iw, ih), tx, ty, false), tone)
+                if small {
+                    toned(spread(source.px, source.w, window(0.0, 0.0, source.w.to_f64(), source.h.to_f64(), source.w, source.h), tx * kx, ty * ky, du, dv, false), tone)
+                } else { toned(spread(img.pixels, iw, window(0.0, 0.0, iw.to_f64(), ih.to_f64(), iw, ih), tx, ty, du, dv, false), tone) }
             } else { shade.local(tx, ty) }
             put(mut r.sheets[top].canvas.pixels, i, s.times(share), blend)
         }
     }
+    if small { r.keep_level(cut, move source) }
     wipe(mut r.mask, at)
 }
 

@@ -5,9 +5,11 @@ A scene is one JSON file. `bm` checks it, tells you where everything is, and ren
 ```sh
 bm new humanoid -o scene.json          # a character with a face, hands and springs; --look mint, noir or rose for others
 bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: animals that act by `actions`
+bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of a whole figure
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
+bm pose scene.json --frames 0:240      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -17,6 +19,8 @@ bm render scene.json -o out.mp4
 Work in that order: **check, pose, critique, critique --full, look at the strips, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
+
+`bm pose --frames A:B` prints `{"fps", "width", "height", "from", "to", "trail", "frames": [...]}`, where each of `frames` is what `--frame` prints for that tick. The scene is read and prepared once, so a program that draws the figure itself asks once and not for each tick. `--actor ID` leaves out all other actors, which makes the answer of a full scene much shorter.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
@@ -165,7 +169,8 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `shape` | SVG paths with fills, gradients and strokes |
 | `sprite` | an image or a `region` of one, with a pivot |
 | `span` | an image with two of its pixels pinned to the bone's ends |
-| `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
+| `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose. `"skin": "volume"` keeps a bent elbow or knee as wide as it is at rest; without it, a joint past 90 degrees gets thin |
+| `piece` | the triangles of a mesh that some bones hold, in a slot of their own: see [below](#pieces-of-a-mesh) |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
@@ -174,6 +179,50 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `point` | an invisible, named place to hang things on |
 
 `examples/motion_graphics.json` shows everything from here to the liquids, one after the other.
+
+### Pieces of a mesh
+
+A figure that is one weighted `mesh` cannot have its arm in front of its own trunk and behind a prop, because a slot has one place in the order. A `piece` gives the triangles that some bones hold a slot of their own:
+
+```json
+"slots": [
+  {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
+  {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
+  {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
+]
+```
+
+- `of` is the slot whose default mesh it is taken from, and that slot no longer draws it. Both draw a band around the joint, the same picture in the same place, so no line shows at the shoulder. A piece can be taken from a piece: a hand from an arm.
+- Later `bones` of the list lie over earlier ones, so a bent forearm covers its sleeve. `above` (0.55) is how much of every corner the bones must hold.
+- `asset` shows the triangles in another picture of the same figure, such as a hand that makes a fist. Without `bones` a piece is all that is left of the mesh, in that picture: a coat for a skin.
+
+With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which count from rest. A joint without a `limit` changes sides when it is half a turn from rest, and the skin jumps there. Give a joint that goes that far, such as a shoulder, a `limit` less than a full turn wide: the jump then lies outside of it.
+
+### A rig from a picture
+
+`bm rig PICTURE --joints FILE -o SCENE` makes a rig of one painted or photographed figure, seen whole on a transparent background. The picture is not cut: it is one weighted `mesh` with `"skin": "volume"` and a [piece](#pieces-of-a-mesh) for each limb. You say where the joints are, in pixels of the picture:
+
+```json
+{
+  "id": "ana", "height": 300,
+  "joints": {
+    "hip": [320, 690], "neck": [320, 300], "crown": [326, 52],
+    "shoulder_l": [222, 352], "elbow_l": [120, 496], "wrist_l": [64, 656],
+    "shoulder_r": [408, 346], "elbow_r": [509, 488], "wrist_r": [570, 642],
+    "thigh_l": [270, 715], "knee_l": [259, 915], "ankle_l": [250, 1130], "toe_l": [320, 1175],
+    "thigh_r": [372, 715], "knee_r": [385, 905], "ankle_r": [392, 1112], "toe_r": [462, 1152]
+  },
+  "pictures": {"hand_l": {"fist": "ana_fist.png"}}
+}
+```
+
+- `_l` is the near side and `_r` the far one. `thigh` is the joint at the hip. `chest`, `head` (where the skull sits on the neck) and `fingers_l`, `fingers_r` (the tips) are found from the others when you leave them out.
+- The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": ["./ana_scene.json"]}`.
+- `height` is the size in the scene. `"faces": "left"` turns a figure that looks left, because rigs face right. `points` (100 to 20000, 1500 when left out) is about how many points the mesh gets: more bend more finely and draw more slowly.
+- `pictures` are up to 32 pictures of the same size, in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
+- For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
+
+What the picture needs: arms and legs held away from the body, with some clear pixels between; and all of the trunk to be seen, because a picture has nothing behind the arm that lies on it. A joint outside of the figure is an error that names the nearest pixel, and limbs that touch are taken apart there, with a warning that names the place. Draw the picture up to four times as large as it is shown; a larger one only costs time. `examples/painted.json` was made this way: `bm render examples/painted/picture.json` drew the picture, and `examples/painted/joints.json` has its joints.
 
 ### Lines that draw themselves
 

@@ -1,0 +1,131 @@
+/// Triangles between points, so that no point lies in the circle around another triangle. Coordinates are
+/// whole numbers, so every decision is exact and no input can leave a hole or turn a triangle over.
+namespace bm.delaunay
+
+/// Larger coordinates could overflow the circle test.
+pub const MOST: i64 = 8192
+
+@derive(Copy, std.Eq, std.Hash)
+pub struct Spot { x: i64, y: i64 }
+
+priv struct Net {
+    at: Vec<Spot>
+    /// Three corners for each triangle, all turning the same way.
+    v: Vec<u32>
+    /// The triangle across from each corner, or -1.
+    n: Vec<i32>
+}
+
+/// Twice the area of `a, b, c`, above zero when they turn the way that triangles here do.
+@inline
+priv fn turn(a: Spot, b: Spot, c: Spot) -> i64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+/// Whether `p` lies inside the circle around triangle `t`.
+priv fn Net.holds(m: Net, t: u64, p: Spot) -> bool {
+    let (a, b, c) = (m.at[m.v[t * 3].to_u64()], m.at[m.v[t * 3 + 1].to_u64()], m.at[m.v[t * 3 + 2].to_u64()])
+    let (ax, ay, bx, by, cx, cy) = (a.x - p.x, a.y - p.y, b.x - p.x, b.y - p.y, c.x - p.x, c.y - p.y)
+    let (a2, b2, c2) = (ax * ax + ay * ay, bx * bx + by * by, cx * cx + cy * cy)
+    a2 * (bx * cy - by * cx) - b2 * (ax * cy - ay * cx) + c2 * (ax * by - ay * bx) > 0
+}
+
+/// Walks from triangle `t` to the one that `p` lies in.
+priv fn Net.find(m: Net, t: u64, p: Spot) -> u64 {
+    let at = t
+    // Such a walk never meets a triangle twice.
+    for _ in 0..m.v.len() / 3 + 1 {
+        let next: i32 = -1
+        for k in 0..3u64 {
+            let a = m.at[m.v[at * 3 + (k + 1) % 3].to_u64()]
+            let b = m.at[m.v[at * 3 + (k + 2) % 3].to_u64()]
+            if turn(a, b, p) < 0 { next = m.n[at * 3 + k]; break }
+        }
+        if next < 0 { return at }
+        at = next.to_u64()
+    }
+    at
+}
+
+/// The triangles over `points`, which must be different and within 0 to `MOST`. Neighbours in the list are
+/// best neighbours in the plane too. Triangles on the hull can be missing where it is nearly straight.
+pub fn triangles(points: Vec<Spot>) -> Vec<(u32, u32, u32)> {
+    let far = MOST + 1
+    let m = Net {
+        at: [Spot { x: -far, y: -far }, Spot { x: 2 * far, y: -far }, Spot { x: 2 * far, y: 2 * far }, Spot { x: -far, y: 2 * far }],
+        v: [0, 1, 2, 0, 2, 3], n: [-1, 1, -1, -1, -1, 0],
+    }
+    let total = points.len() + 4
+    // For the triangles that are made around a new point: the one whose old edge starts, or ends, at a corner.
+    let (starts, ends): (Vec<u32>, Vec<u32>) = (Vec.filled(total, 0), Vec.filled(total, 0))
+    // The point that last opened each triangle.
+    let open: Vec<u32> = [0, 0]
+    let last: u64 = 0
+    let stack: Vec<u64> = []
+    let inside: Vec<u64> = []
+    let edges: Vec<(u32, u32, i32)> = []
+    for i in 0..points.len() {
+        let p = points[i]
+        let id = m.at.len().to_u32()
+        m.at.push(p)
+        inside.clear()
+        edges.clear()
+        stack.clear()
+        let first = m.find(last, p)
+        stack.push(first)
+        open[first] = id
+        while stack.len() > 0 {
+            let t = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            inside.push(t)
+            for k in 0..3u64 {
+                let o = m.n[t * 3 + k]
+                if o >= 0 {
+                    if open[o.to_u64()] == id { continue }
+                    if m.holds(o.to_u64(), p) {
+                        open[o.to_u64()] = id
+                        stack.push(o.to_u64())
+                    }
+                }
+            }
+        }
+        for t in inside {
+            for k in 0..3u64 {
+                let o = m.n[t * 3 + k]
+                if o >= 0 && open[o.to_u64()] == id { continue }
+                edges.push((m.v[t * 3 + (k + 1) % 3], m.v[t * 3 + (k + 2) % 3], o))
+            }
+        }
+        // There are two more edges than triangles were opened. The new triangles take the old places first.
+        for e in 0..edges.len() {
+            let t = if e < inside.len() { inside[e] } else {
+                for _ in 0..3u64 { m.v.push(0); m.n.push(-1) }
+                open.push(0)
+                m.v.len() / 3 - 1
+            }
+            let (a, b, o) = edges[e]
+            // The triangle across keeps its two corners of the edge, so it is found by them.
+            if o >= 0 {
+                let q = o.to_u64()
+                for k in 0..3u64 { if m.v[q * 3 + (k + 1) % 3] == b && m.v[q * 3 + (k + 2) % 3] == a { m.n[q * 3 + k] = t.to_i32() } }
+            }
+            m.v[t * 3] = a
+            m.v[t * 3 + 1] = b
+            m.v[t * 3 + 2] = id
+            m.n[t * 3 + 2] = o
+            starts[a.to_u64()] = t.to_u32()
+            ends[b.to_u64()] = t.to_u32()
+            last = t
+        }
+        for e in 0..edges.len() {
+            let (a, b, _) = edges[e]
+            let t = starts[a.to_u64()].to_u64()
+            m.n[t * 3] = starts[b.to_u64()].to_i32()
+            m.n[t * 3 + 1] = ends[a.to_u64()].to_i32()
+        }
+    }
+    let out: Vec<(u32, u32, u32)> = []
+    for t in 0..m.v.len() / 3 {
+        let (a, b, c) = (m.v[t * 3], m.v[t * 3 + 1], m.v[t * 3 + 2])
+        if a >= 4 && b >= 4 && c >= 4 { out.push((a - 4, b - 4, c - 4)) }
+    }
+    out
+}

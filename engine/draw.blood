@@ -31,7 +31,8 @@ pub enum Item {
         blend: bm.spec.Blend
     }
     /// A mesh by its rig and part, with its vertices already placed.
-    Mesh { rig: u32, part: u32, points: Vec<bm.num.Vec2>, paint: Option<Paint>, tone: Tone, blend: bm.spec.Blend }
+    /// `texels` is how many pixels of its picture one canvas pixel spans, or 0 to read the picture as it is.
+    Mesh { rig: u32, part: u32, points: Vec<bm.num.Vec2>, paint: Option<Paint>, tone: Tone, blend: bm.spec.Blend, texels: f64 }
     /// Brush marks. One stroke never covers more than its own opacity.
     Dabs { dabs: Vec<bm.brush.Dab>, tf: svg.Transform, brush: bm.brush.Look, rgba: u32 }
     Push { group: Group }
@@ -335,13 +336,13 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
         .Mesh { mesh } => {
             let data = p.rigs[actor.rig.to_u64()]
             let points: Vec<bm.num.Vec2> = Vec.with_capacity(mesh.vertices.len())
-            for v in 0..mesh.vertices.len() {
-                let q = bm.eval.mesh_point(rig, data, a, mesh, v)
-                let s = w.screen.apply(q.x, q.y)
-                points.push(bm.num.vec2(s.x, s.y))
+            bm.eval.mesh_points(rig, data, a, w.part, mesh, mut points)
+            for i in 0..points.len() {
+                let s = w.screen.apply(points[i].x, points[i].y)
+                points[i] = bm.num.vec2(s.x, s.y)
             }
             let paint: Option<Paint> = if mesh.fill is .Some(c) { .Some(paint_of(c, palette, w.tone)) } else { .None }
-            out.push(.Mesh { rig: actor.rig, part: w.part.to_u32(), points, paint, tone: w.tone, blend: w.blend })
+            out.push(.Mesh { rig: actor.rig, part: w.part.to_u32(), points, paint, tone: w.tone, blend: w.blend, texels: texels(mesh) / bm.num.max(0.000001, a.scale * scale_of(w.screen)) })
         }
         .Polygon { bones, fill, rule } => {
             out.push(.Fill {
@@ -357,6 +358,22 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
         .Clip { .. } | .Point { .. } => {}
     }
 }
+
+/// How many pixels of its picture a mesh spans at rest for each pixel of the rig. All pieces of a figure have the
+/// same number, whatever their pose, so they are reduced alike and no line shows between them. Meshes with
+/// plain blending came before this, and keep their look.
+priv fn texels(m: bm.model.Mesh) -> f64 {
+    if !m.volume || m.uvs.is_empty() { return 0.0 }
+    let (from, to) = (0.0f64, 0.0f64)
+    for t in m.triangles {
+        let (a, b, c) = (t.a.to_u64(), t.b.to_u64(), t.c.to_u64())
+        from += area(m.uvs[a], m.uvs[b], m.uvs[c])
+        to += area(m.vertices[a], m.vertices[b], m.vertices[c])
+    }
+    (bm.num.sqrt0(bm.num.div_or(from, to, 0.0)) * 32.0).round() / 32.0
+}
+
+priv fn area(a: bm.num.Vec2, b: bm.num.Vec2, c: bm.num.Vec2) -> f64 { bm.num.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) }
 
 /// How many drawing steps a part makes, as far as fading it needs to know.
 priv fn overlaps(a: bm.model.Attachment) -> bool {

@@ -79,11 +79,12 @@ priv fn skin_of(rig: bm.model.Rig, part: u64, set: u32) -> Option<str> {
     .Some("default")
 }
 
-pub fn report(p: bm.eval.Prepared, tick: u64) -> Report {
-    let f = bm.eval.Frame.new()
+/// `f` is room for the frame, which many ticks can share. With `only`, the report is about that actor.
+pub fn report(p: bm.eval.Prepared, tick: u64, only: Option<u64>, mut f: bm.eval.Frame) -> Report {
     bm.eval.frame(p, tick.to_f64(), mut f)
     let actors: Vec<Actor> = []
     for i in 0..p.model.actors.len() {
+        if only is .Some(k) && k != i { continue }
         let m = p.model.actors[i]
         let rig = p.model.rigs[m.rig.to_u64()]
         let a = f.actors[i]
@@ -140,6 +141,7 @@ pub fn report(p: bm.eval.Prepared, tick: u64) -> Report {
     }
     let order: Vec<Drawn> = []
     for d in bm.draw.order(p, f) {
+        if only is .Some(k) && d.actor.to_i64() != k.to_i64() { continue }
         let layer = p.model.layers[d.layer.to_u64()].id.clone()
         order.push(if d.effect >= 0 {
             Drawn { layer, actor: .None, slot: .None, effect: .Some(p.model.effects[d.effect.to_u64()].id.clone()) }
@@ -180,10 +182,25 @@ priv fn trail(p: bm.eval.Prepared, spec: str) -> Vec<Step> fails { bmcli.Failure
 
 pub fn pose(a: bmcli.Pose) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let p = bmcli.command.load(a.scene, a.lib)?
-    if a.frame >= p.model.duration.to_u64() {
-        fail bmcli.failure(bmcli.USAGE, "usage", "tick ${a.frame} is not in the scene, which has ticks 0 to ${p.model.duration - 1}")
+    if a.frame.is_some() == a.frames.is_some() { fail bmcli.failure(bmcli.USAGE, "usage", "say --frame N for one tick, or --frames A:B for many") }
+    let only = bmcli.command.actor(p, a.actor)?
+    let f = bm.eval.Frame.new()
+    if a.frame is .Some(tick) {
+        if tick >= p.model.duration.to_u64() {
+            fail bmcli.failure(bmcli.USAGE, "usage", "tick $tick is not in the scene, which has ticks 0 to ${p.model.duration - 1}")
+        }
+        let r = report(p, tick, only, mut f)
+        if a.trail is .Some(t) { r.trail = .Some(trail(p, t)?) }
+        return bmcli.command.say(std.json.encode(r))?
     }
-    let r = report(p, a.frame)
-    if a.trail is .Some(t) { r.trail = .Some(trail(p, t)?) }
-    bmcli.command.say(std.json.encode(r))?
+    let (from, to) = bmcli.command.ticks(p, a.frames)?
+    let steps: Option<Vec<Step>> = if a.trail is .Some(t) { .Some(trail(p, t)?) } else { .None }
+    // Written tick by tick, because all of a long scene is large.
+    let head = "{\"fps\":${p.model.fps},\"width\":${p.model.width},\"height\":${p.model.height},\"from\":$from,\"to\":$to,\"trail\":${std.json.encode(steps)},\"frames\":["
+    bmcli.command.say(head)?
+    for t in from..to {
+        let one = std.json.encode(report(p, t, only, mut f))
+        bmcli.command.say(if t + 1 < to { "$one," } else { one })?
+    }
+    bmcli.command.say("]}")?
 }

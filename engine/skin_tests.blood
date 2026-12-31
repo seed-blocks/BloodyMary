@@ -1,0 +1,183 @@
+/// Meshes that bend with bones: the width of a joint, and pieces of a mesh in slots of their own.
+namespace bm.skin_tests
+
+/// An arm of two bones of 60 along x, 24 wide, with a pair of vertices every 5 pixels. The weights run
+/// from one bone to the other within 25 pixels of the elbow at 60.
+fn arm(skin: str, rig: str, keys: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let (verts, weights, tris) = ("", "", "")
+    for i in 0..25u64 {
+        let x = i.to_f64() * 5.0
+        let w = bm.num.unit((x - 35.0) / 50.0)
+        let mark = if i == 0 { "" } else { "," }
+        verts = "$verts$mark[$x,-12],[$x,12]"
+        let one = "[{\"bone\":\"a\",\"weight\":${1.0 - w}},{\"bone\":\"b\",\"weight\":$w}]"
+        weights = "$weights$mark$one,$one"
+        if i > 0 { tris = "$tris${if i == 1 { "" } else { "," }}[${i * 2 - 2},${i * 2 - 1},${i * 2}],[${i * 2 - 1},${i * 2 + 1},${i * 2}]" }
+    }
+    let shape = "{\"type\":\"mesh\",\"skin\":\"$skin\",\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"vertices\":[$verts],\"triangles\":[$tris],\"weights\":[$weights]}"
+    let text = "{\"canvas\":{\"width\":400,\"height\":400},\"duration\":99,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"length\":60},{\"id\":\"b\",\"parent\":\"a\",\"length\":60,\"stretch\":{\"min\":1,\"max\":2}}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":$shape}]$rig}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$keys]}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for x in c.notes { let _ = dbg("${x.path}: ${x.message}") }
+    let .Some(m) = move c.model else { assert false; return arm(skin, rig, keys)? }
+    bm.eval.prepare(move m)
+}
+
+fn points(p: bm.eval.Prepared, t: f64) -> Vec<bm.num.Vec2> {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let out: Vec<bm.num.Vec2> = []
+    if p.model.rigs[0].parts[0].attachment is .Mesh { mesh } { bm.eval.mesh_points(p.model.rigs[0], p.rigs[0], f.actors[0], 0, mesh, mut out) }
+    out
+}
+
+/// The least and the most width across the arm.
+fn widths(q: Vec<bm.num.Vec2>) -> (f64, f64) {
+    let (lo, hi) = (1.0e9f64, 0.0f64)
+    for i in 0..q.len() / 2 {
+        let d = q[i * 2].dist(q[i * 2 + 1])
+        lo = bm.num.min(lo, d)
+        hi = bm.num.max(hi, d)
+    }
+    (lo, hi)
+}
+
+test "an elbow bent far keeps its width with volume, and collapses without" {
+    for angle in [90i64, 130, -130] {
+        let keys = "{\"t\":0,\"x\":200,\"y\":200,\"bones\":{\"b\":{\"angle\":$angle}}}"
+        let (lo, hi) = widths(points(arm("volume", "", keys)?, 0.0))
+        assert lo > 23.5 && hi < 24.5
+        let (thin, _) = widths(points(arm("linear", "", keys)?, 0.0))
+        assert thin < if angle == 90 { 17.5 } else { 10.5 }
+    }
+}
+
+test "volume follows size, mirror, whole turns, ik and springs" {
+    // Twice the size, mirrored and turned: the same widths, twice over.
+    let (lo, hi) = widths(points(arm("volume", "", "{\"t\":0,\"scale\":2,\"flip_x\":true,\"rotation\":200,\"bones\":{\"a\":{\"angle\":170},\"b\":{\"angle\":130}}}")?, 0.0))
+    assert lo > 47.0 && hi < 49.0
+    // The hand of an arm on a target is at the target, and the elbow is whole.
+    let ik = ",\"ik\":[{\"id\":\"h\",\"tip\":\"b\",\"bend\":1}]"
+    let q = points(arm("volume", ik, "{\"t\":0,\"x\":200,\"y\":200,\"ik\":{\"h\":{\"x\":230,\"y\":240}}}")?, 0.0)
+    assert q[48].lerp(q[49], 0.5).dist(bm.num.vec2(230.0, 240.0)) < 0.01
+    let (thin, _) = widths(q)
+    assert thin > 23.5
+    // A spring moves the end of the mesh with its bone at every tick, without a jump.
+    let p = arm("volume", ",\"springs\":[{\"id\":\"s\",\"bones\":[\"b\"],\"stiffness\":0.1,\"gravity\":1}]", "{\"t\":0,\"x\":100,\"y\":100},{\"t\":20,\"x\":260}")?
+    let before = points(p, 0.0)
+    for t in 1..60u64 {
+        let now = points(p, t.to_f64())
+        let (least, _) = widths(now)
+        assert least > 23.0
+        for i in 0..now.len() { assert now[i].dist(before[i]) < 40.0 }
+        before = now
+    }
+}
+
+test "volume stretches a bone lengthwise only" {
+    let q = points(arm("volume", "", "{\"t\":0,\"bones\":{\"b\":{\"length\":90,\"angle\":90}}}")?, 0.0)
+    assert q[48].lerp(q[49], 0.5).dist(bm.num.vec2(60.0, 90.0)) < 0.001
+    assert bm.num.abs(q[48].dist(q[49]) - 24.0) < 0.001
+}
+
+test "a joint with a limit turns the way that its limit allows, also past half a turn" {
+    // From rest at 0 to 200 degrees within 0 to 220: the middle of the elbow has made half of that turn.
+    let text = "{\"t\":0,\"turn\":\"exact\",\"bones\":{\"b\":{\"angle\":0}}},{\"t\":98,\"bones\":{\"b\":{\"angle\":196}}}"
+    let s = bm.spec.parse("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":99,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"length\":60},{\"id\":\"b\",\"parent\":\"a\",\"length\":60,\"limit\":{\"min\":0,\"max\":220}}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":{\"type\":\"mesh\",\"skin\":\"volume\",\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"vertices\":[[60,-12],[60,12],[100,0]],\"triangles\":[[0,1,2]],\"weights\":[[{\"bone\":\"a\",\"weight\":0.5},{\"bone\":\"b\",\"weight\":0.5}],[{\"bone\":\"a\",\"weight\":0.5},{\"bone\":\"b\",\"weight\":0.5}],[{\"bone\":\"b\",\"weight\":1}]]}}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$text]}]}")?
+    let .Some(m) = move bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let last = points(p, 0.0)[0]
+    for t in 1..99u64 {
+        let q = points(p, t.to_f64())[0]
+        assert q.dist(last) < 0.5
+        last = q
+    }
+    // Half of 196 degrees, about the elbow at 60, 0.
+    assert last.dist(bm.num.vec2(60.0 + 12.0 * std.f64.sin(bm.num.rad(98.0)), -12.0 * std.f64.cos(bm.num.rad(98.0)))) < 0.001
+}
+
+/// A trunk that stands at x 40 to 100 and an arm that starts in it at x 80 and points right to 180: one mesh of
+/// squares of 10, with a picture that is different at every pixel.
+fn figure(extra: str) -> str {
+    let (verts, uvs, weights, tris) = ("", "", "", "")
+    let count: u64 = 0
+    let ids: Map<str, u64> = Map.new()
+    for cell in 0..15u64 * 14 {
+        let (cx, cy) = (cell % 14, cell / 14)
+        // The trunk is 6 squares wide and 15 high, and the arm 3 high.
+        if !(cx < 6 || (cy >= 3 && cy < 6)) { continue }
+        let k: Vec<u64> = []
+        for (dx, dy) in [(0u64, 0u64), (1, 0), (1, 1), (0, 1)] {
+            let (x, y) = ((cx + dx) * 10 + 40, (cy + dy) * 10 + 20)
+            let id = "$x $y"
+            if ids.lookup(id) is .None {
+                let w = if y >= 50 && y <= 80 { bm.num.unit((x.to_f64() - 70.0) / 40.0) } else { 0.0 }
+                let mark = if count == 0 { "" } else { "," }
+                verts = "$verts$mark[$x,$y]"
+                uvs = "$uvs$mark[${x.to_f64() / 200.0},${y.to_f64() / 200.0}]"
+                weights = "$weights$mark[{\"bone\":\"trunk\",\"weight\":${1.0 - w}},{\"bone\":\"arm\",\"weight\":$w}]"
+                ids.insert(id.clone(), count)
+                count += 1
+            }
+            k.push(ids.lookup(id) ?? 0)
+        }
+        tris = "$tris${if tris.is_empty() { "" } else { "," }}[${k[0]},${k[1]},${k[2]}],[${k[0]},${k[2]},${k[3]}]"
+    }
+    let mesh = "{\"type\":\"mesh\",\"skin\":\"volume\",\"asset\":\"a\",\"vertices\":[$verts],\"uvs\":[$uvs],\"triangles\":[$tris],\"weights\":[$weights]}"
+    "{\"canvas\":{\"width\":200,\"height\":200},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"a\",\"type\":\"image\",\"path\":\"a.png\"},{\"id\":\"b\",\"type\":\"image\",\"path\":\"b.png\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"trunk\",\"x\":70,\"y\":170,\"length\":130,\"angle\":-90},{\"id\":\"arm\",\"parent\":\"trunk\",\"x\":-25,\"y\":20,\"length\":90,\"angle\":90}],\"slots\":[{\"id\":\"body\",\"bone\":\"trunk\",\"shape\":$mesh}$extra]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0},{\"t\":8,\"bones\":{\"arm\":{\"angle\":200}}}]}]}"
+}
+
+/// A picture without a hole: a slope of colour from side to side and from top to bottom.
+fn slope(blue: u8) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for i in 0..200u64 * 200 { px.push((i % 200).to_u8()); px.push((i / 200).to_u8()); px.push(blue); px.push(255) }
+    let .Some(png) = (try image.png_encode(image.Image { w: 200, h: 200, pixels: px })).ok() else { return [] }
+    png.clone()
+}
+
+fn drawn(extra: str, t: f64) -> Vec<u8> fails { std.json.Bad, svg.Error } {
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("a", slope(0))
+    files.insert("b", slope(200))
+    let c = bm.check.compile(bm.spec.parse(figure(extra))?, bm.check.Assets { files })
+    for x in c.notes { let _ = dbg("${x.path}: ${x.message}") }
+    let .Some(m) = move c.model else { assert false; return [] }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 200, 200)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+const ARM: str = ",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"body\",\"bones\":[\"arm\"]}}"
+
+test "a piece at rest leaves the picture as it was, with no line where it joins" {
+    assert drawn(ARM, 0.0)? == drawn("", 0.0)?
+}
+
+test "a piece lies over what is between it and its mesh, and the mesh draws the shoulder once more" {
+    let bar = ",{\"id\":\"bar\",\"bone\":\"trunk\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 -200H200V200H0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#0000ff\"}}]}}"
+    let px = drawn("$bar$ARM", 0.0)?
+    // The bar hides the trunk, the arm hides the bar.
+    assert px[(100 * 200 + 60) * 4 + 2] == 255 && px[(65 * 200 + 140) * 4 + 2] == 0
+    // Turned into the trunk, every pixel of the arm is there: no hole and no piece left behind.
+    let bent = drawn(ARM, 8.0)?
+    for y in 0..200u64 { for x in 45..95u64 { if y > 25 && y < 165 { assert bent[(y * 200 + x) * 4 + 3] == 255 } } }
+    assert bent[(65 * 200 + 160) * 4 + 3] == 0
+}
+
+test "a piece can show another picture, with bones or of all that is left" {
+    let px = drawn(",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"body\",\"bones\":[\"arm\"],\"asset\":\"b\"}}", 0.0)?
+    assert px[(65 * 200 + 150) * 4 + 2] == 200 && px[(65 * 200 + 50) * 4 + 2] == 0
+    // All of the mesh in another picture, still without its arm.
+    let all = drawn("$ARM,{\"id\":\"coat\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"body\",\"asset\":\"b\"}}", 0.0)?
+    assert all[(65 * 200 + 150) * 4 + 2] == 0 && all[(65 * 200 + 50) * 4 + 2] == 200
+}
+
+test "a piece that cannot be is found where it is written" {
+    let c = bm.check.compile(bm.spec.parse(figure(",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"SLOT\",\"bones\":[\"arm\"]}}"))?, bm.check.Assets.none())
+    assert c.notes.any({ x => x.path == "/rigs/0/slots/1/shape/of" && x.code == .UnknownRef })
+}
