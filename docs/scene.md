@@ -326,7 +326,7 @@ Ticks from the start of each action to its moments, at 24 frames a second, witho
 | `hit` | | 2 | 10 | 27 |
 | `get_up` | | 22 | 30 | 46 |
 
-Every action also has `start`. `jump` has `takeoff` (9), `apex` (18) and `land` (27), `dash` has `takeoff` and `land`, `idle` only `start` and `end`, and `move` has `settle`, `arrive` and `end`.
+Every action also has `start`. Gestures have `start`, `settle` and `end`, and take a little longer or shorter from one actor to the next. `jump` has `takeoff` (9), `apex` (18) and `land` (27), `dash` has `takeoff` and `land`, `idle` only `start` and `end`, and `move` has `settle`, `arrive` and `end`.
 
 ### Animals
 
