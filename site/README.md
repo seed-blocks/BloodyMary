@@ -4,7 +4,7 @@ The page is static and made with [Astro](https://astro.build). It loads nothing 
 
 ```sh
 site/make.sh                                        # builds everything into out/site
-site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json 36  # the same, with a new film; its captions are the lines of SCENE, its still is second 36
+site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new film; its captions are the lines of SCENE, its still is second 81
 examples/site/hero.sh                               # draws the first screen and the paper again
 ```
 
@@ -22,6 +22,6 @@ To look at it while you work: `cd site && npm run dev`.
 
 ## Deploy
 
-1. Run `site/make.sh film ...` once: git does not keep the two films. A file may weigh 25 MiB at most.
+1. Run `site/make.sh film ...` once: git does not keep the films. A file may weigh 25 MiB at most.
 2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https and parts of videos (`node --test worker/*.test.mjs`). Neither holds a secret.
 3. There, switch off "Block AI bots" and the managed `robots.txt`: both would shut out the only visitors that matter.

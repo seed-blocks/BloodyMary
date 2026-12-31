@@ -31,11 +31,12 @@ cp brand/png/icon-180.png "$to/apple-touch-icon.png"
 cp brand/png/card-1200.png "$to/card.png"
 
 if [ "${1:-}" = film ]; then
-  # A file of the site may weigh 25 MiB at most, so the rate has a ceiling
+  # A file of the site may weigh 25 MiB at most, so the rate has a ceiling. AV1 is for whoever can play it, at half the weight
   for shape in film film-phone; do
-    from="$wide" size=1920:1080 still=1280
-    if [ $shape = film-phone ]; then from="$phone" size=1080:1920 still=720; fi
-    ffmpeg -v error -y -i "$from" -vf "scale=$size:flags=lanczos" -c:v libx264 -preset slow -crf 25 -maxrate 1700k -bufsize 5000k -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart "$to/$shape.mp4"
+    from="$wide" size=1920:1080 still=1280 rate=1900k
+    if [ $shape = film-phone ]; then from="$phone" size=720:1280 still=720 rate=850k; fi
+    ffmpeg -v error -y -i "$from" -vf "scale=$size:flags=lanczos" -c:v libx264 -preset slow -crf 26 -maxrate $rate -bufsize 5000k -pix_fmt yuv420p -c:a aac -b:a 112k -movflags +faststart "$to/$shape.mp4"
+    SVT_LOG=1 ffmpeg -v error -y -i "$from" -vf "scale=$size:flags=lanczos,format=yuv420p10le" -c:v libsvtav1 -preset 4 -crf 50 -g 240 -svtav1-params tune=0 -c:a aac -b:a 112k -movflags +faststart "$to/$shape-av1.mp4"
     ffmpeg -v error -y -ss "$second" -i "$from" -frames:v 1 -vf "scale=$still:-2" out/still.png
     cwebp -quiet -q 50 -m 6 out/still.png -o "$to/$shape.webp"
   done
@@ -50,7 +51,7 @@ ASTRO_TELEMETRY_DISABLED=1 npx astro build
 cd ..
 find out/site -name .DS_Store -exec rm {} +
 python3 -B site/make.py policy out/site
-for shape in film film-phone; do
+for shape in film film-av1 film-phone film-phone-av1; do
   [ -f "$to/$shape.mp4" ] || echo "site/make.sh: there is no $shape.mp4 yet: run site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json SECOND" >&2
 done
 find out/site -size +25M -exec echo "site/make.sh: too large to deploy:" {} \; >&2

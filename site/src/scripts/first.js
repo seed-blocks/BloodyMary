@@ -50,3 +50,9 @@ tall.addEventListener("change", roll);
 calm.addEventListener("change", roll);
 document.addEventListener("visibilitychange", go);
 new IntersectionObserver(([e]) => { seen = e.isIntersecting; go(); }).observe(living);
+
+// The still of the film further down waits until somebody scrolls or sees it.
+const later = document.querySelector(".film video");
+const near = () => later.classList.add("near");
+addEventListener("scroll", near, { once: true, passive: true });
+new IntersectionObserver(([e], self) => { if (e.isIntersecting) { near(); self.disconnect(); } }).observe(later);
