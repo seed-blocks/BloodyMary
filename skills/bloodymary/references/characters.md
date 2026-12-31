@@ -11,6 +11,7 @@ Contents: [Make one](#make-one) · [Move](#move) · [Gestures](#gestures) · [Fa
 ```
 
 - `cast` draws somebody from a kind and a seed; `docs/scene.md`, The short way, lists kinds, hair, clothes, builds, places, looks and shots. Keep the seed to have the same person in the next film.
+- **Age and build make the person.** `"age": "old"` on any kind, `"build": "round"`, `"wear": "overcoat"`, `"extra": ["beanie", "peg_leg"]`, `"hair": "plait"`, `"big_beard"`: ask for them before you draw anything by hand. A part drawn by hand breaks in motion.
 - Whoever talks to us and stays is built from the front (`"view": "front"`), close when alone. `"view": "side"` for profile.
 - `"prop": "chair"` makes an actor a thing, `"holds": "book"` puts one in the hand, and `ahead` starts an actor in the middle of what it does.
 - A ball, a cup, a hat in the air: `"flights"` on the thing and the shot `flight`; `examples/studio/trick.json` has a flick, a volley and a goal.
@@ -54,11 +55,22 @@ They go on top of a `move` when their `start` lies inside it.
 | `talk phone type` | go on for `duration`; `talk` beats time with the hands |
 | `laugh cry gasp tremble` | bring their face along |
 | `bow cheer push pull throw catch drink carry` | whole body |
+| `reach` | `at` a place, with `busy` for work there (cutting, painting) or `take` for a thing; `"give": "boy"` hands over what is held |
+| `read stare` | reads what is in the hand; stops and looks at us |
+| `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
 | `sit kneel lean pose` | stay until the next move; the seat is 0.45 leg lengths behind and half a leg high |
 
 `intensity` 0 to 2 sets the size. For someone who explains, alternate `talk` with one clear gesture for each sentence, and bind it: `{"type": "point", "start": "price+4", "at": {"actor": "card"}}`. A gesture on every word looks nervous.
 
 Who faces the camera should `wave` with `"hand": "b"`: the near hand crosses in front of the face.
+
+## The decisive moment
+
+- Show the act itself: the hand on the handle (`reach`), the cut, the catch (`hang`). Never put smoke, a dissolve or a cut in its place.
+- Time what follows by the act: `"start": "open.contact+8"`.
+- After a surprise hold everybody still for a second (`stare`, or a face alone). The laugh is there, not in the next gag.
+- Three beats read better than one long one: see it, do it, feel it. Give each its own face key.
+- Things hidden by the dark must be `visible: false`, or a dark layer shows them faintly and gives the joke away.
 
 ## Face, gaze, mood, hands
 
