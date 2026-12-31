@@ -94,7 +94,7 @@ Each entry is `"lib:ID"` (the newest version), `"lib:ID@2"` (always that one), `
 - A **pack** is a JSON file with any of `rigs, assets, folders, layers, paths, beats, motions`, and an `about` line. It can `use` other packs. A scene works as a pack too: the rest of it is left out.
 - `rigs`, `assets` and the other lists take only what they name, with what that stands on. `as` goes before every name of the pack.
 - Two items with one name are a `duplicate_id`, and the note names both files. With `override`, what is named already wins over this pack.
-- Paths count from the file that names them. A pack, and what it names, must be below the scene's folder, or in the library.
+- Paths count from the file that names them. A scene can name its own assets anywhere, and packs below its folder. A pack can name only what is below its own folder, and an item of the library only what is in the library. Links are followed first, so a link cannot lead out.
 - Layers of a pack lie behind those of the scene.
 - A note about something in a pack has a `file`, and its `path` points into that file.
 
@@ -131,7 +131,7 @@ bm lib add city.json --name city/street --about "A street at night"   # the file
 bm lib rm hero@1 && bm lib gc
 ```
 
-`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. Adding a changed item makes the next version, so write `@2` where a scene must never change.
+`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
 
 `bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
 
