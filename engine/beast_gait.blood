@@ -1,0 +1,522 @@
+/// How animals go: which foot lands when, and what the trunk, neck and tail do meanwhile.
+/// Phases count one cycle from the landing of the first hind foot. Lengths are leg lengths.
+namespace bm.beast
+
+/// How an animal holds itself. Angles are degrees from the rest pose.
+@derive(Copy)
+pub struct Pose {
+    /// The body forward of its feet, in leg lengths.
+    dx: f64 = 0.0
+    /// Height of the croup and of the withers, as shares of their height at rest.
+    croup: f64 = 1.0
+    withers: f64 = 1.0
+    /// What stays in place as the trunk turns: 0 the croup, 1 the withers.
+    pin: f64 = 0.5
+    /// The back rounds up, or hollows below zero.
+    flex: f64 = 0.0
+    /// Turns the trunk nose down, on a body with one pair of legs or none to tell its pitch.
+    tilt: f64 = 0.0
+    /// The neck and the head down, whatever the trunk does.
+    neck: f64 = 0.0
+    head: f64 = 0.0
+    jaw: f64 = 0.0
+    /// The root of the tail up, and the curl of the rest.
+    tail: f64 = 0.0
+    curl: f64 = 0.0
+    /// Ears back.
+    ear: f64 = 0.0
+    /// The head about its own length.
+    roll: f64 = 0.0
+    /// Wings: 0 down, 90 level, 180 up; and how far they are spread.
+    wing: f64 = 0.0
+    spread: f64 = 0.0
+}
+
+const FIELDS: u64 = 15
+const DX: u64 = 0
+const CROUP: u64 = 1
+const WITHERS: u64 = 2
+const FLEX: u64 = 4
+const TILT: u64 = 5
+const NECK: u64 = 6
+const HEAD: u64 = 7
+const TAIL: u64 = 9
+const CURL: u64 = 10
+const EAR: u64 = 11
+const WING: u64 = 13
+
+pub fn Pose.list(p: Pose) -> [f64; 15] {
+    [p.dx, p.croup, p.withers, p.pin, p.flex, p.tilt, p.neck, p.head, p.jaw, p.tail, p.curl, p.ear, p.roll, p.wing, p.spread]
+}
+
+pub fn Pose.of(v: [f64; 15]) -> Pose {
+    Pose {
+        dx: v[0], croup: v[1], withers: v[2], pin: v[3], flex: v[4], tilt: v[5], neck: v[6], head: v[7], jaw: v[8],
+        tail: v[9], curl: v[10], ear: v[11], roll: v[12], wing: v[13], spread: v[14],
+    }
+}
+
+fn mix(a: Pose, b: Pose, w: f64) -> Pose {
+    let (u, v) = (a.list(), b.list())
+    for i in 0..FIELDS { u[i] = bm.num.lerp(u[i], v[i], w) }
+    Pose.of(u)
+}
+
+/// One field that swings `n` times a cycle and is highest at `phase`.
+@derive(Copy)
+struct Wave { field: u64, size: f64, n: f64, phase: f64 }
+
+pub struct Gait {
+    /// Leg lengths a second, and leg lengths a cycle, at speed 1.
+    pace: f64
+    stride: f64
+    /// The share of the cycle that a hind and a fore foot is on the ground.
+    hind: f64
+    fore: f64
+    /// The phase at which each leg lands, in the order of the roles.
+    lands: Vec<f64>
+    /// How far ahead of its joint a foot is in the middle of its stance.
+    shift: f64
+    lift: f64
+    /// How far before or behind its place under the joint a foot may stand.
+    span: f64 = 0.62
+    mean: Pose
+    waves: Vec<Wave>
+}
+
+fn wave(field: u64, size: f64, n: f64, phase: f64) -> Wave { Wave { field, size, n, phase } }
+
+pub fn Gait.pose(g: Gait, phase: f64) -> Pose {
+    let v = g.mean.list()
+    for w in g.waves { v[w.field] += w.size * std.f64.cos(bm.num.TAU * w.n * (phase - w.phase)) }
+    Pose.of(v)
+}
+
+/// The timing of a style. `supple` is a back that folds like that of a dog or a cat, so its gallop
+/// leaves the ground twice a cycle, stretched and gathered. A stiff back leaves it once, gathered.
+pub fn gait(style: bm.spec.Style, supple: bool, lead: bm.spec.Lead) -> Gait {
+    let g = match style {
+        .Walk | .March | .Hop => Gait {
+            pace: 1.75, stride: 1.55, hind: 0.64, fore: 0.63, lands: [0.25, 0.75, 0.0, 0.5], shift: 0.0, lift: 0.11,
+            mean: Pose { croup: 0.985, withers: 0.985, neck: 2.0, tail: 4.0 },
+            // Each end is highest over its own standing leg, so the two ends take turns. The nod is down
+            // just after a forefoot lands and up as the body vaults over it.
+            waves: [
+                wave(CROUP, 0.016, 2.0, 0.32), wave(WITHERS, 0.016, 2.0, 0.565), wave(NECK, 4.5, 2.0, 0.31), wave(HEAD, 2.0, 2.0, 0.36),
+                wave(FLEX, 1.5, 2.0, 0.0), wave(TAIL, 3.0, 1.0, 0.2), wave(CURL, 3.0, 1.0, 0.45),
+            ],
+        },
+        .Trot | .Run => Gait {
+            pace: 4.1, stride: 2.5, hind: 0.4, fore: 0.41, lands: [0.5, 0.0, 0.0, 0.5], shift: -0.02, lift: 0.27,
+            mean: Pose { croup: 0.985, withers: 0.985, neck: -5.0, head: -2.0, tail: 16.0, ear: 6.0 },
+            waves: [
+                wave(CROUP, 0.032, 2.0, 0.46), wave(WITHERS, 0.036, 2.0, 0.47), wave(NECK, 2.0, 2.0, 0.24), wave(HEAD, 1.5, 2.0, 0.3),
+                wave(TAIL, 4.0, 2.0, 0.6), wave(EAR, 7.0, 2.0, 0.45),
+            ],
+        },
+        .Canter => Gait {
+            pace: 5.0, stride: 3.1, hind: 0.35, fore: 0.34, lands: [0.59, 0.3, 0.29, 0.0], shift: -0.03, lift: 0.3,
+            mean: Pose { croup: 0.99, withers: 0.995, flex: 2.0, neck: 0.0, tail: 20.0, ear: 10.0 },
+            waves: [
+                wave(CROUP, 0.05, 1.0, 0.72), wave(WITHERS, 0.055, 1.0, 0.2), wave(FLEX, if supple { 8.0 } else { 4.0 }, 1.0, 0.97),
+                wave(NECK, 7.0, 1.0, 0.72), wave(HEAD, 4.0, 1.0, 0.78), wave(TAIL, 9.0, 1.0, 0.85), wave(EAR, 6.0, 1.0, 0.2),
+            ],
+        },
+        .Gallop | .Sprint => if supple { Gait {
+            pace: 9.0, stride: 4.7, hind: 0.21, fore: 0.2, lands: [0.55, 0.45, 0.1, 0.0], shift: -0.04, lift: 0.34,
+            mean: Pose { croup: 0.95, withers: 0.95, flex: 6.0, neck: 16.0, head: -4.0, tail: 24.0, ear: 34.0 },
+            waves: [
+                wave(CROUP, 0.05, 1.0, 0.68), wave(WITHERS, 0.06, 1.0, 0.26), wave(FLEX, 36.0, 1.0, 0.89),
+                wave(NECK, 9.0, 1.0, 0.66), wave(HEAD, 6.0, 1.0, 0.72), wave(TAIL, 14.0, 1.0, 0.95), wave(CURL, 5.0, 1.0, 0.1),
+            ],
+        } } else { Gait {
+            pace: 8.4, stride: 4.3, hind: 0.25, fore: 0.24, lands: [0.43, 0.31, 0.12, 0.0], shift: -0.04, lift: 0.34,
+            mean: Pose { croup: 0.975, withers: 0.97, flex: 2.0, neck: 13.0, head: -6.0, tail: 34.0, ear: 30.0 },
+            waves: [
+                wave(CROUP, 0.045, 1.0, 0.62), wave(WITHERS, 0.05, 1.0, 0.12), wave(FLEX, 10.0, 1.0, 0.86),
+                wave(NECK, 8.0, 1.0, 0.55), wave(HEAD, 4.0, 1.0, 0.6), wave(TAIL, 8.0, 1.0, 0.8),
+            ],
+        } },
+        .Stalk | .Sneak => Gait {
+            pace: 0.6, stride: 1.15, hind: 0.74, fore: 0.73, lands: [0.25, 0.75, 0.0, 0.5], shift: 0.02, lift: 0.15,
+            mean: Pose { croup: 0.8, withers: 0.72, neck: 38.0, head: -6.0, tail: -26.0, curl: 2.0, ear: 4.0 },
+            waves: [
+                // The shoulder blades work in a low body, and the head stays level.
+                wave(CROUP, 0.02, 2.0, 0.37), wave(WITHERS, 0.024, 2.0, 0.615), wave(NECK, 1.2, 2.0, 0.35), wave(FLEX, 2.5, 2.0, 0.1),
+                wave(CURL, 5.0, 1.0, 0.3),
+            ],
+        },
+        .Bound => Gait {
+            pace: 5.2, stride: 3.4, hind: 0.27, fore: 0.23, lands: [0.54, 0.48, 0.03, 0.0], shift: -0.04, lift: 0.34,
+            mean: Pose { croup: 1.0, withers: 1.0, flex: 3.0, neck: 0.0, tail: 26.0, ear: 24.0 },
+            waves: [
+                wave(CROUP, 0.09, 1.0, 0.7), wave(WITHERS, 0.12, 1.0, 0.28), wave(FLEX, if supple { 34.0 } else { 9.0 }, 1.0, 0.92),
+                wave(NECK, 10.0, 1.0, 0.66), wave(HEAD, 6.0, 1.0, 0.72), wave(TAIL, 16.0, 1.0, 0.95),
+            ],
+        },
+    }
+    if lead is .Far && style is .Canter | .Gallop | .Sprint | .Bound {
+        g.lands = [g.lands[1], g.lands[0], g.lands[3], g.lands[2]]
+    }
+    g
+}
+
+/// The two legs of a bird: steps, or both feet at once.
+fn bird_gait(style: bm.spec.Style) -> Gait {
+    if style is .Hop | .Bound | .Run | .Gallop | .Sprint | .Canter {
+        return Gait {
+            pace: 2.6, stride: 1.25, hind: 0.42, fore: 0.42, lands: [0.0, 0.0], shift: 0.05, lift: 0.3,
+            mean: Pose { croup: 1.02, tilt: 2.0, neck: 0.0 },
+            waves: [wave(CROUP, 0.2, 1.0, 0.71), wave(TILT, 9.0, 1.0, 0.1), wave(NECK, 6.0, 1.0, 0.25), wave(TAIL, 9.0, 1.0, 0.1)],
+        }
+    }
+    Gait {
+        pace: 1.3, stride: 1.1, hind: 0.62, fore: 0.62, lands: [0.0, 0.5], shift: 0.0, lift: 0.22,
+        mean: Pose { croup: 0.98 },
+        // The head thrusts forward as a foot lifts and then waits for the body.
+        waves: [wave(CROUP, 0.02, 2.0, 0.31), wave(NECK, 13.0, 2.0, 0.1), wave(HEAD, 3.0, 2.0, 0.14), wave(TAIL, 3.0, 2.0, 0.3), wave(TILT, 2.0, 2.0, 0.0)],
+    }
+}
+
+/// Waves of steps that run forward along each side, the two sides half a cycle apart.
+fn wave_gait(legs: u64, style: bm.spec.Style) -> Gait {
+    let pairs = legs / 2
+    let quick = style is .Run | .Trot | .Gallop | .Sprint | .Canter | .Bound
+    let lands: Vec<f64> = []
+    for i in 0..legs {
+        let back = (pairs - 1 - i / 2).to_f64()
+        let at = back * (if quick { 0.42 } else { 0.28 }) + (i % 2).to_f64() * 0.5
+        lands.push(at - at.floor())
+    }
+    let duty = if quick { 0.55 } else { 0.68 }
+    Gait {
+        pace: if quick { 6.0 } else { 2.4 }, stride: if quick { 2.3 } else { 1.7 }, hind: duty, fore: duty, lands, shift: 0.0,
+        lift: 0.42, span: 0.95, mean: Pose { croup: if style is .Stalk | .Sneak { 0.75 } else { 0.97 } },
+        waves: [wave(CROUP, 0.015, 2.0, 0.2), wave(TILT, 1.2, 1.0, 0.1)],
+    }
+}
+
+/// One stand of a foot: the ticks it lands and leaves at, and its place on the canvas.
+@derive(Copy)
+pub struct Stand { on: f64, off: f64, x: f64 }
+
+/// Leg lengths a second gained in a second.
+const PUSH: f64 = 6.5
+
+const NEVER: f64 = 1.0e12
+
+/// One stretch at one style, in pixels and ticks.
+@derive(Copy)
+struct Leg { far: f64, v: f64, ramp: f64, cruise: f64 }
+
+/// A trip on foot from standing to standing, through one or more styles.
+pub struct Trip {
+    start: f64
+    x0: f64
+    /// Where it stops.
+    x1: f64
+    /// +1 to the right.
+    way: f64
+    face: f64
+    legs: Vec<Leg>
+    gaits: Vec<Gait>
+    /// What each gait adds to the common phase, so that one runs into the next with few feet out of step.
+    turns: Vec<f64>
+    /// The phase at which each leg lands in each gait, counted on from the gait before it.
+    lands: Vec<Vec<f64>>
+    energy: Vec<f64>
+    lean: Vec<f64>
+    brake: f64
+    /// The actor arrives, and the last foot is home.
+    arrives: f64
+    end: f64
+    phase: Vec<f64>
+    /// The most that it reaches, in pixels a tick.
+    top: f64
+    leg: f64
+    fps: f64
+    feet: Vec<Vec<Stand>>
+}
+
+/// Pixels gone while the speed goes smoothly from `a` to `b`, `u` of the way through `ticks`.
+fn ramp(a: f64, b: f64, ticks: f64, u: f64) -> f64 { ticks * (a * u + (b - a) * (u * u * u - u * u * u * u / 2.0)) }
+
+pub fn Trip.gone(p: Trip, t: f64) -> f64 {
+    let e = t - p.start
+    if e <= 0.0 { return 0.0 }
+    let (sum, before) = (0.0f64, 0.0f64)
+    for l in p.legs {
+        if l.ramp > 0.0 && e < l.ramp { return sum + ramp(before, l.v, l.ramp, e / l.ramp) }
+        sum += l.ramp * (before + l.v) / 2.0
+        e -= l.ramp
+        if e < l.cruise { return sum + l.v * e }
+        sum += l.v * l.cruise
+        e -= l.cruise
+        before = l.v
+    }
+    sum + if p.brake > 0.0 { ramp(before, 0.0, p.brake, bm.num.unit(e / p.brake)) } else { 0.0 }
+}
+
+pub fn Trip.x(p: Trip, t: f64) -> f64 { if t >= p.arrives { p.x1 } else { p.x0 + p.way * p.gone(t) } }
+
+/// Pixels a tick.
+pub fn Trip.speed(p: Trip, t: f64) -> f64 { bm.num.max(0.0, p.gone(t + 0.5) - p.gone(t - 0.5)) }
+
+/// The stretch at `t`, the one it comes from, and how much of the new one shows.
+fn Trip.styles(p: Trip, t: f64) -> (u64, u64, f64) {
+    let e = t - p.start
+    for i in 0..p.legs.len() {
+        let l = p.legs[i]
+        if e < l.ramp && i > 0 { return (i - 1, i, bm.num.smooth(e / l.ramp)) }
+        e -= l.ramp + l.cruise
+        if e < 0.0 { return (i, i, 1.0) }
+    }
+    (p.legs.len() - 1, p.legs.len() - 1, 1.0)
+}
+
+fn Trip.blend(p: Trip, t: f64, f: fn(Gait, u64) -> f64, leg: u64) -> f64 {
+    let (a, b, w) = p.styles(t)
+    bm.num.lerp(f(p.gaits[a], leg), f(p.gaits[b], leg), w)
+}
+
+/// How much of the full gait shows: none at a stand.
+pub fn Trip.amount(p: Trip, t: f64) -> f64 {
+    let pace = p.blend(t, { g, _ => g.pace }, 0) * p.leg / p.fps
+    bm.num.smooth(p.speed(t) / (0.6 * bm.num.max(0.000001, bm.num.min(pace, p.top))))
+}
+
+/// The part of `d` turns that is nearest to none.
+fn near(d: f64) -> f64 { d - (d + 0.5).floor() }
+
+/// The phase at which a leg lands, on the way from one gait to the next.
+fn Trip.landing(p: Trip, t: f64, leg: u64) -> f64 {
+    let (a, b, w) = p.styles(t)
+    bm.num.lerp(p.lands[a][leg], p.lands[b][leg], w)
+}
+
+fn Trip.duty(p: Trip, t: f64, hind: bool, leg: u64) -> f64 {
+    let full = if hind { p.blend(t, { g, _ => g.hind }, leg) } else { p.blend(t, { g, _ => g.fore }, leg) }
+    // At a crawl no gait can leave the ground.
+    bm.num.lerp(bm.num.max(0.64, full), full, p.amount(t))
+}
+
+/// Cycles a tick at `v` pixels a tick. Speed comes from longer steps and quicker ones in equal parts.
+fn cadence(pace: f64, stride: f64, duty: f64, span: f64, v: f64, leg: f64, fps: f64) -> f64 {
+    let speed = v * fps / leg
+    let own = pace / stride * bm.num.max(0.62, bm.num.sqrt0(speed / pace))
+    // A longer stride would pull the standing foot off the ground.
+    bm.num.min(0.4, bm.num.max(own, speed * duty / (1.8 * span)) / fps)
+}
+
+fn Trip.at(list: Vec<f64>, e: f64) -> f64 {
+    let n = list.len() - 1
+    if e <= 0.0 { return list[0] }
+    let i = e.floor().to_u64()
+    if i >= n { return list[n] }
+    bm.num.lerp(list[i], list[i + 1], e - i.to_f64())
+}
+
+/// What one stretch of a trip asks for.
+struct Wanted { to: f64, ticks: Option<f64>, speed: f64, gait: Gait, energy: f64, lean: f64 }
+
+/// Where a foot is as a trip begins, how far ahead of the root it stands at rest, and whether it is a hind one.
+@derive(Copy)
+struct Begin { x: f64, home: f64, hind: bool }
+
+/// Plans a trip from a stand. `stop` is the tick by which it has to have ended, wherever it is then.
+fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, feet: Vec<Begin>, leg: f64, fps: f64) -> Trip {
+    let p = Trip {
+        start, x0: x, x1: list[list.len() - 1].to, way: if list[list.len() - 1].to < x { -1.0 } else { 1.0 }, face, legs: [], gaits: [], turns: [], lands: [],
+        energy: [], lean: [], brake: 0.0, arrives: start, end: start, phase: [], top: 0.0, leg, fps, feet: [],
+    }
+    let from = x
+    let before: f64 = 0.0
+    let clock = start
+    let least = 0.25 * fps
+    for i in 0..list.len() {
+        let w = list[i]
+        let far = bm.num.abs(w.to - from)
+        let last = i + 1 == list.len()
+        let v = w.speed * w.gait.pace * leg / fps
+        let turn = 1.0 / cadence(w.gait.pace, w.gait.stride, w.gait.hind, w.gait.span, v, leg, fps)
+        // Slow gaits start within a step, fast ones gather speed over more than a cycle.
+        let gain = bm.num.abs(v - before) * fps / leg / PUSH * fps
+        let up = bm.num.max(bm.num.max(least, gain), turn * (if i > 0 { 1.5 } else if w.gait.pace * w.speed > 3.0 { 1.2 } else { 0.7 }))
+        let down = if last { bm.num.max(up, v * fps / leg / PUSH * fps) } else { 0.0 }
+        let l = Leg { far, v, ramp: up, cruise: 0.0 }
+        if w.ticks is .Some(d) {
+            l.ramp = bm.num.min(up, d / 3.0)
+            down = bm.num.min(down, d / 3.0)
+            l.v = bm.num.max(0.0001, (far - before * l.ramp / 2.0) / (d - l.ramp / 2.0 - down / 2.0))
+            l.cruise = d - l.ramp - down
+        } else {
+            let short = (before + v) / 2.0 * up + v / 2.0 * down
+            if short > far {
+                // Too near for full speed: every part of it shrinks alike.
+                let k = bm.num.sqrt0(far / short)
+                l.ramp = bm.num.max(least, up * k)
+                down = if last { bm.num.max(least, down * k) } else { 0.0 }
+                l.v = bm.num.max(0.0001, (far - before * l.ramp / 2.0) / ((l.ramp + down) / 2.0))
+            } else { l.cruise = (far - short) / v }
+        }
+        let time = l.ramp + l.cruise + down
+        let left = stop - clock - 0.45 * turn
+        let cut = time > left && stop < NEVER
+        if cut {
+            left = bm.num.max(left, 3.0)
+            l.ramp = bm.num.min(up, left / 3.0)
+            down = bm.num.min(bm.num.max(up, down), left / 3.0)
+            l.v = bm.num.min(l.v, v)
+            l.cruise = left - l.ramp - down
+            time = left
+        }
+        p.top = bm.num.max(p.top, l.v)
+        p.legs.push(l)
+        p.energy.push(w.energy)
+        p.lean.push(w.lean)
+        // The turn of the cycle that keeps the most feet in step with the last gait.
+        let turned: f64 = 0.0
+        if i > 0 {
+            let best: f64 = 1.0e9
+            for k in 0..20u64 {
+                let at = k.to_f64() / 20.0
+                let off: f64 = 0.0
+                for j in 0..w.gait.lands.len() { off += bm.num.abs(near(w.gait.lands[j] + at - p.lands[i - 1][j])) }
+                if off < best - 0.0001 {
+                    best = off
+                    turned = at
+                }
+            }
+        }
+        p.turns.push(turned)
+        let lands: Vec<f64> = []
+        for j in 0..w.gait.lands.len() {
+            let own = w.gait.lands[j] + turned
+            lands.push(if i > 0 { p.lands[i - 1][j] + near(own - p.lands[i - 1][j]) } else { own })
+        }
+        p.lands.push(lands)
+        p.gaits.push(w.gait.clone())
+        clock += time
+        before = l.v
+        from = w.to
+        if last || cut {
+            p.brake = down
+            if cut { p.x1 = p.x0 + p.way * p.gone(clock) }
+            break
+        }
+    }
+    p.arrives = clock
+    p.count(feet)
+    p
+}
+
+/// Runs the cycle through the trip and finds every landing.
+fn Trip.count(mut p: Trip, feet: Vec<Begin>) {
+    let first = p.gaits[0]
+    let slow = 0.8 * bm.num.min(first.pace / first.stride, 1.5) / p.fps
+    let settle = 1.7 / slow
+    let n = bm.num.min((p.arrives - p.start + settle).ceil(), 200000.0).to_u64()
+    // It begins as the first hind foot is about to push off.
+    let all: Vec<f64> = [p.gaits[0].hind - 0.03]
+    for i in 0..n {
+        let t = p.start + i.to_f64() + 0.5
+        let v = p.gone(t + 0.5) - p.gone(t - 0.5)
+        let step = if t > p.arrives { slow } else {
+            cadence(p.blend(t, { g, _ => g.pace }, 0), p.blend(t, { g, _ => g.stride }, 0), p.blend(t, { g, _ => g.hind }, 0), p.blend(t, { g, _ => g.span }, 0), v, p.leg, p.fps)
+        }
+        all.push(all[i] + bm.num.max(step, bm.num.min(slow, p.gaits[0].pace)))
+    }
+    p.phase = all
+    p.end = p.arrives
+    let sets: Vec<Vec<Stand>> = []
+    for f in 0..feet.len() {
+        let q = feet[f]
+        let c: Vec<f64> = []
+        for i in 0..=n {
+            let v = p.phase[i] - p.landing(p.start + i.to_f64(), f)
+            c.push(if i > 0 { bm.num.max(v, c[i - 1] + 0.000001) } else { v })
+        }
+        let list: Vec<Stand> = []
+        let round = c[0].floor()
+        let part = c[0] - round
+        let duty = p.duty(p.start, q.hind, f)
+        let off = p.start
+        // A foot that would be up already starts at once, or waits for its next turn when that is too late.
+        if part < duty { off = p.when(c, round + duty) }
+        else if 1.0 - part < 0.6 * (1.0 - duty) {
+            round += 1.0
+            off = p.when(c, round + duty)
+        }
+        // Bodies that shoot off take their feet along sooner than the beat asks for.
+        off = bm.num.min(off, p.left_behind(q, q.x, 0.7 * first.span))
+        list.push(Stand { on: p.start - 1.0, off, x: q.x })
+        while true {
+            round += 1.0
+            let last = list.len() - 1
+            let on = p.when(c, round)
+            if on >= NEVER { list[last].off = NEVER; break }
+            let off = p.when(c, round + p.duty(on, q.hind, f))
+            let mid = (on + bm.num.min(off, on + 2.0 * p.fps)) / 2.0
+            let lead = p.blend(mid, { g, _ => g.shift }, 0) * p.leg * p.amount(mid)
+            let x = p.x(mid) + p.face * (q.home + lead)
+            // It lands within reach, and is not left too far behind.
+            let span = p.blend(on, { g, _ => g.span }, 0)
+            let under = p.x(on) + p.face * q.home
+            x = bm.num.clamp(x, under - span * p.leg, under + span * p.leg)
+            off = bm.num.max(bm.num.min(off, p.left_behind(q, x, span)), on + 0.5)
+            if on >= p.arrives && bm.num.abs(p.x1 + p.face * q.home - list[last].x) < 0.1 * p.leg { list[last].off = NEVER; break }
+            // A change of gait can call a foot down in no time. Then it leaves sooner.
+            let quick = bm.num.max(bm.num.max(p.speed(on), p.speed(list[last].off)), 0.3 * p.top)
+            let need = bm.num.max(0.14 * p.fps, bm.num.abs(x - list[last].x) / (4.6 * quick))
+            list[last].off = bm.num.max(bm.num.min(list[last].off, on - need), bm.num.max(p.start, list[last].on + 0.5))
+            list.push(Stand { on, off, x })
+            p.end = bm.num.max(p.end, on)
+            if on >= p.arrives { list[last + 1].off = NEVER; break }
+        }
+        sets.push(list)
+    }
+    p.end = p.end.ceil()
+    p.feet = sets
+}
+
+/// The tick at which the body is `far` leg lengths past a foot at `x`.
+fn Trip.left_behind(p: Trip, q: Begin, x: f64, far: f64) -> f64 {
+    // The root goes along `way` from `x0`; the foot is under its joint when the root is at `x - home`.
+    let gone = p.way * (x - p.face * q.home - p.x0) + far * p.leg
+    if p.gone(p.arrives) <= gone { return NEVER }
+    let (lo, hi) = (p.start, p.arrives)
+    for _ in 0..30u64 {
+        let mid = (lo + hi) / 2.0
+        if p.gone(mid) < gone { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
+/// The tick at which a rising count reaches `v`.
+fn Trip.when(p: Trip, c: Vec<f64>, v: f64) -> f64 {
+    let (lo, hi) = (0u64, c.len() - 1)
+    if v >= c[hi] { return NEVER }
+    if v <= c[0] { return p.start }
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if c[mid] <= v { lo = mid } else { hi = mid }
+    }
+    p.start + lo.to_f64() + (v - c[lo]) / (c[hi] - c[lo])
+}
+
+/// The pose of the gait laid over that of the animal at a stand.
+pub fn Trip.pose(p: Trip, t: f64, still: Pose) -> Pose {
+    let (a, b, w) = p.styles(t)
+    let phase = Trip.at(p.phase, t - p.start)
+    let make: fn(Gait, f64, f64) -> Pose = { g, at, e =>
+        let m = g.mean.list()
+        let v = g.pose(at).list()
+        for i in 0..FIELDS { v[i] = m[i] + (v[i] - m[i]) * e }
+        Pose.of(v)
+    }
+    let out = mix(make(p.gaits[a], phase - p.turns[a], p.energy[a]), make(p.gaits[b], phase - p.turns[b], p.energy[b]), w)
+    let lean = bm.num.lerp(p.lean[a], p.lean[b], w)
+    out.withers -= 0.012 * lean
+    out.tilt += lean
+    mix(still, out, p.amount(t))
+}

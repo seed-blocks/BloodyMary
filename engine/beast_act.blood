@@ -1,0 +1,841 @@
+/// What animals do besides going somewhere. An action is a score: poses to pass through, steps of
+/// single feet, and a small motion that runs on top, such as a breath or the shaking of a wet coat.
+/// Times are written in seconds and lengths in leg lengths.
+namespace bm.beast
+
+@derive(Copy, std.Eq)
+enum Kind { Plain, Idle, Shake, Sniff, Bark, Howl, Scratch, Eat, Peck, Stretch }
+
+/// One foot goes to a place on the canvas. `rest` is the height that it stays at, 0 on the ground.
+@derive(Copy)
+struct Step { leg: u64, from: f64, to: f64, x: f64, y: f64, up: f64, rest: f64 = 0.0, pitch: f64 = 0.0, curl: f64 = 0.0, fold: f64 = 0.0 }
+
+/// The way of the root through a leap: `off` and `on` are the ticks at which it leaves and lands.
+@derive(Copy)
+struct Arc { off: f64, on: f64, x0: f64, x1: f64, y0: f64, y1: f64, top: f64, before: f64, after: f64 }
+
+pub struct Score {
+    start: f64
+    end: f64
+    kind: Kind
+    beats: Vec<(f64, Pose)>
+    steps: Vec<Step>
+    feet: Vec<Foot>
+    energy: f64
+    then: Posture
+    times: f64 = 1.0
+    arc: Option<Arc> = .None
+}
+
+/// Through the air on wings. It hovers for as long as it is asked to when `hover` is set.
+pub struct Flight {
+    start: f64
+    leap: f64
+    end: f64
+    x0: f64
+    x1: f64
+    /// Heights over the floor in pixels, and how far the way bulges up between them.
+    a0: f64
+    a1: f64
+    bulge: f64
+    glide: bool
+    hover: bool
+    feet: Vec<Foot>
+}
+
+pub enum Run { Trip(Trip), Score(Score), Flight(Flight) }
+
+/// The ticks that a run takes from its start.
+fn Run.length(r: Run, _: f64) -> f64 {
+    match r {
+        .Trip(p) => bm.num.max(1.0, p.end - p.start),
+        .Score(q) => bm.num.max(1.0, (q.end - q.start).round()),
+        .Flight(q) => bm.num.max(1.0, (q.end - q.start).round()),
+    }
+}
+
+/// Why a kind of figure cannot do an action, when it cannot. `.None` is one on two legs.
+pub fn refuses(a: bm.spec.Action, build: Option<bm.model.Build>) -> Option<(str, str)> {
+    let .Some(b) = build else {
+        return match a {
+            .Move { style, .. } if style is .Trot | .Canter | .Gallop | .Stalk | .Bound | .Hop =>
+                .Some(("a figure on two legs has no such style", "use walk, run, sneak, march or sprint")),
+            .Move { .. } | .Freeze { .. } => .None,
+            _ => .Some(("only an animal does this", "give the rig the roles of four legs, wings or many legs")),
+        }
+    }
+    let on_ground = "a bird can move, idle, look, eat, peck and fly"
+    match (a, b) {
+        (.Move { .. } | .Idle { .. } | .Freeze { .. }, _) => .None,
+        (_, .Many) => .Some(("a figure with many legs cannot do this", "it can move, idle and freeze")),
+        (.Fly { .. } | .Peck { .. }, .Four) => .Some(("only a bird does this", "an animal on four legs can jump, pounce and eat")),
+        (.Fly { .. } | .Peck { .. } | .Look { .. } | .Eat { .. }, .Bird) => .None,
+        (_, .Bird) => .Some(("a bird cannot do this", on_ground)),
+        _ => .None,
+    }
+}
+
+// ---- postures ----
+
+fn Stage.still(s: Stage) -> Pose { s.body.still(s.posture) }
+
+fn Body.still(b: Body, p: Posture) -> Pose {
+    match p {
+        .Stand => Pose {},
+        .Sit => Pose { croup: 0.45, withers: 0.98, pin: 1.0, flex: 20.0, neck: -4.0, tail: 8.0 },
+        .Lie => Pose { croup: b.down.0, withers: b.down.1, pin: 0.5, flex: 6.0, neck: -8.0, tail: -12.0 },
+        .Air => Pose { tilt: 6.0, spread: 1.0, wing: 100.0 },
+    }
+}
+
+/// A foot goes home under a root at `x`, `ahead` leg lengths in front of it.
+fn Stage.step(s: Stage, leg: u64, from: f64, to: f64, x: f64, ahead: f64, up: f64) -> Step {
+    let at = x + s.face * (s.home(leg) + ahead * s.unit())
+    Step { leg, from, to, x: at, y: s.ground(at), up: up * s.unit() }
+}
+
+fn Stage.plain(s: Stage, start: f64, secs: f64, ticks: Option<i64>, kind: Kind, energy: f64, move beats: Vec<(f64, Pose)>, move steps: Vec<Step>, then: Posture) -> Score {
+    let long = if ticks is .Some(d) { d.to_f64() } else { (secs * s.fps).round() }
+    let k = long / secs
+    let base = s.still()
+    let list: Vec<(f64, Pose)> = []
+    for (at, p) in beats { list.push((start + at * k, if then == s.posture { mix(base, p, energy) } else { p })) }
+    let moved: Vec<Step> = []
+    for q in steps { moved.push(Step { from: start + q.from * k, to: start + q.to * k, ..q }) }
+    Score { start, end: start + long, kind, beats: list, steps: moved, feet: s.feet.clone(), energy, then }
+}
+
+/// Stands up from wherever it sits or lies: the fore end of a lying animal first, then the croup.
+fn Stage.rise(s: Stage, start: f64, ticks: Option<i64>, energy: f64) -> Score {
+    let x = s.now.x
+    let p = s.still()
+    if s.posture is .Lie {
+        // It pushes its chest up over the forefeet first, and only then draws them in.
+        let steps: Vec<Step> = [
+            s.step(0, 0.42, 0.78, x, 0.0, 0.13), s.step(1, 0.6, 0.96, x, 0.0, 0.13), s.step(2, 0.95, 1.35, x, 0.0, 0.14), s.step(3, 1.12, 1.55, x, 0.0, 0.14),
+        ]
+        return s.plain(start, 1.9, ticks, .Plain, energy, [
+            (0.0, p), (0.22, Pose { withers: p.withers + 0.04, neck: 10.0, dx: -0.03, ..p }), (0.62, Pose { withers: 0.82, croup: p.croup + 0.05, neck: -14.0, dx: -0.04 }),
+            (0.95, Pose { withers: 0.96, croup: 0.6, neck: -6.0 }), (1.45, Pose { withers: 0.96, croup: 1.02, neck: 8.0, dx: 0.03, tail: 8.0 }), (1.9, Pose {}),
+        ], steps, .Stand)
+    }
+    s.plain(start, 1.05, ticks, .Plain, energy, [
+        (0.0, p), (0.2, Pose { neck: 12.0, dx: 0.03, withers: 0.93, ..p }), (0.62, Pose { croup: 1.02, withers: 0.94, pin: 0.8, neck: 8.0, tail: 8.0 }), (1.05, Pose {}),
+    ], [s.step(2, 0.32, 0.68, x, 0.0, 0.13), s.step(3, 0.48, 0.86, x, 0.0, 0.13)], .Stand)
+}
+
+/// What an animal has to do before it can do `a`, if anything.
+fn Stage.first(s: Stage, a: bm.spec.Action) -> Option<bm.spec.Action> {
+    match s.posture {
+        .Air => match a {
+            .Fly { .. } | .Idle { .. } | .Look { .. } => .None,
+            _ => .Some(bm.spec.Action.Fly { to: s.now.x + 2.0 * s.face * s.unit() }),
+        },
+        .Sit | .Lie => match a {
+            .Move { .. } | .Jump { .. } | .Pounce { .. } | .Stretch { .. } => .Some(bm.spec.Action.GetUp {}),
+            .Scratch { .. } if s.posture is .Lie => .Some(bm.spec.Action.Sit {}),
+            _ => .None,
+        },
+        .Stand => .None,
+    }
+}
+
+// ---- the actions ----
+
+fn Stage.aim(s: Stage, at: bm.spec.Aim, t: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>) -> f64 {
+    let (x, y) = (at.x ?? s.now.x, at.y ?? s.now.y)
+    if at.actor is .Some(id) && names.lookup(id) is .Some(i) {
+        let b = actors[i.to_u64()]
+        let other = rigs[b.rig.to_u64()]
+        let size = bm.act.below(b, other, .Scale, 0, t, 1.0) ?? 1.0
+        let f = frames(other, [bm.pose.Bone.rest(q) for q in other.bones])
+        let head = if other.roles is .Some(r) { r.head.to_i32() } else if other.beast is .Some(r) { r.head } else { -1 }
+        let up = if head >= 0 { f[head.to_u64()].start.y } else { 0.0 }
+        x = bm.act.below(b, other, .X, 0, t, 0.0) ?? 0.0
+        y = (bm.act.below(b, other, .Y, 0, t, 0.0) ?? 0.0) + size * up
+    }
+    let f = frames(rig, [bm.pose.Bone.rest(q) for q in rig.bones])
+    let eye = s.canvas(s.now, flat(f[s.body.parts.head.to_u64()].start))
+    let (dx, dy) = (s.face * (x - eye.x), y - eye.y)
+    // Seen from the side it cannot turn round, so what is behind it is looked at past the shoulder.
+    bm.num.clamp(bm.num.deg(std.f64.atan2(dy, bm.num.max(bm.num.abs(dx), 0.2 * s.unit()))), -55.0, 60.0)
+}
+
+/// The score of an action that stays in place or leaps.
+fn Stage.score(s: Stage, a: bm.spec.Action, t: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>) -> Score {
+    let c = bm.act.Common.of(a)
+    let (d, e) = (c.duration, c.intensity)
+    let p = s.still()
+    let x = s.now.x
+    let four = s.body.two
+    let sat = !(s.posture is .Stand)
+    match a {
+        .Idle { .. } => {
+            let long = if c.duration is .Some(v) { v.to_f64() / s.fps } else { 4.0 }
+            let steps: Vec<Step> = []
+            if four && !sat && long >= 3.0 {
+                // It rests one hind leg on the tip of the toes for a while.
+                let q = s.feet[3]
+                let on = Step { leg: 3, from: 0.3 * long, to: 0.3 * long + 0.35, x: q.x, y: q.y, up: 0.03 * s.unit(), pitch: 30.0 }
+                steps.push(on)
+                steps.push(Step { from: 0.82 * long, to: 0.82 * long + 0.35, pitch: 0.0, ..on })
+            }
+            let n = bm.num.max(1.0, (long / 2.0).round())
+            let beats: Vec<(f64, Pose)> = [(0.0, p)]
+            // It looks here and there, never twice the same way.
+            for i in 1..n.to_u64() {
+                let u = noise(s.seed + t, i)
+                let up = (noise(s.seed + t, i + 40) - 0.5) * 18.0
+                beats.push(((i.to_f64() - 0.3 + 0.5 * u) * long / n, Pose { neck: p.neck + up, head: p.head + 0.7 * up + 6.0 * (u - 0.5), dx: p.dx + if sat { 0.0 } else { 0.03 * (u - 0.4) }, tail: p.tail + 6.0 * u, ..p }))
+            }
+            beats.push((long, p))
+            s.plain(t, long, d, .Idle, e, beats, steps, s.posture)
+        }
+        .Look { at: w, .. } => {
+            let to = s.aim(w, t, rig, actors, rigs, names)
+            let there = Pose { neck: p.neck + 0.5 * to, head: p.head + to, ear: p.ear - 8.0, ..p }
+            // The eyes lead, the neck overshoots a little and settles.
+            s.plain(t, 1.8, d, .Idle, e, [(0.0, p), (0.28, Pose { neck: p.neck + 0.56 * to, head: p.head + 1.06 * to, ear: p.ear - 14.0, ..p }), (0.5, there), (1.4, there), (1.8, p)], [], s.posture)
+        }
+        .Sit { .. } => {
+            if s.posture is .Sit { return s.plain(t, 1.0, d, .Idle, 1.0, [(0.0, p), (1.0, p)], [], .Sit) }
+            let from = s.posture
+            let q = s.body.still(.Sit)
+            let steps = if from is .Lie {
+                [s.step(0, 0.1, 0.5, x, 0.0, 0.12), s.step(1, 0.3, 0.7, x, 0.0, 0.12)].to_vec()
+            } else {
+                [Step { fold: 1.0, ..s.step(3, 0.12, 0.5, x, 0.34, 0.12) }, Step { fold: 1.0, ..s.step(2, 0.3, 0.72, x, 0.38, 0.12) }].to_vec()
+            }
+            s.plain(t, 1.25, d, .Plain, 1.0, [(0.0, p), (0.22, Pose { croup: 0.93, neck: -5.0, dx: -0.02 }), (0.85, Pose { croup: q.croup - 0.03, neck: 5.0, ..q }), (1.25, q)], steps, .Sit)
+        }
+        .Lie { .. } => {
+            if s.posture is .Lie { return s.plain(t, 1.0, d, .Idle, 1.0, [(0.0, p), (1.0, p)], [], .Lie) }
+            let from = s.posture
+            let q = s.body.still(.Lie)
+            let steps = [
+                Step { fold: 1.0, ..s.step(1, 0.15, 0.55, x, 0.5, 0.12) }, Step { fold: 1.0, ..s.step(0, 0.35, 0.8, x, 0.56, 0.12) },
+            ].to_vec()
+            if !(from is .Sit) {
+                steps.push(Step { fold: 1.0, ..s.step(3, 0.85, 1.25, x, 0.28, 0.13) })
+                steps.push(Step { fold: 1.0, ..s.step(2, 1.0, 1.45, x, 0.34, 0.13) })
+            }
+            s.plain(t, 1.9, d, .Plain, 1.0, [
+                (0.0, p), (0.3, Pose { withers: 0.9, croup: bm.num.min(p.croup, 0.97), neck: 14.0, ..p }), (0.95, Pose { withers: 0.5, croup: bm.num.min(p.croup, 0.9), neck: 6.0, tail: 4.0, pin: q.pin, dx: -0.04 }),
+                (1.5, Pose { croup: q.croup - 0.03, neck: 4.0, ..q }), (1.9, q),
+            ], steps, .Lie)
+        }
+        .GetUp { .. } => if sat { s.rise(t, d, e) } else { s.plain(t, 0.5, d, .Idle, e, [(0.0, p), (0.5, p)], [], .Stand) },
+        .Shake { .. } => s.plain(t, 1.5, d, .Shake, e, [
+            (0.0, p), (0.22, Pose { withers: 0.93 * p.withers, croup: 0.97 * p.croup, neck: p.neck + 16.0, head: p.head + 6.0, ear: 10.0, ..p }),
+            (1.15, Pose { withers: 0.94 * p.withers, croup: 0.96 * p.croup, neck: p.neck + 13.0, head: p.head + 5.0, tail: p.tail + 10.0, ear: 10.0, ..p }),
+            (1.32, Pose { neck: p.neck - 6.0, ..p }), (1.5, p),
+        ], [], s.posture),
+        .Sniff { .. } => {
+            let down = if sat { 28.0 } else { 0.9 * s.body.graze.0 }
+            let low = Pose { neck: p.neck + down, head: p.head + 0.5 * s.body.nose_down(rig), withers: p.withers * (if sat { 1.0 } else { s.body.graze.1 }), ear: -6.0, ..p }
+            s.plain(t, 2.2, d, .Sniff, e, [
+                (0.0, p), (0.45, low), (1.0, Pose { neck: low.neck - 5.0, dx: p.dx + 0.02, ..low }), (1.7, Pose { dx: p.dx + 0.03, ..low }), (2.0, Pose { neck: p.neck - 5.0, ..p }), (2.2, p),
+            ], [], s.posture)
+        }
+        .Bark { times, .. } => {
+            let each = 0.42
+            let beats: Vec<(f64, Pose)> = [(0.0, p)]
+            for i in 0..times {
+                let at = 0.12 + each * i.to_f64()
+                // A dip loads the chest, and the bark throws the head up and forward.
+                beats.push((at, Pose { withers: 0.965 * p.withers, neck: p.neck + 5.0, head: p.head + 5.0, ear: 12.0, ..p }))
+                beats.push((at + 0.1, Pose { withers: 1.03 * p.withers, neck: p.neck - 9.0, head: p.head - 13.0, jaw: 27.0, dx: p.dx + 0.03, tail: p.tail + 8.0, ear: 20.0, ..p }))
+                beats.push((at + 0.24, Pose { neck: p.neck - 4.0, head: p.head - 4.0, jaw: 4.0, tail: p.tail + 5.0, ear: 8.0, ..p }))
+            }
+            let long = 0.36 + each * times.to_f64()
+            beats.push((long, p))
+            Score { times: times.to_f64(), ..s.plain(t, long, d, .Bark, e, beats, [], s.posture) }
+        }
+        .Howl { .. } => {
+            let up = Pose { neck: p.neck - 26.0, head: p.head - 62.0, jaw: 17.0, withers: 1.01 * p.withers, ear: 38.0, tail: p.tail - 6.0, ..p }
+            s.plain(t, 3.0, d, .Howl, e, [
+                (0.0, p), (0.4, Pose { neck: p.neck + 14.0, head: p.head + 10.0, withers: 0.97 * p.withers, ear: 12.0, ..p }), (0.95, up), (2.3, Pose { head: up.head - 5.0, jaw: 20.0, ..up }), (2.62, Pose { jaw: 3.0, ..up }), (3.0, p),
+            ], [], s.posture)
+        }
+        .Scratch { .. } => {
+            // The hind foot comes up behind the ear, so it sits down for it.
+            let q = s.body.still(.Sit)
+            let steps: Vec<Step> = []
+            let beats: Vec<(f64, Pose)> = [(0.0, p)]
+            let at: f64 = 0.0
+            if !sat {
+                at = 1.0
+                steps.push(Step { fold: 1.0, ..s.step(3, 0.08, 0.42, x, 0.34, 0.12) })
+                steps.push(Step { fold: 1.0, ..s.step(2, 0.28, 0.66, x, 0.38, 0.12) })
+                beats.push((0.75, Pose { croup: q.croup - 0.02, neck: 4.0, ..q }))
+            }
+            let bent = Pose { neck: q.neck + 44.0, head: q.head + 40.0, flex: q.flex + 16.0, withers: 0.86, roll: 22.0, ear: 24.0, ..q }
+            beats.push((at + 0.4, bent))
+            beats.push((at + 1.8, bent))
+            beats.push((at + 2.3, q))
+            let ear = s.step(2, at + 0.05, at + 0.42, x, 1.3, 0.14)
+            steps.push(Step { rest: 0.7 * s.unit(), curl: -30.0, pitch: 25.0, ..ear })
+            steps.push(Step { fold: 1.0, ..s.step(2, at + 1.85, at + 2.25, x, 0.38, 0.1) })
+            let out = s.plain(t, at + 2.3, d, .Scratch, 1.0, beats, steps, .Sit)
+            out.energy = e
+            out
+        }
+        .Eat { .. } | .Peck { .. } => {
+            let (down, withers) = s.body.graze
+            let nose = s.body.nose_down(rig)
+            if sat {
+                let q = s.body.reach_down(rig, p)
+                down = q.0
+                withers = p.withers
+            }
+            let low = Pose { neck: down, head: nose, withers: if sat { withers } else { withers * p.withers }, ear: -4.0, ..p }
+            if !four { low.tilt = 0.45 * down }
+            if a is .Peck { times, .. } {
+                let each = 0.34
+                let beats: Vec<(f64, Pose)> = [(0.0, p)]
+                for i in 0..times {
+                    let at = 0.2 + each * i.to_f64()
+                    beats.push((at, low))
+                    beats.push((at + 0.05, low))
+                    beats.push((at + 0.2, mix(low, p, if i + 1 == times { 0.8 } else { 0.42 + 0.2 * noise(s.seed, i.to_u64()) })))
+                }
+                let long = 0.45 + each * times.to_f64()
+                beats.push((long, p))
+                return s.plain(t, long, d, .Peck, 1.0, beats, [], s.posture)
+            }
+            s.plain(t, 4.2, d, .Eat, 1.0, [
+                (0.0, p), (0.25, mix(p, low, 0.12)), (1.0, low), (2.0, low), (2.35, Pose { neck: down - 14.0, head: nose - 12.0, ..low }), (2.7, low), (3.3, low), (4.2, p),
+            ], [], s.posture)
+        }
+        .Stretch { .. } => {
+            // A bow over long forelegs, then the weight runs forward and one hind leg trails.
+            let bow = Pose { withers: 0.52, croup: 1.03, flex: -13.0, neck: -8.0, head: -14.0, dx: -0.16, tail: 26.0, ear: 16.0 }
+            let long = Pose { withers: 1.0, croup: 0.93, flex: -8.0, neck: -18.0, head: -16.0, dx: 0.14, tail: 10.0, ear: 10.0 }
+            let steps: Vec<Step> = [
+                Step { fold: 0.45, ..s.step(0, 0.1, 0.5, x, 0.42, 0.13) }, Step { fold: 0.45, ..s.step(1, 0.25, 0.65, x, 0.36, 0.13) },
+                s.step(1, 1.7, 2.05, x, 0.08, 0.12), s.step(0, 1.85, 2.2, x, 0.12, 0.12), Step { pitch: 34.0, ..s.step(2, 2.3, 2.65, x, -0.34, 0.11) },
+                s.step(2, 3.1, 3.45, x, 0.0, 0.12),
+            ]
+            s.plain(t, 3.8, d, .Stretch, e, [(0.0, p), (0.7, bow), (1.55, Pose { withers: 0.5, ..bow }), (2.2, Pose { neck: -8.0, dx: 0.02 }), (2.7, long), (3.05, long), (3.8, p)], steps, .Stand)
+        }
+        .Jump { to_x, to_y, height, .. } => {
+            let to = to_x ?? (x + s.face * 2.4 * s.unit())
+            s.leap(t, to, to_y ?? s.now.y, height ?? (0.75 * s.unit()), d, e, false)
+        }
+        .Pounce { to_x, height, .. } => {
+            let to = to_x ?? (x + s.face * 2.0 * s.unit())
+            s.leap(t, to, s.now.y, height ?? (1.0 * s.unit()), d, e, true)
+        }
+        _ => s.plain(t, 1.0, d, .Idle, e, [(0.0, p), (1.0, p)], [], s.posture),
+    }
+}
+
+/// A leap off the hind legs. The forefeet leave first and land first.
+fn Stage.leap(s: Stage, start: f64, x1: f64, y1: f64, rise: f64, ticks: Option<i64>, e: f64, pounce: bool) -> Score {
+    let unit = s.unit()
+    // The pull that a leg of 0.9 m feels, as `bm critique` counts it.
+    let pull = 10.9 * unit
+    let (y0, x0) = (s.now.y, s.now.x)
+    let top = bm.num.min(y0, y1) - bm.num.max(rise, 0.05 * unit)
+    let (up, down) = (bm.num.sqrt0(2.0 * (y0 - top) / pull), bm.num.sqrt0(2.0 * (y1 - top) / pull))
+    let off = if pounce { 0.62 } else { 0.42 }
+    let on = off + up + down
+    let long = on + if pounce { 0.75 } else { 0.55 }
+    let k = (if ticks is .Some(d) { d.to_f64() } else { (long * s.fps).round() }) / long
+    let ease = (if x1 < x0 { -1.0 } else { 1.0 }) * s.face
+    let crouch = if pounce {
+        Pose { croup: 0.7, withers: 0.8, dx: -0.1 * ease, neck: 14.0, head: 10.0, tail: 6.0, ear: -10.0, flex: 10.0 }
+    } else { Pose { croup: 0.74, withers: 0.8, dx: -0.07 * ease, neck: 6.0, tail: -4.0, ear: 8.0, flex: 8.0 } }
+    let wide = bm.num.min(1.0, bm.num.abs(x1 - x0) / (1.6 * unit))
+    let beats: Vec<(f64, Pose)> = [(0.0, Pose {}), (off - 0.18, mix(Pose {}, crouch, bm.num.max(0.4, e)))]
+    if pounce { beats.push((off - 0.24, Pose { dx: -0.12 * ease, tail: 12.0, ..crouch })) }
+    let mid = off + (on - off) * 0.5
+    let more: Vec<(f64, Pose)> = if pounce { [
+        (off - 0.02, Pose { croup: 1.04, withers: 1.22, neck: 6.0, head: 6.0, flex: -8.0, tail: 16.0, ear: 10.0 }), (mid, Pose { croup: 1.12, withers: 1.0, flex: 34.0, neck: 44.0, head: 34.0, tail: 34.0, ear: -4.0 }),
+        (on - 0.05, Pose { croup: 1.22, withers: 0.86, flex: 12.0, neck: 46.0, head: 42.0, tail: 40.0 }), (on + 0.12, Pose { croup: 0.98, withers: 0.6, flex: 6.0, neck: 50.0, head: 46.0, tail: 24.0 }),
+        (on + 0.42, Pose { croup: 0.95, withers: 0.72, neck: 44.0, head: 40.0, tail: 16.0 }), (long, Pose {}),
+    ] } else { [
+        (off - 0.04, Pose { croup: 0.97, withers: 1.0 + 0.36 * wide, neck: -4.0, flex: -12.0 * wide, tail: 4.0, ear: 20.0 }), (off + 0.08, Pose { croup: 1.02, withers: 1.0 + 0.32 * wide, flex: -14.0 * wide, tail: 14.0, ear: 28.0, neck: 6.0 }),
+        (mid, Pose { croup: 1.02, withers: 1.03, flex: 16.0, neck: 12.0, tail: 24.0, ear: 24.0 }), (on - 0.06, Pose { croup: 1.0 + 0.22 * wide, withers: 0.9, flex: 2.0, neck: -4.0, head: -4.0, tail: 28.0, ear: 6.0 }),
+        (on + 0.13, Pose { croup: 0.93, withers: 0.72, neck: 12.0, flex: 14.0, tail: 6.0 }), (on + 0.3, Pose { croup: 0.88, withers: 0.95, neck: 2.0, tail: 10.0 }), (long, Pose {}),
+    ] }
+    beats.append_move(move more)
+    let y = y1 + s.body.ground * s.scale
+    let steps: Vec<Step> = []
+    let late: f64 = if pounce { 0.1 } else { 0.03 }
+    for i in 0..4u64 {
+        let far = if i % 2 == 0 { 0.0 } else { 0.03 }
+        let (from, to, up, curl) = if i < 2 { (off - 0.12 - far, on - 0.07 + far, 0.3f64, 78.0f64) } else { (off - 0.01 - 0.5 * far, on + late + far, 0.2f64, 40.0f64) }
+        // `curl` here only says how far the foot folds up on the way.
+        steps.push(Step { leg: i, from, to, x: x1 + s.face * (s.home(i) + (if i % 2 == 0 { 0.05 } else { -0.05 }) * unit), y, up: up * unit * (0.6 + 0.4 * wide), curl: curl })
+    }
+    let timed: Vec<Step> = []
+    for q in steps { timed.push(Step { from: start + q.from * k, to: start + q.to * k, ..q }) }
+    let list: Vec<(f64, Pose)> = []
+    for (at, p) in beats { list.push((start + at * k, p)) }
+    Score {
+        start, end: start + long * k, kind: .Plain, beats: list, steps: timed, feet: s.feet.clone(), energy: e, then: .Stand,
+        arc: .Some(Arc { off: start + off * k, on: start + on * k, x0, x1, y0, y1, top, before: 0.16 * k, after: 0.3 * k }),
+    }
+}
+
+fn Arc.x(a: Arc, t: f64) -> f64 {
+    let v = (a.x1 - a.x0) / (a.on - a.off + a.before / 2.0 + a.after / 2.0)
+    let e = t - (a.off - a.before)
+    if e <= 0.0 { return a.x0 }
+    if e < a.before { return a.x0 + ramp(0.0, v, a.before, e / a.before) }
+    let gone = v * a.before / 2.0
+    e -= a.before
+    if t < a.on { return a.x0 + gone + v * e }
+    a.x0 + gone + v * (a.on - a.off) + ramp(v, 0.0, a.after, bm.num.unit((t - a.on) / a.after))
+}
+
+/// The root's height over the line from take-off to landing, and that line.
+fn Arc.y(a: Arc, t: f64) -> (f64, f64) {
+    let u = bm.num.unit((t - a.off) / (a.on - a.off))
+    let (up, down) = (bm.num.sqrt0(a.y0 - a.top), bm.num.sqrt0(a.y1 - a.top))
+    let peak = up / (up + down)
+    let y = if u < peak { a.top + (a.y0 - a.top) * (1.0 - u / peak) * (1.0 - u / peak) }
+        else { a.top + (a.y1 - a.top) * ((u - peak) / (1.0 - peak)) * ((u - peak) / (1.0 - peak)) }
+    (y, bm.num.lerp(a.y0, a.y1, u))
+}
+
+/// A number from 0 to 1 that looks like chance and is always the same.
+fn noise(seed: f64, i: u64) -> f64 {
+    let v = std.f64.sin(seed * 12.9898 + i.to_f64() * 78.233) * 43758.5453
+    v - v.floor()
+}
+
+// ---- on top of the poses ----
+
+/// How late each field answers, in seconds: the tail and the ears are dragged along.
+fn late(field: u64) -> f64 { if field == HEAD { 0.04 } else if field == TAIL { 0.09 } else if field == CURL { 0.15 } else if field == EAR { 0.07 } else { 0.0 } }
+
+fn Score.sample(q: Score, t: f64, fps: f64) -> [f64; 15] {
+    let out = Pose {}.list()
+    let n = q.beats.len()
+    for f in 0..FIELDS {
+        // Whatever comes late has to be there at the end all the same.
+        let at = t - bm.num.min(late(f) * fps, bm.num.max(0.0, q.end - t))
+        let i: u64 = 0
+        while i + 2 < n && q.beats[i + 1].0 <= at { i += 1 }
+        let (t0, a) = (q.beats[i].0, q.beats[i].1.list())
+        if n == 1 { out[f] = a[f]; continue }
+        let (t1, b) = (q.beats[i + 1].0, q.beats[i + 1].1.list())
+        let before: Option<bm.ease.Near> = if i > 0 { .Some(bm.ease.Near { v: q.beats[i - 1].1.list()[f], ticks: t0 - q.beats[i - 1].0 }) } else { .Some(bm.ease.Near { v: a[f], ticks: t1 - t0 }) }
+        let after: Option<bm.ease.Near> = if i + 2 < n { .Some(bm.ease.Near { v: q.beats[i + 2].1.list()[f], ticks: q.beats[i + 2].0 - t1 }) } else { .Some(bm.ease.Near { v: b[f], ticks: t1 - t0 }) }
+        out[f] = bm.ease.auto(a[f], b[f], t1 - t0, bm.num.unit(bm.num.div_or(at - t0, t1 - t0, 1.0)), before, after)
+    }
+    out
+}
+
+/// A bump of `long` seconds from `from` on.
+fn bump(t: f64, from: f64, long: f64) -> f64 {
+    let u = (t - from) / long
+    if u <= 0.0 || u >= 1.0 { 0.0 } else { let s = std.f64.sin(bm.num.PI * u); s * s }
+}
+
+/// Breath, ears and tail of an animal that has time. `t` in seconds.
+fn alive(t: f64, seed: f64, e: f64, mut v: [f64; 15]) {
+    let breath = std.f64.sin(bm.num.TAU * t / 2.9 + seed)
+    v[WITHERS] += 0.007 * breath * e
+    v[CROUP] += 0.003 * std.f64.sin(bm.num.TAU * t / 2.9 + seed - 0.6) * e
+    v[FLEX] += 0.9 * breath * e
+    v[NECK] += 1.3 * std.f64.sin(bm.num.TAU * t / 2.9 + seed - 0.9) * e
+    // An ear flicks now and then, and the tail swings in bouts.
+    let slot = (t / 1.7).floor()
+    let i = bm.num.max(0.0, slot).to_u64()
+    if noise(seed, i) > 0.35 { v[EAR] += 24.0 * e * bump(t, slot * 1.7 + 0.9 * noise(seed, i + 100), 0.32) }
+    let bout = 0.35 + 0.65 * bump(t + seed, ((t + seed) / 5.0).floor() * 5.0, 4.0)
+    v[TAIL] += 4.0 * e * bout * std.f64.sin(bm.num.TAU * 0.55 * t + seed)
+    v[CURL] += 4.5 * e * bout * std.f64.sin(bm.num.TAU * 0.55 * t + seed - 1.1)
+}
+
+/// The share of an effort that shows at `t`: it swells and dies away inside the score.
+fn Score.swell(q: Score, t: f64, a: f64, b: f64) -> f64 {
+    let u = (t - q.start) / (q.end - q.start)
+    bm.num.smooth((u - a) / 0.1) * (1.0 - bm.num.smooth((u - b) / 0.12))
+}
+
+fn Score.pose(q: Score, t: f64, fps: f64, seed: f64) -> [f64; 15] {
+    let v = q.sample(t, fps)
+    let now = (t - q.start) / fps
+    let beat = { let hz: f64 = bm.num.min(fps / 4.5, 6.5); bm.num.TAU * hz * now }
+    match q.kind {
+        .Idle => alive(t / fps, seed, 0.4 + 0.6 * q.energy, mut v),
+        .Shake => {
+            // It runs from the nose to the tail.
+            let a = q.energy * q.swell(t, 0.12, 0.62)
+            let b = q.energy * q.swell(t, 0.24, 0.76)
+            v[12] += 58.0 * a * std.f64.sin(beat)
+            v[NECK] += 5.0 * a * std.f64.sin(beat + 0.7)
+            v[HEAD] += 9.0 * a * std.f64.sin(beat + 0.2)
+            v[EAR] += 34.0 * a * std.f64.sin(beat - 0.9)
+            v[FLEX] += 2.5 * b * std.f64.sin(beat - 1.2)
+            v[DX] += 0.012 * b * std.f64.sin(beat - 1.0)
+            v[TAIL] += 16.0 * b * std.f64.sin(beat - 1.9)
+            v[CURL] += 7.0 * b * std.f64.sin(beat - 2.8)
+        }
+        .Sniff => {
+            let a = q.energy * q.swell(t, 0.2, 0.74)
+            v[HEAD] += 3.0 * a * std.f64.sin(bm.num.TAU * 3.6 * now)
+            v[NECK] += 1.6 * a * std.f64.sin(bm.num.TAU * 1.3 * now)
+        }
+        .Howl => { v[HEAD] += 1.6 * q.swell(t, 0.32, 0.76) * std.f64.sin(bm.num.TAU * 1.6 * now) }
+        .Scratch => {
+            let a = q.energy * q.scratching(t)
+            v[HEAD] += 3.0 * a * std.f64.sin(beat)
+            v[EAR] += 9.0 * a * std.f64.sin(beat - 0.6)
+        }
+        .Eat => {
+            let a = q.swell(t, 0.15, 0.8)
+            v[8] += 7.0 * a * (0.5 - 0.5 * std.f64.cos(bm.num.TAU * 1.9 * now))
+            v[HEAD] += 3.0 * a * std.f64.sin(bm.num.TAU * 0.95 * now)
+            v[NECK] += 1.0 * a * std.f64.sin(bm.num.TAU * 0.6 * now)
+            v[TAIL] += 4.0 * a * std.f64.sin(bm.num.TAU * 0.6 * now)
+            v[CURL] += 5.0 * a * std.f64.sin(bm.num.TAU * 0.6 * now - 1.0)
+        }
+        _ => {}
+    }
+    v
+}
+
+/// How much of the scratching goes on: between the lift of the foot and its way down.
+fn Score.scratching(q: Score, t: f64) -> f64 {
+    let n = q.steps.len()
+    let (a, b) = (q.steps[n - 2], q.steps[n - 1])
+    bm.num.smooth((t - a.to) / 3.0) * (1.0 - bm.num.smooth((t - b.from + 3.0) / 3.0))
+}
+
+/// Height over a step or a stride: up at once and down softly.
+fn hump(u: f64) -> f64 {
+    let s = std.f64.sin(bm.num.PI * std.f64.pow(bm.num.unit(u), 0.85))
+    bm.num.max(0.0, s)
+}
+
+fn Score.foot(q: Score, leg: u64, t: f64, fps: f64, unit: f64) -> Foot {
+    let f = Foot { lift: 0.0, curl: 0.0, ..q.feet[leg] }
+    for s in q.steps {
+        if s.leg != leg || t <= s.from { continue }
+        let u = bm.num.unit((t - s.from) / (s.to - s.from))
+        let k = bm.num.smooth(u)
+        let leap = if q.arc is .Some(_) { s.curl } else { 0.0 }
+        // In a leap the forefeet reach out at once, and the hind ones trail before they swing under.
+        if leap > 0.0 { k = bm.num.smooth(std.f64.pow(u, if leg < 2 { 0.75 } else { 1.7 })) }
+        let high = k
+        if q.kind is .Scratch && leg == 2 && s.to - s.from > 0.0 && (s.rest > 0.0 || f.lift > 0.0) {
+            // Round the front of the haunch: out and then up, and back the same way.
+            let (first, last) = (bm.num.smooth(std.f64.pow(u, 0.6)), bm.num.smooth(std.f64.pow(u, 1.7)))
+            if s.rest > 0.0 {
+                k = first
+                high = last
+            } else {
+                k = last
+                high = first
+            }
+        }
+        f.x = bm.num.lerp(f.x, s.x, k)
+        f.y = bm.num.lerp(f.y, s.y, k)
+        f.lift = bm.num.lerp(f.lift, s.rest, high) + s.up * hump(u)
+        f.pitch = bm.num.lerp(f.pitch, s.pitch, k) + (24.0 + 0.6 * leap) * bump(u, -0.1, 0.95) * (if s.up > 0.0 { 1.0 } else { 0.0 })
+        f.curl = if leap > 0.0 { leap * bump(u, 0.0, 0.95) } else { bm.num.lerp(f.curl, s.curl, k) + 26.0 * bump(u, 0.0, 0.9) }
+        f.fold = bm.num.lerp(f.fold, s.fold, k)
+        if q.arc is .Some(a) {
+            let (y, line) = a.y(t)
+            // The foot rides along with the body between its own take-off and landing.
+            f.lift += bm.num.max(0.0, line - y) * bm.num.smooth(5.0 * u) * bm.num.smooth(5.0 * (1.0 - u))
+        }
+    }
+    if q.kind is .Scratch && leg == 2 {
+        let a = q.energy * q.scratching(t)
+        let hz: f64 = bm.num.min(fps / 4.5, 6.5)
+        let at = bm.num.TAU * hz * (t - q.start) / fps
+        f.x += 0.05 * unit * a * std.f64.sin(at)
+        f.lift += 0.07 * unit * a * std.f64.cos(at)
+    }
+    f
+}
+
+// ---- wings ----
+
+/// The wings at `t`: how far up they are, and how far the body is off its line.
+fn Flight.beat(q: Flight, t: f64, fps: f64) -> (f64, f64) {
+    let u = if q.hover { 0.5 } else { bm.num.unit((t - q.start) / (q.end - q.start)) }
+    let hz: f64 = bm.num.min(fps / 5.0, 3.4)
+    let at = bm.num.TAU * hz * (t - q.start) / fps
+    let held = if q.glide { bm.num.smooth((u - 0.2) / 0.12) * (1.0 - bm.num.smooth((u - 0.8) / 0.1)) } else { 0.0 }
+    // The stroke down is quicker than the one up.
+    let v = std.f64.cos(at + 0.35 * std.f64.sin(at))
+    (bm.num.lerp(92.0 + 62.0 * v, 118.0, held), (1.0 - held) * 0.07 * std.f64.cos(at + 1.9))
+}
+
+fn Flight.at(q: Flight, t: f64) -> (f64, f64) {
+    if q.hover { return (q.x0, q.a0) }
+    let long = q.end - q.leap
+    let e = bm.num.clamp(t - q.leap, 0.0, long)
+    let r = 0.3 * long
+    let v = (q.x1 - q.x0) / (long - r)
+    let x = q.x0 + if e < r { ramp(0.0, v, r, e / r) } else if e < long - r { v * (e - r / 2.0) } else { v * (long - 1.5 * r) + ramp(v, 0.0, r, (e - long + r) / r) }
+    let u = e / long
+    let s = std.f64.sin(bm.num.PI * u)
+    (x, bm.num.lerp(q.a0, q.a1, bm.num.smooth(u)) + q.bulge * std.f64.pow(s, 1.5))
+}
+
+fn Flight.pose(q: Flight, t: f64, fps: f64) -> [f64; 15] {
+    let (wing, bob) = q.beat(t, fps)
+    let ends = !q.hover
+    // Folded wings open in the crouch before the leap and close after the landing.
+    let open = if ends && q.a0 <= 0.0 { bm.num.smooth((t - q.start) / bm.num.max(1.0, q.leap - q.start)) } else { 1.0 }
+    let lands = ends && q.a1 <= 0.0
+    let left = (q.end - t) / fps
+    let flare = if lands { 1.0 - bm.num.smooth((left - 0.15) / 0.45) } else { 0.0 }
+    let shut = if lands { bm.num.smooth(left / 0.2) } else { 1.0 }
+    let (_, a) = q.at(t - 1.0)
+    let (_, b) = q.at(t + 1.0)
+    let (x0, _) = q.at(t - 1.0)
+    let (x1, _) = q.at(t + 1.0)
+    let climb = bm.num.deg(std.f64.atan2(b - a, bm.num.abs(x1 - x0) + 0.0001))
+    let down = if ends && q.a0 <= 0.0 { bump(t, q.start, bm.num.max(1.0, q.leap - q.start) * 1.5) } else { 0.0 }
+    Pose {
+        croup: 1.0 + bob - 0.24 * down, tilt: bm.num.clamp(-0.35 * climb, -24.0, 18.0) * shut * (if ends { bm.num.smooth((t - q.leap + 1.0) / (0.3 * fps)) } else { 1.0 }) - 34.0 * flare * shut + 14.0 * down, neck: -10.0 * flare + 8.0 * (1.0 - flare) * open * shut,
+        tail: -6.0 - 22.0 * flare * shut, wing, spread: open * shut,
+    }.list()
+}
+
+fn Stage.air_foot(s: Stage, q: Flight, leg: u64, t: f64, at: Shown) -> Foot {
+    let l = s.body.legs[leg]
+    let unit = s.body.leg
+    // Drawn up under the tail.
+    let up = s.canvas(at, bm.num.vec2(l.joint.x - 0.55 * unit + 0.05 * unit * (leg % 2).to_f64(), l.joint.y + 0.5 * unit))
+    let floor = s.ground(up.x)
+    let tucked = Foot { x: up.x, y: floor, lift: bm.num.max(0.0, floor - up.y), pitch: 40.0, curl: 30.0 }
+    if q.hover { return tucked }
+    let out = tucked
+    if q.a0 <= 0.0 && t < q.leap + 0.3 * s.fps {
+        let k = bm.num.smooth((t - q.leap) / (0.3 * s.fps))
+        let f = q.feet[leg]
+        out = Foot { x: bm.num.lerp(f.x, out.x, k), y: bm.num.lerp(f.y, out.y, k), lift: out.lift * k, pitch: out.pitch * k, curl: out.curl * k }
+    }
+    if q.a1 <= 0.0 {
+        // The feet swing forward to take the ground.
+        let k = bm.num.smooth((t - q.end + 0.45 * s.fps) / (0.45 * s.fps))
+        let x = q.x1 + s.face * s.home(leg)
+        out = Foot { x: bm.num.lerp(out.x, x, k), y: bm.num.lerp(out.y, s.ground(x), k), lift: out.lift * (1.0 - k), pitch: out.pitch * (1.0 - k), curl: out.curl * (1.0 - k) }
+    }
+    out
+}
+
+// ---- running them ----
+
+fn Stage.turn_to(mut s: Stage, to: f64, face: Option<bm.spec.Facing>) {
+    let was = s.face
+    if face is .Some(f) { s.face = if f is .Left { -1.0 } else { 1.0 } }
+        else if bm.num.abs(to - s.now.x) > 0.02 * s.unit() { s.face = if to < s.now.x { -1.0 } else { 1.0 } }
+    if s.face != was { s.stand_here() }
+}
+
+/// Puts every foot home at once, for an animal that turns round.
+fn Stage.stand_here(mut s: Stage) {
+    for i in 0..s.feet.len() {
+        let x = s.now.x + s.face * s.home(i)
+        s.feet[i] = Foot { x, y: s.ground(x) }
+    }
+}
+
+/// Whether trip `b` can take over from `a` without a stop.
+fn Stage.goes_on(s: Stage, a: bm.spec.Action, b: bm.spec.Action) -> bool {
+    let .Move { origin: from, to, .. } = a else { return false }
+    let .Move { origin, to: on, face, path, .. } = b else { return false }
+    let since = from ?? s.now.x
+    let same = if face is .Some(f) { (f is .Left) == (on < to) } else { true }
+    origin.is_none() && path.is_empty() && (on - to) * (to - since) > 0.0 && same
+}
+
+fn Stage.gait(s: Stage, style: bm.spec.Style, lead: bm.spec.Lead) -> Gait {
+    match s.body.parts.build {
+        .Four => gait(style, s.body.supple, lead),
+        .Bird => bird_gait(style),
+        .Many => wave_gait(s.body.legs.len(), style),
+    }
+}
+
+fn Stage.begin(mut s: Stage, list: Vec<bm.spec.Action>, moves: Vec<u64>, t: f64, stop: f64, rig: bm.model.Rig, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, names: Map<str, u32>) -> Run {
+    let a = list[moves[0]]
+    if a is .Move { origin, to, face, path, .. } {
+        if !path.is_empty() {
+            s.path = path.clone()
+            s.now.y = s.ground(origin ?? s.now.x) - s.body.ground * s.scale
+        }
+        if origin is .Some(x) {
+            s.now.x = x
+            s.past.x = x
+            s.stand_here()
+        } else if !path.is_empty() {
+            for i in 0..s.feet.len() { s.feet[i].y = s.ground(s.feet[i].x) }
+        }
+        s.turn_to(to, face)
+        let wanted: Vec<Wanted> = []
+        for k in moves {
+            if list[k] is .Move { to: x, duration, style, speed, lean, energy, lead, .. } {
+                let ticks: Option<f64> = if duration is .Some(d) { .Some(d.to_f64()) } else { .None }
+                wanted.push(Wanted { to: x, ticks, speed, gait: s.gait(style, lead), energy, lean })
+            }
+        }
+        if bm.num.abs(to - s.now.x) < 0.02 * s.unit() {
+            // It is there already.
+            return .Score(s.plain(t, 1.0, .Some(1), .Idle, 1.0, [(0.0, s.still()), (1.0, s.still())], [], s.posture))
+        }
+        let feet: Vec<Begin> = [Begin { x: s.feet[i].x, home: s.home(i), hind: s.body.legs[i].hind } for i in 0..s.feet.len()]
+        return .Trip(plan(t, s.now.x, s.face, wanted, stop, feet, s.unit(), s.fps))
+    }
+    if a is .Fly { to, height, glide, face, duration, intensity, .. } {
+        s.turn_to(to, face)
+        let floor = s.floor - s.body.ground * s.scale
+        let a0 = bm.num.max(0.0, floor - s.now.y)
+        if a0 < 0.5 { a0 = 0.0 }
+        let far = bm.num.abs(to - s.now.x) + bm.num.abs(height - a0)
+        let long = if duration is .Some(d) { d.to_f64() } else { (s.fps * bm.num.max(1.3, far / (6.5 * s.unit()) + 0.7)).round() }
+        let leap = if a0 <= 0.0 { bm.num.min(0.25 * s.fps, 0.2 * long) } else { 0.0 }
+        let bulge = (if a0 <= 0.0 && height <= 0.0 { bm.num.clamp(0.28 * far, 1.2 * s.unit(), 6.0 * s.unit()) } else { 0.06 * far }) * intensity
+        return .Flight(Flight { start: t, leap: t + leap, end: t + long, x0: s.now.x, x1: to, a0, a1: height, bulge, glide, hover: false, feet: s.feet.clone() })
+    }
+    if s.posture is .Air {
+        // Up there it can only stay where it is.
+        let run = s.waits(t)
+        let c = bm.act.Common.of(a)
+        if run is .Flight(q) { return .Flight(Flight { end: bm.num.min(stop, t + if c.duration is .Some(d) { d.to_f64() } else { 3.0 * s.fps }), feet: q.feet.clone(), ..q }) }
+        return run
+    }
+    if a is .Jump { to_x, face, .. } | .Pounce { to_x, face, .. } { s.turn_to(to_x ?? s.now.x, face) }
+    let out = s.score(a, t, rig, actors, rigs, names)
+    if out.arc is .None { out.end = bm.num.min(out.end, bm.num.max(t + 1.0, stop)) }
+    .Score(out)
+}
+
+/// What an animal does while it waits for its next action.
+fn Stage.waits(mut s: Stage, t: f64) -> Run {
+    let run: Run = if s.posture is .Air {
+        let a = s.floor - s.body.ground * s.scale - s.now.y
+        .Flight(Flight { start: t, leap: t, end: NEVER, x0: s.now.x, x1: s.now.x, a0: a, a1: a, bulge: 0.0, glide: false, hover: true, feet: s.feet.clone() })
+    } else {
+        .Score(Score { start: t, end: NEVER, kind: .Idle, beats: [(t, s.still())], steps: [], feet: s.feet.clone(), energy: 0.6, then: s.posture })
+    }
+    let (a, b) = (s.pose_of(run, t), s.pose_of(run, t + 1.0))
+    let since = s.since
+    s.enter(a, b, t, true)
+    // Nobody asked for this, so an own key that holds a part keeps it.
+    s.since = since
+    run
+}
+
+fn Stage.hold(mut s: Stage, rig: bm.model.Rig, run: Run, t: f64) {
+    let w = s.follow(run, t)
+    s.tick(rig, w, t)
+}
+
+fn Stage.pose_of(s: Stage, run: Run, t: f64) -> Pose {
+    match run {
+        .Trip(p) => p.pose(t, Pose {}),
+        .Score(q) => Pose.of(q.pose(t, s.fps, s.seed)),
+        .Flight(q) => Pose.of(q.pose(t, s.fps)),
+    }
+}
+
+/// Puts the root and the feet where `run` has them at `t`, and answers the root with its pose.
+fn Stage.follow(mut s: Stage, run: Run, t: f64) -> Shown {
+    let pose = s.pose_of(run, t).list()
+    let low = s.body.ground * s.scale
+    match run {
+        .Trip(p) => {
+            let x = p.x(t)
+            for i in 0..s.feet.len() {
+                let f = p.foot(i, t, s.body.legs[i])
+                f.y = s.ground(f.x)
+                s.feet[i] = f
+            }
+            Shown { x, y: s.ground(x) - low, pose }
+        }
+        .Score(q) => {
+            for i in 0..s.feet.len() { s.feet[i] = q.foot(i, t, s.fps, s.unit()) }
+            if q.arc is .Some(a) {
+                let (y, _) = a.y(t)
+                return Shown { x: a.x(t), y, pose }
+            }
+            Shown { x: s.now.x, y: s.now.y, pose }
+        }
+        .Flight(q) => {
+            let (x, up) = q.at(t)
+            let at = Shown { x, y: s.floor - low - up, pose }
+            for i in 0..s.feet.len() { s.feet[i] = s.air_foot(q, i, t, at) }
+            at
+        }
+    }
+}
+
+/// A foot of a trip: planted, or on its way to its next place.
+fn Trip.foot(p: Trip, leg: u64, t: f64, l: Limb) -> Foot {
+    let list = p.feet[leg]
+    let i = list.len() - 1
+    while i > 0 && list[i].on > t { i -= 1 }
+    let s = list[i]
+    let much = p.amount(t)
+    if t < s.off || i + 1 == list.len() {
+        // The heel comes up before the foot does.
+        let u = if s.off < NEVER { (t - s.on) / (s.off - s.on) } else { 0.0 }
+        return Foot { x: s.x, y: 0.0, pitch: if i > 0 || t > p.start { 26.0 * much * bm.num.smooth((u - 0.68) / 0.32) } else { 0.0 } }
+    }
+    let next = list[i + 1]
+    let u = bm.num.unit((t - s.off) / (next.on - s.off))
+    let far = bm.num.abs(next.x - s.x) / p.leg
+    // The low body of a crawler makes for short leg lengths and long legs.
+    let least = if l.folds == 1.0 { 0.095 } else { 0.32 }
+    let high = p.leg * bm.num.max(least, p.blend(t, { g, _ => g.lift }, leg) * bm.num.min(1.0, 0.3 + far / 1.2) * (if l.hind { 0.85 } else { 1.0 }))
+    // It leaves and lands at no speed of its own, and is quickest as it passes the standing leg.
+    let k = bm.num.lerp(bm.num.smooth(u), u - std.f64.sin(bm.num.TAU * u) / bm.num.TAU, 0.45)
+    let fast = bm.num.unit(p.speed(t) * p.fps / p.leg / 4.0)
+    let curl = (if l.hind { 34.0 + 26.0 * fast } else { 40.0 + 56.0 * fast }) * bm.num.min(1.0, 0.35 + far / 1.6)
+    Foot {
+        x: bm.num.lerp(s.x, next.x, k), y: 0.0, lift: high * hump(u), pitch: 26.0 * much * (1.0 - bm.num.smooth(u / 0.5)) + 34.0 * bump(u, -0.05, 0.8) - 7.0 * bump(u, 0.7, 0.3),
+        curl: curl * bump(std.f64.pow(u, 0.8), 0.0, 0.92),
+    }
+}
+
+/// What the actions on top of a trip add at `t`.
+fn Stage.over_at(s: Stage, t: f64) -> [f64; 15] {
+    let out: [f64; 15] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for q in s.overs {
+        if t < q.start || t >= q.end { continue }
+        let v = q.pose(t, s.fps, s.seed)
+        let still = Pose {}.list()
+        for i in NECK..WING { out[i] += v[i] - still[i] }
+    }
+    out
+}
+
+/// Ends a run at `t`: the feet that are up come down where they are.
+fn Stage.leave(mut s: Stage, run: Run, t: f64) {
+    let then: Posture = match run {
+        .Trip(_) => .Stand,
+        .Score(q) => q.then,
+        .Flight(q) => if q.a1 > 0.0 { .Air } else { .Stand },
+    }
+    // What the run comes to at its very end, which the next one starts from.
+    if run is .Trip(_) { let _ = s.follow(run, t) }
+    if run is .Score(q) && t >= q.end - 0.5 { let _ = s.follow(run, bm.num.max(t, q.end)) }
+    if run is .Flight(q) { let at = s.follow(run, bm.num.max(t, q.end)); s.now.x = at.x; s.now.y = at.y }
+    if run is .Trip(p) { s.now.x = p.x(t); s.now.y = s.ground(s.now.x) - s.body.ground * s.scale }
+    if run is .Score(q) && q.arc is .Some(a) {
+        s.now.x = a.x1
+        s.now.y = a.y1
+        s.floor = a.y1 + s.body.ground * s.scale
+        if a.y0 != a.y1 { s.path = [] }
+    }
+    s.posture = then
+    if then is .Air { return }
+    for i in 0..s.feet.len() {
+        let up = s.feet[i].lift
+        s.drops[i] = if up > 0.0 { bm.act.Ease { o: up, v: 0.0, from: t - 1.0, ticks: 5.0 } } else { bm.act.Ease {} }
+        s.feet[i].lift = 0.0
+        s.feet[i].curl = 0.0
+    }
+}

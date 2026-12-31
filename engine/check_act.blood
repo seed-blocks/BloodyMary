@@ -4,7 +4,7 @@ namespace bm.check
 priv fn roles(mut n: Notes, r: bm.spec.Roles, rn: RigNames, at: str) -> Option<bm.model.Roles> {
     let bones: Vec<u32> = []
     for (id, field) in [(r.hip.clone(), "hip"), (r.spine.clone(), "spine"), (r.chest.clone(), "chest"), (r.head.clone(), "head")] {
-        bones.push(n.find(rn.bones, id, "bone", at, field) ?? 0)
+        bones.push(n.role(rn.bones, id, "bone", at, field, ROLES_HINT))
     }
     let neck: i32 = -1
     if r.neck is .Some(id) { neck = (n.find(rn.bones, id, "bone", at, "neck") ?? 0).to_i32() }
@@ -12,7 +12,7 @@ priv fn roles(mut n: Notes, r: bm.spec.Roles, rn: RigNames, at: str) -> Option<b
     if r.weapon is .Some(id) { weapon = (n.find(rn.bones, id, "bone", at, "weapon") ?? 0).to_i32() }
     let limbs: Vec<u32> = []
     for (id, field) in [(r.hand_f.clone(), "hand_f"), (r.hand_b.clone(), "hand_b"), (r.foot_f.clone(), "foot_f"), (r.foot_b.clone(), "foot_b")] {
-        let k = n.find(rn.iks, id, "ik chain", at, field) ?? 0
+        let k = n.role(rn.iks, id, "ik chain", at, field, ROLES_HINT)
         if limbs.contains(k) && n.errors == 0 {
             n.err(.OutOfRange, "$at/$field", "ik chain \"$id\" already has another role")
         }
@@ -39,6 +39,7 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
             if t < last { n.err(.KeyOrder, "$here/start", "tick $t comes before tick $last", "sort the actions by start") }
             last = t
         }
+        let _ = n.range(c.intensity, 0.0, 2.0, here, "intensity")
         if c.duration is .Some(d) { let _ = n.range(d.to_f64(), 1.0, 100000.0, here, "duration") }
         match a.actions[i] {
             .Move { origin, to, speed, lean, energy, path, .. } => {
@@ -56,8 +57,37 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
                     }
                 }
             }
+            .Jump { to_x, to_y, height, .. } => {
+                if to_x is .Some(x) { let _ = n.coord(x, here, "to_x") }
+                if to_y is .Some(y) { let _ = n.coord(y, here, "to_y") }
+                if height is .Some(h) { let _ = n.len(h, here, "height") }
+            }
+            .Pounce { to_x, height, .. } => {
+                if to_x is .Some(x) { let _ = n.coord(x, here, "to_x") }
+                if height is .Some(h) { let _ = n.len(h, here, "height") }
+            }
+            .Fly { to, height, .. } => {
+                let _ = n.coord(to, here, "to")
+                let _ = n.len(height, here, "height")
+            }
+            .Bark { times, .. } | .Peck { times, .. } => { let _ = n.range(times.to_f64(), 1.0, 50.0, here, "times") }
+            .Look { at: w, .. } => aim(mut n, w, scope, "$here/at"),
             _ => {}
         }
+    }
+}
+
+priv fn aim(mut n: Notes, a: bm.spec.Aim, scope: Scope, at: str) {
+    if a.actor is .Some(id) {
+        let _ = n.find(scope.actors, id, "actor", at, "actor")
+        if a.x.is_some() || a.y.is_some() { n.err(.OutOfRange, at.clone(), "aim at an actor or at x and y, not both") }
+        return
+    }
+    if a.x is .Some(x) && a.y is .Some(y) {
+        let _ = n.coord(x, at, "x")
+        let _ = n.coord(y, at, "y")
+    } else {
+        n.err(.OutOfRange, at.clone(), "an aim is {\"actor\"} or {\"x\", \"y\"}")
     }
 }
 
@@ -93,7 +123,12 @@ priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.mod
         let at = "/actors/$i/actions"
         actions(mut n, a, scope, at)
         if scope.rigs.index.lookup(a.rig) is .Some(g) {
-            if rigs[g.to_u64()].roles.is_none() {
+            let rig = rigs[g.to_u64()]
+            for k in 0..a.actions.len() {
+                let build: Option<bm.model.Build> = if rig.beast is .Some(b) { .Some(b.build) } else { .None }
+                if bm.beast.refuses(a.actions[k], build) is .Some((what, hint)) { n.err(.OutOfRange, "$at/$k", what, hint) }
+            }
+            if rig.roles.is_none() && rig.beast.is_none() {
                 n.err(.UnknownRef, at, "rig \"${a.rig}\" has no roles, so an action cannot tell its limbs apart", ROLES_HINT.clone())
             }
         }
@@ -101,6 +136,12 @@ priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.mod
     if n.errors > 0 { return }
     for i in 0..actors.len() {
         if s.actors[i].actions.is_empty() { continue }
+        if rigs[actors[i].rig.to_u64()].beast.is_some() {
+            let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, "/actors/$i/actions")
+            lay(mut actors[i].channels, w.channels)
+            actors[i].freezes = w.freezes
+            continue
+        }
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, "/actors/$i/actions")
         lay(mut actors[i].channels, w.channels)
         actors[i].freezes = w.freezes
