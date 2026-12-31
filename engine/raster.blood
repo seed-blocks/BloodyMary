@@ -372,14 +372,18 @@ priv fn Renderer.image(
     let at = r.reach(quad, tf)
     if at.is_empty() { return }
     r.mark(at)
-    // The side that shrinks least decides, so that it does not blur for the other's sake.
+    // The side that shrinks least picks the level, so that it does not blur for the other's sake.
+    // Along the other side several reads are averaged, so that no row or column is skipped.
+    let (sx, sy) = (bm.num.hypot(inv.a, inv.b), bm.num.hypot(inv.c, inv.d))
     let cut = Cut { image: id, x, y, w, h }
-    let level = if nearest { 0 } else { r.level(img, cut, bm.num.min(bm.num.hypot(inv.a, inv.b), bm.num.hypot(inv.c, inv.d))) }
+    let level = if nearest { 0 } else { r.level(img, cut, bm.num.max(bm.num.min(sx, sy), bm.num.max(sx, sy) / 16.0)) }
     r.cover(quad, tf, .NonZero)
     let top = r.sheets.len() - 1
     let source: Vec<Level> = r.levels.remove(cut) ?? []
     // Level 0 is read from the image at an offset. The others hold only the region.
     let k = 1.0 / (1u64 << level.to_u32()).to_f64()
+    let taps_x = if nearest { 1 } else { bm.num.clamp((sx * k).round(), 1.0, 32.0).to_u32() }
+    let taps_y = if nearest { 1 } else { bm.num.clamp((sy * k).round(), 1.0, 32.0).to_u32() }
     let (ox, oy) = if level == 0 { (x.to_f64(), y.to_f64()) } else { (0.0f64, 0.0f64) }
     let c = if level == 0 { window(ox, oy, w.to_f64(), h.to_f64(), img.width.to_u64(), img.height.to_u64()) } else {
         let (lw, lh) = (source[level - 1].w, source[level - 1].h)
@@ -390,11 +394,20 @@ priv fn Renderer.image(
             let i = (py * r.w + px) * 4
             let share = r.mask.pixels[i + 3].to_u32()
             if share == 0 { continue }
-            let q = inv.apply(px.to_f64() + 0.5, py.to_f64() + 0.5)
-            let (u, v) = (q.x * k + ox, q.y * k + oy)
-            let s = if level == 0 { sample(img.pixels, img.width.to_u64(), c, u, v, nearest) } else {
-                sample(source[level - 1].px, source[level - 1].w, c, u, v, false)
+            let sum = CLEAR
+            for ty in 0..taps_y {
+                for tx in 0..taps_x {
+                    let q = inv.apply(
+                        px.to_f64() + (tx.to_f64() + 0.5) / taps_x.to_f64(), py.to_f64() + (ty.to_f64() + 0.5) / taps_y.to_f64())
+                    let (u, v) = (q.x * k + ox, q.y * k + oy)
+                    let s = if level == 0 { sample(img.pixels, img.width.to_u64(), c, u, v, nearest) } else {
+                        sample(source[level - 1].px, source[level - 1].w, c, u, v, false)
+                    }
+                    sum = Px { r: sum.r + s.r, g: sum.g + s.g, b: sum.b + s.b, a: sum.a + s.a }
+                }
             }
+            let n = taps_x * taps_y
+            let s = Px { r: (sum.r + n / 2) / n, g: (sum.g + n / 2) / n, b: (sum.b + n / 2) / n, a: (sum.a + n / 2) / n }
             put(mut r.sheets[top].canvas.pixels, i, toned(s, tone).times(share), blend)
         }
     }
