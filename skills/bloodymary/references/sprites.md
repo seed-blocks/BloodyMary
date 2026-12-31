@@ -154,6 +154,16 @@ Angles run from -180 to 180 for the drawings. With `mirror`, negative angles ref
 
 For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["head","hair"],"eyes":["pupil_l","pupil_r"],"range":65}`. List the slots that really exist. If the eyes are painted into the face, omit `eyes`: only separate eye drawings can look first. With the body at 40, try `{"t":12,"gaze":{"camera":true}}`, then `{"t":44,"gaze":{"turn":180}}`. The second number is the direction to look, not an angle to add. Eyes lead, then the head turns up to its range. The chest takes the remaining angle and the feet follow. `{"gaze":{}}` releases the look.
 
+### One character from five drawings
+
+1. **Ask for one sheet.** “The same woman in five full-length standing drawings in one row: front, three-quarter facing right, right profile, three-quarter back, back. Identical height and proportions, one ground line. Arms away from the jacket, feet apart, no props, transparent background. Soft shapes, one tomato-red jacket, no outlines.” For other expressions, edit this sheet rather than drawing a different person.
+2. **Cut.** In each view separate `trunk`, `head`, `arm_l`, `arm_r`, `leg_l`, `leg_r`. The `_l` arm stays the same arm, even when it passes behind the trunk. Fill in what was hidden, complete shoulder and thigh caps, and continue the neck into the collar. Keep a transparent border around every crop.
+3. **Mark joints once.** Use the front drawing for the skeleton. Mark shoulder, elbow, wrist, hip, knee and ankle in each crop. Make identical grids through those landmarks in every drawing, with UVs measured as fractions of the cropped picture. Put mesh vertices in the front skeleton's rest space. Weight each joint across a band, not on a single line.
+4. **Name views.** Use the `turnaround` above. Put each mesh in the same skin under its slot and the view id as `name`. Keep prints, scarf, face and hands out of `blend`. Look at both sides of every change with `bm render examples/turn.json -o out/%04d.png` and `bm critique examples/turn.json --full`.
+5. **Move.** A `move` on a turnaround rig looks along the trip at 90 degrees either way; add `"three_quarter":true` on the move to use 60 when a quarter drawing exists. A reversal takes about ten ticks through the front. A keyed `turn` wins. Allow at least twelve ticks and leave the feet free for a large turn in place: each foot lifts while the other bears weight.
+
+This is not a reconstruction of the hidden side of a face. A print can visibly change at the middle, an asymmetric haircut can change sides across the mirror line, and a foot cannot reach beyond the length of the leg. Supply real left views for asymmetry and a closer drawing for a large gap.
+
 ## Faults and repairs
 
 | What you see | Cause | Repair |

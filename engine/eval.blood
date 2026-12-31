@@ -626,6 +626,7 @@ priv fn evaluate(
             first: false, mixed: false, error: 0.0,
         }),
     }
+    if a.travel is .Some(c) { s.turn = bm.channel.sample(c, t) ?? 0.0 }
     for play in a.plays {
         let clip = rig.clips[play.clip.to_u64()]
         let .Some((at, w)) = play_at(play, clip.duration, t) else { continue }
@@ -683,11 +684,32 @@ priv fn evaluate(
     let mind = bm.face.mind(a, rig, index, t, fps)
     if mind is .Some(m) { bm.face.bear(rig, m, t, fps, mut s.bones) }
     let direction = bm.face.direction(p, a, rig, data.rest, s.turn, world, t, tick, w.bare)
+    if rig.turnaround && direction.start == direction.end {
+        if a.travel is .Some(c) { bm.turn.crossing(c, t, mut direction) }
+        for c in a.channels {
+            if c.prop is .Turn && c.keys[0].t <= t {
+                direction.start = direction.feet
+                direction.end = direction.feet
+                bm.turn.crossing(c, t, mut direction)
+            }
+        }
+    }
+    let stance = if rig.turnaround { bm.turn.stance(a, t, direction) } else { 0.0 }
     if rig.turnaround { bm.turn.joints(rig, data.rest, direction, a.walking, mut s.bones) }
     let view = bm.turn.between(rig, direction.chest)
     let head_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.head) } else { view }
     let eyes_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.eyes) } else { view }
     if rig.atlas is .Some(atlas) { bm.turn.adjust(atlas, view, mut s.bones) }
+    if stance > 0.0 && rig.roles is .Some(body) {
+        let hip = body.hip.to_u64()
+        let thigh = rig.iks[body.foot_f.to_u64()].chain[0].to_u64()
+        let step = if bm.num.abs(direction.end - direction.start) >= bm.num.rad(45.0) {
+            std.f64.sin(bm.num.PI * direction.progress)
+        } else { 0.0 }
+        let dip = data.rest[thigh].length * step * 0.058
+        s.bones[hip].y = bm.num.lerp(s.bones[hip].y, rig.bones[hip].y + dip, stance)
+        s.bones[hip].x = bm.num.lerp(s.bones[hip].x, rig.bones[hip].x, stance)
+    }
     bm.pose.forward(rig, data.held, s.bones, world, mut frames)
     if !w.bare && mind.is_some() && bm.face.gazes(a, rig) {
         if w.aim {
@@ -702,7 +724,15 @@ priv fn evaluate(
     for k in data.iks {
         let i = k.to_u64()
         let g = s.iks[i]
-        if !(g.pull() > 0.0) { continue }
+        let stepping = stance > 0.0 && rig.roles is .Some(role) && (k == role.foot_f || k == role.foot_b)
+        if !(g.pull() > 0.0) {
+            if !stepping || g.mixed { continue }
+            g.local = true
+            g.hold_x = 1.0
+            g.hold_y = 1.0
+            g.hold_turn = 1.0
+            s.iks[i] = g
+        }
         let (x, y, turn) = (g.x, g.y, g.rotation)
         if !g.local {
             let .Some(inv) = back else { continue }
@@ -711,16 +741,27 @@ priv fn evaluate(
             y = q.y
             turn = bm.pose.heading_in(world, turn)
         }
-        if rig.turnaround && rig.roles is .Some(body) && (body.front || a.walking) && (k == body.foot_f || k == body.foot_b) {
-            let c = std.f64.cos(s.turn)
-            if body.front { x *= c } else {
-                let side = bm.num.abs(std.f64.sin(s.turn))
+        if rig.turnaround && rig.roles is .Some(body) && (body.front || a.walking || stepping) && (k == body.foot_f || k == body.foot_b) {
+            let c = std.f64.cos(direction.feet)
+            if body.front && !a.walking { x *= c } else {
+                let side = bm.num.abs(std.f64.sin(direction.feet))
                 let stride = x
                 let thigh = rig.iks[i].chain[0].to_u64()
                 x = stride * (0.22 + 0.78 * side) + data.rest[thigh].start.x * c
                 let reach = data.rest[thigh].length
                 if k == body.foot_b { y -= reach * bm.num.abs(c) * side * 0.045 }
                 y -= bm.num.max(0.0, stride) * (1.0 - side) * 0.18
+            }
+            if a.walking && bm.num.abs(turn) > 0.5 * bm.num.PI { turn = bm.num.wrap_pi(turn - bm.num.PI) }
+            if stepping {
+                let chain = rig.iks[i].chain
+                let thigh = data.rest[chain[0].to_u64()]
+                let ankle = data.rest[chain[chain.len() - 1].to_u64()]
+                let at = bm.turn.planted(direction, k == body.foot_f, thigh, ankle, thigh.length + ankle.length)
+                x = bm.num.lerp(x, at.x, stance)
+                y = bm.num.lerp(y, at.y, stance)
+                let foot = rig.iks[i].foot
+                if foot >= 0 { turn = bm.num.lerp(turn, data.rest[foot.to_u64()].m.heading(), stance) }
             }
             let target = if g.local { svg.Pt { x, y } } else { world.apply(x, y) }
             s.iks[i].x = target.x

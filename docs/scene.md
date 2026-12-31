@@ -1014,6 +1014,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 
 - **Bones** are a flat list with parent names. A bone starts at its parent's tip, moved by `x, y, z` in the parent's own direction, and its `angle` counts from the parent's direction. A bone with no parent starts at the actor's origin.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
+- **Turnaround** gives one skeleton several drawings. A number in `turn` keys the body direction. `move` supplies a side direction when there is no key, `gaze` leads with the head and the feet step around. See [one character from five drawings](sprites.md#one-character-from-five-drawings) and `examples/turn.json`.
 - **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
 - **`limit`** keeps a bone's angle in a range. **`stretch`** lets a bone change length, as multiples of its own. Without it a bone's length is fixed, even if a key asks for another.

@@ -231,7 +231,7 @@ A motion path: SVG path data in canvas coordinates.
 - **bone**! text [name]: pivot of the head
 - **slots**! [text] [names]: slots using the direction of the head
 - **eyes** [text] [names]: slots that turn first, before the head
-- **range** number `= 70.0` [deg]: how far the neck turns to either side before the chest follows
+- **range** number `= 70.0`, 0 to 180 [deg]: how far the neck turns to either side before the chest follows
 
 ## Slot
 
@@ -726,6 +726,7 @@ An actor's head, or `x, y` on the canvas.
 - **face** left right [left, right]: which way it looks while it does this
 - **path** [Ground] [px]: places of the ground, for its height
 - **lead** near far: The side of the foot that lands last in a canter, a gallop or a bound.
+- **three_quarter** true/false `= false` [yes/no]: walk at 60 degrees on a rig with a three-quarter drawing
 
 ## Action.lie
 

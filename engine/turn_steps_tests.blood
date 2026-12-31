@@ -1,0 +1,52 @@
+namespace bm.turn_steps_tests
+
+fn play(actions: str, keys: str) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
+    let rig = bm.preset.humanoid_rig()
+    let q = std.json.decode<bm.spec.Turnaround>("{'views':[{'id':'quarter','at':40},{'id':'side','at':90}]}".replace("'", "\""))?
+    rig.turnaround = .Some(move q)
+    bm.act_tests.play_on(move rig, actions.replace("'", "\""), keys.replace("'", "\""), 130, 24)?
+}
+
+test "turnaround a reversed move turns through the front instead of flipping a whole actor" {
+    let trip = "{'type':'move','start':0,'duration':40,'to':350},{'type':'move','start':50,'duration':45,'to':60}"
+    let .Some(p) = play(trip, "{'t':0,'x':80,'y':330}")? else { assert false; return }
+    let f = bm.eval.Frame.new()
+    for (t, degrees) in [(10.0f64, 90.0f64), (55.0, 0.0), (80.0, -90.0)] {
+        bm.eval.frame(p, t, mut f)
+        assert bm.num.abs(bm.num.deg(f.actors[0].direction.chest) - degrees) < 0.001
+        assert f.actors[0].world.a > 0.0
+    }
+    let .Some(q) = play(trip, "{'t':0,'x':80,'y':330,'turn':32}")? else { assert false; return }
+    bm.eval.frame(q, 80.0, mut f)
+    assert bm.num.abs(bm.num.deg(f.actors[0].direction.chest) - 32.0) < 0.001
+}
+
+test "turnaround a requested three quarter walk keeps a side stride" {
+    let .Some(p) = play("{'type':'move','to':430,'duration':44,'three_quarter':true}", "{'t':0,'x':120,'y':330}")? else { assert false; return }
+    let f = bm.eval.Frame.new()
+    let l = bm.act_tests.bone(p, "shin_l")
+    let r = bm.act_tests.bone(p, "shin_r")
+    let widest: f64 = 0.0
+    for i in 10..30u64 {
+        bm.eval.frame(p, i.to_f64(), mut f)
+        let a = f.actors[0]
+        assert bm.num.abs(bm.num.deg(a.direction.chest) - 60.0) < 0.001
+        widest = bm.num.max(widest, bm.num.abs(a.bones[l].tip.x - a.bones[r].tip.x))
+    }
+    assert widest > 20.0
+}
+
+test "turnaround on the spot lifts each foot in turn" {
+    let .Some(p) = play("", "{'t':0,'turn':0},{'t':24,'turn':180}")? else { assert false; return }
+    let f = bm.eval.Frame.new()
+    let l = bm.act_tests.bone(p, "shin_l")
+    let r = bm.act_tests.bone(p, "shin_r")
+    bm.eval.frame(p, 0.0, mut f)
+    let left = f.actors[0].bones[l].tip
+    let right = f.actors[0].bones[r].tip
+    bm.eval.frame(p, 6.0, mut f)
+    assert f.actors[0].bones[l].tip.y < left.y - 5.0
+    assert bm.num.abs(f.actors[0].bones[r].tip.x - right.x) < 0.001
+    bm.eval.frame(p, 18.0, mut f)
+    assert f.actors[0].bones[r].tip.y < right.y - 5.0
+}

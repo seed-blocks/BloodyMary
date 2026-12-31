@@ -1,0 +1,42 @@
+/// A move supplies the bottom direction channel. A clip or a key may
+/// cover it without acquiring any of its generated key times.
+namespace bm.check
+
+priv fn move_direction(r: bm.spec.Rig, list: Vec<bm.spec.Action>, mut actor: bm.model.Actor, mut w: bm.act.Written) {
+    let .Some(q) = r.turnaround else { return }
+    let quarter = q.views.any({ v => v.at > 0.0 && v.at < 90.0 })
+    let keys: Vec<bm.model.ChannelKey> = []
+    let flip = w.channels.find_index { c => c.prop is .FlipX }
+    let x = w.channels.find_index { c => c.prop is .X }
+    let last: f64 = 0.0
+    for m in w.moments {
+        let .Move { to, face, three_quarter, .. } = list[m.action] else { continue }
+        if m.phase == "end" { actor.arrival = m.at; continue }
+        if m.phase != "start" { continue }
+        let from = if x is .Some(i) { bm.channel.sample(w.channels[i], m.at) ?? 0.0 } else { 0.0 }
+        let left = if face is .Some(f) { f is .Left } else if to != from { to < from } else if flip is .Some(i) { (bm.channel.sample(w.channels[i], m.at) ?? 0.0) >= 0.5 } else { false }
+        let heading = bm.num.rad(if quarter && three_quarter { 60.0 } else { 90.0 }) * (if left { -1.0 } else { 1.0 })
+        if heading == last { continue }
+        let t = bm.num.Coord.check(m.at) ?? 0.0
+        let arrive = if keys.is_empty() { t } else {
+            let i = keys.len() - 1
+            let value = last
+            if keys[i].t >= t {
+                if i > 0 {
+                    let u = bm.num.div_or(t - keys[i - 1].t, keys[i].t - keys[i - 1].t, 1.0)
+                    value = bm.num.lerp(keys[i - 1].v, last, bm.num.smooth(u))
+                }
+                let _ = try keys.pop()
+            }
+            keys.push(bm.model.ChannelKey { t, v: bm.num.Val.check(value) ?? 0.0, ease: .InOut })
+            bm.num.Coord.check(m.at + 10.0) ?? t
+        }
+        keys.push(bm.model.ChannelKey { t: arrive, v: bm.num.Val.check(heading) ?? 0.0, ease: .Hold })
+        last = heading
+    }
+    if keys.is_empty() { return }
+    actor.walking = true
+    actor.travel = .Some(bm.model.Channel { prop: .Turn, target: 0, keys })
+    // The side walk normally flips the entire actor. The view ring does it now.
+    w.channels.retain { c => !(c.prop is .FlipX) }
+}
