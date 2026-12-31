@@ -1189,6 +1189,86 @@ priv fn moody(m: [f64; 8], speed: f64, lean: f64, energy: f64) -> (f64, f64, f64
     (v, bm.num.clamp(l, -60.0, 60.0), bm.num.clamp(e, 0.0, 2.0))
 }
 
+/// Where the things that hang on others are, worked out when somebody aims at one.
+pub struct Riders {
+    sizes: Vec<bm.num.Vec2>
+    fps: u32
+    duration: f64
+    /// The channels that an owner is going to have, while those of the scene are not written yet.
+    drafts: Vec<Option<Vec<bm.model.Channel>>>
+    done: Vec<bool>
+}
+
+/// The most places that the way of one thing is known by.
+const RIDE: f64 = 1000.0
+
+/// Gives `placed` the way of every hanging thing that `list` aims at. `work` grows by the poses it takes.
+pub fn Riders.find(
+    mut r: Riders, list: Vec<bm.spec.Action>, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, index: Map<str, u32>, mut placed: Vec<Root>,
+    mut work: f64,
+) {
+    for a in list {
+        let .Some(w) = aim_of(a) else { continue }
+        let .Some(id) = w.actor else { continue }
+        let .Some(k) = index.lookup(id) else { continue }
+        let i = k.to_u64()
+        if actors[i].attach.is_none() || r.done[i] || work > MAX_SCENE { continue }
+        r.done[i] = true
+        placed[i] = r.way(actors, rigs, i, mut work)
+    }
+}
+
+/// An actor has its channels now. What hangs on it may go another way than was thought.
+pub fn Riders.written(mut r: Riders, actors: Vec<bm.model.Actor>, owner: u64) {
+    r.drafts[owner] = .None
+    for i in 0..actors.len() {
+        let k = i
+        while actors[k].attach is .Some(j) {
+            k = j.actor.to_u64()
+            if k == owner { r.done[i] = false; break }
+        }
+    }
+}
+
+/// The way of actor `i` on the canvas: posed with those it hangs on, and with nobody else.
+priv fn Riders.way(r: Riders, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, i: u64, mut work: f64) -> Root {
+    let line: Vec<u64> = [i]
+    while actors[line[line.len() - 1]].attach is .Some(j) { line.push(j.actor.to_u64()) }
+    line.reverse()
+    let (cast, looks): (Vec<bm.model.Actor>, Vec<bm.model.Rig>) = ([], [])
+    for n in 0..line.len() {
+        let a = actors[line[n]]
+        let all = r.drafts[line[n]].clone() ?? a.channels.clone()
+        // Paths belong to the scene, which is not complete yet.
+        all.retain({ c => !(c.prop is .Path | .PathAt | .PathOrient) })
+        let hang: Option<bm.model.Attach> = .None
+        if a.attach is .Some(j) { hang = .Some(bm.model.Attach { actor: (n - 1).to_u32(), under: -1, ..j }) }
+        cast.push(bm.model.Actor {
+            id: "", rig: n.to_u32(), layer: 0, skins: a.skins, palette: a.palette.clone(), attach: hang, channels: all, plays: a.plays.clone(), contacts: [],
+        })
+        looks.push(bm.model.Rig { springs: [], ..rigs[a.rig.to_u64()].clone() })
+    }
+    let p = bm.eval.prepare(bm.model.Model {
+        width: 1, height: 1, fps: r.fps, duration: 1, background: .None, rigs: looks, layers: [], paths: [], actors: cast,
+        images: [bm.model.Image { id: "", width: s.x.to_u32(), height: s.y.to_u32(), pixels: [], file: [] } for s in r.sizes],
+        order: [n.to_u32() for n in 0..line.len()], camera: bm.model.Camera { channels: [], follows: [], motions: [] }, effects: [],
+    })
+    let last = bm.num.min(r.duration, MAX_TICKS)
+    let step = bm.num.max(1.0, (last / RIDE).ceil())
+    let (xs, ys): (Vec<bm.model.ChannelKey>, Vec<bm.model.ChannelKey>) = ([], [])
+    let t: f64 = 0.0
+    while t <= last {
+        let at = bm.eval.head_of(p, line.len() - 1, t)
+        xs.push(key_at(t, at.x, .Linear))
+        ys.push(key_at(t, at.y, .Linear))
+        t += step
+        work += 1.0
+    }
+    Root {
+        x: .Some(bm.model.Channel { prop: .X, target: 0, keys: xs }), y: .Some(bm.model.Channel { prop: .Y, target: 0, keys: ys }), parent: .None, high: 0.0,
+    }
+}
+
 /// The place on the canvas that an aim names, at tick `t`.
 priv fn target_of(s: Stage, w: bm.spec.Aim, t: f64) -> Target {
     let .Some(id) = w.actor.clone() else { return Target { x: w.x ?? 0.0, y: w.y ?? 0.0, actor: -1 } }
