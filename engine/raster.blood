@@ -42,6 +42,9 @@ pub struct Renderer {
     /// Smaller copies of each image region, made when first needed. A region is reduced by itself,
     /// so its neighbours in a sheet cannot bleed in.
     levels: Map<Cut, Level>
+    /// The bytes in `levels`, and how many it may hold. A full one starts again from nothing.
+    kept: u64
+    keep: u64
 }
 
 /// A renderer for `w` by `h` output, stretched to fit. Sizes are limited by `svg` to 256 MiB.
@@ -58,7 +61,7 @@ pub fn Renderer.fitted(w: u32, h: u32, fit: svg.Transform) -> Renderer fails { s
         w: ww, h: hh, fit,
         sheets: [Sheet { canvas: base, dirty: bm.filter.Region.none(), group: bm.draw.plain_group() }], spare: [],
         mask, scratch: svg.raster_scratch_new(ww, hh), strokes: svg.stroke_scratch_new(),
-        outline: svg.path_buf_new(64), levels: Map.new(),
+        outline: svg.path_buf_new(64), levels: Map.new(), kept: 0, keep: 268435456,
     }
 }
 
@@ -378,7 +381,9 @@ priv fn Renderer.image(
     let top = r.sheets.len() - 1
     // An image at full size is read in place, at an offset. A reduced one holds only the region.
     let whole = across == 0 && down == 0
-    let source = if whole { Level { w: 0, h: 0, px: [] } } else { r.levels.remove(cut) ?? reduced(img, cut) }
+    let held = r.levels.remove(cut) ?? Level { w: 0, h: 0, px: [] }
+    r.kept -= held.px.len()
+    let source = if whole || held.px.len() > 0 { move held } else { reduced(img, cut) }
     let kx = 1.0 / (1u64 << across).to_f64()
     let ky = 1.0 / (1u64 << down).to_f64()
     let (ox, oy) = if whole { (x.to_f64(), y.to_f64()) } else { (0.0f64, 0.0f64) }
@@ -398,7 +403,15 @@ priv fn Renderer.image(
             put(mut r.sheets[top].canvas.pixels, i, toned(s, tone).times(share), blend)
         }
     }
-    if !whole { r.levels.insert(cut, move source) }
+    let bytes = source.px.len()
+    if !whole && bytes <= r.keep {
+        if r.kept + bytes > r.keep {
+            r.levels = Map.new()
+            r.kept = 0
+        }
+        r.kept += bytes
+        r.levels.insert(cut, move source)
+    }
     wipe(mut r.mask, at)
 }
 
