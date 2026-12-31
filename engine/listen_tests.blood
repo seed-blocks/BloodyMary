@@ -498,6 +498,22 @@ test "closed lips before a line and in its pauses are no speech" {
     }
 }
 
+/// A ball that lands at tick 30 with its sound, and is hit by nothing at 44, where a second sound is. There it takes on
+/// another shape, or goes out, or nothing is seen at all.
+priv fn turned(more: str) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let disc = "\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 -20h40v40h-40Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#aa3322\"}}]}"
+    ready("{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":90,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",$disc},{\"slot\":\"s\",\"name\":\"b\",${disc.replace("-20 -20h40v40h-40", "-30 -10h60v20h-60")}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":300,\"y\":60,\"ease\":\"in\"},{\"t\":30,\"y\":440}$more]}],\"audio\":{\"auto\":false,\"sounds\":[{\"start\":44,\"type\":\"click\"}]}}", [], bm.voice.Takes.none())?
+}
+
+test "a sound that comes with a change of its own does not belong to an earlier landing" {
+    let swap = ",{\"t\":44,\"slots\":{\"s\":{\"attachment\":\"b\"}}}"
+    let morph = ",{\"t\":44,\"slots\":{\"s\":{\"morph\":{\"to\":\"b\"}}}},{\"t\":54,\"slots\":{\"s\":{\"morph\":{\"at\":1}}}}"
+    let gone = ",{\"t\":44,\"visible\":false}"
+    for more in [swap, morph, gone] { assert !codes(turned(more)?).contains("off_sync") }
+    // Nothing happens there but the late sound.
+    assert codes(turned("")?) == "off_sync"
+}
+
 @timeout(ms: 60000)
 test "a line that is said with shut lips is told at its place" {
     // Nothing but letters that close the lips.
@@ -516,5 +532,13 @@ test "a line that is said with shut lips is told at its place" {
         for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
         let .Some(m) = move c.model else { assert false; return }
         assert heard(bm.eval.prepare(move m)).any({ f => f.code is .OffSync && f.part == "hero" && f.from >= 38 && f.to <= 78 }) == shut
+    }
+}
+
+test "small hops belong to their landing" {
+    // It lands at 30, which is heard, and hops once more 5 or 12 ticks later.
+    for (hop, says) in [(5u64, ""), (12, "unheard")] {
+        let p = ready("{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":90,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 -20h40v40h-40Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#aa3322\"}}]}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":300,\"y\":40,\"ease\":\"in\"},{\"t\":30,\"y\":440,\"ease\":\"out\"},{\"t\":${30 + hop / 2 + 1},\"y\":370,\"ease\":\"in\"},{\"t\":${30 + hop + 1},\"y\":440}]}],\"audio\":{\"auto\":false,\"sounds\":[{\"start\":30,\"type\":\"hit\"}]}}", [], bm.voice.Takes.none())?
+        assert codes(p) == says
     }
 }
