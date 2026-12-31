@@ -75,7 +75,7 @@ See also: [guide-character.md](guide-character.md), [camera.md#named-shots](came
 
 ## dog
 
-<!-- clip recipes/dog.json: A brown and white puppy gallops over a meadow, sits down, looks at us and barks. The camera comes closer. -->
+<!-- clip recipes/dog.json: A brown and white puppy gallops over a meadow, sits down, looks at the viewer and barks. The camera comes closer. -->
 A puppy that runs in, sits down and looks at the viewer.
 
 What to change first:

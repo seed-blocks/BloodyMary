@@ -6,17 +6,17 @@ Contents: [Where to start](#where-to-start) · [Files, fonts, paint](#files-font
 
 ## Where to start
 
-Rules marked *taste* are ours; the rest is measured by `bm critique` or fixed in the engine.
+Rules marked *our preference* are a matter of taste; the rest is measured by `bm critique` or fixed in the engine.
 
-| Question | Take first | Why, and how to tell |
+| Question | Start with | Why, and how to tell |
 |---|---|---|
 | Frame rate | 24 for people and animals, 30 for type, charts and social clips | Tables of moments count at 24. A dash, a jump or a slam can jolt at 12 or 15. The times in seconds stay the same at 60; the file and the work double |
 | Canvas | 1920x1080; 1080x1920 for Shorts, Reels and TikTok; 1080x1080 for a feed | Never stretch one into the other with `--size`: write a second scene with its own framing |
-| Safe area | 5% free on each side; in 9:16 also the top 12% and the bottom 20%, where the apps lay their buttons (*taste*) | `text_cut` says when a letter leaves the frame, not when a button covers it |
+| Safe area | 5% free on each side; in 9:16 also the top 12% and the bottom 20%, where the apps lay their buttons (*our preference*) | `text_cut` says when a letter leaves the frame, not when a button covers it |
 | Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or move | An end that stops on the last word feels cut off |
 | First frame | Something is already there: `ahead` for a figure, `prefill` for particles, a word that starts at 0 | It is the thumbnail. `blank` reports a frame with only the background |
 | When things happen | Names, not numbers: beats, `line.end+4`, `cut.contact-6` | A voice that changes its length moves everything with it |
-| Loop | The last key lies on `duration` and equals the first; `turn` by one step of a pattern that repeats; `play` with `loop` | Make the scene one tick longer for a test, render `--frame 0` and `--frame DURATION` as PNG and compare the files: they must be equal. Waves come back when `speed` times `duration` is a whole number of `length`s; dashes when `dash_offset` moves by whole patterns, measured along the line; springs do not loop: key the swing. A GIF repeats for ever, and 20, 25 and 50 fps fit its clock |
+| Loop | The last key lies on `duration` and equals the first; `turn` by one step of a pattern that repeats; `play` with `loop` | Make the scene one tick longer for a test, render `--frame 0` and `--frame DURATION` as PNG and compare the files: they must be equal. Waves come back when `speed` times `duration` is a whole number of `length`s; dashes when `dash_offset` moves by whole patterns, measured along the line; springs do not loop: key the swing. A GIF repeats forever, and 20, 25 and 50 fps fit its clock |
 | Amount of keys | Actions first, then 2 or 3 keys of your own | Keys win over actions, so many of them quietly switch the acting off |
 
 ### Which ease to use
@@ -38,7 +38,7 @@ An ease stands on the key where the move **begins** and rules until the next key
 
 - Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
-- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*taste*).
+- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*our preference*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.
 - Blend modes of layers, slots and particles: `add` for light and fire, `screen` for softer light, `multiply` for shadows and paper, `overlay` for grain. A dark thing with `add` disappears.
 - A key can mirror (`flip_x`), turn upside down (`flip_y`), tint and hide an actor. `z` orders actors within one layer; layers order everything else.

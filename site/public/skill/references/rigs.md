@@ -208,7 +208,7 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 
 - `stiffness` pulls back to the keyed pose. Keep the default 0.3 for hair, use 0.15 to 0.2 for a scarf and 0 for a rope. At 1 the chain is rigid. At 0.1 and below, a short chain hangs almost straight down whatever its pose.
 - `bend` (0.5) keeps each link at its keyed angle to the one before. `drag` (0.06) is the share of its speed that the chain loses in a tick.
-- `air` (0.72) is the share of the body's speed that the air round the chain has, up to the pace of a walk. So a plait hangs on somebody who walks and streams behind somebody who runs. 0 drags it behind any movement.
+- `air` (0.72) is the share of the body's speed that the air round the chain has, up to the pace of a walk. So a plait hangs on someone who walks and streams behind someone who runs. 0 drags it behind any movement.
 - `gravity` (0.25) is in canvas pixels per square tick and does not grow with the actor. `ground` is a canvas `y` that the bones cannot pass; leave room for the width of the art.
 - A chain starts at rest. Only long ones do not: 64 links keyed sideways at a stiffness of 0.1 or less still move after tick 0.
 - A cut carries the chain along instead of whipping it: a `hold` key or a first key that moves the actor, a flip, a hidden actor, or a move too far for one tick.
