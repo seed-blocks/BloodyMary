@@ -12,8 +12,10 @@ fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { st
 const FAKE: str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$1 $2" >> "$here/log"
+for a in "$@"; do case "$a" in --instruct*) echo "$a" >> "$here/directed" ;; esac; done
 case "$1 $2" in
   "status --format") test -f "$here/up" || exit 2; cat "$here/status" 2>/dev/null; true ;;
+  "voice list") echo '[{"id":"n/ada","name":"Ada","supported_engines":["fast","omni"]},{"id":"sonic_cedar","name":"Cedar","supported_engines":["sonic"]}]' ;;
   "service start") touch "$here/up" ;;
   "service stop") rm -f "$here/up" ;;
   "tts generate")
@@ -277,5 +279,40 @@ test "a bundle holds the recordings of its lines, and nobody is asked for them a
             let .Err(e) = bad else { assert false; return }
             assert e.notes.any({ n => n.path == "/takes/0/data" })
         }
+    }
+}
+
+test "a direction goes to the service, and a second take leaves the first one where it is" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-take")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        let told = LINES.replace("{\"voice\":\"v\"}", "{\"voice\":\"v\",\"engine\":\"omni\",\"direction\":\"- slow, tired\"}").replace("\"text\":\"Two.\"", "\"text\":\"Two.\",\"direction\":\"\"")
+        put(dir, "s.json", told)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            assert attempt(dir, .None) == ("", 2)
+            assert std.sys.Fs.read_text("$dir/directed")? == "--instruct=- slow, tired\n"
+            put(dir, "s.json", told.replace("{\"id\":\"a\"", "{\"id\":\"a\",\"take\":2"))?
+            assert attempt(dir, .None) == ("", 3)
+            let wavs: u64 = 0
+            for e in std.sys.Fs.list("$dir/.bm/voice")? { if e.name.ends_with(".wav") { wavs += 1 } }
+            assert wavs == 3 && std.sys.Fs.read_text("$dir/.bm/voice/lock.json")?.contains("\"take\": 2")
+            // Back to the first, which nobody is asked for.
+            put(dir, "s.json", told)?
+            assert attempt(dir, .None) == ("", 3)
+        }
+    }
+}
+
+test "the list of voices says which engines each can speak with" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Snapshot, std.sys.Stdio.Capture } {
+        let t = std.r#test.TempDir.with_prefix("bm-list")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } { bmcli.voice.voice(bmcli.Voice { list: true, ..ask("", false) })? }
+        let said = std.sys.Stdio.Capture.stdout_text()?
+        assert said.contains("n/ada  Ada  [fast omni]") && said.contains("sonic_cedar  Cedar  [sonic]")
     }
 }
