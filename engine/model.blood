@@ -50,11 +50,45 @@ pub struct Mesh {
     outline: Vec<Vec<u32>>
 }
 
+/// Checked brush settings, with the defaults of `bm.spec.Brush`.
+@derive(Copy)
+pub struct Brush {
+    size: bm.num.Len = 8.0
+    opacity: bm.num.Unit = 1.0
+    flow: bm.num.Unit = 1.0
+    hardness: bm.num.Unit = 1.0
+    pressure_size: bool = true
+    pressure_opacity: bool = false
+    pressure_flow: bool = false
+    pressure_curve: Option<Curve> = .None
+    size_curve: bm.num.Gain = 1.0
+    opacity_curve: bm.num.Gain = 1.0
+    stabilization: bm.num.Unit = 0.0
+    stabilizer: bm.spec.Stabilizer = .Average
+    spacing: bm.num.Unit = 0.12
+    tip: bm.spec.Tip = .Round
+    roundness: bm.num.Unit = 1.0
+    angle: bm.num.Rad = 0.0
+    angle_mode: bm.spec.AngleMode = .Fixed
+    scatter: bm.num.Gain = 0.0
+    size_jitter: bm.num.Unit = 0.0
+    opacity_jitter: bm.num.Unit = 0.0
+    angle_jitter: bm.num.Unit = 0.0
+    taper_in: bm.num.Len = 0.0
+    taper_out: bm.num.Len = 0.0
+    texture: bm.num.Unit = 0.0
+    grain: bm.spec.Grain = .Noise
+    grain_scale: bm.num.Gain = 1.0
+    blend: bm.spec.BrushBlend = .Normal
+    seed: u32 = 1
+}
+
 pub struct BrushStroke {
     points: Vec<bm.num.Vec2>
     pressure: Vec<bm.num.Unit>
-    /// Checked settings. `color` below replaces the text one.
-    brush: bm.spec.Brush
+    /// The way the pen leans at each point.
+    tilt: Vec<bm.num.Rad>
+    brush: Brush
     color: Color
 }
 
@@ -223,7 +257,7 @@ pub struct Slot {
     matte: Option<Matte> = .None
     /// It is the matte of another, and is seen only as that.
     hidden: bool = false
-    facing: bm.spec.Facing = .Both
+    facing: bm.spec.SeenFrom = .Both
 }
 
 @derive(Copy)
@@ -343,6 +377,25 @@ pub struct Rig {
     by_depth: bool
     strength: bm.num.Unit
     distance: bm.num.Len
+    /// What `actions` move. Absent on a rig that names no roles.
+    roles: Option<Roles> = .None
+}
+
+/// Bones by index, and IK chains by index.
+@derive(Copy)
+pub struct Roles {
+    hip: u32
+    spine: u32
+    chest: u32
+    neck: i32
+    head: u32
+    hand_f: u32
+    hand_b: u32
+    foot_f: u32
+    foot_b: u32
+    weapon: i32
+    /// Below zero for the height of the ankle at rest.
+    sole: f64
 }
 
 pub const NO_END: f64 = 4294967296.0
@@ -386,11 +439,44 @@ pub struct Actor {
     attach: Option<Attach>
     channels: Vec<Channel>
     plays: Vec<Play>
+    /// Stops in the actor's own time, by start.
+    freezes: Vec<Freeze> = []
+    /// Where it sneaks, in its own time: there it is meant to be bent.
+    sneaks: Vec<Span> = []
     /// By their starts.
     contacts: Vec<Contact>
     repeat: Vec<Copy> = []
     matte: Option<Matte> = .None
     hidden: bool = false
+}
+
+@derive(Copy)
+pub struct Freeze { start: bm.num.Coord, ticks: bm.num.Coord }
+
+@derive(Copy)
+pub struct Span { start: f64, end: f64 }
+
+pub fn Actor.sneaking(a: Actor, tick: f64) -> bool {
+    let t = a.time(tick)
+    for s in a.sneaks { if t >= s.start && t <= s.end { return true } }
+    false
+}
+
+/// The scene tick at which the actor's own time first comes to `own`.
+pub fn Actor.tick_of(a: Actor, own: f64) -> f64 {
+    let t = own
+    for f in a.freezes { if own > f.start { t += f.ticks } }
+    t
+}
+
+/// The actor's own time at scene tick `t`: it stands still in each freeze and is late from then on.
+pub fn Actor.time(a: Actor, t: f64) -> f64 {
+    let own = t
+    for f in a.freezes {
+        if own <= f.start { break }
+        own = bm.num.max(0.0 + f.start, own - f.ticks)
+    }
+    own
 }
 
 /// `place` is `.None` for the place that the end of the chain has at `start`.
@@ -494,6 +580,8 @@ pub struct Emitter {
     blend: bm.spec.Blend
     turbulence: bm.num.Gain
     bones: bool
+    jitter: bm.num.Len
+    trail: bool
     /// Packed colour of a dark edge, or 0.
     outline: u32
     floor: Option<bm.num.Coord> = .None
@@ -511,22 +599,34 @@ pub struct Beam {
     charge: bm.num.Len
     travel: bm.num.Len
     wobble: bm.num.Gain
+    /// Strands of lightning.
+    arcs: u32
     aim: Target
 }
 
+/// `strength` mixes the result with what the filter was given.
 @derive(Copy)
-pub enum Filter {
-    Blur { radius: bm.num.Len }
+pub struct Filter { look: FilterLook, strength: bm.num.Unit = 1.0 }
+
+@derive(Copy)
+pub enum FilterLook {
+    Blur {
+        radius: bm.num.Len, mode: bm.spec.BlurMode = .Gaussian, angle: bm.num.Rad = 0.0, cx: bm.num.Gain = 0.5,
+        cy: bm.num.Gain = 0.5
+    }
     Glow {
         color: u32, radius: bm.num.Len, intensity: bm.num.Gain, spread: bm.num.Len, falloff: bm.num.Gain,
-        blend: bm.spec.Blend
+        blend: bm.spec.Blend, mode: bm.spec.GlowMode, core: u32, core_mix: bm.num.Unit, artwork: bool
     }
     Shadow {
         color: u32, radius: bm.num.Len, dx: bm.num.Coord, dy: bm.num.Coord, opacity: bm.num.Unit,
-        spread: bm.num.Len
+        spread: bm.num.Len, inner: bool
     }
-    Outline { color: u32, width: bm.num.Len, opacity: bm.num.Unit }
-    Tint { color: u32, mix: bm.num.Unit, blend: bm.spec.Blend }
+    Outline {
+        color: u32, width: bm.num.Len, opacity: bm.num.Unit, mode: bm.spec.OutlineMode, rounded: bool, only: bool,
+        softness: bm.num.Len
+    }
+    Tint { color: u32, mix: bm.num.Unit, blend: bm.spec.TintBlend }
 }
 
 pub struct Effect {
@@ -537,6 +637,19 @@ pub struct Effect {
     layer: u32
     behind: bool
     seed: u32
+    /// Mixed into the seed of a unique effect, or 0.
+    salt: u32
+    /// Effect time runs `pace` times as fast, `delay` ticks late, in steps of `step` ticks. It began
+    /// `ahead` before the effect is first seen.
+    delay: bm.num.Len
+    pace: bm.num.Gain
+    step: bm.num.Len
+    ahead: bm.num.Coord
+    /// Everything stays where the target was at the start.
+    anchored: bool
+    strength: bm.num.Unit
+    fade_in: bm.num.Len
+    fade_out: bm.num.Len
     emitters: Vec<Emitter>
     beam: Option<Beam>
     filter: Option<Filter>

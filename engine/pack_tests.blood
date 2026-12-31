@@ -1,0 +1,248 @@
+namespace bm.pack_tests
+
+/// Files by name; the first is the scene. An entry of `use` names one of them.
+fn merged(files: Vec<(str, str)>, mut n: bm.check.Notes) -> bm.pack.Merged fails { std.json.Bad } {
+    let sources: Vec<bm.pack.Source> = []
+    let asked: Vec<Vec<bm.pack.Use>> = []
+    for (name, text) in files {
+        let v = std.json.Value.parse(text)?
+        let list = bm.pack.uses(v, name, mut n)
+        let links: Vec<i32> = [if files.find_index({ f => f.0 == u.from }) is .Some(i) { i.to_i32() } else { -1 } for u in list]
+        sources.push(bm.pack.Source { name: name.clone(), value: v, links, dir: "art", root: "." })
+        asked.push(list)
+    }
+    bm.pack.merge(sources, asked, mut n)
+}
+
+fn notes() -> bm.check.Notes { bm.check.Notes { items: [], errors: 0 } }
+
+const REST: str = "\"canvas\":{\"width\":60,\"height\":60},\"duration\":9"
+const BODY: str = "\"bones\":[{\"id\":\"a\",\"length\":20},{\"id\":\"b\",\"parent\":\"a\",\"length\":10}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"$$ink\"}}],\"palette\":{\"ink\":\"#000000\",\"eye\":\"#ffffff\"}"
+
+fn scene(more: str) -> str { "{$REST,$more}" }
+fn actor(rig: str) -> str { "\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"x\",\"rig\":\"$rig\",\"layer\":\"l\"}]" }
+
+fn decoded(m: bm.pack.Merged) -> bm.spec.Scene fails { bm.beats.Malformed } {
+    let got = bm.beats.read_value(m.value)?
+    let .Some(s) = move got.scene else { fail bm.beats.Malformed { message: got.notes[0].message.clone() } }
+    s
+}
+
+test "a pack's items join the scene, and what nothing names stays out" {
+    let n = notes()
+    let pack = "{\"about\":\"two\",\"rigs\":[{\"id\":\"cat\",$BODY},{\"id\":\"dog\",$BODY}],\"assets\":[{\"id\":\"pic\",\"type\":\"image\",\"path\":\"p.png\"}],\"layers\":[{\"id\":\"sky\"}],\"beats\":{\"hit\":4}}"
+    let m = merged([("", scene("\"use\":[\"p\"],${actor("cat")}")), ("p", pack)], mut n)?
+    let s = decoded(m)?
+    assert n.items.is_empty()
+    assert [r.id.clone() for r in s.rigs] == ["cat"] && s.assets.is_empty() && s.beats.lookup("hit") == .Some(4)
+    // What a pack gives is behind what the scene has.
+    assert [l.id.clone() for l in s.layers] == ["sky", "l"]
+}
+
+test "two items of one name clash unless one yields, and the note names both files" {
+    for (option, mine) in [("", false), (",\"override\":true", true)] {
+        let n = notes()
+        let own = "\"rigs\":[{\"id\":\"cat\",$BODY,\"sort\":\"depth\"}]"
+        let m = merged([("", scene("\"use\":[{\"from\":\"p\"$option}],$own,${actor("cat")}")), ("p", "{\"rigs\":[{\"id\":\"cat\",$BODY}]}")], mut n)?
+        if mine { assert n.errors == 0 && decoded(m)?.rigs.len() == 1 && decoded(m)?.rigs[0].sort is .Depth; continue }
+        assert n.errors == 1 && n.items[0].code == .DuplicateId && n.items[0].path == "/rigs/0/id"
+        assert n.items[0].message == "rig \"cat\" is here and in p"
+    }
+    let n = notes()
+    let one = "{\"rigs\":[{\"id\":\"cat\",$BODY}]}"
+    let _ = merged([("", scene("\"use\":[\"p\",\"q\"]")), ("p", one.clone()), ("q", one)], mut n)?
+    assert n.errors == 1 && n.items[0].path == "/use/1" && n.items[0].message.contains("in q") && n.items[0].message.contains("in p")
+}
+
+test "one pack by two ways is one pack" {
+    let n = notes()
+    let m = merged([
+        ("", scene("\"use\":[\"p\",\"q\"],${actor("cat")}")), ("p", "{\"use\":[\"base\"]}"), ("q", "{\"use\":[\"base\"]}"),
+        ("base", "{\"rigs\":[{\"id\":\"cat\",$BODY}]}"),
+    ], mut n)?
+    assert n.items.is_empty() && decoded(m)?.rigs.len() == 1
+}
+
+test "packs that use one another in a circle are named" {
+    let n = notes()
+    let _ = merged([("", scene("\"use\":[\"p\"]")), ("p", "{\"use\":[\"q\"]}"), ("q", "{\"use\":[\"p\"]}")], mut n)?
+    assert n.errors == 1 && n.items[0].code == .Cycle && n.items[0].file == "q" && n.items[0].path == "/use/0"
+}
+
+test "a prefix goes before every name of the pack, also inside its items" {
+    let n = notes()
+    let art = "{\"type\":\"sprite\",\"asset\":\"pic\"}"
+    let pack = "{\"assets\":[{\"id\":\"pic\",\"type\":\"image\",\"path\":\"p.png\"},{\"id\":\"no\",\"type\":\"image\",\"path\":\"n.png\"}],\"beats\":{\"hit\":4,\"late\":\"hit+2\"},\"rigs\":[{\"id\":\"cat\",\"bones\":[{\"id\":\"a\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":$art}],\"clips\":[{\"id\":\"c\",\"duration\":\"late+1\",\"keys\":[]}]}]}"
+    let m = merged([("", scene("\"use\":[{\"from\":\"p\",\"rigs\":[\"cat\"],\"as\":\"my_\"}],\"beats\":{\"hit\":1},${actor("my_cat")}")), ("p", pack)], mut n)?
+    let s = decoded(m)?
+    assert n.items.is_empty() && s.rigs[0].id == "my_cat" && s.rigs[0].clips[0].duration == 7
+    let shown = match s.rigs[0].slots[0].shape { .Some(.Sprite { asset, .. }) => asset.clone(), _ => "" }
+    assert shown == "my_pic" && s.assets.len() == 1 && s.assets[0].id == "my_pic"
+    let .Some(f) = m.files.lookup("my_pic") else { assert false; return }
+    assert f.path == "art/p.png"
+}
+
+test "an asset of a pack cannot be outside the folder" {
+    for (path, ok) in [("../p.png", true), ("../../p.png", false), ("/etc/p.png", false), ("x/../../../p.png", false)] {
+        let n = notes()
+        let pack = "{\"assets\":[{\"id\":\"pic\",\"type\":\"image\",\"path\":\"$path\"}],\"rigs\":[{\"id\":\"cat\",\"bones\":[{\"id\":\"a\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":{\"type\":\"sprite\",\"asset\":\"pic\"}}]}]}"
+        let m = merged([("", scene("\"use\":[\"p\"],${actor("cat")}")), ("p", pack)], mut n)?
+        assert (n.errors == 0) == ok && m.files.contains("pic") == ok
+        if !ok { assert n.items[0].code == .BadAsset && n.items[0].file == "p" && n.items[0].path == "/assets/0/path" }
+    }
+}
+
+test "a variant changes only what it says, and stretches art to new lengths" {
+    let n = notes()
+    let more = "\"palette\":{\"ink\":\"#ff0000\"},\"bones\":{\"a\":{\"length\":30}},\"slots\":[{\"id\":\"hat\",\"bone\":\"b\",\"shape\":{\"type\":\"point\"}}]"
+    let base = "{\"id\":\"cat\",$BODY,\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"point\"}},{\"slot\":\"s\",\"name\":\"q\",\"shape\":{\"type\":\"point\"}}]}]}"
+    let kit = "{\"id\":\"kit\",\"extends\":\"tom\",\"scale\":0.5,\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"q\",\"shape\":{\"type\":\"point\",\"x\":7}}]}]}"
+    // The variants are written before what they stand on.
+    let m = merged([("", scene("\"use\":[\"p\"],\"rigs\":[$kit,{\"id\":\"tom\",\"extends\":\"cat\",$more}],${actor("kit")}")), ("p", "{\"rigs\":[$base]}")], mut n)?
+    let s = decoded(m)?
+    assert n.items.is_empty() && [r.id.clone() for r in s.rigs] == ["kit", "tom"]
+    let r = s.rigs[0]
+    assert r.scale == .Some(0.5) && r.bones.len() == 2 && r.bones[0].length == 30.0 && r.bones[0].drawn == .Some(20.0)
+    assert r.palette.lookup("ink") == .Some("#ff0000") && r.palette.lookup("eye") == .Some("#ffffff")
+    assert [x.id.clone() for x in r.slots] == ["s", "hat"]
+    let xs: Vec<f64> = [match p.shape { .Point { x, .. } => x, _ => -1.0 } for p in r.skins[0].parts]
+    assert xs == [0.0, 7.0]
+}
+
+test "a wrong part of a variant is found in the file that wrote it" {
+    let n = notes()
+    let base = "{\"rigs\":[{\"id\":\"old\",$BODY},{\"id\":\"cat\",$BODY,\"expressions\":[{\"id\":\"e\",\"slots\":{\"nose\":\"x\"}}]}]}"
+    let tom = "{\"id\":\"tom\",\"extends\":\"cat\",\"bones\":{\"b\":{\"angle\":1e9}},\"slots\":[{\"id\":\"hat\",\"bone\":\"c\"}]}"
+    let m = merged([("", scene("\"use\":[\"p\"],\"rigs\":[$tom],${actor("tom")}")), ("p", base)], mut n)?
+    let found: Vec<(str, str)> = []
+    for x in bm.check.compile(decoded(m)?, bm.check.Assets.none()).notes { let y = x.clone(); m.trace(mut y); found.push((y.file, y.path)) }
+    let want: Vec<(str, str)> = [("", "/rigs/0/bones/b/angle"), ("", "/rigs/0/slots/0/bone"), ("p", "/rigs/1/expressions/0/slots/nose")]
+    for w in want { assert found.contains(w) }
+}
+
+test "a base that is missing, a bone that is missing and a circle of rigs each have a note" {
+    for (rigs, code, path) in [
+        ("{\"id\":\"tom\",\"extends\":\"cta\"},{\"id\":\"cat\",$BODY}", bm.check.Code.UnknownRef, "/rigs/0/extends"),
+        ("{\"id\":\"tom\",\"extends\":\"cat\",\"bones\":{\"hed\":{\"length\":3}}},{\"id\":\"cat\",$BODY}", .UnknownRef, "/rigs/0/bones/hed"),
+        ("{\"id\":\"tom\",\"extends\":\"cat\"},{\"id\":\"cat\",\"extends\":\"tom\"}", .Cycle, "/rigs/0/extends"),
+        ("{\"id\":\"tom\",\"extends\":\"tom\"}", .Cycle, "/rigs/0/extends"),
+    ] {
+        let n = notes()
+        let _ = merged([("", scene("\"rigs\":[$rigs]"))], mut n)?
+        assert n.errors == 1 && n.items[0].code == code && n.items[0].path == path
+    }
+}
+
+test "packs that multiply stop at a limit" {
+    // Each file uses the next one twice, under two names.
+    let files: Vec<(str, str)> = [("", scene("\"use\":[{\"from\":\"f0\",\"as\":\"a_\"}]"))]
+    for i in 0..30 { files.push(("f$i", "{\"use\":[{\"from\":\"f${i + 1}\",\"as\":\"a_\"},{\"from\":\"f${i + 1}\",\"as\":\"b_\"}]}")) }
+    files.push(("f30", "{\"layers\":[{\"id\":\"l\"}]}"))
+    let n = notes()
+    let _ = merged(files, mut n)?
+    assert n.errors == 1 && n.items[0].code == .OutOfRange
+}
+
+/// A figure with one long leg, `size` pixels a bone, with its own names for its bones.
+fn figure(id: str, size: f64) -> str {
+    let bones = "[{\"id\":\"$id-hip\",\"y\":${-2.0 * size}},{\"id\":\"$id-back\",\"parent\":\"$id-hip\",\"length\":$size,\"angle\":-80},{\"id\":\"$id-leg\",\"parent\":\"$id-hip\",\"length\":$size,\"angle\":90},{\"id\":\"$id-shin\",\"parent\":\"$id-leg\",\"length\":$size},{\"id\":\"m\",\"parent\":\"$id-hip\",\"length\":1},{\"id\":\"n\",\"parent\":\"$id-hip\",\"length\":1},{\"id\":\"o\",\"parent\":\"$id-hip\",\"length\":1}]"
+    let rest = "{\"id\":\"m\",\"tip\":\"m\",\"length\":1},{\"id\":\"n\",\"tip\":\"n\",\"length\":1},{\"id\":\"o\",\"tip\":\"o\",\"length\":1}"
+    let roles = "{\"hip\":\"$id-hip\",\"spine\":\"$id-back\",\"chest\":\"$id-back\",\"head\":\"$id-back\",\"hand_f\":\"m\",\"hand_b\":\"n\",\"foot_f\":\"$id-foot\",\"foot_b\":\"o\"}"
+    "{\"id\":\"$id\",\"bones\":$bones,\"ik\":[{\"id\":\"$id-foot\",\"tip\":\"$id-shin\"},$rest],\"skins\":[{\"id\":\"default\"}],\"roles\":$roles}"
+}
+
+test "one motion moves figures of any size and names alike" {
+    let motion = "{\"id\":\"dip\",\"duration\":9,\"keys\":[{\"t\":0,\"bones\":{\"hip\":{\"y\":0.5},\"spine\":{\"angle\":10}},\"ik\":{\"foot_f\":{\"x\":0.1,\"y\":0}}}]}"
+    let play = "\"layer\":\"l\",\"play\":[{\"clip\":\"dip\"}]"
+    let actors = "\"actors\":[{\"id\":\"p\",\"rig\":\"big\",$play},{\"id\":\"q\",\"rig\":\"wee\",$play},{\"id\":\"r\",\"rig\":\"half\",$play}]"
+    let rigs = "\"rigs\":[${figure("big", 40.0)},${figure("wee", 10.0)},{\"id\":\"half\",\"extends\":\"big\",\"scale\":0.5}]"
+    let n = notes()
+    let m = merged([("", scene("\"use\":[\"p\"],$rigs,\"layers\":[{\"id\":\"l\"}],$actors")), ("p", "{\"motions\":[$motion]}")], mut n)?
+    assert n.items.is_empty()
+    let .Some(model) = move bm.check.compile(decoded(m)?, bm.check.Assets.none()).model else { assert false; return }
+    let p = bm.eval.prepare(move model)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    for (i, size) in [(0u64, 40.0f64), (1, 10.0), (2, 20.0)] {
+        let b = f.actors[i].bones
+        // The hip goes down by half a leg, and the foot moves on the ground by a tenth of one.
+        assert bm.num.abs(b[0].tip.y + size) < 0.000001
+        assert bm.num.abs(b[3].tip.x - 0.2 * size) < 0.001 && bm.num.abs(b[3].tip.y) < 0.001
+        assert bm.num.abs(b[1].tip.x - size * std.f64.cos(bm.num.rad(70.0))) < 0.000001
+    }
+}
+
+test "a motion that names a bone instead of a role is told which roles there are" {
+    let n = notes()
+    let motion = "{\"id\":\"dip\",\"duration\":9,\"keys\":[{\"t\":0,\"bones\":{\"spin\":{\"angle\":1}}}]}"
+    let _ = merged([("", scene("\"motions\":[$motion],\"rigs\":[${figure("big", 40.0)},${figure("wee", 10.0)}]"))], mut n)?
+    assert n.errors == 1 && n.items[0].path == "/motions/0/keys/0/bones/spin" && n.items[0].hint == "did you mean \"spine\"?"
+}
+
+test "a value of the wrong type in a pack is found there" {
+    let n = notes()
+    let m = merged([("", scene("\"use\":[\"p\"],\"rigs\":[{\"id\":\"own\",$BODY}],${actor("cat")}")), ("p", "{\"rigs\":[{\"id\":\"cat\",\"bones\":[{\"id\":\"a\"},{\"id\":\"b\",\"x\":\"far\"}]}]}")], mut n)?
+    let got: Result<bm.beats.Read, bm.beats.Malformed> = try bm.beats.read_value(m.value)
+    let .Err(e) = got else { assert false; return }
+    let at = bm.check.Note { level: .Error, code: .OutOfRange, path: e.path.clone(), message: "", hint: "" }
+    m.trace(mut at)
+    assert at.file == "p" && at.path == "/rigs/0/bones/1/x"
+}
+
+test "a list of a variant that is no list is found in the variant" {
+    let n = notes()
+    let m = merged([("", scene("\"use\":[\"p\"],\"rigs\":[{\"id\":\"tom\",\"extends\":\"cat\",\"bones\":42}],${actor("tom")}")), ("p", "{\"rigs\":[{\"id\":\"cat\",$BODY}]}")], mut n)?
+    let got: Result<bm.beats.Read, bm.beats.Malformed> = try bm.beats.read_value(m.value)
+    let .Err(e) = got else { assert false; return }
+    let at = bm.check.Note { level: .Error, code: .OutOfRange, path: e.path.clone(), message: "", hint: "" }
+    m.trace(mut at)
+    assert at.file == "" && at.path == "/rigs/0/bones"
+}
+
+test "a rig brings the paths that its clips go along" {
+    let clip = "{\"id\":\"go\",\"duration\":4,\"keys\":[{\"t\":0,\"path\":{\"id\":\"road\",\"at\":0}}]}"
+    let pack = "{\"paths\":[{\"id\":\"road\",\"d\":\"M0 0L9 0\"},{\"id\":\"lane\",\"d\":\"M0 0L9 9\"}],\"rigs\":[{\"id\":\"cat\",$BODY,\"clips\":[$clip]}]}"
+    for (option, before) in [("", ""), (",\"as\":\"my_\"", "my_")] {
+        let n = notes()
+        let m = merged([("", scene("\"use\":[{\"from\":\"p\",\"rigs\":[\"cat\"]$option}],${actor("${before}cat")}")), ("p", pack.clone())], mut n)?
+        let s = decoded(m)?
+        assert [p.id.clone() for p in s.paths] == ["${before}road"]
+        assert bm.check.compile(s, bm.check.Assets.none()).model.is_some()
+    }
+}
+
+test "copies are counted in bytes, and clips made from motions count too" {
+    // One long text, by eight doublings.
+    let files: Vec<(str, str)> = [("", scene("\"use\":[\"f0\"]"))]
+    for i in 0..8 { files.push(("f$i", "{\"use\":[{\"from\":\"f${i + 1}\",\"as\":\"a_\"},{\"from\":\"f${i + 1}\",\"as\":\"b_\"}]}")) }
+    let long = ""
+    for _ in 0..50000 { long.push("L9 9L0 0") }
+    files.push(("f8", "{\"paths\":[{\"id\":\"p\",\"d\":\"M0 0$long\"}]}"))
+    let n = notes()
+    let _ = merged(files, mut n)?
+    assert n.errors == 1 && n.items[0].code == .OutOfRange
+    // One long motion on many small rigs.
+    let keys: Vec<str> = ["{\"t\":$t,\"bones\":{\"hip\":{\"y\":0.1},\"spine\":{\"angle\":1}}}" for t in 0..3000u64]
+    let rigs: Vec<str> = ["{\"id\":\"r$i\",\"extends\":\"big\"}" for i in 0..200u64]
+    let motion = "{\"id\":\"dip\",\"duration\":3000,\"keys\":[${std.text.join(keys, ",")}]}"
+    n = notes()
+    let _ = merged([("", scene("\"motions\":[$motion],\"rigs\":[${figure("big", 40.0)},${std.text.join(rigs, ",")}]"))], mut n)?
+    assert n.errors == 1 && n.items[0].code == .OutOfRange && n.items[0].path == "/motions/0"
+}
+
+test "a prefix reaches mattes, pictures and the fonts of spans, and leaves slots and morphs alone" {
+    let n = notes()
+    let slots = "[{\"id\":\"m\",\"bone\":\"a\"},{\"id\":\"s\",\"bone\":\"a\",\"matte\":{\"by\":\"m\"},\"shape\":{\"type\":\"text\",\"asset\":\"f\",\"text\":\"hit\",\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"spans\":[{\"match\":\"f\",\"asset\":\"f\"}],\"animate\":{\"start\":\"hit+2\"}}},{\"id\":\"b\",\"bone\":\"a\",\"shape\":{\"type\":\"solid\",\"form\":{\"type\":\"box\",\"width\":1,\"height\":1,\"depth\":1},\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"picture\":\"pic\"}}]"
+    let clip = "{\"id\":\"c\",\"duration\":4,\"keys\":[{\"t\":0,\"slots\":{\"s\":{\"morph\":{\"to\":\"m\"}}}}]}"
+    let pack = "{\"rigs\":[{\"id\":\"card\",\"bones\":[{\"id\":\"a\"}],\"slots\":$slots,\"clips\":[$clip]}],\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"},{\"id\":\"pic\",\"type\":\"image\",\"path\":\"p.png\"}],\"layers\":[{\"id\":\"m\"},{\"id\":\"v\",\"matte\":{\"by\":\"m\"}}],\"beats\":{\"hit\":4}}"
+    let m = merged([("", scene("\"use\":[{\"from\":\"p\",\"as\":\"my_\"}],${actor("my_card")}")), ("p", pack)], mut n)?
+    let s = decoded(m)?
+    assert n.items.is_empty() && s.assets.len() == 2
+    assert s.layers[1].matte is .Some(k) && k.by == "my_m"
+    let rig = s.rigs[0]
+    assert rig.slots[1].matte is .Some(k) && k.by == "m"
+    assert rig.clips[0].keys[0].slots.lookup("s") is .Some(q) && q.morph is .Some(t) && t.to == .Some("m")
+    assert rig.slots[1].shape is .Some(.Text { asset, text, spans, animate, .. }) && asset == "my_f" && text == "hit" &&
+        spans[0].asset == .Some("my_f") && spans[0].words == .Some("f") && animate is .Some(a) && a.start == 6
+    assert rig.slots[2].shape is .Some(.Solid { picture, .. }) && picture == .Some("my_pic")
+}

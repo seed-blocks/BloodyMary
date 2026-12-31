@@ -2,11 +2,11 @@
 /// Flat rigs are the case where every matrix is a turn about z.
 namespace bm.pose
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Vec3 { x: f64, y: f64, z: f64 }
 
 /// A rotation, by its columns.
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Mat3 { x: Vec3, y: Vec3, z: Vec3 }
 
 pub fn Mat3.identity() -> Mat3 {
@@ -53,7 +53,7 @@ pub fn Bone.rest(r: bm.model.BoneRest) -> Bone {
     Bone { x: r.x, y: r.y, z: r.z, length: r.length, angle: r.angle, bend: r.bend, yaw: r.yaw, pitch: r.pitch }
 }
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Frame {
     start: Vec3
     tip: Vec3
@@ -81,12 +81,28 @@ pub fn clamp_angle(r: bm.model.BoneRest, a: f64) -> f64 {
 }
 
 /// What each bone of a rig is held to, by bone. Built once per rig.
-pub struct Held { lock: Vec<i32>, connector: Vec<i32> }
+pub struct Held {
+    lock: Vec<i32>
+    connector: Vec<i32>
+    /// The bones that move with each connector's bone. Those behind another connector move with that.
+    hangs: Vec<Vec<u32>>
+}
 
 pub fn held(rig: bm.model.Rig) -> Held {
-    let out = Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1) }
+    let out = Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1), hangs: [] }
     for i in 0..rig.locks.len() { out.lock[rig.locks[i].bone.to_u64()] = i.to_i32() }
     for i in 0..rig.connectors.len() { out.connector[rig.connectors[i].bone.to_u64()] = i.to_i32() }
+    // The nearest connector above each bone, or the one on it.
+    let above: Vec<i32> = []
+    for _ in rig.connectors { out.hangs.push([]) }
+    for i in 0..rig.bones.len() {
+        let c = out.connector[i]
+        if c < 0 && rig.bones[i].parent >= 0 {
+            c = above[rig.bones[i].parent.to_u64()]
+            if c >= 0 { out.hangs[c.to_u64()].push(i.to_u32()) }
+        }
+        above.push(c)
+    }
     out
 }
 
@@ -138,23 +154,25 @@ pub fn forward(rig: bm.model.Rig, held: Held, values: Vec<Bone>, actor: svg.Tran
     }
 }
 
+/// A connector's bone between its two tips.
+pub fn spanned(c: bm.model.Connector, frames: Vec<Frame>) -> Frame {
+    let a = frames[c.from_bone.to_u64()].tip
+    let b = frames[c.to_bone.to_u64()].tip
+    let (dx, dy, dz) = (b.x - a.x, b.y - a.y, b.z - a.z)
+    let flat = Mat3.identity().turn(std.f64.atan2(dy, dx))
+    let m = flat.yaw(-std.f64.atan2(dz, bm.num.hypot(dx, dy)))
+    Frame { start: a, tip: b, flat, m, end: m, length: bm.num.sqrt0(dx * dx + dy * dy + dz * dz), bend: 0.0 }
+}
+
 /// Spans every connector between its two tips, in list order, and moves what hangs from it.
 pub fn connect(rig: bm.model.Rig, held: Held, values: Vec<Bone>, actor: svg.Transform, mut frames: Vec<Frame>) {
     for c in rig.connectors {
         let i = c.bone.to_u64()
-        let a = frames[c.from_bone.to_u64()].tip
-        let b = frames[c.to_bone.to_u64()].tip
-        let (dx, dy, dz) = (b.x - a.x, b.y - a.y, b.z - a.z)
-        let flat = Mat3.identity().turn(std.f64.atan2(dy, dx))
-        let m = flat.yaw(-std.f64.atan2(dz, bm.num.hypot(dx, dy)))
-        frames[i] = Frame {
-            start: a, tip: b, flat, m, end: m, length: bm.num.sqrt0(dx * dx + dy * dy + dz * dz), bend: 0.0,
-        }
-        for k in i + 1..rig.bones.len() {
-            if held.connector[k] < 0 {
-                let f = place(rig, held, values, actor, k, frames)
-                frames[k] = f
-            }
+        let f = spanned(c, frames)
+        frames[i] = f
+        for k in held.hangs[held.connector[i].to_u64()] {
+            let f = place(rig, held, values, actor, k.to_u64(), frames)
+            frames[k.to_u64()] = f
         }
     }
 }

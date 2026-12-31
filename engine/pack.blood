@@ -1,0 +1,722 @@
+/// Reuse. A scene can `use` packs: JSON files with any of the lists that a scene has, and motions.
+/// They are merged on the plain JSON, before beats are resolved and the scene is decoded, so nothing
+/// after this knows of them. Reading files is left to the caller: `uses` says what a file asks for,
+/// and `merge` takes all of them at once.
+namespace bm.pack
+
+/// The lists that files share. An item is known by its kind here and its id.
+const KINDS: [str; 7] = ["beats", "assets", "rigs", "folders", "layers", "paths", "motions"]
+const BEATS: u64 = 0
+const ASSETS: u64 = 1
+const RIGS: u64 = 2
+const FOLDERS: u64 = 3
+const LAYERS: u64 = 4
+const PATHS: u64 = 5
+const MOTIONS: u64 = 6
+
+/// Bytes of JSON that a merge may make, about 64 MB. Each use of a pack, each variant of a rig and each
+/// rig that performs a motion is a copy.
+const MAX_COPIED: u64 = 67108864
+pub const MAX_FILES: u64 = 256
+
+/// One file, as read.
+pub struct Source {
+    /// How notes name it. The scene itself has no name.
+    name: str
+    value: std.json.Value
+    /// For each entry of `use`, the index of its source, or -1 when it could not be read.
+    links: Vec<i32>
+    /// The folder that its asset paths count from, and the one that they cannot leave.
+    dir: str
+    root: str
+}
+
+/// One entry of `use`.
+pub struct Use {
+    from: str
+    at: str
+    /// The ids wanted of each kind. Without `some`, all of them.
+    picks: Vec<Vec<str>>
+    some: bool
+    prefix: str
+    /// What is named already wins over this pack.
+    yields: bool
+}
+
+/// Where a part of the merged scene was written.
+pub struct Place { file: str, at: str }
+
+/// A file to read, or a `data:` URI in its place. By its real path, it has to be below `root` when there is one.
+pub struct File { path: str, root: str }
+
+pub struct Merged {
+    value: std.json.Value
+    /// By JSON pointer into `value`, for all that is not at the same pointer of the scene file.
+    places: Map<str, Place>
+    /// The file of each asset that came from a pack, by asset id.
+    files: Map<str, File>
+}
+
+/// `under` is a pointer below the item, which came from `at` in file `source`.
+priv struct Mark { under: str, source: u64, at: str }
+
+priv struct Item {
+    kind: u64
+    id: str
+    body: std.json.Value
+    source: u64
+    at: str
+    prefix: str
+    yields: bool
+    marks: Vec<Mark>
+}
+
+/// All that a file holds: its own items, and those that it uses.
+priv struct Shelf { items: Vec<Item>, index: Map<str, u64> }
+
+/// Whether a scene text may need `merge`. A plain scene is spared the work.
+pub fn wanted(text: str) -> bool {
+    text.contains("\"use\"") || text.contains("\"extends\"") || text.contains("\"motions\"")
+}
+
+priv fn among(list: [str], s: str) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+priv fn key(kind: u64, id: str) -> str { "$kind/$id" }
+
+priv fn say(mut n: bm.check.Notes, file: str, code: bm.check.Code, at: str, move message: str, move hint: str = "") {
+    n.err(code, at.clone(), message, hint)
+    n.items[n.items.len() - 1].file = file.clone()
+}
+
+priv fn kind_of(name: str) -> Option<u64> {
+    for i in 0..KINDS.len() { if KINDS[i] == name { return .Some(i) } }
+    .None
+}
+
+/// One of a kind, for messages.
+priv fn one(kind: u64) -> str { KINDS[kind][..KINDS[kind].len() - 1].clone() }
+
+/// The ids of one kind, for hints.
+priv fn ids(s: Shelf, kind: u64) -> bm.check.Names {
+    let out = bm.check.Names.new()
+    for x in s.items { if x.kind == kind { let _ = out.intern(x.id) } }
+    out
+}
+
+/// A name that can stand before every other: letters, digits and _, with no digit first.
+priv fn is_prefix(s: str) -> bool { s.len() <= 64 && bm.beats.is_name(s) }
+
+/// The entries of `use` in a file, each with its place even when it is wrong.
+pub fn uses(v: std.json.Value, file: str, mut n: bm.check.Notes) -> Vec<Use> {
+    let out: Vec<Use> = []
+    let .Some(list) = v.get_view("use") else { return out }
+    let .List { items } = list else {
+        say(mut n, file, .OutOfRange, "/use", "\"use\" is a list", "write \"use\": [\"lib:humanoid\", \"./pack.json\"]")
+        return out
+    }
+    for i in 0..items.len() {
+        let u = Use { from: "", at: "/use/$i", picks: [[] for _ in KINDS], some: false, prefix: "", yields: false }
+        match items[i] {
+            .Str { value } => { u.from = value.clone() }
+            .Object { keys, values } => {
+                for k in 0..keys.len() { option(mut u, keys[k], values[k], file, mut n) }
+            }
+            _ => {}
+        }
+        if u.from.is_empty() {
+            say(mut n, file, .OutOfRange, u.at, "the entry does not say what to use",
+                "write \"lib:ID\", \"./FILE.json\", or {\"from\": one of these, \"rigs\": [..], \"as\": \"my_\"}")
+        }
+        out.push(move u)
+    }
+    out
+}
+
+/// One field of an entry that is an object.
+priv fn option(mut u: Use, name: str, v: std.json.Value, file: str, mut n: bm.check.Notes) {
+    let at = "${u.at}/${bm.check.esc(name)}"
+    if name == "from" { u.from = v.as_str() ?? ""; return }
+    if name == "as" {
+        u.prefix = v.as_str() ?? ""
+        if !is_prefix(u.prefix) {
+            say(mut n, file, .OutOfRange, at, "\"as\" is put before each name", "use letters, digits and _, with no digit first, as in \"my_\"")
+            u.prefix = ""
+        }
+        return
+    }
+    if name == "override" {
+        if v.as_bool() is .Some(b) { u.yields = b } else { say(mut n, file, .OutOfRange, at, "\"override\" is true or false") }
+        return
+    }
+    let .Some(kind) = kind_of(name) else {
+        let known = bm.check.Names.new()
+        for x in ["from", "as", "override"] { let _ = known.intern(x) }
+        for x in KINDS { let _ = known.intern(x) }
+        say(mut n, file, .UnknownRef, at, "an entry of \"use\" has no field \"$name\"", known.near(name))
+        return
+    }
+    u.some = true
+    let ok = false
+    if v is .List { items } {
+        ok = true
+        for i in 0..items.len() { if items[i].as_str() is .Some(s) { u.picks[kind].push(s) } else { ok = false } }
+    }
+    if !ok { say(mut n, file, .OutOfRange, at, "\"$name\" is a list of ids") }
+}
+
+// ---- names inside items ----
+
+/// Fields that name an asset, wherever they are in an item.
+const ASSET_FIELDS: [str; 3] = ["asset", "font", "picture"]
+
+/// The id of a motion path that a key puts its actor on, when `v` is the field `path` of a key.
+priv fn on_path(field: str, v: std.json.Value) -> Option<str> {
+    if field != "path" || !v.is_object() { return .None }
+    if v.get_view("id") is .Some(id) { id.as_str() } else { .None }
+}
+
+/// Puts the key of each item that `v` names in `out`.
+priv fn mentions(v: std.json.Value, named: bool, mut out: Vec<str>) {
+    match v {
+        .List { items } => { for i in 0..items.len() { mentions(items[i], false, mut out) } }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if !named && values[i] is .Str { value } {
+                    if among(ASSET_FIELDS, keys[i]) { out.push(key(ASSETS, value)) }
+                    else if keys[i] == "folder" { out.push(key(FOLDERS, value)) }
+                    else if bm.beats.is_tick(keys[i]) { for w in bm.beats.names_in(value) { out.push(key(BEATS, w)) } }
+                } else {
+                    if !named && on_path(keys[i], values[i]) is .Some(id) { out.push(key(PATHS, id)) }
+                    mentions(values[i], bm.beats.is_named(keys[i]), mut out)
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A copy of `v` in which every name of an item of `shelf` has `prefix` before it.
+priv fn relabel(v: std.json.Value, named: bool, shelf: Shelf, prefix: str) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(relabel(items[i], false, shelf, prefix)) }
+            .List(move out)
+        }
+        .Object { keys, values } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if !named && values[i] is .Str { value } {
+                    let hit = (among(ASSET_FIELDS, keys[i]) && shelf.index.contains(key(ASSETS, value))) ||
+                        (keys[i] == "folder" && shelf.index.contains(key(FOLDERS, value)))
+                    out.push(if hit { .Str("$prefix$value") } else if bm.beats.is_tick(keys[i]) { .Str(beaten(value, shelf, prefix)) }
+                        else { values[i].clone() })
+                } else {
+                    let inner = relabel(values[i], bm.beats.is_named(keys[i]), shelf, prefix)
+                    if !named && on_path(keys[i], values[i]) is .Some(id) && shelf.index.contains(key(PATHS, id)) {
+                        inner = with(inner, "id", .Str("$prefix$id"))
+                    }
+                    out.push(move inner)
+                }
+            }
+            .Object { keys: keys.clone(), values: move out }
+        }
+        _ => v.clone(),
+    }
+}
+
+/// The layer that cuts a layer. In a rig a matte is a slot, whose name is its own affair.
+priv fn matte_of(x: Item) -> Option<str> {
+    if x.kind != LAYERS { return .None }
+    let .Some(m) = x.body.get_view("matte") else { return .None }
+    if m.get_view("by") is .Some(id) { id.as_str() } else { .None }
+}
+
+/// A tick such as `impact+12`, with `prefix` before each beat of `shelf`.
+priv fn beaten(text: str, shelf: Shelf, prefix: str) -> str {
+    let known: Vec<str> = [w.clone() for w in bm.beats.names_in(text) if shelf.index.contains(key(BEATS, w))]
+    bm.beats.rename(text, known, prefix)
+}
+
+priv fn moved(x: Item, shelf: Shelf, prefix: str, yields: bool) -> Item {
+    if prefix.is_empty() { return Item { yields, ..x.clone() } }
+    let id = "$prefix${x.id}"
+    let body = if x.kind == BEATS && x.body is .Str { value } { std.json.Value.Str(beaten(value, shelf, prefix)) }
+        else { with(relabel(x.body, false, shelf, prefix), "id", .Str(id.clone())) }
+    if x.kind == BEATS && !(x.body is .Str { .. }) { body = x.body.clone() }
+    if matte_of(x) is .Some(by) && shelf.index.contains(key(LAYERS, by)) {
+        if body.get_view("matte") is .Some(m) {
+            let cut = with(m, "by", .Str("$prefix$by"))
+            body = with(body, "matte", move cut)
+        }
+    }
+    Item { kind: x.kind, id, body, source: x.source, at: x.at.clone(), prefix: "$prefix${x.prefix}", yields, marks: x.marks.clone() }
+}
+
+/// `v` with field `name` set.
+priv fn with(v: std.json.Value, name: str, move to: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let names = keys.clone()
+    let out = std.buf.new<std.json.Value>()
+    let found = false
+    for i in 0..keys.len() {
+        if keys[i] == name && !found { out.push(to.clone()); found = true } else { out.push(values[i].clone()) }
+    }
+    if !found { names.push(name.clone()); out.push(move to) }
+    .Object { keys: names, values: move out }
+}
+
+/// What a copy of `v` costs in bytes. Small values cost more than their text, as they do in memory.
+priv fn weight(v: std.json.Value) -> u64 {
+    let sum: u64 = 8
+    match v {
+        .Str { value } => { sum += value.len() }
+        .List { items } => { for i in 0..items.len() { sum += weight(items[i]) } }
+        .Object { keys, values } => { for i in 0..keys.len() { sum += keys[i].len() + weight(values[i]) } }
+        _ => {}
+    }
+    sum
+}
+
+/// Takes the cost of a copy before it is made, or says once that there have been too many.
+priv fn pay(mut left: u64, cost: u64, file: str, at: str, mut n: bm.check.Notes) -> bool {
+    if left == 0 { return false }
+    if cost < left { left -= cost; return true }
+    left = 0
+    say(mut n, file, .OutOfRange, at, "the packs, variants and motions come to more than 64 MB", "name only what the scene needs, as in {\"from\": .., \"rigs\": [\"cat\"]}")
+    false
+}
+
+// ---- shelves ----
+
+/// The items of `from` that an entry asks for, with all that they stand on.
+priv fn picked(from: Shelf, u: Use, file: str, mut n: bm.check.Notes) -> Vec<bool> {
+    if !u.some { return Vec.filled(from.items.len(), true) }
+    let todo: Vec<u64> = []
+    for kind in 0..KINDS.len() {
+        for i in 0..u.picks[kind].len() {
+            let id = u.picks[kind][i]
+            if from.index.lookup(key(kind, id)) is .Some(k) { todo.push(k) } else {
+                say(mut n, file, .UnknownRef, "${u.at}/${KINDS[kind]}/$i", "${u.from} has no ${one(kind)} \"$id\"", ids(from, kind).near(id))
+            }
+        }
+    }
+    with_needs(from, move todo)
+}
+
+/// The items `todo` with all that they stand on.
+priv fn with_needs(from: Shelf, move todo: Vec<u64>) -> Vec<bool> {
+    let out = Vec.filled(from.items.len(), false)
+    let next: u64 = 0
+    while next < todo.len() {
+        let k = todo[next]
+        next += 1
+        if out[k] { continue }
+        out[k] = true
+        let names: Vec<str> = []
+        let x = from.items[k]
+        if x.kind == BEATS && x.body is .Str { value } { for w in bm.beats.names_in(value) { names.push(key(BEATS, w)) } }
+        mentions(x.body, false, mut names)
+        if matte_of(x) is .Some(by) { names.push(key(LAYERS, by)) }
+        for name in names { if from.index.lookup(name) is .Some(j) { todo.push(j) } }
+    }
+    out
+}
+
+/// Adds an item. One that came the same way before is the same item. Of two others with one name, the
+/// one that yields goes.
+priv fn Shelf.join(mut s: Shelf, move x: Item, sources: Vec<Source>, file: str, at: str, mut n: bm.check.Notes) {
+    let name = key(x.kind, x.id)
+    if x.id.is_empty() { s.items.push(move x); return }
+    let .Some(e) = s.index.lookup(name) else {
+        s.index.insert(name, s.items.len())
+        s.items.push(move x)
+        return
+    }
+    let same = s.items[e].source == x.source && s.items[e].at == x.at && s.items[e].prefix == x.prefix
+    if same || x.yields { return }
+    if s.items[e].yields { s.items[e] = move x; return }
+    let first = sources[s.items[e].source].name.clone()
+    let second = sources[x.source].name.clone()
+    // The file that joins the two is one of them, or uses both.
+    let here = if second == file { "here" } else { "in $second" }
+    let there = if first == file { "here" } else { "in $first" }
+    if here == there { say(mut n, file, .DuplicateId, at, "the id \"${x.id}\" is already used"); return }
+    say(mut n, file, .DuplicateId, at, "${one(x.kind)} \"${x.id}\" is $here and $there",
+        "in \"use\", say \"override\": true with \"from\" to let the others win, \"as\": \"my_\" to rename, or name only what you want")
+}
+
+/// The items that a file writes itself. A list that is not one is left for the decoder.
+priv fn own(sources: Vec<Source>, k: u64, used: Shelf, mut left: u64, mut n: bm.check.Notes) -> Vec<Item> {
+    let s = sources[k]
+    let out: Vec<Item> = []
+    for kind in 0..KINDS.len() {
+        let .Some(list) = s.value.get_view(KINDS[kind]) else { continue }
+        match list {
+            .Object { keys, values } if kind == BEATS => {
+                for i in 0..keys.len() {
+                    out.push(Item {
+                        kind, id: keys[i].clone(), body: values[i].clone(), source: k, at: "/beats/${bm.check.esc(keys[i])}",
+                        prefix: "", yields: false, marks: [],
+                    })
+                }
+            }
+            .List { items } if kind == RIGS => out.append_move(variants([items[i].clone() for i in 0..items.len()], sources, k, used, mut left, mut n)),
+            .List { items } if kind != BEATS => {
+                for i in 0..items.len() { out.push(plain(kind, items[i], k, "/${KINDS[kind]}/$i")) }
+            }
+            _ => if k > 0 { say(mut n, s.name, .OutOfRange, "/${KINDS[kind]}", "\"${KINDS[kind]}\" is not ${if kind == BEATS { "an object" } else { "a list" }}") },
+        }
+    }
+    if k > 0 {
+        for x in out { if x.id.is_empty() { say(mut n, s.name, .DuplicateId, x.at, "the ${one(x.kind)} has no id") } }
+    }
+    out
+}
+
+priv fn plain(kind: u64, body: std.json.Value, source: u64, at: str) -> Item {
+    let id = if body.get_view("id") is .Some(v) { v.as_str() ?? "" } else { "" }
+    Item { kind, id, body: body.clone(), source, at: at.clone(), prefix: "", yields: false, marks: [] }
+}
+
+/// Orders the files with each after those it uses, and says where they go round in a circle.
+priv fn visit(k: u64, sources: Vec<Source>, mut state: Vec<u8>, mut order: Vec<u64>, mut n: bm.check.Notes) {
+    state[k] = 1
+    for i in 0..sources[k].links.len() {
+        if sources[k].links[i] < 0 { continue }
+        let to = sources[k].links[i].to_u64()
+        if state[to] == 1 {
+            let what = if to == 0 { "the scene" } else { sources[to].name.clone() }
+            say(mut n, sources[k].name, .Cycle, "/use/$i", if to == k { "the file uses itself" } else { "$what uses this file, and is used by it" })
+        }
+        if state[to] == 0 { visit(to, sources, mut state, mut order, mut n) }
+    }
+    state[k] = 2
+    order.push(k)
+}
+
+/// A pack can hold any of the shared lists. It can also be a scene, of which only these are used.
+priv fn known_fields(s: Source, fields: Vec<str>, mut n: bm.check.Notes) {
+    let .Object { keys, .. } = s.value else {
+        say(mut n, s.name, .OutOfRange, "", "a pack is a JSON object")
+        return
+    }
+    for i in 0..keys.len() {
+        let name = keys[i]
+        if fields.contains(name) || name == "use" || name == "about" || name == "motions" { continue }
+        let known = bm.check.Names.new()
+        for x in KINDS { let _ = known.intern(x) }
+        say(mut n, s.name, .UnknownRef, "/${bm.check.esc(name)}", "a pack has no list \"$name\"", known.near(name))
+    }
+}
+
+/// Merges the files into the first one. `asked` holds the `uses` of each. When `n` gets an error, the
+/// result is of no use.
+pub fn merge(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut n: bm.check.Notes) -> Merged {
+    let left = MAX_COPIED
+    let shelf = stock(sources, asked, mut left, mut n)
+    finish(sources, shelf, mut left, mut n)
+}
+
+/// All that the first file holds.
+priv fn stock(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut left: u64, mut n: bm.check.Notes) -> Shelf {
+    let state: Vec<u8> = Vec.filled(sources.len(), 0)
+    let order: Vec<u64> = []
+    visit(0, sources, mut state, mut order, mut n)
+    let fields: Vec<str> = []
+    if sources.len() > 1 { fields = scene_fields() }
+    let shelves: Vec<Shelf> = [Shelf { items: [], index: Map.new() } for _ in sources]
+    for k in order {
+        let s = sources[k]
+        if k > 0 { known_fields(s, fields, mut n) }
+        let shelf = Shelf { items: [], index: Map.new() }
+        for i in 0..asked[k].len() {
+            let u = asked[k][i]
+            // A file in a circle has no shelf yet, and has its note.
+            if i >= s.links.len() || s.links[i] < 0 { continue }
+            let from = shelves[s.links[i].to_u64()]
+            let take = picked(from, u, s.name, mut n)
+            for j in 0..from.items.len() {
+                if !take[j] || !pay(mut left, weight(from.items[j].body), s.name, u.at, mut n) { continue }
+                shelf.join(moved(from.items[j], from, u.prefix, u.yields), sources, s.name, u.at, mut n)
+            }
+        }
+        for x in move own(sources, k, shelf, mut left, mut n) {
+            let at = "${x.at}${if x.kind == BEATS { "" } else { "/id" }}"
+            shelf.join(move x, sources, s.name, at, mut n)
+        }
+        shelves[k] = move shelf
+    }
+    shelves[0].clone()
+}
+
+priv fn scene_fields() -> Vec<str> {
+    let schema = std.JsonSchema.json_schema<bm.spec.Scene>()
+    if schema.get_view("properties") is .Some(.Object { keys, .. }) { return [keys[i].clone() for i in 0..keys.len()] }
+    []
+}
+
+// ---- the merged scene ----
+
+/// Every text in `v`.
+priv fn texts(v: std.json.Value, mut out: Set<str>) {
+    match v {
+        .Str { value } => { let _ = out.insert(value.clone()) }
+        .List { items } => { for i in 0..items.len() { texts(items[i], mut out) } }
+        .Object { values, .. } => { for i in 0..values.len() { texts(values[i], mut out) } }
+        _ => {}
+    }
+}
+
+/// Which items go into the scene. Rigs, assets, paths and motions of packs go only when something names them.
+priv fn needed(scene: std.json.Value, shelf: Shelf) -> Vec<bool> {
+    let said: Set<str> = Set.new()
+    if scene is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != "use" && kind_of(keys[i]).is_none() { texts(values[i], mut said) } }
+    }
+    let out: Vec<bool> = [x.source == 0 || !(x.kind == ASSETS || x.kind == RIGS || x.kind == PATHS || x.kind == MOTIONS) for x in shelf.items]
+    // A rig can name assets, so rigs come first.
+    for i in 0..shelf.items.len() {
+        let x = shelf.items[i]
+        if x.kind == RIGS && (out[i] || said.contains(x.id)) { out[i] = true; texts(x.body, mut said) }
+    }
+    for i in 0..shelf.items.len() { if said.contains(shelf.items[i].id) { out[i] = true } }
+    out
+}
+
+/// Whether `path` is `root` or something in it, by its text.
+pub fn inside(root: str, path: str) -> bool {
+    let rest = std.path.relative(std.path.normalize(root), std.path.normalize(path))
+    !std.path.is_abs(rest) && rest != ".." && !rest.starts_with("../")
+}
+
+priv fn finish(sources: Vec<Source>, shelf: Shelf, mut left: u64, mut n: bm.check.Notes) -> Merged {
+    let scene = sources[0].value
+    let keep = needed(scene, shelf)
+    let out = Merged { value: .Null, places: Map.new(), files: Map.new() }
+    let motions: Vec<u64> = [i for i in 0..keep.len() if keep[i] && shelf.items[i].kind == MOTIONS]
+    let moves: Vec<Motion> = [Motion.of(shelf.items[i].clone()) for i in motions]
+    let fit: Vec<bool> = Vec.filled(motions.len(), false)
+    let lists: Vec<Option<std.json.Value>> = []
+    for kind in 0..KINDS.len() {
+        let names = std.buf.new<str>()
+        let values = std.buf.new<std.json.Value>()
+        // What a pack gives comes first, so its layers are at the back.
+        for mine in [false, true] {
+            for i in 0..shelf.items.len() {
+                let x = shelf.items[i]
+                if x.kind != kind || !keep[i] || (x.source == 0) != mine { continue }
+                let here = if kind == BEATS { "/beats/${bm.check.esc(x.id)}" } else { "/${KINDS[kind]}/${values.len()}" }
+                if kind == RIGS {
+                    let made = x.clone()
+                    perform(mut made, moves, mut fit, sources, mut left, mut n)
+                    out.mark(made, here, sources)
+                    values.push(made.body.clone())
+                    continue
+                }
+                if kind == ASSETS && x.source > 0 { locate(x, sources[x.source], mut out.files, mut n) }
+                out.mark(x, here, sources)
+                names.push(x.id.clone())
+                values.push(x.body.clone())
+            }
+        }
+        lists.push(if values.len() == 0 { .None } else if kind == BEATS { .Some(.Object { keys: names, values: move values }) } else { .Some(.List(move values)) })
+    }
+    for k in 0..motions.len() {
+        let x = shelf.items[motions[k]]
+        if fit[k] || left == 0 { continue }
+        n.warn(.UnknownRef, x.at.clone(), "no rig here can perform motion \"${x.id}\"", "it needs a rig with \"roles\" and without a clip of that name")
+        n.items[n.items.len() - 1].file = sources[x.source].name.clone()
+    }
+    let .Object { keys, values } = scene else { return out }
+    let names = std.buf.new<str>()
+    let all = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        if keys[i] == "use" || keys[i] == "motions" { continue }
+        let kind = kind_of(keys[i])
+        names.push(keys[i].clone())
+        if kind is .Some(g) && lists[g] is .Some(v) { all.push(v.clone()); lists[g] = .None } else { all.push(values[i].clone()) }
+    }
+    for kind in 0..MOTIONS {
+        if lists[kind] is .Some(v) { names.push(KINDS[kind].clone()); all.push(v.clone()) }
+    }
+    out.value = .Object { keys: names, values: move all }
+    out
+}
+
+/// Remembers where the item that is now at `here` came from.
+priv fn Merged.mark(mut m: Merged, x: Item, here: str, sources: Vec<Source>) {
+    m.places.insert(here.clone(), Place { file: sources[x.source].name.clone(), at: x.at.clone() })
+    for k in x.marks { m.places.insert("$here${k.under}", Place { file: sources[k.source].name.clone(), at: k.at.clone() }) }
+}
+
+/// The file of an asset that a pack names. It cannot be outside the pack's own folder tree.
+priv fn locate(x: Item, s: Source, mut files: Map<str, File>, mut n: bm.check.Notes) {
+    let .Some(v) = x.body.get_view("path") else { return }
+    let .Some(path) = v.as_str() else { return }
+    if path.starts_with("data:") { return }
+    let full = std.path.normalize(std.path.join(s.dir, path))
+    if std.path.is_abs(path) || !inside(s.root, full) {
+        say(mut n, s.name, .BadAsset, "${x.at}/path", "\"$path\" is outside the ${if s.name.starts_with("lib:") { "library" } else { "folder of the pack" }}",
+            "a pack can only name files below its own folder")
+        return
+    }
+    files.insert(x.id.clone(), File { path: full, root: s.root.clone() })
+}
+
+/// Turns the pointer of a note into the file and pointer where that part was written.
+pub fn Merged.trace(m: Merged, mut x: bm.check.Note) {
+    if !x.file.is_empty() { return }
+    let end = x.path.len()
+    while end > 0 {
+        if m.places.lookup(x.path[..end].clone()) is .Some(p) {
+            x.file = p.file.clone()
+            x.path = "${p.at}${x.path[end..]}"
+            return
+        }
+        end -= 1
+        while end > 0 && x.path.byte(end) != '/' { end -= 1 }
+    }
+}
+
+// ---- packs from files ----
+
+/// Something of a file that can be kept by itself.
+pub struct Part {
+    id: str
+    /// A pack that needs no other: what it extends is written out, and all that it names is in it.
+    value: std.json.Value
+    /// The place of each asset, by its id: a file, or the data itself.
+    files: Map<str, File>
+}
+
+/// What a pack is: the kind of its only item, not counting what that stands on, or `pack`.
+pub fn kind(pack: std.json.Value) -> str {
+    let count: Vec<u64> = [if pack.get_view(k) is .Some(v) { v.len() } else { 0 } for k in KINDS]
+    let all: u64 = 0
+    for c in count { all += c }
+    for k in [RIGS, PATHS, MOTIONS] { if count[k] == 1 && all - count[ASSETS] == 1 { return one(k) } }
+    if count[ASSETS] == 1 && all == 1 { return one(ASSETS) }
+    "pack"
+}
+
+/// The rigs, motions, paths and other assets that the first file writes itself, each as a pack; or
+/// with `whole`, one pack of all of them. The layers and beats of a pack stay in it, and those of a
+/// scene do not.
+pub fn parts(sources: Vec<Source>, asked: Vec<Vec<Use>>, whole: bool, mut n: bm.check.Notes) -> Vec<Part> {
+    let left = MAX_COPIED
+    let shelf = stock(sources, asked, mut left, mut n)
+    if n.errors > 0 { return [] }
+    let scene = sources[0].value.get_view("canvas").is_some()
+    let used: Set<str> = Set.new()
+    for x in shelf.items {
+        let names: Vec<str> = []
+        if x.source == 0 && x.kind == RIGS { mentions(x.body, false, mut names) }
+        for name in names { let _ = used.insert(name.clone()) }
+    }
+    let mine: Vec<u64> = []
+    for i in 0..shelf.items.len() {
+        let x = shelf.items[i]
+        if x.source > 0 || x.id.is_empty() { continue }
+        let alone = x.kind == RIGS || x.kind == PATHS || x.kind == MOTIONS || (x.kind == ASSETS && !used.contains(key(ASSETS, x.id)))
+        if alone || (whole && !scene) { mine.push(i) }
+    }
+    let about = if sources[0].value.get_view("about") is .Some(v) { v.as_str() ?? "" } else { "" }
+    let out: Vec<Part> = []
+    if whole && !mine.is_empty() { out.push(part(sources, shelf, move mine, about, !scene, mut n)); return out }
+    // A line about the file says nothing of one among many.
+    let line = if mine.len() == 1 { about } else { "" }
+    for i in mine {
+        let p = part(sources, shelf, [i], line, false, mut n)
+        p.id = shelf.items[i].id.clone()
+        out.push(move p)
+    }
+    out
+}
+
+priv fn part(sources: Vec<Source>, shelf: Shelf, move items: Vec<u64>, about: str, beats: bool, mut n: bm.check.Notes) -> Part {
+    let take = with_needs(shelf, move items)
+    let d = Draft { keys: [], values: [] }
+    if !about.is_empty() { d.set("about", .Str(about.clone())) }
+    let files: Map<str, File> = Map.new()
+    for kind in 0..KINDS.len() {
+        let named = Draft { keys: [], values: [] }
+        for i in 0..shelf.items.len() {
+            let x = shelf.items[i]
+            if !take[i] || x.kind != kind { continue }
+            named.set(x.id, x.body.clone())
+            if kind != ASSETS { continue }
+            let path = text_of(x.body, "path")
+            if path.starts_with("data:") { files.insert(x.id.clone(), File { path, root: "" }) }
+            // What goes into a library can come from anyone, so it keeps to its folder, a scene too.
+            else { locate(x, sources[x.source], mut files, mut n) }
+        }
+        if named.keys.is_empty() { continue }
+        d.set(KINDS[kind], if kind == BEATS { named.value() } else { listed(named.values) })
+    }
+    if beats || !d.keys.contains("beats") { return Part { id: "", value: d.value(), files } }
+    // Its ticks become numbers, so that it does not bring names of moments with it.
+    let count: u64 = 0
+    let ticked = Draft.of(bm.beats.settle(d.value(), mut count, mut n))
+    let rest = Draft { keys: [], values: [] }
+    for i in 0..ticked.keys.len() { if ticked.keys[i] != "beats" { rest.set(ticked.keys[i], ticked.values[i].clone()) } }
+    Part { id: "", value: rest.value(), files }
+}
+
+/// A copy of a scene or pack with each asset path that is in `to` replaced.
+pub fn with_paths(v: std.json.Value, to: Map<str, str>) -> std.json.Value {
+    let list = members(v.get_view("assets"))
+    if list.is_empty() { return v.clone() }
+    for i in 0..list.len() { if to.lookup(text_of(list[i], "id")) is .Some(p) { list[i] = with(list[i], "path", .Str(p)) } }
+    with(v, "assets", listed(move list))
+}
+
+// ---- schema ----
+
+const USE_SCHEMA: str = r#"{"type":"array","description":"Packs whose items join the scene: \"lib:ID\", \"lib:ID@2\" or \"./FILE.json\". An object can take some of the items, and put a prefix before their names.","items":{"anyOf":[{"type":"string"},{"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"as":{"type":"string","description":"Put before each name of the pack"},"override":{"type":"boolean","default":false,"description":"What is named already wins over the pack"},"rigs":{"type":"array","items":{"type":"string"}},"assets":{"type":"array","items":{"type":"string"}},"folders":{"type":"array","items":{"type":"string"}},"layers":{"type":"array","items":{"type":"string"}},"paths":{"type":"array","items":{"type":"string"}},"motions":{"type":"array","items":{"type":"string"}},"beats":{"type":"array","items":{"type":"string"}}}}]}}"#
+const EXTENDS_SCHEMA: str = r#"{"type":"string","description":"A rig that this one starts as. What is written here changes it: members of a list replace those of the same id or are added, and an object changes fields of members by id, as in \"bones\": {\"head\": {\"scale\": 1.3}}"}"#
+const CHANGES_SCHEMA: str = r#"{"type":"object","description":"With extends: fields to change, by id","additionalProperties":{"type":"object"}}"#
+const MOTION_TEXT: str = "Clips for every rig with roles. Bones and ik are named by role, and all counts from how the rig rests, with lengths in legs."
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+/// The schema of a scene with what this module takes from it before it is decoded.
+pub fn describe(schema: std.json.Value) -> std.json.Value {
+    let (.Some(top), .Some(rigs)) = (schema.get_view("properties"), within(schema, ["properties", "rigs", "items"])) else { return schema.clone() }
+    let .Some(rig) = rigs.get_view("properties") else { return schema.clone() }
+    let fields = Draft.of(rig)
+    fields.set("extends", json(EXTENDS_SCHEMA))
+    for i in 0..fields.keys.len() {
+        for k in PARTED {
+            if k.0 != fields.keys[i] { continue }
+            let either = std.buf.new<std.json.Value>()
+            either.push(fields.values[i].clone())
+            either.push(json(CHANGES_SCHEMA))
+            let d = Draft { keys: [], values: [] }
+            d.set("anyOf", .List(move either))
+            fields.values[i] = d.value()
+        }
+    }
+    let motions = Draft { keys: [], values: [] }
+    if rig.get_view("clips") is .Some(v) { motions = Draft.of(v) }
+    motions.set("description", .Str(MOTION_TEXT))
+    let all = Draft.of(top)
+    all.set("use", json(USE_SCHEMA))
+    all.set("motions", motions.value())
+    if top.get_view("rigs") is .Some(v) { all.set("rigs", with(v, "items", with(rigs, "properties", fields.value()))) }
+    with(schema, "properties", all.value())
+}
+
+/// The value at the end of a path of fields.
+priv fn within(v: std.json.Value, path: Vec<str>) -> Option<std.json.Value> {
+    let at = v.clone()
+    for name in path {
+        let .Some(next) = at.get_view(name) else { return .None }
+        let owned: std.json.Value = next.to_owned()
+        at = owned
+    }
+    .Some(at)
+}

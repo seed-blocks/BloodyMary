@@ -1,0 +1,52 @@
+namespace bmcli.render_tests
+
+const SCENE: str = "{\"canvas\":{\"width\":16,\"height\":16,\"background\":{\"type\":\"solid\",\"color\":\"#ff0000\"}},\"duration\":3,\"layers\":[{\"id\":\"l\"}]}"
+
+fn drawn(move out: str, frame: Option<u64>, move frames: Option<str>) -> bmcli.Render {
+    bmcli.Render { scene: "/s.json", out, frame, frames, size: .None, quality: .None, sheet: .None, onion: .None, trail: .None, jobs: .Some(8), lib: .None, json: false }
+}
+
+test "a clip shorter than the crew keeps its pictures in both passes of a gif" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/s.json", std.bytes.of_str(SCENE))?
+        bmcli.render.render(drawn("/a.gif", .Some(0), .None))?
+        let back = image.decode(std.sys.Fs.read("/a.gif")?, image.Caps.default())?
+        assert back.pixels[0] == 255 && back.pixels[3] == 255
+    }
+}
+
+test "stills drawn side by side land in their own files" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/s.json", std.bytes.of_str(SCENE))?
+        bmcli.render.render(drawn("/a%d.png", .None, .Some("0:3")))?
+        for n in ["/a0.png", "/a1.png", "/a2.png"] { assert std.sys.Fs.read(n)?.len() > 50 }
+    }
+}
+
+test "actors nested in each other leave room for fewer cameras" {
+    let list: Vec<str> = []
+    for i in 0..33 {
+        let on = if i == 0 { "" } else { ",\"attach\":{\"actor\":\"a${i - 1}\",\"under\":\"s\"}" }
+        list.push("{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l\"$on,\"keys\":[{\"t\":0,\"opacity\":0.5}]}")
+    }
+    let text = "{\"canvas\":{\"width\":8,\"height\":8},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":4}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":2,\"color\":\"#ff0000\"}}]}],\"actors\":[${std.text.join(list, ",")}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let cameras = bmcli.render.room_for(bm.eval.prepare(move m), 3840, 2160)
+    // A canvas, a mask and a sheet for each of the 33 groups, in every camera.
+    assert cameras >= 1 && cameras * 35 * 3840 * 2160 * 4 <= 4294967296
+}
+
+namespace bmcli.render
+
+test "cameras share what their images may take" {
+    provide { std.tasks.PoolTasks } {
+        let text = "{\"canvas\":{\"width\":8,\"height\":8},\"duration\":16,\"layers\":[{\"id\":\"l\"}]}"
+        let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+        let .Some(m) = move c.model else { assert false; return }
+        let crew = hire(bm.eval.prepare(move m), 8, 8, .Some(16), 0, 16, 16)?
+        let sum: u64 = 0
+        for i in 0..crew.cameras.len() { sum += crew.cameras[i].0.renderer.keep }
+        assert crew.cameras.len() == 16 && sum <= CACHES
+    }
+}

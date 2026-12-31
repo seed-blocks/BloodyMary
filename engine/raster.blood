@@ -92,7 +92,8 @@ priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) 
             let k = t.max_scale()
             if !(k > 0.0) { return }
             let outline = std.mem.replace(mut r.outline, svg.path_buf_new(0))
-            // A sag of a tenth of a pixel already shows as 20 of 255 on a round cap.
+            // On purpose finer than the 0.1 of the plan: a sag of a tenth of a pixel already shows as 20 of
+            // 255 on a round cap. Finer than this changes nothing that can be seen (`docs/spec/timeline.md` 5.7).
             svg.expand_stroke(path, style, 0.005 / k, mut r.strokes, mut outline)
             r.shape(outline, t, .NonZero, paint, t, blend)
             r.outline = move outline
@@ -318,18 +319,14 @@ priv fn Renderer.shape(
     if blend is .Normal && shade is .Table { inv, radial, x: ox, y: oy, dx, dy, scale, colors } {
         // Most of a picture is backgrounds, so this path does as little as it can for each pixel.
         let packed: Vec<u32> = [c.pack() for c in colors]
-        let along = (inv.a * dx + inv.b * dy) * scale
         for y in at.y0..at.y1 {
-            let v = y.to_f64() + 0.5
-            let q = inv.apply(0.5, v)
-            let (px, py) = (q.x - ox, q.y - oy)
-            let first = (px * dx + py * dy) * scale
             for x in at.x0..at.x1 {
                 let i = (y * r.w + x) * 4
                 let c = r.mask.pixels[i + 3].to_u32()
                 if c == 0 { continue }
-                let n = x.to_f64()
-                let t = if radial { bm.num.hypot(px + inv.a * n, py + inv.b * n) * scale } else { first + along * n }
+                let q = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                let (u, v) = (q.x - ox, q.y - oy)
+                let t = if radial { bm.num.hypot(u, v) * scale } else { (u * dx + v * dy) * scale }
                 over(mut r.sheets[top].canvas.pixels, i, packed[(bm.num.unit(t) * 256.0 + 0.5).to_u64()], c)
             }
         }
@@ -686,12 +683,10 @@ priv fn stamp(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.BrushBlend) {
             // The hue of the ink with the brightness that is already there.
             let d = Px { r: px[i].to_u32(), g: px[i + 1].to_u32(), b: px[i + 2].to_u32(), a: px[i + 3].to_u32() }
             if d.a == 0 { return }
-            let lift = light(d) / d.a.to_f64() - light(s) / s.a.to_f64()
-            let k = s.a.to_f64() / 255.0
-            let own = [s.r, s.g, s.b]
+            let a = s.a.to_f64()
+            let hue = bm.filter.lit([s.r.to_f64() / a, s.g.to_f64() / a, s.b.to_f64() / a], light(d) / d.a.to_f64())
             for c in 0..3u64 {
-                let hue = bm.num.unit(own[c].to_f64() / s.a.to_f64() + lift) * d.a.to_f64()
-                px[i + c] = (bm.num.lerp(px[i + c].to_f64(), hue, k) + 0.5).to_u8()
+                px[i + c] = (bm.num.lerp(px[i + c].to_f64(), hue[c] * d.a.to_f64(), a / 255.0) + 0.5).to_u8()
             }
         }
     }

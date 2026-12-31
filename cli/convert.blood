@@ -26,10 +26,14 @@ pub fn read(a: bmcli.Import) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.F
     let name = parts[parts.len() - 1].clone()
     let pivot = low.ends_with(".piv") || low.ends_with(".stk")
     let sticks = low.ends_with(".nodes") || low.ends_with(".nodemc") || low.ends_with(".stknds") || low.ends_with(".zip")
-    if !pivot && !sticks {
-        fail bmcli.failure(bmcli.USAGE, "usage", "the file must be .piv, .stk, .nodes, .nodemc, .stknds or .zip")
+    let native = low.ends_with(".styk") || low.ends_with(".stkz") || low.ends_with(".stykmov")
+    if !pivot && !sticks && !native {
+        fail bmcli.failure(bmcli.USAGE, "usage", "the file must be .piv, .stk, .nodes, .nodemc, .stknds, .zip, .styk, .stkz or .stykmov")
     }
-    let got = (if pivot { bm.pivot.decode(bytes, name)? } else { bm.sticknodes.decode(bytes, name)? }) catch {
+    let got = (
+        if pivot { bm.pivot.decode(bytes, name)? } else if native { bm.pivot.decode_native(bytes)? }
+        else { bm.sticknodes.decode(bytes, name)? }
+    ) catch {
         bm.codec.CodecError { code, offset } =>
             fail bmcli.failure(bmcli.INVALID, "bad_file", "${a.file} cannot be read: $code at byte $offset")
     }
@@ -50,11 +54,11 @@ pub fn read(a: bmcli.Import) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.F
     tell(got.notes, a.json)?
 }
 
-pub fn write(a: bmcli.Export) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+pub fn write(a: bmcli.Export) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let low = std.text.ascii_lower_str(a.out)
     let known = low.ends_with(".piv") || low.ends_with(".stk") || low.ends_with(".nodes") || low.ends_with(".stknds")
     if !known { fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .piv, .stk, .nodes or .stknds") }
-    let p = bmcli.command.load(a.scene)?
+    let p = bmcli.command.load(a.scene, a.lib)?
     let out = if low.ends_with(".piv") { bm.lower.piv(p) } else if low.ends_with(".stk") { bm.lower.stk(p) }
         else if low.ends_with(".nodes") { bm.lower_nodes.nodes(p) } else { bm.lower_nodes.stknds(p) }
     if !out.losses.is_empty() && !a.allow_lossy {

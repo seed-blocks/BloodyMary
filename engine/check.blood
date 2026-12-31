@@ -22,9 +22,17 @@ pub enum Code {
 
 pub fn Code.text(c: Code) -> str { std.json.encode(c).replace("\"", "") }
 
-/// One finding. `path` is a JSON pointer into the scene.
+/// One finding. `path` is a JSON pointer into the scene, or into `file` when that is not empty.
 @derive(std.Json, std.Show, std.Eq)
-pub struct Note { level: Level, code: Code, path: str, message: str, hint: str }
+pub struct Note {
+    level: Level
+    code: Code
+    path: str
+    message: str
+    hint: str
+    @std.Json(omit_empty)
+    file: str = ""
+}
 
 /// The bytes of each asset file, by asset id.
 pub struct Assets { files: Map<str, Vec<u8>> }
@@ -290,6 +298,9 @@ priv fn premultiply(mut px: Vec<u8>) {
     }
 }
 
+/// A path for a message. Data in the place of a path is too long for one.
+priv fn shown(path: str) -> str { if path.starts_with("data:") { "the data of the asset" } else { "the file \"$path\"" } }
+
 priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) -> Vec<bm.model.Image> {
     let out: Vec<bm.model.Image> = []
     let seen = Names.new()
@@ -299,8 +310,8 @@ priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) 
         let _ = seen.add(a.id, mut n, at)
         let bytes: Vec<u8> = files.files.lookup(a.id) ?? []
         if bytes.is_empty() {
-            n.err(.BadAsset, "$at/path", "the file \"${a.path}\" was not read",
-                "the path is relative to the scene file")
+            n.err(.BadAsset, "$at/path", "${shown(a.path)} was not read",
+                "the path counts from the file that names it")
         }
         match a.kind {
             .Font => {
@@ -321,7 +332,7 @@ priv fn assets(mut n: Notes, s: bm.spec.Scene, files: Assets, mut scope: Scope) 
                             pixels = img.pixels.clone()
                             premultiply(mut pixels)
                         }
-                        .Err(e) => n.err(.BadAsset, "$at/path", "\"${a.path}\" is not a readable image: $e",
+                        .Err(e) => n.err(.BadAsset, "$at/path", "${shown(a.path)} is not a readable image: $e",
                             "use PNG, JPEG, GIF or WebP"),
                     }
                 }
@@ -379,6 +390,15 @@ priv fn check_canvas(mut n: Notes, c: bm.spec.Canvas) {
 /// Checks a scene and builds its model. The model is absent when any note is an error.
 pub fn compile(s: bm.spec.Scene, files: Assets) -> Compiled {
     let n = Notes { items: [], errors: 0 }
+    if !s.rigs.any({ r => resized(r) }) { return build(s, files, [], move n) }
+    let whole = s.clone()
+    let fits: Vec<Vec<Fit>> = []
+    for i in 0..whole.rigs.len() { fits.push(resize(mut whole.rigs[i], mut n, "/rigs/$i")) }
+    build(whole, files, fits, move n)
+}
+
+/// `fits` holds how each rig was resized, or nothing when none was.
+priv fn build(s: bm.spec.Scene, files: Assets, fits: Vec<Vec<Fit>>, move n: Notes) -> Compiled {
     if s.bm != 1 { n.err(.OutOfRange, "/bm", "this version reads scene format 1, not ${s.bm}") }
     check_canvas(mut n, s.canvas)
     let duration = n.ticks(s.duration, "", "duration")
@@ -399,13 +419,14 @@ pub fn compile(s: bm.spec.Scene, files: Assets) -> Compiled {
     let names: Vec<RigNames> = []
     for i in 0..s.rigs.len() {
         let _ = scope.rigs.add(s.rigs[i].id, mut n, "/rigs/$i")
-        let (r, rn) = compile_rig(mut n, s.rigs[i], scope, "/rigs/$i")
+        let (r, rn) = compile_rig(mut n, s.rigs[i], scope, worn_skins(s, s.rigs[i]), "/rigs/$i")
+        if !fits.is_empty() && !fits[i].is_empty() { fit_art(mut r, rn, fits[i]) }
         rigs.push(move r)
         names.push(move rn)
     }
     let (actors, order) = compile_actors(mut n, s, mut scope, mut rigs, mut names)
     hold_contacts(mut n, s, scope, rigs, names, mut actors, mut order)
-    if n.errors == 0 { check_springs(mut n, s, actors, rigs) }
+    if n.errors == 0 { check_springs(mut n, s, actors, order, rigs) }
     actor_mattes(mut n, s, scope, mut actors, order)
     layer_mattes(mut n, s, scope, mut model_layers)
     if n.errors == 0 { check_crowds(mut n, actors, order, rigs, model_layers) }

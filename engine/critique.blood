@@ -111,9 +111,10 @@ priv fn chain_length(rig: bm.model.Rig, chain: Vec<u32>) -> f64 {
 }
 
 /// Whether a chain can be a leg by where it starts: a body rises above it, and no trunk leads up to it.
-/// The arms of a figure without legs fail that, however low its hands hang.
-priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, top: f64, height: f64) -> bool {
-    if f[first.to_u64()].start.y < top + 0.2 * height { return false }
+/// The arms of a figure without legs fail that, however low its hands hang. Four legs or more may carry
+/// a back with nothing above it, so for them only the trunk counts, and `top` is `.None`.
+priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, above: Option<f64>, height: f64) -> bool {
+    if above is .Some(top) && f[first.to_u64()].start.y < top + 0.2 * height { return false }
     let climbed: f64 = 0.0
     let at = rig.bones[first.to_u64()].parent
     while at >= 0 {
@@ -123,14 +124,25 @@ priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, top: f64
     climbed < 0.25 * height
 }
 
+/// The legs that the rig itself names, however short they are.
+priv fn named_legs(rig: bm.model.Rig) -> Vec<Leg> {
+    let .Some(r) = rig.roles else { return [] }
+    let out: Vec<Leg> = []
+    for i in [r.foot_f, r.foot_b] {
+        let k = rig.iks[i.to_u64()]
+        out.push(Leg { chain: k.chain.clone(), foot: k.foot, ik: i.to_i32(), length: chain_length(rig, k.chain) })
+    }
+    out
+}
+
 /// Legs that IK drives: chains that hang down and end near the lowest point.
-priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64) -> Vec<Leg> {
+priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
     let out: Vec<Leg> = []
     for i in 0..rig.iks.len() {
         let c = rig.iks[i].chain
         let a = f[c[0].to_u64()].start
         let e = f[c[c.len() - 1].to_u64()].tip
-        if e.y - a.y < 0.25 * height || e.y < top + 0.75 * height || !can_stand(rig, f, c[0], top, height) { continue }
+        if e.y - a.y < 0.25 * height || e.y < top + 0.75 * height || !can_stand(rig, f, c[0], if many { .None } else { .Some(top) }, height) { continue }
         out.push(Leg { chain: c.clone(), foot: rig.iks[i].foot, ik: i.to_i32(), length: chain_length(rig, c) })
     }
     out
@@ -138,7 +150,7 @@ priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: 
 
 /// Legs without IK: chains of up to four bones without side branches that end near the lowest
 /// point. One alone could be a tail or a coat, so it takes two of a length.
-priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64) -> Vec<Leg> {
+priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
     let children: Vec<u32> = Vec.filled(rig.bones.len(), 0u32)
     for b in rig.bones { if b.parent >= 0 { children[b.parent.to_u64()] += 1 } }
     let found: Vec<Leg> = []
@@ -153,7 +165,7 @@ priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height:
         while chain.len() > 1 && rig.bones[chain[chain.len() - 1].to_u64()].length <= 0.0 { chain.truncate(chain.len() - 1) }
         chain.reverse()
         if chain.len() > 4 || f[i].tip.y - f[chain[0].to_u64()].start.y < 0.25 * height
-            || !can_stand(rig, f, chain[0], top, height) { continue }
+            || !can_stand(rig, f, chain[0], if many { .None } else { .Some(top) }, height) { continue }
         let foot: i32 = -1
         let n = chain.len()
         if n >= 3 && rig.bones[chain[n - 1].to_u64()].length < 0.6 * rig.bones[chain[n - 2].to_u64()].length {
@@ -173,6 +185,20 @@ priv fn hanging_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height:
         }
     }
     out
+}
+
+/// Legs with IK, and others beside them when those make no pair.
+priv fn legs_of(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
+    let legs = driven_legs(rig, f, top, height, many)
+    if legs.len() >= 2 && legs.len() % 2 == 0 { return legs }
+    for l in hanging_legs(rig, f, top, height, many) {
+        let fresh = true
+        for k in legs {
+            if is_under(rig, l.chain[0], k.chain[0]) || is_under(rig, k.chain[0], l.chain[0]) { fresh = false }
+        }
+        if fresh { legs.push(l.clone()) }
+    }
+    legs
 }
 
 priv fn degrees_from_up(x: f64, y: f64) -> f64 {
@@ -204,16 +230,14 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
         }
     }
     let height = low - top
-    let legs: Vec<Leg> = if height > 1.0 { driven_legs(rig, f, top, height) } else { [] }
-    if legs.len() < 2 && height > 1.0 {
-        for l in hanging_legs(rig, f, top, height) {
-            let fresh = true
-            for k in legs {
-                if is_under(rig, l.chain[0], k.chain[0]) || is_under(rig, k.chain[0], l.chain[0]) { fresh = false }
-            }
-            if fresh { legs.push(l.clone()) }
+    let legs = named_legs(rig)
+    if height > 1.0 && legs.is_empty() {
+        for many in [true, false] {
+            legs = legs_of(rig, f, top, height, many)
+            if legs.len() >= 4 { break }
         }
     }
+
     // A fringe is not a row of legs.
     if legs.len() > 8 { legs.clear() }
     let hip = hip_of(rig, legs)
@@ -282,24 +306,41 @@ priv struct Tick {
     scale: f64
     root: bm.num.Vec2
     hip: bm.num.Vec2
+    /// How far along the support has carried the figure since the first tick.
+    drift: f64
     lean: f64
     screen: svg.Transform
+    expression: i32
+    skins: u32
     /// Stands for the art that is shown.
     look: u64
 }
 
+/// Something that a contact of a leg stands on, and where it is.
+priv struct Support { place: bm.model.Target, at: svg.Transform }
+
+/// Where the ends of a foot would be now, had it stayed on its support since the last tick, and
+/// whether a contact holds it there.
+@derive(Copy)
+priv struct Stay { ankle: bm.num.Vec2, toe: bm.num.Vec2, held: bool }
+
 @derive(Copy)
 priv struct Foot { ankle: bm.num.Vec2, toe: bm.num.Vec2, flex: f64 }
 
-/// Everything about one actor. The lists hold `ticks.len()` rows of bones, legs, main bones and IK chains.
+/// Everything about one actor. The lists hold `ticks.len()` rows of bones, legs, main bones, IK chains and slots.
 priv struct Track {
     body: Body
     ticks: Vec<Tick>
     tips: Vec<bm.num.Vec2>
     feet: Vec<Foot>
+    stays: Vec<Stay>
+    /// What each foot stood on at the last tick: one thing at most, however many contacts it has.
+    supports: Vec<Option<Support>>
     turns: Vec<f64>
     /// How far each target is past what its chain reaches, or 0.
     past: Vec<f64>
+    /// What each slot shows: a part of the rig, -1 for nothing, and less for art that a view picked.
+    parts: Vec<i32>
 }
 
 priv fn spot(rig: bm.model.Rig, a: bm.eval.Actor, v: bm.pose.Vec3) -> bm.num.Vec2 {
@@ -315,13 +356,81 @@ priv fn outside(to_screen: svg.Transform, q: bm.num.Vec2, w: f64, h: f64) -> boo
     s.x < 0.0 || s.y < 0.0 || s.x > w || s.y > h
 }
 
+/// Notes where the feet would be had they stayed on what they stand on, and returns `Tick.drift`.
+/// A foot without a contact counts as standing on what another foot stands on.
+priv fn stay(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) -> f64 {
+    let legs = k.body.legs.len()
+    if legs == 0 { return 0.0 }
+    let m = p.model
+    // The contact that wins on each leg. A later one gives way until it counts for more than half.
+    let wins: Vec<Option<bm.model.Contact>> = Vec.filled(legs, .None)
+    for c in m.actors[index].contacts {
+        let age = f.tick - c.start
+        if age < 0.0 { break }
+        if age >= c.duration { continue }
+        let fade_in: f64 = if c.place.is_some() { 0.0 + c.fade_in } else { 0.0 }
+        for l in 0..legs {
+            if k.body.legs[l].ik != c.ik.to_i32() { continue }
+            if wins[l].is_none() || bm.camera.fades(age, c.duration, fade_in, c.fade_out) >= 0.5 { wins[l] = .Some(c) }
+        }
+    }
+    let row = k.ticks.len()
+    let drift = if row > 0 { k.ticks[row - 1].drift } else { 0.0 }
+    let now: Vec<Option<Support>> = Vec.filled(legs, .None)
+    // How the support of each foot moved since the last tick.
+    let ways: Vec<Option<svg.Transform>> = Vec.filled(legs, .None)
+    let first: Option<u64> = .None
+    for l in 0..legs {
+        let .Some(c) = wins[l] else { continue }
+        let .Some(to) = c.place else { continue }
+        if to.actor < 0 { continue }
+        let i = to.actor.to_u64()
+        let at = bm.eval.place_of(m.rigs[m.actors[i].rig.to_u64()], f.actors[i], to.bone, to.slot, to.name)
+        now[l] = .Some(Support { place: to, at })
+        for old in k.supports {
+            let .Some(q) = old else { continue }
+            let same = q.place.actor == to.actor && q.place.bone == to.bone && q.place.slot == to.slot && q.place.name == to.name
+            if !same { continue }
+            if q.at.invert() is .Some(back) {
+                ways[l] = .Some(svg.tf_mul(at, back))
+                if first.is_none() { first = .Some(l) }
+            }
+            break
+        }
+    }
+    for l in 0..legs {
+        let g = k.feet[(if row > 0 { row - 1 } else { 0 }) * legs + l]
+        let (ankle, toe) = (g.ankle, g.toe)
+        // A free foot goes with the first that has a support. One that is held to the canvas does not.
+        let from: Option<u64> = if wins[l].is_none() { first } else { .Some(l) }
+        if from is .Some(j) && ways[j] is .Some(way) {
+            let (u, v) = (way.apply(ankle.x, ankle.y), way.apply(toe.x, toe.y))
+            if first is .Some(o) && o == l { drift += u.x - ankle.x }
+            ankle = bm.num.vec2(u.x, u.y)
+            toe = bm.num.vec2(v.x, v.y)
+        }
+        let held = false
+        if wins[l] is .Some(c) {
+            let age = f.tick - c.start
+            held = (c.place.is_none() || age >= c.fade_in) && c.duration - age >= c.fade_out
+        }
+        k.stays.push(Stay { ankle, toe, held })
+    }
+    k.supports = now
+    drift
+}
+
+/// The way of the hip along the ground, against what carries it.
+priv fn Tick.along(t: Tick) -> f64 { t.hip.x - t.drift }
+
 priv fn record(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) {
     let m = p.model
     let a = f.actors[index]
     let rig = m.rigs[m.actors[index].rig.to_u64()]
     let l = m.layers[bm.eval.root_layer(m, index.to_u32()).to_u64()]
     let view = bm.eval.layer_transform(p, f, bm.eval.root_layer(m, index.to_u32()))
-    let zoom = bm.num.div_or(1.0, f.view.span, 1.0)
+    // The layer's own, since a layer can answer the camera's zoom in part or not at all.
+    let zoom = bm.num.max(bm.num.hypot(view.a, view.b), 0.000001)
     let (w, h) = (m.width.to_f64(), m.height.to_f64())
     let visible = a.visible && a.opacity > 0.05 && a.bounds.valid && a.scale > 0.000001 && l.visible && l.opacity > 0.05
     let b = a.bounds
@@ -358,12 +467,17 @@ priv fn record(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) 
         if outside(view, ankle, w, h) { feet_out = true }
         k.feet.push(Foot { ankle, toe, flex: knee })
     }
+    let drift = stay(p, f, index, mut k)
     let look: u64 = 0
-    for s in a.slots { look = (look * 31 + (s.part + 2).to_u64()) % 4294967291 }
+    for s in a.slots {
+        look = (look * 31 + (s.part + 2).to_u64()) % 4294967291
+        k.parts.push(if s.part < 0 || !(s.opacity > 0.05) { -1 } else if s.faced { -s.part - 2 } else { s.part })
+    }
     k.ticks.push(Tick {
         visible, seen: visible && on.x1 > 0.0 && on.y1 > 0.0 && on.x0 < w && on.y0 < h, cut_head: head_out,
         cut_feet: feet_out, share: (on.y1 - on.y0) / h, size: bm.num.max(b.x1 - b.x0, b.y1 - b.y0), zoom,
-        scale: a.scale, screen: view, root: bm.num.vec2(a.world.e, a.world.f), hip, lean, look,
+        scale: a.scale, screen: view, root: bm.num.vec2(a.world.e, a.world.f), hip, drift, lean,
+        expression: a.expression, skins: a.skins, look,
     })
 
     for i in k.body.main {
@@ -421,7 +535,8 @@ priv fn takes(k: Track, cut: Vec<bool>) -> Vec<(u64, u64)> {
 // ---- the list of findings ----
 
 /// `weight` compares findings of a level: how many times over its limit each one is.
-priv struct Found { actor: u64, weight: f64, f: Finding }
+/// `about` tells findings of a code and part apart: the expression that flashes, or what makes a jump.
+priv struct Found { actor: u64, weight: f64, about: str, f: Finding }
 
 priv struct List { items: Vec<Found>, from: u64 }
 
@@ -430,13 +545,13 @@ priv struct List { items: Vec<Found>, from: u64 }
 priv struct Mark { code: Code, fault: bool, a: u64, b: u64, value: f64, limit: f64, gap: u64, under: bool = false }
 
 /// Adds a finding, or widens the last one of its kind on the same part when they are close.
-priv fn List.add(mut l: List, p: bm.eval.Prepared, actor: u64, part: str, m: Mark, message: str, hint: str) {
+priv fn List.add(mut l: List, p: bm.eval.Prepared, actor: u64, part: str, about: str, m: Mark, message: str, hint: str) {
     let weight = if m.under { bm.num.div_or(m.limit, m.value, 1000.0) } else { bm.num.div_or(m.value, m.limit, 1.0) }
     let i = l.items.len()
     while i > 0 {
         i -= 1
         if l.items[i].actor != actor { break }
-        if l.items[i].f.code != m.code || l.items[i].f.part != part { continue }
+        if l.items[i].f.code != m.code || l.items[i].f.part != part || l.items[i].about != about { continue }
         if m.a + l.from > l.items[i].f.to + m.gap { break }
         l.items[i].f.to = std.num.max(l.items[i].f.to, m.b + l.from)
         if m.fault { l.items[i].f.level = .Fault }
@@ -449,7 +564,7 @@ priv fn List.add(mut l: List, p: bm.eval.Prepared, actor: u64, part: str, m: Mar
         return
     }
     l.items.push(Found {
-        actor, weight,
+        actor, weight, about: about.clone(),
         f: Finding {
             level: if m.fault { .Fault } else { .Warning }, code: m.code, actor: p.model.actors[actor].id.clone(),
             part: part.clone(), from: m.a + l.from, to: m.b + l.from, value: short(m.value), limit: short(m.limit),
@@ -459,17 +574,17 @@ priv fn List.add(mut l: List, p: bm.eval.Prepared, actor: u64, part: str, m: Mar
 }
 
 /// Actors that share a rig and its motion, such as a crowd or the afterimages of one figure, share
-/// the finding of the first one.
+/// the finding of the first one. The same motion may come some ticks later, so each is named with its ticks.
 priv fn List.merge(mut l: List, m: bm.model.Model) {
     let first: Map<str, u64> = Map.new()
     let more: Vec<Vec<str>> = Vec.filled(l.items.len(), [])
     let gone = Vec.filled(l.items.len(), false)
     for i in 0..l.items.len() {
         let x = l.items[i]
-        let key = "${m.actors[x.actor].rig} ${x.f.code.text()} ${x.f.part} ${say(x.f.value)}"
+        let key = "${m.actors[x.actor].rig} ${x.f.code.text()} ${x.f.part} ${say(x.f.value)} ${x.f.level is .Fault} ${x.about}"
         if first.lookup(key) is .Some(j) {
             if l.items[j].actor != x.actor {
-                if !more[j].contains(x.f.actor) { more[j].push(x.f.actor.clone()) }
+                more[j].push("${x.f.actor} at ${x.f.from}:${x.f.to}")
                 gone[i] = true
             }
         } else { first.insert(key, i) }
@@ -564,10 +679,10 @@ priv fn lowest(k: Track, t: u64) -> u64 {
 
 priv fn sole(k: Track, t: u64) -> f64 { k.feet[t * k.body.legs.len() + lowest(k, t)].low().y }
 
-/// How far the stiller end of a foot moves from tick `t - 1` to `t`. A foot that rolls keeps one end in place.
+/// How far the stiller end of a foot moves on its support from tick `t - 1` to `t`. A foot that rolls keeps one end in place.
 priv fn slip_of(k: Track, t: u64, l: u64) -> f64 {
     let legs = k.body.legs.len()
-    let (f, g) = (k.feet[(t - 1) * legs + l], k.feet[t * legs + l])
+    let (f, g) = (k.stays[t * legs + l], k.feet[t * legs + l])
     bm.num.min(f.ankle.dist(g.ankle), f.toe.dist(g.toe))
 }
 
@@ -576,7 +691,7 @@ priv fn pace(k: Track, a: u64, b: u64, t: u64, fps: f64) -> f64 {
     let w = std.num.max((fps / 4.0).to_u64(), 2)
     let from = if t > a + w { t - w } else { a }
     let to = std.num.min(t + w, b - 1)
-    bm.num.div_or(k.ticks[to].hip.x - k.ticks[from].hip.x, (to - from).to_f64(), 0.0)
+    bm.num.div_or(k.ticks[to].along() - k.ticks[from].along(), (to - from).to_f64(), 0.0)
 }
 
 /// For each tick the last and the next one at which the lowest foot stands while the body moves on, across cuts, since a
@@ -643,6 +758,11 @@ priv fn gait(k: Track, stands: Vec<(u64, u64)>, a: u64, b: u64, fps: f64) -> Gai
             if u < v { y = bm.num.max(y, bm.num.lerp(sole(k, u), sole(k, v), (a + i - u).to_f64() / (v - u).to_f64())) }
             else if u == v { y = bm.num.max(y, sole(k, u)) }
             let up = y - q.y
+            if k.stays[(a + i) * legs + l].held {
+                height.push(0.0)
+                down.push(true)
+                continue
+            }
             height.push(up)
             // A toe that dips into the ground lowers the line, so a foot that stays behind has more room.
             let slow = slip[i * legs + l] <= 0.35 * bm.num.abs(speed[i]) * size / fps
@@ -669,7 +789,7 @@ priv fn gait(k: Track, stands: Vec<(u64, u64)>, a: u64, b: u64, fps: f64) -> Gai
     for i in 2..n {
         for l in 0..legs {
             if bears[i * legs + l] && !bears[(i - 1) * legs + l] && !bears[(i - 2) * legs + l] {
-                steps.push((i, l, k.feet[(a + i) * legs + l].ankle.x))
+                steps.push((i, l, k.feet[(a + i) * legs + l].ankle.x - k.ticks[a + i].drift))
             }
         }
     }
@@ -702,7 +822,8 @@ priv fn foot_name(rig: bm.model.Rig, l: Leg) -> str {
 
 /// A foot that goes up or down faster than along is on its way through the air.
 priv fn swings(k: Track, g: Gait, i: u64, l: u64) -> bool {
-    let (u, v) = (k.feet[(g.a + i - 1) * g.legs + l].low(), k.feet[(g.a + i) * g.legs + l].low())
+    let was = k.stays[(g.a + i) * g.legs + l]
+    let (u, v) = (Foot { ankle: was.ankle, toe: was.toe, flex: 0.0 }.low(), k.feet[(g.a + i) * g.legs + l].low())
     bm.num.abs(v.y - u.y) > bm.num.abs(v.x - u.x)
 }
 
@@ -727,21 +848,26 @@ priv fn slides(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, jumped: Vec<b
                 let span = (i - 1 - from).to_f64()
                 let leg = k.body.legs[l]
                 let (u, v) = (k.feet[(g.a + from) * g.legs + l].ankle, k.feet[(g.a + i - 1) * g.legs + l].ankle)
-                let body = (k.ticks[g.a + i - 1].root.x - k.ticks[g.a + from].root.x) / span
-                let own = (v.x - u.x) / span - body
+                let ridden = (k.ticks[g.a + i - 1].drift - k.ticks[g.a + from].drift) / span
+                let body = (k.ticks[g.a + i - 1].root.x - k.ticks[g.a + from].root.x) / span - ridden
+                let own = (v.x - u.x) / span - ridden - body
                 let name = foot_name(rig, leg)
                 let how = if leg.ik >= 0 {
                     let ik = rig.ik_names[leg.ik.to_u64()]
-                    "or key `ik.$ik` with `space: world` and the same x, y while the foot is down"
+                    "or pin the foot while it is down with `contacts`: `{\"ik\": \"$ik\", \"start\": ${out.from + g.a + from}, \"duration\": ${i - from}}`"
                 } else { "or give this leg an `ik` entry and hold its target in place while the foot is down" }
-                let why = if own * body > 0.0 && bm.num.abs(own) >= 0.1 * g.size / fps {
-                    "the foot goes ahead of the actor without leaving the ground: lift it by ${say(0.15 * g.size)} px while it travels"
+                let (cause, why) = if k.stays[(g.a + from + 1) * g.legs + l].held {
+                    ("held", "its contact cannot hold it: bring the body closer to the target or end the contact sooner")
+                } else if own * body > 0.0 && bm.num.abs(own) >= 0.1 * g.size / fps {
+                    ("ahead", "the foot goes ahead of the actor without leaving the ground: lift it by ${say(0.15 * g.size)} px while it travels")
                 } else if bm.num.abs(own) < 0.1 * g.size / fps {
-                    "the foot rides along with the actor: play a walk clip while the actor moves, or stop the actor"
+                    ("rides", "the foot rides along with the actor: play a walk clip while the actor moves, or stop the actor")
+                } else if bm.num.abs(body) < 0.1 * g.size / fps {
+                    ("stands", "the actor stands: move it at ${say(-own)} px a tick if this is a walk, or lift the foot by ${say(0.15 * g.size)} px if it shifts its stance")
                 } else {
-                    "on the ground the foot moves ${say(own)} px a tick against the actor, and the actor ${say(body)}: move the actor at ${say(-own)}"
+                    ("apart", "on the ground the foot moves ${say(own)} px a tick against the actor, and the actor ${say(body)}: move the actor at ${say(-own)}")
                 }
-                out.add(p, index, name, Mark {
+                out.add(p, index, name, cause, Mark {
                     code: .FootSlide, fault: run > 0.2 * g.size, a: g.a + from, b: g.a + i, value: run,
                     limit: 0.1 * g.size, gap: (fps * 0.7).to_u64(),
                 }, "foot `$name` slides ${say(run)} px (${say(100.0 * run / g.size)}% of the leg) while it is on the ground", "$why, $how")
@@ -770,7 +896,7 @@ priv fn flights(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, fps: f64, mu
             let held = (i - from).to_f64() / fps
             if held > limit {
                 let rise = 0.5 * PULL * (held / 2.0) * (held / 2.0) * g.size
-                out.add(p, index, "", Mark {
+                out.add(p, index, "", "", Mark {
                     code: .Float, fault: held > 1.5 * limit, a: g.a + from, b: g.a + i, value: held, limit, gap: 2,
                 }, "no foot touches the ground for ${say(held)} s, but the body rises only ${say(bm.num.max(y0, y1) - top)} px, which a jump does in ${say(fall)} s",
                     "put a foot down in between, shorten it to ${say(limit * fps)} ticks, or make it a jump that rises about ${say(rise)} px: `y` with ease `out` up and `in` down")
@@ -809,15 +935,15 @@ priv fn manner(p: bm.eval.Prepared, index: u64, k: Track, mut g: Gait, fps: f64,
         }
         sort(mut best)
         let least = if best.len() >= 2 { best[best.len() / 2] } else { 0.0 }
-        if least > 12.0 {
-            out.add(p, index, "", Mark {
+        if least > 12.0 && !p.model.actors[index].sneaking((g.a + (from + to) / 2).to_f64()) {
+            out.add(p, index, "", "", Mark {
                 code: .BentKnees, fault: false, a: g.a + from, b: g.a + to, value: least, limit: 12.0, gap,
             }, "in this walk the knee of the standing leg never bends less than ${say(least)} degrees",
                 "raise the hip bone as the body passes over the foot, or lengthen the step, until the leg is nearly straight there")
         }
         if most < 20.0 {
             for i in from..to { g.stiff[i] = true }
-            out.add(p, index, "", Mark {
+            out.add(p, index, "", "", Mark {
                 code: .StiffLegs, fault: false, a: g.a + from, b: g.a + to, value: most, limit: 20.0, gap, under: true,
             }, "in this walk no knee bends more than ${say(most)} degrees, so the legs swing like sticks",
                 "bend the knee of the leg that swings forward by 40 to 60 degrees: lift its IK target, or key the lower leg's angle")
@@ -831,7 +957,7 @@ priv fn manner(p: bm.eval.Prepared, index: u64, k: Track, mut g: Gait, fps: f64,
             if !g.bears[i * 2] && !g.bears[i * 2 + 1] { flies = true }
         }
         if flies || g.steps_in(from, to) < 2 { continue }
-        out.add(p, index, "", Mark {
+        out.add(p, index, "", "", Mark {
             code: .NoFlight, fault: false, a: g.a + from, b: g.a + to, value: mean, limit: 2.6, gap,
         }, "the actor covers ${say(mean)} leg lengths a second, which is a run, but one foot is always on the ground",
             "keep each foot down for less than half of the cycle, so that both are in the air between steps, or move the actor slower")
@@ -855,8 +981,8 @@ priv fn manner(p: bm.eval.Prepared, index: u64, k: Track, mut g: Gait, fps: f64,
         let c = count[i + half] - count[i - half]
         if c < 1.8 * half.to_f64() { continue }
         let lean = (sum[i + half] - sum[i - half]) / c
-        if bm.num.abs(lean) <= limit { continue }
-        out.add(p, index, "", Mark {
+        if bm.num.abs(lean) <= limit || p.model.actors[index].sneaking((g.a + i).to_f64()) { continue }
+        out.add(p, index, "", "", Mark {
             code: .Slouch, fault: false, a: g.a + i - half, b: g.a + i + half, value: bm.num.abs(lean), limit, gap: 2,
         }, "the line from hip to head leans ${say(bm.num.abs(lean))} degrees while the actor walks or stands",
             "bring the angles of ${spine_names(p, index, k)} closer to upright; a walk leans 3 to 8 degrees")
@@ -907,8 +1033,9 @@ priv fn asked_by(c: bm.model.Channel, i: u64) -> bool {
 }
 
 /// Whether the scene asks for a jump of `bone` at `t`; if not, what most likely makes it.
-priv fn explain(p: bm.eval.Prepared, index: u64, bone: i32, t: f64) -> Option<str> {
+priv fn explain(p: bm.eval.Prepared, index: u64, bone: i32, tick: f64) -> Option<str> {
     let a = p.model.actors[index]
+    let t = a.time(tick)
     let rig = p.model.rigs[a.rig.to_u64()]
     let why = "the angles and targets change too much in one tick: spread the change over 3 ticks or more, or give the key before it the ease `hold` if the jump is meant"
     let most: f64 = 0.0
@@ -1041,7 +1168,7 @@ priv fn pops(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, mut out:
         quiet = t + (p.model.fps.to_u64() / 5)
         let name = if part < 0 { "" } else { rig.bone_names[part.to_u64()].clone() }
         let who = if part < 0 { "the actor" } else { "the tip of `$name`" }
-        out.add(p, index, name, Mark { code: .Pop, fault: true, a: t, b: t + 1, value: w.size, limit: least, gap: 1 },
+        out.add(p, index, name, why, Mark { code: .Pop, fault: true, a: t, b: t + 1, value: w.size, limit: least, gap: 1 },
             "$who jumps ${say(w.size)} px in one tick, out of line with the ticks around it", why)
     }
 }
@@ -1062,7 +1189,7 @@ priv fn overreach(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, mut
             if t > from {
                 let name = rig.ik_names[i]
                 let limb = chain_length(rig, rig.iks[i].chain) * k.ticks[from].scale
-                out.add(p, index, name, Mark {
+                out.add(p, index, name, "", Mark {
                     code: .Overreach, fault: t - from >= 3 && worst > 0.05 * limb, a: from, b: t, value: worst, limit: 2.0, gap: 2,
                 }, "the target of `ik.$name` is ${say(worst)} px further than the limb of ${say(limb)} px reaches",
                     "bring the target ${say(worst)} px closer, move the body toward it, or set `stretch: true` with a `stretch.max` on the bones")
@@ -1086,7 +1213,7 @@ priv fn frozen(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, mut ou
         }
         if same { continue }
         if t - from >= 24 && k.ticks[from].seen {
-            out.add(p, index, "", Mark {
+            out.add(p, index, "", "", Mark {
                 code: .Frozen, fault: false, a: from, b: t, value: (t - from).to_f64(), limit: 24.0, gap: 0,
             }, "nothing of this figure moves for ${t - from} ticks, so it reads as a still picture",
                 "keep it alive: loop a clip that breathes, with 1 to 3 degrees on the spine and arms, or add a blink")
@@ -1140,7 +1267,7 @@ priv fn linear(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, fps: f
         }
         let name = rig.bone_names[k.body.main[bone].to_u64()]
         let others = if more > 0 { ", and other bones with it" } else { "" }
-        out.add(p, index, name, Mark {
+        out.add(p, index, name, "", Mark {
             code: .Linear, fault: false, a: from, b: to, value: far, limit: 25.0, gap: 2,
         }, "`$name` turns ${say(far)} degrees at one constant speed and stops dead$others",
             "give the key that starts this move the ease `inout`, or `in` for a hit and `out` for a settle")
@@ -1169,7 +1296,7 @@ priv fn framing(p: bm.eval.Prepared, index: u64, k: Track, whole: bool, mut out:
     }
     if shown == 0 { return }
     if seen == 0 {
-        out.add(p, index, "", Mark {
+        out.add(p, index, "", "", Mark {
             code: .OffScreen, fault: whole, a: first, b: last, value: 100.0, limit: 50.0, gap: 0,
         }, "this figure is visible for $shown ticks, and the camera never shows it",
             "move it or the camera so that they meet, add a camera `follow`, or key `visible: false` while it waits")
@@ -1178,66 +1305,93 @@ priv fn framing(p: bm.eval.Prepared, index: u64, k: Track, whole: bool, mut out:
     let cut = 100.0 * std.num.max(head, feet).to_f64() / seen.to_f64()
     if cut > 50.0 {
         let what = if head >= feet { "head" } else { "feet" }
-        out.add(p, index, "", Mark {
+        out.add(p, index, "", what, Mark {
             code: .OffScreen, fault: false, a: first, b: last, value: cut, limit: 50.0, gap: 0,
         }, "the $what of this figure are outside the frame for ${say(cut)}% of its time on screen, though all of it would fit",
             if head >= feet { "move the camera up, with a smaller `y`, or zoom out" } else { "move the camera down, with a larger `y`, or zoom out" })
     }
     if most < 0.03 {
-        out.add(p, index, "", Mark {
+        out.add(p, index, "", "", Mark {
             code: .Tiny, fault: false, a: first, b: last, value: 100.0 * most, limit: 3.0, gap: 0, under: true,
         }, "this figure is never taller than ${say(100.0 * most)}% of the frame", "zoom the camera in, or raise the actor's `scale`")
     }
 }
 
-/// Swaps that end before an eye can read them. A run of short ones is a flip book, which is meant.
-/// `start` is the scene tick of the channel's tick 0.
-priv fn unread_in(
-    p: bm.eval.Prepared, index: u64, k: Track, c: bm.model.Channel, start: f64, speed: f64, end: f64, mut out: List,
-) {
-    if !(c.prop is .SlotName | .Expression | .Skins) || !(speed > 0.0) { return }
+/// The states that last under 3 ticks between longer ones, each once, with how often it comes and the
+/// ticks of the first time. A run of short ones is a flip book, which is meant, and what a cut or the
+/// end of the watch cuts short may be longer than it looks.
+@derive(Copy)
+priv struct Glimpse { state: i32, a: u64, b: u64, times: u64 }
+
+priv fn glimpses(states: Vec<i32>, first: u64, mut out: Vec<Glimpse>) {
+    let (before, from) = (0u64, 0u64)
+    let short: Option<(u64, u64)> = .None
+    for i in 1..=states.len() {
+        if i < states.len() && states[i] == states[from] { continue }
+        let held = i - from
+        if short is .Some((a, b)) && held >= 3 {
+            let known = false
+            for g in mut out {
+                if g.state != states[a] { continue }
+                g.times += 1
+                known = true
+            }
+            if !known && out.len() < MAX_FINDINGS { out.push(Glimpse { state: states[a], a: first + a, b: first + b, times: 1 }) }
+        }
+        short = if held < 3 && before >= 3 { .Some((from, i)) } else { .None }
+        before = held
+        from = i
+    }
+}
+
+/// Swaps that end before an eye can read them, from what is shown and not from the keys, since a key can
+/// lose to another one.
+priv fn unread(p: bm.eval.Prepared, index: u64, k: Track, list: Vec<(u64, u64)>, mut out: List) {
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
-    let made: u64 = 0
-    let n = c.keys.len()
-    for i in 1..n {
-        if made >= MAX_FINDINGS { return }
-        if !brief(c, i, speed) || brief(c, i - 1, speed) || brief(c, i + 1, speed) { continue }
-        let u: f64 = c.keys[i - 1].v
-        let v: f64 = c.keys[i].v
-        let w: f64 = c.keys[i + 1].v
-        let at: f64 = start + c.keys[i].t / speed
-        if v == u || v == w || at < out.from.to_f64() || at >= end { continue }
-        let t = std.f64.ceil(at).to_u64() - out.from
-        if t >= k.ticks.len() || !k.ticks[t].seen { continue }
-        let held = (c.keys[i + 1].t - c.keys[i].t) / speed
-        let part = if c.prop is .SlotName { rig.slot_names[c.target.to_u64()].clone() } else { "" }
-        let j = bm.num.max(v, 0.0).to_u64()
-        let what = match c.prop {
-            .SlotName => if j < rig.names.len() { "attachment `${rig.names[j]}` of slot `$part`" } else { "attachment" },
-            .Expression => if j < rig.expression_names.len() { "expression `${rig.expression_names[j]}`" } else { "expression" },
-            _ => "skin",
+    let n = rig.slots.len()
+    let (faces, skins): (Vec<Glimpse>, Vec<Glimpse>) = ([], [])
+    for (a, b) in list {
+        glimpses([k.ticks[t].expression for t in a..b], a, mut faces)
+        glimpses([k.ticks[t].skins.to_i32() for t in a..b], a, mut skins)
+    }
+    for g in faces {
+        // An expression that loses every slot and moves no bone is not seen.
+        let e = g.state
+        let shows = k.ticks[g.a].look != k.ticks[g.a - 1].look || (e >= 0 && !rig.expressions[e.to_u64()].bones.is_empty())
+        if !shows { continue }
+        let what = if e >= 0 { "expression `${rig.expression_names[e.to_u64()]}`" } else { "empty expression" }
+        out.glimpse(p, index, k, "", what, g)
+    }
+    for g in skins { if k.ticks[g.a].look != k.ticks[g.a - 1].look { out.glimpse(p, index, k, "", skin_name(rig, g.state), g) } }
+    for i in 0..n {
+        let found: Vec<Glimpse> = []
+        for (a, b) in list { glimpses([k.parts[t * n + i] for t in a..b], a, mut found) }
+        for g in found {
+            // A head that turns shows its views only in passing, and a change of face or skin has been told.
+            let turned = g.state < -1 || k.parts[(g.a - 1) * n + i] < -1 || k.parts[g.b * n + i] < -1
+            if turned || k.ticks[g.a].expression != k.ticks[g.a - 1].expression
+                || k.ticks[g.a].skins != k.ticks[g.a - 1].skins { continue }
+            let what = if g.state < 0 { "empty slot" } else { "attachment `${rig.names[rig.parts[g.state.to_u64()].name.to_u64()]}`" }
+            out.glimpse(p, index, k, rig.slot_names[i], what, g)
         }
-        made += 1
-        out.add(p, index, part, Mark {
-            code: .Unread, fault: false, a: t, b: std.num.min(t + std.f64.ceil(held).to_u64(), k.ticks.len()), value: held,
-            limit: 3.0, gap: 0, under: true,
-        }, "the $what shows for ${say(held)} ticks, too short to be read", "hold it for 3 ticks or more, or drop the key")
     }
 }
 
-priv fn brief(c: bm.model.Channel, i: u64, speed: f64) -> bool {
-    i + 1 < c.keys.len() && (c.keys[i + 1].t - c.keys[i].t) / speed < 2.999
+priv fn skin_name(rig: bm.model.Rig, set: i32) -> str {
+    let names: Vec<str> = []
+    if set >= 0 && set.to_u64() < rig.skin_sets.len() {
+        for i in rig.skin_sets[set.to_u64()] { names.push("`${rig.skin_names[i.to_u64()]}`") }
+    }
+    if names.is_empty() { "skin `default`" } else { "skin ${std.text.join(names, ", ")}" }
 }
 
-priv fn unread(p: bm.eval.Prepared, index: u64, k: Track, mut out: List) {
-    let a = p.model.actors[index]
-    for c in a.channels { unread_in(p, index, k, c, 0.0, 1.0, bm.model.NO_END, mut out) }
-    for y in a.plays {
-        if !(y.weight >= 0.5) { continue }
-        for c in p.model.rigs[a.rig.to_u64()].clips[y.clip.to_u64()].channels {
-            unread_in(p, index, k, c, y.start, y.speed, y.end, mut out)
-        }
-    }
+priv fn List.glimpse(mut l: List, p: bm.eval.Prepared, index: u64, k: Track, part: str, what: str, g: Glimpse) {
+    if !k.ticks[g.a].seen { return }
+    let held = g.b - g.a
+    let again = if g.times > 1 { ", ${g.times} times in all" } else { "" }
+    l.add(p, index, part, what, Mark {
+        code: .Unread, fault: false, a: g.a, b: g.b, value: held.to_f64(), limit: 3.0, gap: 0, under: true,
+    }, "the $what shows for $held tick${if held == 1 { "" } else { "s" }}, too short to be read$again", "hold it for 3 ticks or more, or drop the key")
 }
 
 priv fn sort(mut list: Vec<f64>) {
@@ -1274,7 +1428,7 @@ priv fn measure(p: bm.eval.Prepared, index: u64, k: Track, gaits: Vec<Gait>, fps
                 if i < from || i >= to { continue }
                 // Feet that settle after the actor has stopped make no stride.
                 let on = std.num.min(i + std.num.max((fps / 8.0).to_u64(), 1), g.b - g.a - 1)
-                let ahead = bm.num.abs(k.ticks[g.a + on].hip.x - k.ticks[g.a + i].hip.x)
+                let ahead = bm.num.abs(k.ticks[g.a + on].along() - k.ticks[g.a + i].along())
                 if ahead < 0.4 * g.size / fps * (on - i).to_f64() || on == i { continue }
                 if last[l] is .Some(u) { strides.push(bm.num.abs(x - u) / g.size) }
                 last[l] = .Some(x)
@@ -1314,7 +1468,7 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
     let pose: Vec<bm.eval.Actor> = []
     for i in 0..m.actors.len() {
         let r = m.actors[i].rig.to_u64()
-        points += 2 * m.rigs[r].bones.len() + 12
+        points += 2 * m.rigs[r].bones.len() + m.rigs[r].slots.len() / 4 + 12
         let b = body(m.rigs[r], p.rigs[r].rest)
         // A rest pose can be drawn lying flat. Then the first pose of the actor tells more.
         if b.legs.is_empty() && m.rigs[r].bones.len() > 4 {
@@ -1322,7 +1476,7 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
             let posed = body(m.rigs[r], pose[i].bones)
             if !posed.legs.is_empty() || (posed.character && !b.character) { b = posed }
         }
-        tracks.push(Track { body: b, ticks: [], tips: [], feet: [], turns: [], past: [] })
+        tracks.push(Track { body: b, ticks: [], tips: [], feet: [], stays: [], supports: [], turns: [], past: [], parts: [] })
     }
     // Jumps of an actor are held against those of what it hangs on.
     let wanted = Vec.filled(m.actors.len(), only is .None)
@@ -1370,12 +1524,12 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
                 slides(p, i, k, g, jumped[i], fps, mut out)
                 gaits.push(move g)
             }
-            unread(p, i, k, mut out)
+            unread(p, i, k, list, mut out)
             if !k.body.character { continue }
             framing(p, i, k, start == 0 && end == m.duration.to_u64(), mut out)
             metrics.push(measure(p, i, k, gaits, fps))
             if k.body.legs.is_empty() {
-                out.add(p, i, "", Mark { code: .LegsUnknown, fault: false, a: 0, b: end - start, value: 0.0, limit: 1.0, gap: 0 },
+                out.add(p, i, "", "", Mark { code: .LegsUnknown, fault: false, a: 0, b: end - start, value: 0.0, limit: 1.0, gap: 0 },
                     "no legs were found in rig `${m.rigs[m.actors[i].rig.to_u64()].id}`, so nothing was checked about feet, walk or posture",
                     "if it has legs, add an `ik` entry for each, with `tip` at the lower leg and `foot`, and draw the rest pose standing; if not, ignore this")
             }
