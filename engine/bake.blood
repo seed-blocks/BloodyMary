@@ -1,6 +1,29 @@
 /// Parts as pictures, for formats that hold only pictures.
 namespace bm.bake
 
-/// Draws part `part` of rig `rig` in the colours of `actor`, at `per_unit` pixels per unit.
-/// `.None` when the part has nothing to draw.
-pub fn part_image(p: bm.eval.Prepared, actor: u64, part: u64, per_unit: f64) -> Option<bm.codec.PartImage> { .None }
+/// Larger pictures are drawn at fewer pixels per unit.
+const MAX_SIDE: f64 = 4096.0
+
+/// Draws part `part` of an actor's rig in the actor's colours, at `per_unit` pixels per unit.
+/// `.None` when the part has nothing to draw or takes its form from several bones.
+pub fn part_image(p: bm.eval.Prepared, actor: u64, part: u64, per_unit: f64) -> Option<bm.codec.PartImage> {
+    let a = p.model.actors[actor]
+    let box = p.rigs[a.rig.to_u64()].boxes[part]
+    if !box.valid || box.x1 <= box.x0 || box.y1 <= box.y0 { return .None }
+    let side = bm.num.max(box.x1 - box.x0, box.y1 - box.y0)
+    let k = bm.num.min(per_unit, bm.num.div_or(MAX_SIDE - 2.0, side, per_unit))
+    // One clear pixel all round keeps soft edges inside.
+    let w = ((box.x1 - box.x0) * k).ceil().to_u32() + 2
+    let h = ((box.y1 - box.y0) * k).ceil().to_u32() + 2
+    let plane = svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: 1.0 - box.x0 * k, f: 1.0 - box.y0 * k }
+    let items: Vec<bm.draw.Item> = []
+    let tone = bm.draw.Tone { slot: 0, actor: 0, opacity: 1.0 }
+    bm.draw.still(p.model.rigs[a.rig.to_u64()].parts[part].attachment, a.palette, plane, tone, .Normal, mut items)
+    if items.is_empty() { return .None }
+    let .Some(r) = (try bm.raster.Renderer.fitted(w, h, svg.tf_identity())).ok() else { return .None }
+    let pixels: Vec<u8> = []
+    r.render(p, items, mut pixels)
+    let .Some(png) = (try image.png_encode(image.Image { w, h, pixels })).ok() else { return .None }
+    let back = plane.invert() ?? svg.tf_identity()
+    .Some(bm.codec.PartImage { png, width: w, height: h, to_bone: back })
+}

@@ -1,0 +1,166 @@
+namespace bm.render_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+/// A 40 by 40 scene whose rig has one bone, 20 long along x, at (10, 20).
+fn scene(shapes: Vec<str>, extra: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let slots: Vec<str> = []
+    let parts: Vec<str> = []
+    for i in 0..shapes.len() {
+        slots.push("{\"id\":\"s$i\",\"bone\":\"b\",\"attachment\":\"a\"}")
+        parts.push("{\"slot\":\"s$i\",\"name\":\"a\",\"shape\":${shapes[i]}}")
+    }
+    let text = "{\"canvas\":{\"width\":40,\"height\":40},\"duration\":10,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":20}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":10,\"y\":20$extra"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return scene(shapes, extra)? }
+    bm.eval.prepare(move m)
+}
+
+const END: str = "}]}]}"
+
+fn items(p: bm.eval.Prepared) -> Vec<bm.draw.Item> {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    let out: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut out)
+    out
+}
+
+fn pixels(p: bm.eval.Prepared) -> Vec<u8> fails { svg.Error } {
+    let r = bm.raster.Renderer.new(p, p.model.width, p.model.height)?
+    let out: Vec<u8> = []
+    r.render(p, items(p), mut out)
+    out
+}
+
+/// The pixel at `(x, y)` as `0xRRGGBBAA`.
+fn at(px: Vec<u8>, x: u64, y: u64) -> u32 {
+    let i = (y * 40 + x) * 4
+    (px[i].to_u32() << 24) | (px[i + 1].to_u32() << 16) | (px[i + 2].to_u32() << 8) | px[i + 3].to_u32()
+}
+
+fn square(x: i64, y: i64, w: i64, h: i64, fill: str) -> str {
+    "{\"type\":\"shape\",\"parts\":[{\"d\":\"M$x ${y}h${w}v${h}h-${w}z\",\"fill\":$fill}]}"
+}
+fn solid(c: str) -> str { "{\"type\":\"solid\",\"color\":\"$c\"}" }
+
+test "a capsule covers what a 64 by 64 supersample says" {
+    let p = scene(["{\"type\":\"capsule\",\"width\":7,\"color\":\"#000000\"}"], ",\"rotation\":27$END")?
+    let px = pixels(p)?
+    let (s, c) = (std.f64.sin(bm.num.rad(27.0)), std.f64.cos(bm.num.rad(27.0)))
+    let worst: f64 = 0.0
+    for y in 0..40u64 {
+        for x in 0..40u64 {
+            let inside: u64 = 0
+            for j in 0..64u64 {
+                for i in 0..64u64 {
+                    let u = x.to_f64() + (i.to_f64() + 0.5) / 64.0 - 10.0
+                    let v = y.to_f64() + (j.to_f64() + 0.5) / 64.0 - 20.0
+                    let k = bm.num.clamp(c * u + s * v, 0.0, 20.0)
+                    if bm.num.hypot(u - c * k, v - s * k) <= 3.5 { inside += 1 }
+                }
+            }
+            worst = bm.num.max(worst, bm.num.abs(px[(y * 40 + x) * 4 + 3].to_f64() - inside.to_f64() * 255.0 / 4096.0))
+        }
+    }
+    assert worst <= 2.0
+}
+
+test "gradients run from stop to stop and clamp outside, vector 28" {
+    let p = scene([square(-10, -20, 40, 40, "{\"type\":\"linear\",\"x1\":0,\"y1\":0,\"x2\":10,\"y2\":0,\"stops\":[{\"at\":0,\"color\":\"#ff0000\"},{\"at\":1,\"color\":\"#0000ff\"}]}"),
+        square(-10, 10, 40, 10, "{\"type\":\"radial\",\"cx\":10,\"cy\":15,\"r\":5,\"stops\":[{\"at\":0,\"color\":\"#ffffff\"},{\"at\":1,\"color\":\"#000000\"}]}")], END)?
+    let px = pixels(p)?
+    assert at(px, 5, 5) == 0xff0000ff && at(px, 30, 5) == 0x0000ffff
+    let mid = at(px, 15, 5)
+    assert near((mid >> 24).to_f64(), 115.0, 3.0) && near((mid >> 8 & 255).to_f64(), 140.0, 3.0)
+    assert at(px, 30, 35) == 0x000000ff && (at(px, 20, 35) >> 24) > 200
+}
+
+test "a faded actor does not darken where its parts overlap" {
+    let p = scene([square(0, -10, 20, 20, solid("#ff0000")), square(5, -5, 20, 20, solid("#ff0000"))], ",\"opacity\":0.5$END")?
+    let px = pixels(p)?
+    assert at(px, 11, 11) == at(px, 20, 20) && near((at(px, 20, 20) & 255).to_f64(), 128.0, 1.0)
+}
+
+test "a tint replaces colour by its mix" {
+    assert bm.draw.tint(0x204060ff, 0xff000000) == 0x204060ff
+    assert bm.draw.tint(0x204060ff, 0xff0000ff) == 0xff0000ff
+    assert bm.draw.tint(0x00ff0080, 0xff000080) == 0x7f7f0080
+    let p = scene([square(0, -10, 20, 20, solid("#00ff00"))], ",\"tint\":\"#ff0000ff\"$END")?
+    assert at(pixels(p)?, 20, 20) == 0xff0000ff
+}
+
+test "a clip cuts slots up to its end and no further" {
+    let p = scene(["{\"type\":\"clip\",\"d\":\"M0 -10h10v20h-10z\",\"until\":\"s1\"}", square(0, -10, 20, 20, solid("#ff0000")),
+        square(15, 5, 5, 5, solid("#0000ff"))], END)?
+    let px = pixels(p)?
+    assert at(px, 15, 15) == 0xff0000ff && at(px, 22, 15) == 0 && at(px, 27, 27) == 0x0000ffff
+}
+
+test "a mesh has no seams and carries its paint" {
+    let mesh = "{\"type\":\"mesh\",\"fill\":{\"type\":\"solid\",\"color\":\"#336699\"},\"vertices\":[[0,-10],[20,-10],[20,10],[0,10],[9,1]],\"triangles\":[[0,1,4],[1,2,4],[2,3,4],[4,3,0]]}"
+    let px = pixels(scene([mesh], END)?)?
+    for y in 10..30u64 { for x in 10..30u64 { assert at(px, x, y) == 0x336699ff } }
+    assert at(px, 9, 15) == 0 && at(px, 30, 15) == 0
+}
+
+test "slot blend modes read what is under them" {
+    let p = scene([square(0, -10, 20, 20, solid("#8040c0")), square(0, -10, 10, 20, solid("#808080"))], END)?
+    p.model.rigs[0].slots[1].blend = .Multiply
+    let px = pixels(p)?
+    assert at(px, 25, 20) == 0x8040c0ff && at(px, 15, 20) == 0x402060ff
+    p.model.rigs[0].slots[1].blend = .Screen
+    let c = at(pixels(p)?, 15, 20)
+    assert c == 0xc0a0e0ff || c == 0xc0a0dfff
+}
+
+test "a blur keeps its weight and an outline its width" {
+    let map: Vec<f32> = Vec.filled(61 * 61, 0.0)
+    map[30 * 61 + 30] = 1.0
+    bm.filter.blur_map(mut map, 61, 61, 4.0)
+    let (sum, spread) = (0.0f64, 0.0f64)
+    for i in 0..map.len() {
+        sum += map[i].to_f64()
+        let x = (i % 61).to_f64() - 30.0
+        spread += map[i].to_f64() * x * x
+    }
+    assert near(sum, 1.0, 0.0001) && near(spread.sqrt(), 4.0, 0.2)
+    let dot: Vec<f32> = Vec.filled(41 * 41, 0.0)
+    dot[20 * 41 + 20] = 1.0
+    bm.filter.dilate(mut dot, 41, 41, 6.0)
+    assert dot[20 * 41 + 26] > 0.4 && dot[20 * 41 + 27] == 0.0 && near(dot[24 * 41 + 24].to_f64(), 6.5 - 32.0f64.sqrt(), 0.0001) && dot[25 * 41 + 25] == 0.0
+}
+
+fn stroke(points: Vec<(f64, f64, f64)>, move b: bm.spec.Brush) -> bm.model.BrushStroke {
+    bm.model.BrushStroke {
+        points: [bm.num.vec2(p.0, p.1) for p in points], pressure: [bm.num.Unit(p.2) for p in points], brush: b,
+        color: bm.model.Color { rgba: 255 },
+    }
+}
+
+test "brush marks: vector 35, spacing and the opacity cap" {
+    let d = bm.brush.dabs(stroke([(0.0, 0.0, 0.5), (10.0, 0.0, 0.5)], bm.spec.Brush { size: 8.0 }))
+    assert d[0].r == 2.0 && near(d[1].x - d[0].x, 0.48, 0.000001)
+    let s = stroke([(5.0, 10.0, 1.0), (35.0, 10.0, 1.0)], bm.spec.Brush { size: 8.0, opacity: 0.5, flow: 0.4 })
+    let cov: Vec<f32> = Vec.filled(40 * 20, 0.0)
+    bm.brush.accumulate(mut cov, 40, 20, svg.tf_identity(), bm.brush.look(s, .Normal), bm.brush.dabs(s))
+    for c in cov { assert c <= 0.5001 }
+    assert cov[10 * 40 + 20] > 0.45 && cov[2 * 40 + 20] == 0.0
+}
+
+test "drag slows a particle to the same place at any step" {
+    assert near(bm.fx.travel(10.0, 0.0, 0.0, 3.0), 30.0, 0.000001)
+    assert near(bm.fx.travel(10.0, 0.0, 0.2, 1000.0), 50.0, 0.000001)
+    assert near(bm.fx.travel(0.0, 0.5, 0.0, 4.0), 4.0, 0.000001)
+}
+
+test "a part becomes a picture that maps back to its bone" {
+    let p = scene([square(2, -3, 6, 6, solid("#ff0000"))], END)?
+    let .Some(img) = bm.bake.part_image(p, 0, 0, 2.0) else { assert false; return }
+    assert img.width == 14 && img.height == 14
+    let q = img.to_bone.apply(1.0, 1.0)
+    assert near(q.x, 2.0, 0.000001) && near(q.y, -3.0, 0.000001)
+    let back = image.decode(img.png, image.Caps.default())?
+    assert back.pixels[(5 * 14 + 5) * 4] == 255 && back.pixels[3] == 0
+}

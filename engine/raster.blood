@@ -1,0 +1,607 @@
+/// The rasteriser. `svg` gives exact coverage for solid fills. Everything it lacks takes one route:
+/// fill the shape white into a scratch canvas, then shade each pixel that got coverage.
+namespace bm.raster
+
+/// Premultiplied colour, each part 0 to 255.
+@derive(Copy)
+priv struct Px { r: u32, g: u32, b: u32, a: u32 }
+
+const CLEAR: Px = Px { r: 0, g: 0, b: 0, a: 0 }
+
+/// A picture at one size. Level 0 is the image; each next level is half as large.
+priv struct Level { w: u64, h: u64, px: Vec<u8> }
+
+/// A canvas in the group stack, and the part of it that has been drawn on.
+priv struct Sheet { canvas: svg.Canvas, dirty: bm.filter.Region, group: bm.draw.Group }
+
+pub struct Renderer {
+    w: u64
+    h: u64
+    /// Canvas pixels to output pixels.
+    fit: svg.Transform
+    sheets: Vec<Sheet>
+    spare: Vec<svg.Canvas>
+    mask: svg.Canvas
+    scratch: svg.RasterScratch
+    strokes: svg.StrokeScratch
+    outline: svg.PathBuf
+    /// Smaller copies of each image, made when first needed.
+    levels: Map<u32, Vec<Level>>
+}
+
+/// A renderer for `w` by `h` output, stretched to fit. Sizes are limited by `svg` to 256 MiB.
+pub fn Renderer.new(p: bm.eval.Prepared, w: u32, h: u32) -> Renderer fails { svg.Error } {
+    Renderer.fitted(w, h, svg.tf_scale(w.to_f64() / p.model.width.to_f64(), h.to_f64() / p.model.height.to_f64()))?
+}
+
+/// A renderer whose list is moved by `fit` on its way to the output.
+pub fn Renderer.fitted(w: u32, h: u32, fit: svg.Transform) -> Renderer fails { svg.Error } {
+    let (ww, hh) = (w.to_u64(), h.to_u64())
+    let base = svg.canvas_try_new(ww, hh)?
+    let mask = svg.canvas_try_new(ww, hh)?
+    Renderer {
+        w: ww, h: hh, fit,
+        sheets: [Sheet { canvas: base, dirty: bm.filter.Region.none(), group: bm.draw.plain_group() }], spare: [],
+        mask, scratch: svg.raster_scratch_new(ww, hh), strokes: svg.stroke_scratch_new(),
+        outline: svg.path_buf_new(64), levels: Map.new(),
+    }
+}
+
+/// Draws a list on a clear canvas. The answer is straight RGBA, row by row.
+pub fn Renderer.render(mut r: Renderer, p: bm.eval.Prepared, items: Vec<bm.draw.Item>, mut out: Vec<u8>) {
+    r.sheets[0].dirty = bm.filter.Region.none()
+    svg.canvas_clear(mut r.sheets[0].canvas, 0)
+    for i in items { r.draw(p, i) }
+    svg.canvas_to_rgba8(r.sheets[0].canvas, mut out)
+}
+
+priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) {
+    match item {
+        .Fill { path, tf, rule, paint, blend } => {
+            let t = svg.tf_mul(r.fit, tf)
+            r.shape(path, t, rule, paint, t, blend)
+        }
+        .Stroke { path, tf, style, paint, blend } => {
+            let t = svg.tf_mul(r.fit, tf)
+            let k = t.max_scale()
+            if !(k > 0.0) { return }
+            let outline = std.mem.replace(mut r.outline, svg.path_buf_new(0))
+            // A sag of a tenth of a pixel already shows as 20 of 255 on a round cap.
+            svg.expand_stroke(path, style, 0.005 / k, mut r.strokes, mut outline)
+            r.shape(outline, t, .NonZero, paint, t, blend)
+            r.outline = move outline
+        }
+        .Image { image, x, y, w, h, tf, nearest, tone, blend } =>
+            r.image(p.model.images[image.to_u64()], image, x, y, w, h, svg.tf_mul(r.fit, tf), nearest, tone, blend),
+        .Mesh { rig, part, points, paint, tone, blend } => {
+            if p.model.rigs[rig.to_u64()].parts[part.to_u64()].attachment is .Mesh { mesh } {
+                r.mesh(p, mesh, points, paint, tone, blend)
+            }
+        }
+        .Dabs { dabs, tf, brush, rgba } => r.dabs(dabs, svg.tf_mul(r.fit, tf), brush, rgba),
+        .Push { group } => {
+            let canvas = r.spare.pop() ?? svg.Canvas { width: r.w, height: r.h, pixels: Vec.filled(r.w * r.h * 4, 0) }
+            r.sheets.push(Sheet { canvas, dirty: bm.filter.Region.none(), group: group.clone() })
+        }
+        .Pop => r.pop(),
+    }
+}
+
+// ---- pixels ----
+
+priv fn premul(rgba: u32) -> Px {
+    let a = rgba & 255
+    Px {
+        r: ((rgba >> 24) * a + 127) / 255, g: ((rgba >> 16 & 255) * a + 127) / 255,
+        b: ((rgba >> 8 & 255) * a + 127) / 255, a,
+    }
+}
+
+@inline
+priv fn mul(a: u32, b: u32) -> u32 { (a * b + 127) / 255 }
+
+@inline
+priv fn Px.times(p: Px, k: u32) -> Px {
+    if k >= 255 { p } else { Px { r: mul(p.r, k), g: mul(p.g, k), b: mul(p.b, k), a: mul(p.a, k) } }
+}
+
+/// One colour part of `s` over `d`, both premultiplied, with alphas `sa` and `da`.
+priv fn part(b: bm.spec.Blend, s: u32, d: u32, sa: u32, da: u32) -> u32 {
+    match b {
+        .Normal => s + mul(d, 255 - sa),
+        .Add => s + d,
+        .Multiply => mul(s, d) + mul(s, 255 - da) + mul(d, 255 - sa),
+        .Screen => s + d - mul(s, d),
+        .Overlay => {
+            let rest = mul(s, 255 - da) + mul(d, 255 - sa)
+            if 2 * d <= da { 2 * mul(s, d) + rest } else {
+                let k = 2 * mul(da - std.num.min(d, da), sa - std.num.min(s, sa))
+                let full = mul(sa, da)
+                (if full > k { full - k } else { 0 }) + rest
+            }
+        }
+    }
+}
+
+priv fn put(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.Blend) {
+    if s.a == 0 { return }
+    let (dr, dg, db, da) = (px[i].to_u32(), px[i + 1].to_u32(), px[i + 2].to_u32(), px[i + 3].to_u32())
+    let a = if b is .Add { std.num.min(255u32, s.a + da) } else { std.num.min(255u32, s.a + mul(da, 255 - s.a)) }
+    // Rounding must not lift a colour past its alpha.
+    px[i] = std.num.min(part(b, s.r, dr, s.a, da), a).to_u8()
+    px[i + 1] = std.num.min(part(b, s.g, dg, s.a, da), a).to_u8()
+    px[i + 2] = std.num.min(part(b, s.b, db, s.a, da), a).to_u8()
+    px[i + 3] = a.to_u8()
+}
+
+// ---- coverage ----
+
+/// The pixels a path can touch.
+priv fn Renderer.reach(r: Renderer, path: svg.PathBuf, tf: svg.Transform) -> bm.filter.Region {
+    let b = svg.path_bbox(path)
+    if !b.valid || !tf.is_finite() { return bm.filter.Region.none() }
+    let q = bm.camera.Box.empty()
+    for (x, y) in [(b.min_x, b.min_y), (b.max_x, b.min_y), (b.max_x, b.max_y), (b.min_x, b.max_y)] {
+        let c = tf.apply(x, y)
+        q = q.add(c.x, c.y, 0.0)
+    }
+    let (w, h) = (r.w.to_f64(), r.h.to_f64())
+    bm.filter.Region {
+        x0: bm.num.clamp(q.x0.floor(), 0.0, w).to_u64(), y0: bm.num.clamp(q.y0.floor(), 0.0, h).to_u64(),
+        x1: bm.num.clamp(q.x1.ceil(), 0.0, w).to_u64(), y1: bm.num.clamp(q.y1.ceil(), 0.0, h).to_u64(),
+    }
+}
+
+/// Fills the scratch mask. Whoever reads it clears it with `wipe`.
+priv fn Renderer.cover(mut r: Renderer, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule) {
+    svg.raster_fill_solid(mut r.mask, path, tf, rule, 0xffffffff, mut r.scratch)
+}
+
+priv fn wipe(mut c: svg.Canvas, at: bm.filter.Region) {
+    for y in at.y0..at.y1 {
+        let row = c.pixels.slice_mut((y * c.width + at.x0) * 4, (y * c.width + at.x1) * 4)
+        std.slice.fill(mut row, 0)
+    }
+}
+
+priv fn Renderer.mark(mut r: Renderer, at: bm.filter.Region) {
+    let top = r.sheets.len() - 1
+    r.sheets[top].dirty = r.sheets[top].dirty.join(at)
+}
+
+// ---- paint ----
+
+/// A paint ready to be read at output pixels.
+priv enum Shade {
+    Flat { px: Px }
+    Table { inv: svg.Transform, radial: bool, x: f64, y: f64, dx: f64, dy: f64, scale: f64, colors: Vec<Px> }
+}
+
+/// The colours of a gradient in 257 steps. Colours mix as straight sRGB, then are premultiplied.
+priv fn table(stops: Vec<bm.draw.Stop>) -> Vec<Px> {
+    let out: Vec<Px> = Vec.with_capacity(257)
+    let k: u64 = 0
+    for i in 0..257u64 {
+        let t = i.to_f64() / 256.0
+        while k < stops.len() && stops[k].at <= t { k += 1 }
+        if k == 0 { out.push(premul(stops[0].rgba)); continue }
+        if k == stops.len() { out.push(premul(stops[k - 1].rgba)); continue }
+        let (a, b) = (stops[k - 1], stops[k])
+        let u = bm.num.div_or(t - a.at, b.at - a.at, 1.0)
+        let v: u32 = 0
+        for shift in [24u32, 16u32, 8u32, 0u32] {
+            let c = bm.num.lerp((a.rgba >> shift & 255).to_f64(), (b.rgba >> shift & 255).to_f64(), u)
+            v |= c.round().to_u32() << shift
+        }
+        out.push(premul(v))
+    }
+    out
+}
+
+/// `tf` maps the paint's space to output pixels. A paint that has collapsed shows its last colour.
+priv fn shade_of(p: bm.draw.Paint, tf: svg.Transform) -> Shade {
+    match p {
+        .Solid { rgba } => .Flat(premul(rgba)),
+        .Linear { x1, y1, x2, y2, stops } => {
+            let (dx, dy) = (x2 - x1, y2 - y1)
+            let run = dx * dx + dy * dy
+            let end = Shade.Flat(premul(stops[stops.len() - 1].rgba))
+            if run < 0.000000000001 { return end }
+            let .Some(inv) = tf.invert() else { return end }
+            .Table { inv, radial: false, x: x1, y: y1, dx, dy, scale: 1.0 / run, colors: table(stops) }
+        }
+        .Radial { cx, cy, r, stops } => {
+            let end = Shade.Flat(premul(stops[stops.len() - 1].rgba))
+            if r < 0.000001 { return end }
+            let .Some(inv) = tf.invert() else { return end }
+            .Table { inv, radial: true, x: cx, y: cy, dx: 0.0, dy: 0.0, scale: 1.0 / r, colors: table(stops) }
+        }
+    }
+}
+
+/// The colour at a point of the paint's own space.
+priv fn Shade.local(s: Shade, x: f64, y: f64) -> Px {
+    match s {
+        .Flat { px } => px,
+        .Table { radial, x: ox, y: oy, dx, dy, scale, colors, .. } => {
+            let (u, v) = (x - ox, y - oy)
+            let t = if radial { bm.num.hypot(u, v) * scale } else { (u * dx + v * dy) * scale }
+            colors[(bm.num.unit(t) * 256.0 + 0.5).to_u64()]
+        }
+    }
+}
+
+priv fn Shade.at(s: Shade, x: f64, y: f64) -> Px {
+    match s {
+        .Flat { px } => px,
+        .Table { inv, .. } => {
+            let q = inv.apply(x, y)
+            s.local(q.x, q.y)
+        }
+    }
+}
+
+priv fn Renderer.shape(
+    mut r: Renderer, path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, paint: bm.draw.Paint,
+    space: svg.Transform, blend: bm.spec.Blend,
+) {
+    let at = r.reach(path, tf)
+    if at.is_empty() { return }
+    r.mark(at)
+    let top = r.sheets.len() - 1
+    if paint is .Solid { rgba } && blend is .Normal {
+        let c = svg.rgba((rgba >> 24).to_u8(), (rgba >> 16 & 255).to_u8(), (rgba >> 8 & 255).to_u8(), (rgba & 255).to_u8())
+        svg.raster_fill_solid(mut r.sheets[top].canvas, path, tf, rule, svg.pack_premul(c, 1.0), mut r.scratch)
+        return
+    }
+    let shade = shade_of(paint, space)
+    r.cover(path, tf, rule)
+    for y in at.y0..at.y1 {
+        for x in at.x0..at.x1 {
+            let i = (y * r.w + x) * 4
+            let c = r.mask.pixels[i + 3].to_u32()
+            if c == 0 { continue }
+            put(mut r.sheets[top].canvas.pixels, i, shade.at(x.to_f64() + 0.5, y.to_f64() + 0.5).times(c), blend)
+        }
+    }
+    wipe(mut r.mask, at)
+}
+
+// ---- images ----
+
+priv fn halve(l: Level) -> Level {
+    let (w, h) = (std.num.max(l.w / 2, 1), std.num.max(l.h / 2, 1))
+    let px: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        let (y0, y1) = (std.num.min(2 * y, l.h - 1), std.num.min(2 * y + 1, l.h - 1))
+        for x in 0..w {
+            let (x0, x1) = (std.num.min(2 * x, l.w - 1), std.num.min(2 * x + 1, l.w - 1))
+            for c in 0..4u64 {
+                let sum = l.px[(y0 * l.w + x0) * 4 + c].to_u32() + l.px[(y0 * l.w + x1) * 4 + c].to_u32() +
+                    l.px[(y1 * l.w + x0) * 4 + c].to_u32() + l.px[(y1 * l.w + x1) * 4 + c].to_u32()
+                px.push(((sum + 2) / 4).to_u8())
+            }
+        }
+    }
+    Level { w, h, px }
+}
+
+/// The level to read for `texels` image pixels per output pixel, made with those before it.
+priv fn Renderer.level(mut r: Renderer, img: bm.model.Image, id: u32, texels: f64) -> u64 {
+    let want: u64 = 0
+    let size = texels
+    while size >= 1.9 && want < 12 { size /= 2.0; want += 1 }
+    if want == 0 { return 0 }
+    let have = r.levels.remove(id) ?? []
+    while have.len() < want {
+        let next = if have.is_empty() {
+            halve(Level { w: img.width.to_u64(), h: img.height.to_u64(), px: img.pixels.clone() })
+        } else { halve(have[have.len() - 1]) }
+        have.push(move next)
+    }
+    r.levels.insert(id, move have)
+    want
+}
+
+@inline
+priv fn texel(px: Vec<u8>, w: u64, x: u64, y: u64) -> Px {
+    let i = (y * w + x) * 4
+    Px { r: px[i].to_u32(), g: px[i + 1].to_u32(), b: px[i + 2].to_u32(), a: px[i + 3].to_u32() }
+}
+
+/// The part of a picture that may be read, in its own pixels.
+@derive(Copy)
+priv struct Window { x0: f64, y0: f64, x1: f64, y1: f64 }
+
+/// The colour at `(u, v)`, where whole numbers are pixel edges. Reads stay in the window.
+priv fn sample(px: Vec<u8>, w: u64, c: Window, u: f64, v: f64, nearest: bool) -> Px {
+    if nearest {
+        return texel(px, w, bm.num.clamp(u.floor(), c.x0, c.x1 - 1.0).to_u64(), bm.num.clamp(v.floor(), c.y0, c.y1 - 1.0).to_u64())
+    }
+    let (fx, fy) = (bm.num.clamp(u - 0.5, c.x0, c.x1 - 1.0), bm.num.clamp(v - 0.5, c.y0, c.y1 - 1.0))
+    let (x0, y0) = (fx.floor(), fy.floor())
+    let (x1, y1) = (bm.num.min(x0 + 1.0, c.x1 - 1.0), bm.num.min(y0 + 1.0, c.y1 - 1.0))
+    let (kx, ky) = (((fx - x0) * 256.0).to_u32(), ((fy - y0) * 256.0).to_u32())
+    let a = texel(px, w, x0.to_u64(), y0.to_u64())
+    let b = texel(px, w, x1.to_u64(), y0.to_u64())
+    let d = texel(px, w, x0.to_u64(), y1.to_u64())
+    let e = texel(px, w, x1.to_u64(), y1.to_u64())
+    let (wa, wb, wd, we) = ((256 - kx) * (256 - ky), kx * (256 - ky), (256 - kx) * ky, kx * ky)
+    Px {
+        r: (a.r * wa + b.r * wb + d.r * wd + e.r * we + 32768) >> 16,
+        g: (a.g * wa + b.g * wb + d.g * wd + e.g * we + 32768) >> 16,
+        b: (a.b * wa + b.b * wb + d.b * wd + e.b * we + 32768) >> 16,
+        a: (a.a * wa + b.a * wb + d.a * wd + e.a * we + 32768) >> 16,
+    }
+}
+
+/// Lays an overlay on a premultiplied colour.
+priv fn overlay(p: Px, over: u32) -> Px {
+    let k = over & 255
+    if k == 0 { return p }
+    let c = premul(over | 255).times(p.a).times(k)
+    let q = p.times(255 - k)
+    Px { r: std.num.min(q.r + c.r, p.a), g: std.num.min(q.g + c.g, p.a), b: std.num.min(q.b + c.b, p.a), a: p.a }
+}
+
+priv fn toned(p: Px, t: bm.draw.Tone) -> Px {
+    overlay(overlay(p, t.slot), t.actor).times((bm.num.unit(t.opacity) * 255.0 + 0.5).to_u32())
+}
+
+priv fn Renderer.image(
+    mut r: Renderer, img: bm.model.Image, id: u32, x: u32, y: u32, w: u32, h: u32, tf: svg.Transform, nearest: bool,
+    tone: bm.draw.Tone, blend: bm.spec.Blend,
+) {
+    let .Some(inv) = tf.invert() else { return }
+    let quad = svg.path_buf_new(5)
+    svg.build_rect_path(mut quad, 0.0, 0.0, w.to_f64(), h.to_f64(), 0.0, 0.0)
+    let at = r.reach(quad, tf)
+    if at.is_empty() { return }
+    r.mark(at)
+    let level = if nearest { 0 } else { r.level(img, id, bm.num.hypot(inv.a, inv.b)) }
+    let k = 1.0 / (1u64 << level.to_u32()).to_f64()
+    r.cover(quad, tf, .NonZero)
+    let top = r.sheets.len() - 1
+    let (lw, lh) = if level == 0 { (img.width.to_u64(), img.height.to_u64()) } else {
+        let l = r.levels.get_view(id) ?? { return }
+        (l[level - 1].w, l[level - 1].h)
+    }
+    let c = window(x.to_f64() * k, y.to_f64() * k, w.to_f64() * k, h.to_f64() * k, lw, lh)
+    let source: Vec<Level> = r.levels.remove(id) ?? []
+    for py in at.y0..at.y1 {
+        for px in at.x0..at.x1 {
+            let i = (py * r.w + px) * 4
+            let share = r.mask.pixels[i + 3].to_u32()
+            if share == 0 { continue }
+            let q = inv.apply(px.to_f64() + 0.5, py.to_f64() + 0.5)
+            let (u, v) = ((q.x + x.to_f64()) * k, (q.y + y.to_f64()) * k)
+            let s = if level == 0 { sample(img.pixels, lw, c, u, v, nearest) } else {
+                sample(source[level - 1].px, lw, c, u, v, false)
+            }
+            put(mut r.sheets[top].canvas.pixels, i, toned(s, tone).times(share), blend)
+        }
+    }
+    if !source.is_empty() { r.levels.insert(id, move source) }
+    wipe(mut r.mask, at)
+}
+
+/// A crop at some level, widened to whole pixels and kept inside a `w` by `h` picture.
+priv fn window(x: f64, y: f64, cw: f64, ch: f64, w: u64, h: u64) -> Window {
+    let x0 = bm.num.clamp(x.floor(), 0.0, w.to_f64() - 1.0)
+    let y0 = bm.num.clamp(y.floor(), 0.0, h.to_f64() - 1.0)
+    Window {
+        x0, y0, x1: bm.num.clamp((x + cw).ceil(), x0 + 1.0, w.to_f64()),
+        y1: bm.num.clamp((y + ch).ceil(), y0 + 1.0, h.to_f64()),
+    }
+}
+
+// ---- meshes ----
+
+/// Twice the signed area of `a, b, p`.
+@inline
+priv fn side(a: bm.num.Vec2, b: bm.num.Vec2, x: f64, y: f64) -> f64 {
+    (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)
+}
+
+/// Whether an edge owns the pixels exactly on it, so that two triangles never share one.
+priv fn owns(a: bm.num.Vec2, b: bm.num.Vec2) -> bool { (a.y == b.y && b.x > a.x) || b.y < a.y }
+
+priv fn Renderer.mesh(
+    mut r: Renderer, p: bm.eval.Prepared, mesh: bm.model.Mesh, points: Vec<bm.num.Vec2>, paint: Option<bm.draw.Paint>,
+    tone: bm.draw.Tone, blend: bm.spec.Blend,
+) {
+    let v: Vec<bm.num.Vec2> = Vec.with_capacity(points.len())
+    for q in points {
+        let c = r.fit.apply(q.x, q.y)
+        v.push(bm.num.vec2(c.x, c.y))
+    }
+    // Coverage comes from the outline alone, so shared edges leave no seams.
+    let edge = svg.path_buf_new(points.len())
+    for run in mesh.outline {
+        for i in 0..run.len() {
+            let c = v[run[i].to_u64()]
+            if i == 0 { edge.move_to(c.x, c.y) } else { edge.line_to(c.x, c.y) }
+        }
+        edge.close()
+    }
+    let at = r.reach(edge, svg.tf_identity())
+    if at.is_empty() { return }
+    r.mark(at)
+    r.cover(edge, svg.tf_identity(), .NonZero)
+    let w = at.x1 - at.x0
+    let owner: Vec<u32> = Vec.filled(w * (at.y1 - at.y0), 0)
+    for t in 0..mesh.triangles.len() {
+        let k = mesh.triangles[t]
+        let (a, b, c) = (v[k.a.to_u64()], v[k.b.to_u64()], v[k.c.to_u64()])
+        let area = side(a, b, c.x, c.y)
+        if area == 0.0 { continue }
+        if area < 0.0 { std.mem.swap(mut b, mut c) }
+        let box = bm.camera.Box.empty().add(a.x, a.y, 0.0).add(b.x, b.y, 0.0).add(c.x, c.y, 0.0)
+        let (fx0, fx1) = (at.x0.to_f64(), at.x1.to_f64())
+        let (fy0, fy1) = (at.y0.to_f64(), at.y1.to_f64())
+        for y in bm.num.clamp(box.y0.floor(), fy0, fy1).to_u64()..bm.num.clamp(box.y1.ceil(), fy0, fy1).to_u64() {
+            for x in bm.num.clamp(box.x0.floor(), fx0, fx1).to_u64()..bm.num.clamp(box.x1.ceil(), fx0, fx1).to_u64() {
+                let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+                let (e0, e1, e2) = (side(a, b, px, py), side(b, c, px, py), side(c, a, px, py))
+                if (e0 > 0.0 || (e0 == 0.0 && owns(a, b))) && (e1 > 0.0 || (e1 == 0.0 && owns(b, c))) &&
+                    (e2 > 0.0 || (e2 == 0.0 && owns(c, a))) {
+                    owner[(y - at.y0) * w + x - at.x0] = (t + 1).to_u32()
+                }
+            }
+        }
+    }
+    let shade = if paint is .Some(q) { shade_of(q, svg.tf_identity()) } else { Shade.Flat(CLEAR) }
+    let top = r.sheets.len() - 1
+    for y in at.y0..at.y1 {
+        for x in at.x0..at.x1 {
+            let i = (y * r.w + x) * 4
+            let share = r.mask.pixels[i + 3].to_u32()
+            if share == 0 { continue }
+            let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let t = owner[(y - at.y0) * w + x - at.x0]
+            if t == 0 { t = nearest_triangle(mesh, v, owner, w, at, x, y) }
+            let k = mesh.triangles[(t - 1).to_u64()]
+            let (ia, ib, ic) = (k.a.to_u64(), k.b.to_u64(), k.c.to_u64())
+            // How much each corner counts at this pixel. Outside the triangle, its nearest edge does.
+            let area = side(v[ia], v[ib], v[ic].x, v[ic].y)
+            let wa = bm.num.unit(bm.num.div_or(side(v[ib], v[ic], px, py), area, 1.0))
+            let wb = bm.num.unit(bm.num.div_or(side(v[ic], v[ia], px, py), area, 0.0))
+            let wc = bm.num.max(0.0, 1.0 - wa - wb)
+            let sum = wa + wb + wc
+            let from = if paint is .None { mesh.uvs } else { mesh.vertices }
+            let tx = (from[ia].x * wa + from[ib].x * wb + from[ic].x * wc) / sum
+            let ty = (from[ia].y * wa + from[ib].y * wb + from[ic].y * wc) / sum
+            let s = if paint is .None {
+                let img = p.model.images[mesh.image.to_u64()]
+                let (iw, ih) = (img.width.to_u64(), img.height.to_u64())
+                toned(sample(img.pixels, iw, window(0.0, 0.0, iw.to_f64(), ih.to_f64(), iw, ih), tx, ty, false), tone)
+            } else { shade.local(tx, ty) }
+            put(mut r.sheets[top].canvas.pixels, i, s.times(share), blend)
+        }
+    }
+    wipe(mut r.mask, at)
+}
+
+/// The triangle for an edge pixel whose centre lies outside every triangle.
+priv fn nearest_triangle(
+    mesh: bm.model.Mesh, v: Vec<bm.num.Vec2>, owner: Vec<u32>, w: u64, at: bm.filter.Region, x: u64, y: u64,
+) -> u32 {
+    // Nearly always a neighbour knows.
+    for ny in std.num.max(y, at.y0 + 1) - 1..std.num.min(y + 2, at.y1) {
+        for nx in std.num.max(x, at.x0 + 1) - 1..std.num.min(x + 2, at.x1) {
+            let t = owner[(ny - at.y0) * w + nx - at.x0]
+            if t != 0 { return t }
+        }
+    }
+    let (px, py) = (x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let (best, found) = (1.0e300f64, 1u32)
+    for t in 0..mesh.triangles.len() {
+        let k = mesh.triangles[t]
+        for (a, b) in [(k.a, k.b), (k.b, k.c), (k.c, k.a)] {
+            let (p, q) = (v[a.to_u64()], v[b.to_u64()])
+            let (dx, dy) = (q.x - p.x, q.y - p.y)
+            let u = bm.num.unit(bm.num.div_or((px - p.x) * dx + (py - p.y) * dy, dx * dx + dy * dy, 0.0))
+            let d = bm.num.hypot(p.x + dx * u - px, p.y + dy * u - py)
+            if d < best { best = d; found = (t + 1).to_u32() }
+        }
+    }
+    found
+}
+
+// ---- brushes ----
+
+priv fn Renderer.dabs(mut r: Renderer, dabs: Vec<bm.brush.Dab>, tf: svg.Transform, l: bm.brush.Look, rgba: u32) {
+    let k = tf.max_scale()
+    let q = bm.camera.Box.empty()
+    for d in dabs {
+        let c = tf.apply(d.x, d.y)
+        q = q.add(c.x, c.y, d.r * k + 1.0)
+    }
+    if !q.valid { return }
+    let (w, h) = (r.w.to_f64(), r.h.to_f64())
+    let at = bm.filter.Region {
+        x0: bm.num.clamp(q.x0.floor(), 0.0, w).to_u64(), y0: bm.num.clamp(q.y0.floor(), 0.0, h).to_u64(),
+        x1: bm.num.clamp(q.x1.ceil(), 0.0, w).to_u64(), y1: bm.num.clamp(q.y1.ceil(), 0.0, h).to_u64(),
+    }
+    if at.is_empty() { return }
+    r.mark(at)
+    let (cw, ch) = (at.x1 - at.x0, at.y1 - at.y0)
+    let cov: Vec<f32> = Vec.filled(cw * ch, 0.0)
+    let shift = svg.tf_translate(-at.x0.to_f64(), -at.y0.to_f64())
+    bm.brush.accumulate(mut cov, cw, ch, svg.tf_mul(shift, tf), l, dabs)
+    let ink = premul(rgba)
+    let top = r.sheets.len() - 1
+    for y in at.y0..at.y1 {
+        for x in at.x0..at.x1 {
+            let s = ink.times((cov[(y - at.y0) * cw + x - at.x0] * 255.0 + 0.5).to_u32())
+            if s.a == 0 { continue }
+            let i = (y * r.w + x) * 4
+            stamp(mut r.sheets[top].canvas.pixels, i, s, l.blend)
+        }
+    }
+}
+
+priv fn light(p: Px) -> f64 { 0.3 * p.r.to_f64() + 0.59 * p.g.to_f64() + 0.11 * p.b.to_f64() }
+
+priv fn stamp(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.BrushBlend) {
+    match b {
+        .Normal | .Smudge => put(mut px, i, s, .Normal),
+        .Multiply => put(mut px, i, s, .Multiply),
+        .Screen => put(mut px, i, s, .Screen),
+        .Overlay => put(mut px, i, s, .Overlay),
+        .Behind => {
+            let k = 255 - px[i + 3].to_u32()
+            let under = [s.r, s.g, s.b, s.a]
+            for c in 0..4u64 { px[i + c] = std.num.min(255u32, px[i + c].to_u32() + mul(under[c], k)).to_u8() }
+        }
+        .Color => {
+            // The hue of the ink with the brightness that is already there.
+            let d = Px { r: px[i].to_u32(), g: px[i + 1].to_u32(), b: px[i + 2].to_u32(), a: px[i + 3].to_u32() }
+            if d.a == 0 { return }
+            let lift = light(d) / d.a.to_f64() - light(s) / s.a.to_f64()
+            let k = s.a.to_f64() / 255.0
+            let own = [s.r, s.g, s.b]
+            for c in 0..3u64 {
+                let hue = bm.num.unit(own[c].to_f64() / s.a.to_f64() + lift) * d.a.to_f64()
+                px[i + c] = (bm.num.lerp(px[i + c].to_f64(), hue, k) + 0.5).to_u8()
+            }
+        }
+    }
+}
+
+// ---- groups ----
+
+priv fn Renderer.pop(mut r: Renderer) {
+    let .Some(sheet) = (try r.sheets.pop()).ok() else { return }
+    let at = sheet.dirty
+    for f in sheet.group.filters {
+        // Filter sizes are in canvas pixels until here.
+        let g = bm.draw.sized(f, bm.draw.scale_of(r.fit))
+        at = at.grow(bm.filter.margin(g), r.w, r.h)
+        bm.filter.apply(mut sheet.canvas.pixels, r.w, at, g)
+    }
+    if !at.is_empty() {
+        r.mark(at)
+        let clipped = false
+        let mask = at
+        if sheet.group.clip is .Some(c) {
+            let tf = svg.tf_mul(r.fit, c.tf)
+            clipped = true
+            mask = r.reach(c.path, tf)
+            if !mask.is_empty() { r.cover(c.path, tf, .NonZero) }
+        }
+        let share = (bm.num.unit(sheet.group.opacity) * 255.0 + 0.5).to_u32()
+        let top = r.sheets.len() - 1
+        for y in at.y0..at.y1 {
+            for x in at.x0..at.x1 {
+                let i = (y * r.w + x) * 4
+                let k = if clipped { mul(share, r.mask.pixels[i + 3].to_u32()) } else { share }
+                if k == 0 { continue }
+                put(mut r.sheets[top].canvas.pixels, i, texel(sheet.canvas.pixels, r.w, x, y).times(k), sheet.group.blend)
+            }
+        }
+        if clipped { wipe(mut r.mask, mask) }
+        wipe(mut sheet.canvas, at)
+    }
+    r.spare.push(move sheet.canvas)
+}
