@@ -1,0 +1,95 @@
+/// Checks the roles of animals: figures on four legs, birds, and crawlers with many.
+namespace bm.check
+
+const FOUR_HINT: str = "give the rig \"roles\": {\"hip\", \"chest\", \"head\": bones, \"foot_fl\", \"foot_fr\", \"foot_bl\", \"foot_br\": ik chains}"
+
+priv fn is_beast(r: bm.spec.Roles) -> bool {
+    !r.legs.is_empty() || !r.wings.is_empty() || !(r.foot_fl.is_empty() && r.foot_fr.is_empty() && r.foot_bl.is_empty() && r.foot_br.is_empty())
+}
+
+/// Finds a role that this kind of figure cannot do without.
+fn Notes.role(mut n: Notes, names: Names, id: str, kind: str, at: str, field: str, hint: str) -> u32 {
+    if id.is_empty() {
+        n.err(.UnknownRef, "$at/$field", "these roles need `$field`", hint.clone())
+        return 0
+    }
+    n.find(names, id, kind, at, field) ?? 0
+}
+
+/// The bones after `top` down to `bone`, or `.None` when `bone` does not hang from it.
+priv fn way_down(bones: Vec<bm.model.BoneRest>, top: u32, bone: u32) -> Option<Vec<u32>> {
+    let out: Vec<u32> = []
+    let at = bone.to_i32()
+    while at >= 0 && at != top.to_i32() {
+        out.push(at.to_u32())
+        at = bones[at.to_u64()].parent
+    }
+    if at < 0 { return .None }
+    out.reverse()
+    .Some(out)
+}
+
+priv fn beast(mut n: Notes, r: bm.spec.Roles, rn: RigNames, rig: bm.model.Rig, at: str) -> Option<bm.model.Beast> {
+    let before = n.errors
+    let build: bm.model.Build = if !r.legs.is_empty() { .Many } else if !r.wings.is_empty() { .Bird } else { .Four }
+    let hip = n.role(rn.bones, r.hip, "bone", at, "hip", FOUR_HINT)
+    let chest = hip
+    if build is .Four || !r.chest.is_empty() { chest = n.role(rn.bones, r.chest, "bone", at, "chest", FOUR_HINT) }
+    let head: i32 = -1
+    if !(build is .Many) || !r.head.is_empty() { head = n.role(rn.bones, r.head, "bone", at, "head", FOUR_HINT).to_i32() }
+    let jaw: i32 = -1
+    if r.jaw is .Some(id) { jaw = (n.find(rn.bones, id, "bone", at, "jaw") ?? 0).to_i32() }
+    let lists: Vec<Vec<u32>> = []
+    for (ids, field) in [(r.tail.clone(), "tail"), (r.ears.clone(), "ears")] {
+        let list: Vec<u32> = []
+        for i in 0..ids.len() { list.push(n.find(rn.bones, ids[i], "bone", "$at/$field", "$i") ?? 0) }
+        lists.push(list)
+    }
+    let wings: Vec<Vec<u32>> = []
+    for i in 0..r.wings.len() {
+        let list: Vec<u32> = [n.find(rn.bones, r.wings[i], "bone", "$at/wings", "$i") ?? 0]
+        // A wing goes on for as long as one bone leads to the next.
+        for b in 0..rig.bones.len() { if rig.bones[b].parent == list[list.len() - 1].to_i32() && list.len() < 4 { list.push(b.to_u32()) } }
+        wings.push(list)
+    }
+    if r.wings.len() > 2 { n.err(.OutOfRange, "$at/wings", "a bird has one or two wings, not ${r.wings.len()}") }
+    let ids: Vec<(str, str)> = []
+    match build {
+        .Four => { ids = [(r.foot_fl.clone(), "foot_fl"), (r.foot_fr.clone(), "foot_fr"), (r.foot_bl.clone(), "foot_bl"), (r.foot_br.clone(), "foot_br")] }
+        .Bird => { ids = [(r.foot_f.clone(), "foot_f"), (r.foot_b.clone(), "foot_b")] }
+        .Many => {
+            for i in 0..r.legs.len() { ids.push((r.legs[i].clone(), "legs/$i")) }
+            if r.legs.len() < 4 || r.legs.len() > 16 || r.legs.len() % 2 != 0 {
+                n.err(.OutOfRange, "$at/legs", "a crawler has 4 to 16 legs in pairs, not ${r.legs.len()}")
+            }
+        }
+    }
+    let legs: Vec<u32> = []
+    for (id, field) in ids {
+        let k = n.role(rn.iks, id, "ik chain", at, field, FOUR_HINT)
+        if n.errors > before { continue }
+        if legs.contains(k) { n.err(.OutOfRange, "$at/$field", "ik chain \"$id\" already has another role") }
+        let long = rig.iks[k.to_u64()].chain.len()
+        if long < 2 || long > 3 {
+            n.err(.OutOfRange, "$at/$field", "ik chain \"$id\" has $long bones; a leg that acts has 2 or 3 above its `foot`", "set the `length` of the chain")
+        }
+        legs.push(k)
+    }
+    let sole: f64 = -1.0
+    if r.sole is .Some(v) { sole = n.range(v, 0.0, 100000.0, at, "sole") }
+    if n.errors > before { return .None }
+    let .Some(spine) = way_down(rig.bones, hip, chest) else {
+        n.err(.OutOfRange, "$at/chest", "bone \"${r.chest}\" does not hang from the hip \"${r.hip}\"", "build the trunk from the croup forward to the withers")
+        return .None
+    }
+    let neck: Vec<u32> = []
+    if head >= 0 {
+        let .Some(way) = way_down(rig.bones, chest, head.to_u32()) else {
+            n.err(.OutOfRange, "$at/head", "bone \"${r.head}\" does not hang from \"${if r.chest.is_empty() { r.hip } else { r.chest }}\"")
+            return .None
+        }
+        neck = way
+        if !neck.is_empty() { neck.truncate(neck.len() - 1) }
+    }
+    .Some(bm.model.Beast { build, hip, chest, spine, neck, head, jaw, tail: lists[0].clone(), ears: lists[1].clone(), wings, legs, sole })
+}

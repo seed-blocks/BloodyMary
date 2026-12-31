@@ -17,7 +17,7 @@ pub enum Level { Fault, Warning }
 @std.Json(rename_all: "snake_case")
 pub enum Code {
     FootSlide, Pop, Overreach, Float, Slouch, StiffLegs, BentKnees, NoFlight, Frozen, Linear, OffScreen, Tiny,
-    Unread, LegsUnknown
+    Unread, LegsUnknown, BackwardJoint, Footfall
 }
 
 pub fn Code.text(c: Code) -> str { std.json.encode(c).replace("\"", "") }
@@ -77,7 +77,18 @@ pub fn Report.faults(r: Report) -> u64 {
 // ---- who is who in a rig ----
 
 /// `foot` is the bone past the ankle, or -1. `ik` is the controller that drives the chain, or -1.
-priv struct Leg { chain: Vec<u32>, foot: i32, ik: i32, length: f64 }
+/// `sides` holds the way each joint of the chain bends at rest, or 0 where the rest pose is too straight to tell.
+priv struct Leg { chain: Vec<u32>, foot: i32, ik: i32, length: f64, sides: Vec<f64> = [] }
+
+/// Which way the joints of a leg bend. Beyond the first one only a clear bend counts: a wrist gives both ways.
+priv fn sides_of(f: Vec<bm.pose.Frame>, chain: Vec<u32>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 1..chain.len() {
+        let turn = bm.num.deg(bm.num.shortest(f[chain[i - 1].to_u64()].m.heading(), f[chain[i].to_u64()].m.heading()))
+        out.push(if bm.num.abs(turn) < (if i == 1 { 10.0 } else { 25.0 }) { 0.0 } else if turn < 0.0 { -1.0 } else { 1.0 })
+    }
+    out
+}
 
 priv struct Body {
     legs: Vec<Leg>
@@ -126,9 +137,9 @@ priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, above: O
 
 /// The legs that the rig itself names, however short they are.
 priv fn named_legs(rig: bm.model.Rig) -> Vec<Leg> {
-    let .Some(r) = rig.roles else { return [] }
+    let feet: Vec<u32> = if rig.roles is .Some(r) { [r.foot_f, r.foot_b].to_vec() } else if rig.beast is .Some(b) { b.legs.clone() } else { Vec.new() }
     let out: Vec<Leg> = []
-    for i in [r.foot_f, r.foot_b] {
+    for i in feet {
         let k = rig.iks[i.to_u64()]
         out.push(Leg { chain: k.chain.clone(), foot: k.foot, ik: i.to_i32(), length: chain_length(rig, k.chain) })
     }
@@ -239,7 +250,8 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
     }
 
     // A fringe is not a row of legs.
-    if legs.len() > 8 { legs.clear() }
+    if legs.len() > 8 && rig.beast.is_none() { legs.clear() }
+    for l in mut legs { l.sides = sides_of(f, l.chain) }
     let hip = hip_of(rig, legs)
     // The spine leads from the hip to the highest tip that no limb owns.
     let owned = Vec.filled(rig.bones.len(), false)
@@ -325,7 +337,8 @@ priv struct Support { place: bm.model.Target, at: svg.Transform }
 priv struct Stay { ankle: bm.num.Vec2, toe: bm.num.Vec2, held: bool }
 
 @derive(Copy)
-priv struct Foot { ankle: bm.num.Vec2, toe: bm.num.Vec2, flex: f64 }
+/// `back` is the most degrees that a joint of the leg bends against its rest pose.
+priv struct Foot { ankle: bm.num.Vec2, toe: bm.num.Vec2, flex: f64, back: f64 }
 
 /// Everything about one actor. The lists hold `ticks.len()` rows of bones, legs, main bones, IK chains and slots.
 priv struct Track {
@@ -465,7 +478,12 @@ priv fn record(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) 
             bm.num.abs(bm.num.deg(bm.num.shortest(way(top, k.tips[row + first]), way(k.tips[row + first], ankle))))
         } else { 0.0 }
         if outside(view, ankle, w, h) { feet_out = true }
-        k.feet.push(Foot { ankle, toe, flex: knee })
+        let back: f64 = 0.0
+        for i in 1..leg.chain.len() {
+            let turn = bm.num.deg(bm.num.shortest(a.bones[leg.chain[i - 1].to_u64()].m.heading(), a.bones[leg.chain[i].to_u64()].m.heading()))
+            back = bm.num.max(back, -turn * leg.sides[i - 1])
+        }
+        k.feet.push(Foot { ankle, toe, flex: knee, back })
     }
     let drift = stay(p, f, index, mut k)
     let look: u64 = 0
@@ -823,7 +841,7 @@ priv fn foot_name(rig: bm.model.Rig, l: Leg) -> str {
 /// A foot that goes up or down faster than along is on its way through the air.
 priv fn swings(k: Track, g: Gait, i: u64, l: u64) -> bool {
     let was = k.stays[(g.a + i) * g.legs + l]
-    let (u, v) = (Foot { ankle: was.ankle, toe: was.toe, flex: 0.0 }.low(), k.feet[(g.a + i) * g.legs + l].low())
+    let (u, v) = (Foot { ankle: was.ankle, toe: was.toe, flex: 0.0, back: 0.0 }.low(), k.feet[(g.a + i) * g.legs + l].low())
     bm.num.abs(v.y - u.y) > bm.num.abs(v.x - u.x)
 }
 
@@ -903,6 +921,66 @@ priv fn flights(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, fps: f64, mu
             }
         }
         from = i + 1
+    }
+}
+
+/// Joints of legs that bend against the way the rest pose bends them.
+priv fn backwards(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, fps: f64, mut out: List) {
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let legs = k.body.legs.len()
+    for l in 0..legs {
+        let from = a
+        let worst: f64 = 0.0
+        for t in a..=b {
+            if t < b && k.feet[t * legs + l].back > 8.0 && k.ticks[t].seen {
+                worst = bm.num.max(worst, k.feet[t * legs + l].back)
+                continue
+            }
+            if t > from {
+                let leg = k.body.legs[l]
+                let name = rig.bone_names[leg.chain[1].to_u64()]
+                let how = if leg.ik >= 0 { "set `bend` of `ik.${rig.ik_names[leg.ik.to_u64()]}` to the side of the rest pose, or" } else { "key the angle of `$name` to the other side, or" }
+                out.add(p, index, foot_name(rig, leg), "", Mark {
+                    code: .BackwardJoint, fault: t - from >= 2, a: from, b: t, value: worst, limit: 8.0, gap: (fps / 4.0).to_u64(),
+                }, "a joint of this leg bends ${say(worst)} degrees the wrong way, against its rest pose", "$how give the bones of the leg a `limit`")
+            }
+            from = t + 1
+            worst = 0.0
+        }
+    }
+}
+
+/// The order in which four feet land in a walk: a hind foot, the fore foot of its side, then the other two.
+/// Diagonal feet that land together are a slow trot, which has no such order.
+priv fn footfall(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, fps: f64, mut out: List) {
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let .Some(b) = rig.beast else { return }
+    if !(b.build is .Four) { return }
+    for (from, to) in g.travels(0.3, 1000000.0, (fps * 0.6).to_u64()) {
+        let on: f64 = 0.0
+        for i in from..to { for l in 0..4u64 { if g.bears[i * 4 + l] { on += 0.25 / (to - from).to_f64() } } }
+        // Faster gaits put down two feet of an end in turn, and so does an animal that gathers speed.
+        if on < 0.55 { continue }
+        let (pairs, wrong, together) = (0.0f64, 0.0f64, 0.0f64)
+        // What lands after the near fore, far fore, near hind and far hind foot.
+        let after: [u64; 4] = [3, 2, 0, 1]
+        let order: Vec<str> = []
+        let last: Option<(u64, u64)> = .None
+        for (i, l, _) in g.steps {
+            if i < from || i >= to { continue }
+            if last is .Some((j, m)) {
+                pairs += 1.0
+                if l + m == 3 && (i - j).to_f64() <= bm.num.max(1.0, 0.06 * fps) { together += 1.0 }
+                else if l != after[m] { wrong += 1.0 }
+            }
+            last = .Some((i, l))
+            if order.len() < 5 { order.push(foot_name(rig, k.body.legs[l])) }
+        }
+        if pairs < 8.0 || together / pairs > 0.3 || wrong / pairs <= 0.3 { continue }
+        out.add(p, index, "", "", Mark {
+            code: .Footfall, fault: wrong / pairs > 0.45, a: g.a + from, b: g.a + to, value: 100.0 * wrong / pairs, limit: 30.0, gap: fps.to_u64(),
+        }, "in this walk ${say(100.0 * wrong / pairs)}% of the landings are out of order; the feet land ${std.text.join(order, ", ")}",
+            "land them a quarter of the cycle apart: a hind foot, the fore foot of its side, the other hind foot, the other fore foot; or use a `move` action")
     }
 }
 
@@ -1513,13 +1591,17 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
             for (a, b) in list {
                 pops(p, i, k, a, b, mut out, mut jumped)
                 overreach(p, i, k, a, b, mut out)
+                backwards(p, i, k, a, b, fps, mut out)
                 if !k.body.character { continue }
                 frozen(p, i, k, a, b, mut out)
                 linear(p, i, k, a, b, fps, mut out)
                 // Someone who is carried stands on what carries them.
                 if k.body.legs.is_empty() || m.actors[i].attach.is_some() || b - a < 3 { continue }
                 let g = gait(k, still, a, b, fps)
-                flights(p, i, k, g, fps, mut out)
+                // Wings carry a bird for as long as they like.
+                let wings = if m.rigs[m.actors[i].rig.to_u64()].beast is .Some(q) { !q.wings.is_empty() } else { false }
+                if !wings { flights(p, i, k, g, fps, mut out) }
+                footfall(p, i, k, g, fps, mut out)
                 manner(p, i, k, mut g, fps, mut out)
                 slides(p, i, k, g, jumped[i], fps, mut out)
                 gaits.push(move g)
