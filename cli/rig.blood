@@ -27,8 +27,38 @@ priv fn keyed(path: str, mut img: image.Image) -> Option<(Vec<u8>, str)> fails {
     .Some((png, "took the background rgb(${k.ground.0}, ${k.ground.1}, ${k.ground.2}) off $path $from; ${(k.share * 100.0).round()}% of it is left"))
 }
 
+/// An existing output must not name a source, even through a directory link or a hard link.
+priv fn destination(path: str, inputs: Vec<str>) -> bool needs { std.sys.Fs } fails { bmcli.Failure } {
+    let entry = std.sys.Fs.lstat(path) catch {
+        e => {
+            if e.kind is .NotFound { return false }
+            fail bmcli.failure(bmcli.IO, "io", "could not inspect $path: $e")
+        }
+    }
+    let real = std.sys.Fs.resolve(path) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not resolve $path: $e") }
+    let stat = std.sys.Fs.stat(real) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not inspect $path: $e") }
+    let id = stat.file_id()
+    for source in inputs {
+        let from = std.sys.Fs.resolve(source) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not resolve $source: $e") }
+        let file = std.sys.Fs.stat(from) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not inspect $source: $e") }
+        if real == from || id.is_some() && id == file.file_id() {
+            fail bmcli.failure(bmcli.IO, "input_is_output", "cannot write $path: it is the input $source; choose another output")
+        }
+    }
+    if entry.kind is .Dir { fail bmcli.failure(bmcli.IO, "io", "cannot write $path: it is a folder") }
+    true
+}
+
+/// Only the previous scene can give permission to replace a picture beside it.
+priv fn previous(scene: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(scene) ?? return []
+    let old = bm.spec.parse(text) ?? return []
+    [std.path.normalize(asset.path) for asset in old.assets if asset.kind is .Image]
+}
+
 pub fn key(a: bmcli.Key) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
     let img = decoded(a.picture)?
+    let _ = destination(a.out, [a.picture.clone()])?
     let .Some((png, said)) = keyed(a.picture, mut img)? else {
         fail bmcli.failure(bmcli.INVALID, "bad_asset", "${a.picture} has a transparent background already")
     }
@@ -104,7 +134,7 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     let (pngs, said): (Vec<(str, Vec<u8>)>, Vec<str>) = ([], [])
     for i in 0..paths.len() {
         if i <= extra.len() {
-            let name = if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }
+            let name = if i == 0 { j.id } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }
             pictures.push(picture(paths[i], out, name, mut pngs, mut said)?)
         } else {
             let slot = own[i - 1 - extra.len()].clone()
@@ -121,7 +151,7 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
         told = f.notes.clone()
         if told.any({ x => x.level is .Error }) { fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: told.clone() } }
         pngs.clear()
-        for i in 0..pictures.len() { pictures[i].file = kept(out, if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }, pictures[i], mut pngs)? }
+        for i in 0..pictures.len() { pictures[i].file = kept(out, if i == 0 { j.id } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }, pictures[i], mut pngs)? }
         for i in 0..layers.len() { layers[i].1.file = kept(out, bm.figure.layer_asset(j, layers[i].0), layers[i].1, mut pngs)? }
     }
     let made = bm.figure.make(j, pictures, extra, layers)
@@ -138,6 +168,17 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     let c = bm.check.compile(scene, bm.check.Assets { files })
     if c.model is .None {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "the rig of ${a.picture} does not pass the check", notes: c.notes.clone() }
+    }
+    all.push(a.joints.clone())
+    let exists = destination(a.out, all)?
+    let old: Option<Vec<str>> = .None
+    for (path, _) in pngs {
+        if destination(path, all)? && !a.force {
+            if old.is_none() { old = .Some(if exists { previous(a.out) } else { [] }) }
+            if old is .Some(names) && !names.contains(std.path.file_name(path) ?? "") {
+                fail bmcli.failure(bmcli.IO, "changed", "nothing was written: $path is not an asset of ${a.out}; --force replaces it")
+            }
+        }
     }
     let text = "${bm.spec.write(scene)}\n"
     bmcli.publish.all({ mut b =>
