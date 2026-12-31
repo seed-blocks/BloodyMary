@@ -583,7 +583,7 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 
 `camera.keys` set `x, y` (the canvas point at the centre), `zoom` and `angle`. `follow` tracks actors with a `lag`, and `motion` adds `shake`, `handheld`, `wobble`, `impact` or `pulse`. Layers answer camera travel by their `parallax`.
 
-A `follow` blends in over 8 ticks (`fade_in`). One that starts at tick 0 without a camera key there is on its target at once, unless you state a `fade_in`.
+A `follow` blends in over 8 ticks (`fade_in`). One that starts at tick 0, where no camera key states `x` or `y`, is on its target at once, unless you state a `fade_in`.
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
