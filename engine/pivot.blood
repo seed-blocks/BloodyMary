@@ -1,8 +1,10 @@
-/// Pivot Animator files: `.piv` versions 2 to 5 and both `.stk` layouts (`docs/spec/codecs.md` 1 to 5).
+/// Pivot Animator files: `.piv` versions 2 to 5 and both `.stk` layouts (`docs/formats.md`).
 /// `Document` is a file in memory. Angles are absolute radians and y points down, as Pivot keeps them.
 namespace bm.pivot
 
-pub const MAX_FILE: u64 = 268435456
+/// Bytes of a file, and of what it unpacks to. An import holds the file, its pictures and the scene at
+/// once, so it takes several times as much memory.
+pub const MAX_FILE: u64 = 300000000
 pub const MAX_SEGMENTS: u64 = 32768
 pub const MAX_POLYGONS: u64 = 16384
 pub const MAX_KEYS: u64 = 500000
@@ -138,6 +140,8 @@ pub struct Document {
     keys: Vec<Keyframe> = []
     /// Bytes after the last known field.
     trailer: Vec<u8> = []
+    /// What was wrong with the file and how it was read all the same. Never written.
+    mended: Vec<str> = []
 }
 
 pub fn Document.new(width: u32, height: u32) -> Document { Document { width, height, figures: [stickman()] } }
@@ -208,17 +212,17 @@ priv fn is_zlib(b: [u8]) -> bool {
 pub fn read(bytes: [u8]) -> Document fails { bm.codec.CodecError } {
     if bytes.is_empty() { fail stop(.Truncated, 0) }
     if bytes.len() > MAX_FILE { fail stop(.TooLarge, 0) }
-    if bytes[0] >= 1 && bytes[0] <= 5 { return project(bytes)? }
+    if bytes[0] >= 1 && bytes[0] <= 5 { return whole_project(bytes)? }
     if !is_zlib(bytes) { fail stop(.BadMagic, 0) }
     let payload = unpack(bytes)?
-    project(payload)?
+    whole_project(payload)?
 }
 
-priv fn project(b: [u8]) -> Document fails { bm.codec.CodecError } {
+priv fn project_by(b: [u8], mut g: Guess) -> Document fails { bm.codec.CodecError } {
     if b.is_empty() { fail stop(.Truncated, 0) }
     match b[0] {
-        5 => modern(b)?,
-        2 | 3 | 4 => legacy(b)?,
+        5 => modern(b, mut g)?,
+        2 | 3 | 4 => legacy(b, mut g)?,
         1 => fail stop(.Unsupported, 0),
         _ => fail stop(.BadMagic, 0),
     }
@@ -240,7 +244,7 @@ pub fn read_figure(bytes: [u8], name: str) -> Figure fails { bm.codec.CodecError
 }
 
 priv fn bare_figure(b: [u8], name: str) -> Figure fails { bm.codec.CodecError } {
-    match (try modern_figure(b, name)) {
+    match (try whole_figure(b, name)) {
         .Ok(f) => f,
         .Err(e) => legacy_figure(b, name) catch { bm.codec.CodecError { .. } => fail e },
     }

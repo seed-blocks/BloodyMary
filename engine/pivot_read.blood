@@ -88,42 +88,158 @@ priv fn joints_of(list: Vec<Segment>, at: u64) -> Map<u16, u32> fails { bm.codec
     index
 }
 
-/// `n` slots, each used once.
-priv fn permutation(mut r: std.bytes.Reader, n: u64) -> Vec<u16> fails { bm.codec.CodecError } {
+/// `n` numbers of two bytes.
+priv fn shorts_of(mut r: std.bytes.Reader, n: u64) -> Vec<u16> fails { bm.codec.CodecError } {
     if n > r.remaining() / 2 { fail cut(r) }
-    let seen = Vec.filled(n, false)
     let out: Vec<u16> = Vec.with_capacity(n)
-    for _ in 0..n {
-        let at = r.pos()
-        let v = u16_of(mut r)?
-        if v.to_u64() >= n || seen[v.to_u64()] { fail stop(.BadValue, at) }
-        seen[v.to_u64()] = true
-        out.push(v)
-    }
+    for _ in 0..n { out.push(u16_of(mut r)?) }
     out
 }
 
-/// The bytes from here to the absolute end that the file states.
-priv fn blob(mut r: std.bytes.Reader) -> Vec<u8> fails { bm.codec.CodecError } {
-    let at = r.pos()
-    let end = u64_of(mut r)?
-    // Some files point an empty image at its own pointer.
-    if end == at { return [] }
-    if end < r.pos() || end - r.pos() > r.remaining() { fail stop(.BadReference, at) }
-    bytes_of(mut r, end - r.pos())?
+// ---- damage ----
+
+// A file that is damaged in one place is still worth opening when the rest can be read for sure. So the reader
+// mends what leaves every other byte where it was: a picture that is lost, an order that is not one, a join that
+// holds nothing. Each repair is noted. Where the damage hides how long something is, the file is refused.
+
+/// Which way each damaged image pointer of a file is read: `false` for a pointer that is there and wrong, `true`
+/// for one that is not there at all. Nothing at the pointer tells the two apart, but only one of them lets the
+/// rest of the file be read to its end, so both are tried.
+priv struct Guess { absent: Vec<bool>, met: u64, first: u64 }
+
+/// More readings than this are not tried. They settle four damaged pointers whatever they are, and more when
+/// most are only wrong.
+priv const READINGS: u64 = 16
+
+/// The next reading, or false when all were tried.
+priv fn Guess.turn(mut g: Guess) -> bool {
+    while !g.absent.is_empty() && g.absent[g.absent.len() - 1] { g.absent.truncate(g.absent.len() - 1) }
+    if g.absent.is_empty() { return false }
+    let last = g.absent.len() - 1
+    g.absent[last] = true
+    true
 }
 
-/// True where a figure without polygons ends in its name, with no image pointer in between.
-priv fn ends_here(r: std.bytes.Reader) -> bool {
-    let q = r
-    let far = q
-    let .Some(end) = far.u64_le() else { return false }
-    if end <= r.pos() + r.remaining() { return false }
-    if q.u16_le() != .Some(0) { return false }
-    let .Some(n) = q.u8() else { return false }
-    let .Some(name) = q.take(n.to_u64()) else { return false }
-    for b in name { if b < 32 || b == 127 { return false } }
-    n > 0
+/// The bytes from here to the absolute end that the file states. A pointer that leads back, or out of the file,
+/// has lost its image, which is then empty.
+priv fn blob(mut r: std.bytes.Reader, mut g: Guess) -> Vec<u8> fails { bm.codec.CodecError } {
+    let at = r.pos()
+    let ahead = r
+    let end = ahead.u64_le() ?? 0
+    if end >= ahead.pos() && end - ahead.pos() <= ahead.remaining() {
+        let _ = u64_of(mut r)?
+        return bytes_of(mut r, end - r.pos())?
+    }
+    if g.met == 0 { g.first = at }
+    if g.met == g.absent.len() { g.absent.push(false) }
+    let absent = g.absent[g.met]
+    g.met += 1
+    if !absent { let _ = u64_of(mut r)? }
+    []
+}
+
+/// Reads a whole payload with `g`, again and again until one reading of its damaged pointers holds.
+priv fn whole_project(b: [u8]) -> Document fails { bm.codec.CodecError } {
+    let g = Guess { absent: [], met: 0, first: 0 }
+    let why = stop(.BadReference, 0)
+    for _ in 0..READINGS {
+        g.met = 0
+        match (try project_by(b, mut g)) {
+            .Ok(d) => {
+                if g.met == 0 { return d }
+                // Bytes behind the last field would hide that this reading went wrong.
+                if d.trailer.is_empty() {
+                    d.mended.push("${g.met} images whose place in the file is lost are left out")
+                    return d
+                }
+            }
+            .Err(e) => if g.met == 0 { fail e },
+        }
+        why = stop(.BadReference, g.first)
+        if !g.turn() { break }
+    }
+    fail why
+}
+
+/// The same for a figure without a name.
+priv fn whole_figure(b: [u8], name: str) -> Figure fails { bm.codec.CodecError } {
+    let g = Guess { absent: [], met: 0, first: 0 }
+    let why = stop(.BadReference, 0)
+    for _ in 0..READINGS {
+        g.met = 0
+        match (try modern_figure(b, name, mut g)) {
+            .Ok(f) => return f,
+            .Err(e) => if g.met == 0 { fail e },
+        }
+        why = stop(.BadReference, g.first)
+        if !g.turn() { break }
+    }
+    fail why
+}
+
+/// A list of slots from back to front in which each stands once: the first mention of each counts, and those
+/// that are missing come in front, in their own order. True when it had to be mended.
+priv fn mend_order(mut list: Vec<u16>) -> bool {
+    let n = list.len()
+    let seen = Vec.filled(n, false)
+    let out: Vec<u16> = Vec.with_capacity(n)
+    for v in list {
+        if v.to_u64() >= n || seen[v.to_u64()] { continue }
+        seen[v.to_u64()] = true
+        out.push(v)
+    }
+    if out.len() == n { return false }
+    for i in 0..n { if !seen[i] { out.push(i.to_u16()) } }
+    list = out
+    true
+}
+
+/// The place of each item from back to front, where each place is taken once. Otherwise the numbers still say
+/// which of two items lies in front, and equal ones keep the order of the file.
+priv fn mend_ranks(mut list: Vec<u16>) {
+    let n = list.len()
+    let seen = Vec.filled(n, false)
+    let good = true
+    for v in list {
+        if v.to_u64() >= n || seen[v.to_u64()] { good = false; break }
+        seen[v.to_u64()] = true
+    }
+    if good { return }
+    let sorted: Vec<(u16, u64)> = [(list[i], i) for i in 0..n]
+    sorted.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
+    for k in 0..n { list[sorted[k].1] = k.to_u16() }
+}
+
+/// The slot each object is joined to, or -1.
+priv fn holders(objects: Vec<Object>) -> Vec<i32> {
+    [if o.join is .Some(j) { j.slot.to_i32() } else { -1 } for o in objects]
+}
+
+/// Lets go of joins that name nothing, and of one join in each ring of figures that hold each other. A figure
+/// keeps its own place in the file, so it stands there. Answers how many were let go.
+priv fn mend_joins(d: Document, joints: Vec<Map<u16, u32>>, mut objects: Vec<Object>) -> u64 {
+    let gone: u64 = 0
+    for i in 0..objects.len() {
+        let .Some(j) = objects[i].join else { continue }
+        let known = j.slot.to_u64() < objects.len() && {
+            let k = objects[j.slot.to_u64()].figure.to_u64() - 1
+            j.joint == 0 || joints[k].contains(j.joint)
+        }
+        if !known { objects[i].join = .None; gone += 1 }
+    }
+    // 0 is not seen yet, otherwise the walk in which an object was seen.
+    let walk: Vec<u64> = Vec.filled(objects.len(), 0)
+    for i in 0..objects.len() {
+        let at = i
+        while walk[at] == 0 {
+            walk[at] = i + 1
+            let .Some(j) = objects[at].join else { break }
+            let up = j.slot.to_u64()
+            if walk[up] == i + 1 { objects[at].join = .None; gone += 1; break }
+            at = up
+        }
+    }
+    gone
 }
 
 priv fn glyph_of(mut r: std.bytes.Reader) -> Glyph fails { bm.codec.CodecError } {
@@ -179,7 +295,7 @@ priv fn text_of(mut r: std.bytes.Reader) -> Text fails { bm.codec.CodecError } {
 }
 
 /// A figure record. A `.stk` has it without the name.
-priv fn figure_of(mut r: std.bytes.Reader, named: bool) -> (Figure, Map<u16, u32>) fails { bm.codec.CodecError } {
+priv fn figure_of(mut r: std.bytes.Reader, named: bool, mut g: Guess) -> (Figure, Map<u16, u32>) fails { bm.codec.CodecError } {
     let flags = u8_of(mut r)?
     let at = r.pos()
     let n = u16_of(mut r)?.to_u64()
@@ -222,14 +338,12 @@ priv fn figure_of(mut r: std.bytes.Reader, named: bool) -> (Figure, Map<u16, u32
     let media_at = r.pos()
     if pictures {
         let count = u16_of(mut r)?.to_u64()
-        for i in 0..count {
+        for _ in 0..count {
             let ax = u32_of(mut r)?.to_i32()
             let ay = u32_of(mut r)?.to_i32()
             let bx = u32_of(mut r)?.to_i32()
             let by = u32_of(mut r)?.to_i32()
-            let last = named && i + 1 == count && !writes && flags & 0x50 == 0x10
-            let bytes: Vec<u8> = if last && ends_here(r) { [] } else { blob(mut r)? }
-            f.images.push(Picture { ax, ay, bx, by, bytes })
+            f.images.push(Picture { ax, ay, bx, by, bytes: blob(mut r, mut g)? })
         }
     }
     if writes {
@@ -254,7 +368,8 @@ priv fn figure_of(mut r: std.bytes.Reader, named: bool) -> (Figure, Map<u16, u32
         }
         f.polygons.push(move p)
     }
-    f.ranks = if flags & 0x10 != 0 { ranks_in_order(n + polygons) } else { permutation(mut r, n + polygons)? }
+    f.ranks = if flags & 0x10 != 0 { ranks_in_order(n + polygons) } else { shorts_of(mut r, n + polygons)? }
+    mend_ranks(mut f.ranks)
     if flags & 0x40 != 0 {
         let thickness = f32_of(mut r)?
         f.outline = .Some(Outline { thickness, ink: ink_of(mut r)? })
@@ -263,9 +378,9 @@ priv fn figure_of(mut r: std.bytes.Reader, named: bool) -> (Figure, Map<u16, u32
     (f, joints)
 }
 
-priv fn modern_figure(b: [u8], name: str) -> Figure fails { bm.codec.CodecError } {
+priv fn modern_figure(b: [u8], name: str, mut g: Guess) -> Figure fails { bm.codec.CodecError } {
     let r = std.bytes.Reader.new(b)
-    let (f, _) = figure_of(mut r, false)?
+    let (f, _) = figure_of(mut r, false, mut g)?
     if r.remaining() > 0 { fail stop(.TrailingBytes, r.pos()) }
     f.name = name.clone()
     f
@@ -278,11 +393,11 @@ priv fn side_of(mut r: std.bytes.Reader) -> u32 fails { bm.codec.CodecError } {
     v
 }
 
-priv fn background_of(mut r: std.bytes.Reader) -> Background fails { bm.codec.CodecError } {
+priv fn background_of(mut r: std.bytes.Reader, mut g: Guess) -> Background fails { bm.codec.CodecError } {
     let at = r.pos()
     let kind = u8_of(mut r)?
     let fill = match kind {
-        0 | 1 => Fill.Image { bytes: blob(mut r)? },
+        0 | 1 => Fill.Image { bytes: blob(mut r, mut g)? },
         2 => Fill.Solid { color: u32_of(mut r)? },
         3 | 4 => {
             let from_color = u32_of(mut r)?
@@ -343,59 +458,52 @@ priv fn object_of(mut r: std.bytes.Reader, d: Document) -> Object fails { bm.cod
     Object { id, figure, scale, color, transparency, mirror, angles, x, y, lengths, bends, join }
 }
 
-/// The slot each object is joined to, or -1.
-priv fn holders(objects: Vec<Object>) -> Vec<i32> {
-    [if o.join is .Some(j) { j.slot.to_i32() } else { -1 } for o in objects]
-}
-
-/// Joins must name an object of the key and one of its joints, and form trees.
-priv fn check_joins(
-    d: Document, joints: Vec<Map<u16, u32>>, objects: Vec<Object>, at: u64,
-) fails { bm.codec.CodecError } {
-    let any = false
-    for o in objects {
-        let .Some(j) = o.join else { continue }
-        any = true
-        if j.slot.to_u64() >= objects.len() { fail stop(.BadReference, at) }
-        let k = figure_index(d, objects[j.slot.to_u64()].figure, at)?
-        if j.joint != 0 && !joints[k].contains(j.joint) { fail stop(.BadReference, at) }
-    }
-    if any && bm.check.parents_first(holders(objects)).is_err() { fail stop(.Cycle, at) }
-}
-
-/// Gives the second and later users of an id in one key the lowest ids the file does not use.
-/// The same repeat gets the same id in every key.
+/// Figures that share an id in one key are told apart, because the id is what ties a figure to itself in the next
+/// key. The figures of one id are followed by their type and by their turn among those of that type. The first
+/// one met keeps the id, and the others get new ones above all that the file uses.
 priv fn part_twins(mut d: Document) {
+    let twins: Set<u32> = Set.new()
     let used: Set<u32> = Set.new()
-    let twins = false
+    let top: u32 = 0
     for k in d.keys {
         let here: Set<u32> = Set.new()
         for o in k.objects {
-            if !here.insert(o.id) { twins = true }
+            if !here.insert(o.id) { let _ = twins.insert(o.id) }
             let _ = used.insert(o.id)
+            top = std.num.max(top, o.id)
         }
     }
-    if !twins { return }
-    let fresh: Map<u64, u32> = Map.new()
-    let next: u32 = 1
+    if twins.is_empty() { return }
+    d.mended.push("${twins.len()} ids that several figures share are told apart")
+    // An id, a type and a turn, and the id that stands for them.
+    let own: Map<(u32, u32), u32> = Map.new()
+    let kept: Set<u32> = Set.new()
     for k in mut d.keys {
-        let count: Map<u32, u32> = Map.new()
+        let turns: Map<(u32, u16), u32> = Map.new()
         for o in mut k.objects {
-            let id = o.id
-            let n = count.lookup(id) ?? 0
-            count.insert(id, n + 1)
-            if n == 0 { continue }
-            let which = id.to_u64() << 32 | n.to_u64()
-            if fresh.lookup(which) is .Some(v) { o.id = v; continue }
-            while used.contains(next) { next += 1 }
-            let _ = used.insert(next)
-            fresh.insert(which, next)
-            o.id = next
+            if !twins.contains(o.id) { continue }
+            let turn = turns.lookup((o.id, o.figure)) ?? 0
+            turns.insert((o.id, o.figure), turn + 1)
+            // A key holds 65535 figures at most, so the turn fits beside the type.
+            let who = (o.id, o.figure.to_u32() << 16 | turn)
+            if own.lookup(who) is .Some(id) { o.id = id; continue }
+            if kept.insert(o.id) { own.insert(who, o.id); continue }
+            // Past the largest number it goes on from 0.
+            top = if top == 0xffffffff { 0 } else { top + 1 }
+            while used.contains(top) { top = if top == 0xffffffff { 0 } else { top + 1 } }
+            let _ = used.insert(top)
+            own.insert(who, top)
+            o.id = top
         }
     }
 }
 
-priv fn modern(b: [u8]) -> Document fails { bm.codec.CodecError } {
+priv fn mend_note(mut d: Document, loose: u64, stirred: u64) {
+    if loose > 0 { d.mended.push("$loose joins that hold nothing are let go") }
+    if stirred > 0 { d.mended.push("the drawing order of $stirred keys is not complete, so missing figures lie in front") }
+}
+
+priv fn modern(b: [u8], mut g: Guess) -> Document fails { bm.codec.CodecError } {
     let r = std.bytes.Reader.new(b)
     let _ = u8_of(mut r)?
     let width = side_of(mut r)?
@@ -403,19 +511,20 @@ priv fn modern(b: [u8]) -> Document fails { bm.codec.CodecError } {
     let slots_at = r.pos()
     let slots = u16_of(mut r)?
     if slots < 1 { fail stop(.BadValue, slots_at) }
-    for _ in 1..slots { d.backgrounds.push(background_of(mut r)?) }
+    for _ in 1..slots { d.backgrounds.push(background_of(mut r, mut g)?) }
     let kinds_at = r.pos()
     let kinds = u16_of(mut r)?
     if kinds < 2 { fail stop(.BadValue, kinds_at) }
     let joints: Vec<Map<u16, u32>> = [joints_of(d.figures[0].segments, 0)?]
     for _ in 2..kinds {
-        let (f, j) = figure_of(mut r, true)?
+        let (f, j) = figure_of(mut r, true, mut g)?
         d.figures.push(move f)
         joints.push(move j)
     }
     let keys_at = r.pos()
     let keys = u32_of(mut r)?.to_u64()
     if keys > MAX_KEYS { fail stop(.CountLimit, keys_at) }
+    let (loose, stirred) = (0u64, 0u64)
     for _ in 0..keys {
         let k = Keyframe { duration: u16_of(mut r)? }
         k.mix = u8_of(mut r)?
@@ -425,8 +534,9 @@ priv fn modern(b: [u8]) -> Document fails { bm.codec.CodecError } {
         if k.background >= slots || k.second >= slots { fail stop(.BadReference, at) }
         let count = u16_of(mut r)?.to_u64()
         for _ in 0..count { k.objects.push(object_of(mut r, d)?) }
-        check_joins(d, joints, k.objects, at)?
-        k.order = permutation(mut r, count)?
+        loose += mend_joins(d, joints, mut k.objects)
+        k.order = shorts_of(mut r, count)?
+        if mend_order(mut k.order) { stirred += 1 }
         if u8_of(mut r)? == 0 {
             let x = f32_of(mut r)?
             let y = f32_of(mut r)?
@@ -435,6 +545,7 @@ priv fn modern(b: [u8]) -> Document fails { bm.codec.CodecError } {
         }
         d.keys.push(move k)
     }
+    mend_note(mut d, loose, stirred)
     let fps_at = r.pos()
     d.fps = u32_of(mut r)?
     if d.fps < 1 || d.fps > 1000 { fail stop(.BadValue, fps_at) }
