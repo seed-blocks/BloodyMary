@@ -253,3 +253,41 @@ test "a version that was removed never comes back as something else" {
         }
     }
 }
+
+test "add and rm look at the library only when they have its lock" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        let dir = t.path().clone()
+        defer std.r#test.TempDir.close(move t) ?? ()
+        let lib = "$dir/lib"
+        put("$dir/dip.json", "{\"motions\":[{\"id\":\"dip\",\"duration\":4,\"keys\":[]}]}")?
+        // A lock file that a dead process left behind locks nothing.
+        put("$lib/.lib.lock", "")?
+        for removing in [false, true] {
+            if removing { put("$lib/items/dip/@1.json", "{}")? }
+            let lock = std.sys.Fs.lock_path("$lib/lib")?
+            scope {
+                let work = fork {
+                    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+                        let got: Result<(), bmcli.Failure> = if removing {
+                            try bmcli.shelf.remove(bmcli.LibRemove { id: "dip", lib: .Some(lib.clone()), global: false })
+                        } else {
+                            try bmcli.shelf.add(bmcli.LibAdd { file: "$dir/dip.json", name: .None, about: .None, json: false, lib: .Some(lib.clone()), global: false })
+                        }
+                        got.is_ok()
+                    }
+                }
+                // Nobody else gets the lock meanwhile. This also gives the other thread time to get to it.
+                let second: Result<std.sys.Fs.Lock, std.sys.IoError> = try std.sys.Fs.lock_path_within("$lib/lib", std.time.millis(300))
+                let shared = match move second { .Ok(l) => { std.sys.Fs.Lock.release(move l); true }, .Err(_) => false }
+                // Another process puts something there while this one waits.
+                let (name, text) = if removing { ("@2", "{}") } else { ("@1", "{\"paths\":[{\"id\":\"dip\",\"d\":\"M0 0\"}]}") }
+                let wrote: Result<(), std.sys.IoError> = try put("$lib/items/dip/$name.json", text)
+                std.sys.Fs.Lock.release(move lock)
+                let worked = work.join_ok()
+                assert !shared && wrote.is_ok() && worked == removing
+            }
+            assert bmcli.library.versions(lib, "dip")?.len() == (if removing { 0 } else { 1 })
+        }
+    }
+}

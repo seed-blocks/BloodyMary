@@ -371,12 +371,6 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
             fail bmcli.failure(bmcli.INVALID, "duplicate_id", "two things in ${a.file} are named \"${p.id}\"; keep the file as one item with --name")
         }
         let kind = bm.pack.kind(p.value)
-        let old = versions_in(folder, p.id)?
-        if a.name.is_none() && !old.is_empty() {
-            let f = version_in(folder, p.id, old[old.len() - 1])?
-            let had = bm.pack.kind(std.json.Value.parse(f.text) ?? std.json.Value.Null)
-            if had != kind { fail bmcli.failure(bmcli.INVALID, "duplicate_id", "\"${p.id}\" is a $kind here and a $had in the library; choose a name with --name") }
-        }
         let files: Map<str, Vec<u8>> = Map.new()
         let to: Map<str, str> = Map.new()
         let blobs: Vec<Vec<u8>> = []
@@ -395,6 +389,16 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
     }
     let lock = alone(folder)?
     defer std.sys.Fs.Lock.release(move lock)
+    // What the library has is looked at only now, when no other `bm` can change it.
+    if a.name.is_none() {
+        for (id, kind, _, _) in ready {
+            let old = versions_in(folder, id)?
+            if old.is_empty() { continue }
+            let f = version_in(folder, id, old[old.len() - 1])?
+            let had = bm.pack.kind(std.json.Value.parse(f.text) ?? std.json.Value.Null)
+            if had != kind { fail bmcli.failure(bmcli.INVALID, "duplicate_id", "\"$id\" is a $kind here and a $had in the library; choose a name with --name") }
+        }
+    }
     let out: Vec<Stored> = []
     for (id, kind, body, blobs) in ready {
         let total = body.len()
@@ -456,10 +460,13 @@ priv fn keep(folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Fai
 pub fn remove(a: bmcli.LibRemove) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let r = wanted(a.id)?
     let folder = target(a.lib, a.global, ".")?
-    let gone = [v for v in versions_in(folder, r.id)? if r.version == 0 || v == r.version]
-    if gone.is_empty() { fail bmcli.failure(bmcli.INVALID, "unknown_ref", "$folder has no \"${a.id}\"") }
+    let nothing = bmcli.failure(bmcli.INVALID, "unknown_ref", "$folder has no \"${a.id}\"")
+    // A lock would make the folder.
+    if !(std.sys.Fs.exists(folder) catch { e => fail io("read $folder", e) }) { fail nothing }
     let lock = alone(folder)?
     defer std.sys.Fs.Lock.release(move lock)
+    let gone = [v for v in versions_in(folder, r.id)? if r.version == 0 || v == r.version]
+    if gone.is_empty() { fail nothing }
     let dir = bmcli.library.item_dir(folder, r.id)
     for v in gone { solid(folder, "items/${r.id}/@$v.json")? }
     let top = bmcli.library.highest(folder, r.id) catch { e => fail io("read the library", e) }
