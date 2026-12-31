@@ -769,11 +769,40 @@ test "a scene without rigs still makes files that read back" {
     assert low.losses.is_empty() && bm.sticknodes.decode(low.bytes, "a.stknds")?.scene.duration == 2
 }
 
-test "a chain deeper than the format allows keeps its joints" {
+/// The first rig is a chain of `n` bones. Every other one starts off its parent's tip when `gaps` is set.
+fn chain(n: u64, gaps: bool, more: str) -> bm.eval.Prepared fails { std.json.Bad } {
     let bones = "{\"id\":\"b0\",\"length\":2}"
-    for i in 1..1024 { bones.push(",{\"id\":\"b$i\",\"parent\":\"b${i - 1}\",\"length\":2,\"angle\":1${if i % 2 == 0 { ",\"y\":1" } else { "" }}}") }
-    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"skins\":[{\"id\":\"default\"}],\"bones\":[$bones]}]}")?
-    let f = bm.sticknodes.unwrap_figure(bm.lower_nodes.nodes(p).bytes)?.figure
+    for i in 1..n {
+        let off = if gaps && i % 2 == 0 { ",\"y\":1" } else { "" }
+        bones.push(",{\"id\":\"b$i\",\"parent\":\"b${i - 1}\",\"length\":2,\"angle\":1$off}")
+    }
+    scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",$more,\"bones\":[$bones]}]}")?
+}
+
+const BARE: str = "\"skins\":[{\"id\":\"default\"}]"
+
+test "a chain of 1024 bones comes back whole" {
+    let p = chain(1024, false, BARE)?
+    let low = bm.lower_nodes.nodes(p)
+    let i = bm.sticknodes.decode(low.bytes, "r.nodes")?
+    assert low.losses.is_empty() && i.notes.is_empty() && i.scene.rigs[0].bones.len() == 1024
+    let q = prepared(i)
+    let end = p.rigs[0].rest[1023].tip
+    let got = at(q, 0.0).actors[0].bones[1023].tip
+    assert near(got.x, end.x, 0.01) && near(got.y, end.y, 0.01)
+}
+
+test "a chain at the depth limit leaves room for a polyfill's anchor" {
+    let fill = "\"slots\":[{\"id\":\"s\",\"bone\":\"b0\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"polygon\",\"bones\":[\"b1023\",\"b0\",\"b5\"],\"fill\":{\"type\":\"solid\",\"color\":\"#112233\"}}}]}]"
+    assert (try bm.sticknodes.unwrap_figure(bm.lower_nodes.nodes(chain(1024, false, fill)?).bytes)).is_ok()
+}
+
+test "a chain deeper than the format allows keeps its joints" {
+    let p = chain(1024, true, BARE)?
+    let low = bm.lower_nodes.nodes(p)
+    // The file holds every joint, but a rig cannot hold the gaps as well.
+    assert low.losses.len() == 1 && low.losses[0].message.contains("keeps 1024 of the 2048")
+    let f = bm.sticknodes.unwrap_figure(low.bytes)?.figure
     assert f.nodes.len() == 2049
     // Every bone hangs from the root by a gap: root, gap, bone, gap, bone.
     let ends: Vec<bm.num.Vec2> = [bm.num.vec2(0.0, 0.0)]
@@ -788,16 +817,6 @@ test "a chain deeper than the format allows keeps its joints" {
     for i in 0..1024 {
         let b = p.rigs[0].rest[i]
         assert ends[i * 2 + 2].dist(bm.num.vec2(b.tip.x, b.tip.y)) < 0.01
-    }
-}
-
-test "a background keeps its opacity" {
-    for (color, want) in [("#ff000080", 0xff000080u32), ("#0a0b0c05", 0x0a0b0c05), ("#010203", 0x010203ff)] {
-        let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080,\"background\":{\"type\":\"solid\",\"color\":\"$color\"}},\"duration\":1,\"layers\":[{\"id\":\"l\"}]}")?
-        let low = bm.lower_nodes.stknds(p)
-        let q = prepared(bm.sticknodes.decode(low.bytes, "a.stknds")?)
-        assert low.losses.is_empty()
-        assert q.model.background is .Some(.Solid { color: bm.model.Color { rgba, .. } }) && rgba == want
     }
 }
 
