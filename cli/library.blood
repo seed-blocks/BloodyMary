@@ -334,7 +334,18 @@ pub struct Opened {
     merged: Option<bm.pack.Merged>
     /// Bytes of packs and assets that came from the library.
     bytes: u64
+    /// The way back from what the short fields became.
+    trail: bm.studio.Trail
 }
+
+/// Turns the pointer of a note on the scene into the file and the place where that part was written.
+pub fn Opened.trace(o: Opened, mut x: bm.check.Note) {
+    if o.merged is .Some(m) { m.trace(mut x) }
+    back(o.trail, mut x)
+}
+
+/// The same for a note on the scene file itself as it was written out.
+priv fn back(trail: bm.studio.Trail, mut x: bm.check.Note) { if x.file.is_empty() { x.path = trail.back(x.path) } }
 
 priv fn bad_json(path: str, why: str) -> bmcli.Failure { bmcli.failure(bmcli.INVALID, "bad_json", "$path: $why") }
 
@@ -345,51 +356,64 @@ pub fn open(path: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.P
 
 /// The same for the text that `path` holds or is about to hold.
 pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
-    if bm.studio.wanted(text) {
-        // A text that is no JSON is told of where it always was.
-        if (try std.json.Value.parse(text)) is .Ok(v) {
-            let e = bm.studio.expand(v)
-            if e.notes.errors > 0 { return Opened { scene: .None, notes: e.notes.items, files: bm.check.Assets.none(), merged: .None, bytes: 0 } }
-            let o = open_plain(path, e.value.encode(), lib)?
-            for x in mut o.notes { x.path = written_at(x.path, e.ahead) }
-            if o.scene is .Some(s) { let own = s.clone(); bm.studio.arrange(mut own); o.scene = .Some(own) }
-            return o
+    // A text that is no JSON is told of where it always was.
+    if bm.studio.wanted(text) && (try std.json.Value.parse(text)) is .Ok(v) && bm.studio.short(v) {
+        let e = bm.studio.expand(v)
+        if e.notes.errors > 0 { return broken(e.notes.items, 0) }
+        let full = e.value.encode()
+        let voice = bmcli.voice.takes(path, full)?
+        let o = if bm.pack.wanted(full) { joined(path, e.value.clone(), voice, e.trail, lib)? } else {
+            let got = bm.beats.read_value_with(e.value, voice) catch { x => fail bad_json(path, "${e.trail.back(x.path)}: ${x.message}") }
+            let notes = got.notes
+            for x in mut notes { back(e.trail, mut x) }
+            filled(Opened { scene: got.scene, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0, trail: e.trail.clone() }, path)
         }
+        let notes = e.notes.items.clone()
+        for x in o.notes { notes.push(x.clone()) }
+        if o.scene is .Some(s) {
+            let own = s.clone()
+            let (trail, more) = bm.studio.arrange(mut own, e)
+            for x in more { notes.push(x.clone()) }
+            o.trail = trail
+            o.scene = .Some(own)
+        }
+        o.notes = notes
+        return o
     }
-    open_plain(path, text, lib)?
-}
-
-/// Where the scene file has the layer that a pointer means, without the `ahead` ones that a place put before them.
-priv fn written_at(at: str, ahead: u64) -> str {
-    if ahead == 0 || !at.starts_with("/layers/") { return at.clone() }
-    let rest = at[8..].clone()
-    let end = rest.find("/") ?? rest.len()
-    let n = std.num.parse_u64(rest[..end].clone()) ?? 0
-    if n < ahead { "/place" } else { "/layers/${n - ahead}${rest[end..]}" }
-}
-
-priv fn open_plain(path: str, text: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let voice = bmcli.voice.takes(path, text)?
     if !bm.pack.wanted(text) {
         let got = bm.beats.read_with(text, voice) catch { e => fail bad_json(path, if e.path.is_empty() { e.message } else { "${e.path}: ${e.message}" }) }
-        return filled(Opened { scene: got.scene, notes: got.notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0 }, path)
+        return filled(Opened { scene: got.scene, notes: got.notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0, trail: bm.studio.Trail.none() }, path)
     }
     let value = std.json.Value.parse(text) catch { e => fail bad_json(path, e.format_in(std.bytes.of_str(text))) }
+    joined(path, move value, voice, bm.studio.Trail.none(), lib)?
+}
+
+/// What is left of a scene that cannot be read.
+priv fn broken(move notes: Vec<bm.check.Note>, bytes: u64) -> Opened {
+    Opened { scene: .None, notes, files: bm.check.Assets.none(), merged: .None, bytes, trail: bm.studio.Trail.none() }
+}
+
+/// A scene with the packs that it uses.
+priv fn joined(
+    path: str, move value: std.json.Value, move voice: bm.voice.Takes, trail: bm.studio.Trail, lib: Option<str>,
+) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let g = gather(path, move value, lib)
     let m = bm.pack.merge(g.sources, g.asked, mut g.notes)
-    if g.notes.errors > 0 {
-        return Opened { scene: .None, notes: g.notes.items, files: bm.check.Assets.none(), merged: .None, bytes: g.bytes }
-    }
+    let notes = g.notes.items
+    // These are on the files as they were read.
+    for x in mut notes { back(trail, mut x) }
+    if g.notes.errors > 0 { return broken(notes, g.bytes) }
     let got = bm.beats.read_value_with(m.value, voice) catch {
         e => {
             let at = bm.check.Note { level: .Error, code: .OutOfRange, path: e.path.clone(), message: "", hint: "" }
             m.trace(mut at)
+            back(trail, mut at)
             fail bad_json(if at.file.is_empty() { path } else { at.file }, "${at.path}: ${e.message}")
         }
     }
-    let notes = g.notes.items
-    for x in got.notes { let y = x.clone(); m.trace(mut y); notes.push(y) }
-    filled(Opened { scene: got.scene, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .Some(m), bytes: g.bytes }, path)
+    for x in got.notes { let y = x.clone(); m.trace(mut y); back(trail, mut y); notes.push(y) }
+    filled(Opened { scene: got.scene, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .Some(m), bytes: g.bytes, trail: trail.clone() }, path)
 }
 
 /// Reads the assets. A file that cannot be read is left out, and has a note with every other problem.
@@ -408,7 +432,7 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
                 level: .Error, code: .BadAsset, path: "/assets/$i/path", message: "a link takes \"${a.path}\" out of the folder of its pack",
                 hint: "put the file itself there",
             }
-            if o.merged is .Some(m) { m.trace(mut x) }
+            o.trace(mut x)
             o.notes.push(x)
             continue
         }

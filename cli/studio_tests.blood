@@ -1,0 +1,100 @@
+/// Scenes with short fields, as the commands read them.
+namespace bmcli.studio_tests
+
+const HEAD: str = "\"canvas\":{\"width\":320,\"height\":180},\"duration\":60"
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// The code, file and place of each note.
+fn told(path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
+    let c = bmcli.command.checked(bmcli.library.open(path, .Some("/lib"))?)
+    ["${x.code.text()} ${x.file}${x.path}" for x in c.notes]
+}
+
+/// The place that a scene which does not even decode is told of.
+fn stopped(path: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    match (try bmcli.library.open(path, .Some("/lib"))) { .Ok(_) => "", .Err(e) => e.message }
+}
+
+test "notes of the check name the lines of the file, with packs and without" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty } {
+        put("/w/pack.json", "{\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}]}]}")?
+        for use in ["", "\"use\":[\"./pack.json\"],"] {
+            put("/w/s.json", "{$use$HEAD,\"place\":\"meadow\",\"layers\":[{\"id\":\"l\",\"opacity\":2}],\"rigs\":[{\"id\":\"q\",\"bones\":[{\"id\":\"b\",\"length\":-1}]}]}")?
+            assert std.text.join(told("/w/s.json")?, "; ") == "out_of_range /layers/0/opacity; out_of_range /rigs/0/bones/0/length; unknown_ref /rigs/0/skins"
+            put("/w/s.json", "{$use$HEAD,\"place\":\"meadow\",\"layers\":[{\"id\":\"l\",\"opaque\":2}]}")?
+            assert stopped("/w/s.json") == "/w/s.json: /layers/0: in \"opaque\": expected a known field"
+        }
+    }
+}
+
+test "a ball that is hidden while it flies stays hidden" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty } {
+        put("/w/s.json", "{$HEAD,\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0},{\"t\":30,\"visible\":false}],\"flights\":[{\"start\":10,\"to\":{\"x\":200},\"duration\":40}]}]}")?
+        let .Some(s) = bmcli.library.open("/w/s.json", .None)?.scene else { assert false; return }
+        assert s.actors[0].keys.any({ k => k.t == 30 && k.visible == .Some(false) })
+        assert std.text.join(told("/w/s.json")?, "; ") == ""
+    }
+}
+
+/// The zooms with which the shots of a scene begin.
+fn zooms(text: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure, std.sys.IoError } {
+    put("/w/s.json", "{$HEAD,\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}],$text}")?
+    let .Some(s) = bmcli.library.open("/w/s.json", .None)?.scene else { return "no scene" }
+    let .Some(c) = s.camera else { return "no camera" }
+    std.text.join(["${x.start}:${x.zoom}" for x in c.shots], " ")
+}
+
+test "a shot of the camera stays where a named one starts too, and is checked as it was written" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty } {
+        let wide = "{\"type\":\"wide\",\"zoom\":3,\"start\""
+        assert zooms("\"camera\":{\"shots\":[{\"start\":0,\"zoom\":2},{\"start\":30,\"zoom\":4}]},\"shots\":[$wide:0},$wide:9}]")? == "0:2.0 9:3.0 30:4.0"
+        assert std.text.join(told("/w/s.json")?, "; ") == "duplicate_key /shots/0"
+        assert zooms("\"camera\":{\"shots\":[{\"start\":5},{\"start\":5},{\"start\":2},{\"start\":900}]},\"shots\":[$wide:3},$wide:3}]")? == "3:3.0 5:1.0 5:1.0 2:1.0 900:1.0"
+        assert std.text.join(told("/w/s.json")?, "; ") == "duplicate_key /shots/0; duplicate_key /camera/shots/1/start; key_order /camera/shots/2/start"
+    }
+}
+
+test "a scene with short fields is a pack too, and a pack can name a look and a font of the program" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture } {
+        let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":9}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"text\",\"asset\":\"f\",\"text\":\"Hi\",\"size\":9,\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}}}]}]}"
+        put("/w/pack.json", "{$HEAD,\"place\":\"meadow\",\"look\":\"ink\",\"words\":[{\"text\":\"x\"}],\"layers\":[{\"id\":\"l\",\"look\":\"ink\"}],\"rigs\":[$rig],\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"lib:round\"}]}")?
+        put("/w/s.json", "{\"use\":[\"./pack.json\"],$HEAD,\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\"}]}")?
+        assert std.text.join(told("/w/s.json")?, "; ") == ""
+        let .Some(s) = bmcli.library.open("/w/s.json", .None)?.scene else { assert false; return }
+        assert s.layers.len() == 1 && s.layers[0].look.is_some()
+        bmcli.shelf.add(bmcli.LibAdd { file: "/w/pack.json", name: .None, about: .None, json: false, lib: .Some("/lib"), global: false })?
+        assert std.sys.Fs.read_text("/lib/items/r/@1.json")?.contains("lib:round")
+        put("/w/s.json", "{\"use\":[\"lib:r\"],$HEAD,\"place\":\"meadow\",\"actors\":[{\"id\":\"a\",\"rig\":\"r\"}]}")?
+        assert std.text.join(told("/w/s.json")?, "; ") == ""
+    }
+}
+
+test "a bundle of a scene with short fields and packs is the same film" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture } {
+        put("/w/s.json", "{\"use\":[\"lib:stick\"],$HEAD,\"beats\":{\"go\":10},\"rigs\":[{\"id\":\"kid\",\"extends\":\"stick\",\"scale\":0.5}],\"actors\":[{\"id\":\"k\",\"rig\":\"kid\",\"size\":90},{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0},{\"t\":30,\"visible\":false}],\"flights\":[{\"start\":\"go\",\"by\":\"k\",\"to\":{\"x\":200},\"duration\":40}]}],\"camera\":{\"shots\":[{\"start\":20}]},\"shots\":[{\"type\":\"wide\"}],\"words\":[{\"text\":\"Hi\",\"start\":\"go\"}]}")?
+        assert std.text.join(told("/w/s.json")?, "; ") == ""
+        bmcli.shelf.bundle(bmcli.Bundle { scene: "/w/s.json", out: "/b.json", json: false, lib: .None })?
+        assert std.text.join(told("/b.json")?, "; ") == ""
+        let (.Some(a), .Some(b)) = (bmcli.library.open("/w/s.json", .None)?.scene, bmcli.library.open("/b.json", .None)?.scene) else { assert false; return }
+        for i in 0..a.actors.len() { assert std.json.encode(a.actors[i]) == std.json.encode(b.actors[i]) }
+        assert b.camera is .Some(c) && c.shots.len() == 2 && c.shots[1].start == 20
+    }
+}
+
+test "a patch is told of the lines of the file, and what it writes keeps its short fields" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty } {
+        let text = "{$HEAD,\"place\":\"meadow\",\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}]}"
+        put("/w/s.json", text)?
+        for (path, value, note) in [("/layers/0/opacity", "2", "/layers/0/opacity"), ("/actors/0/facing", "\"lef\"", "/actors/0/facing"), ("/fight", "{\"between\":[\"a\",\"c\"],\"blows\":[]}", "/fight/between")] {
+            let refused = try bmcli.patch.change("/w/s.json", std.json.Value.parse("[{\"op\":\"add\",\"path\":\"$path\",\"value\":$value}]")?, false, .None)
+            assert refused is .Err(e) && !e.notes.is_empty() && e.notes[0].path == note
+            assert std.sys.Fs.read_text("/w/s.json")? == text
+        }
+        let _ = bmcli.patch.change("/w/s.json", std.json.Value.parse("[{\"op\":\"replace\",\"path\":\"/place\",\"value\":\"street\"}]")?, false, .None)?
+        assert std.sys.Fs.read_text("/w/s.json")?.contains("\"place\":\"street\"") && std.sys.Fs.read_text("/w/s.json")?.len() < 200
+    }
+}

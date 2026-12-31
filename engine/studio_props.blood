@@ -64,30 +64,39 @@ priv fn thing_color(o: std.json.Value, kind: str) -> str { text_of(o, "color", m
 priv fn prop_height(kind: str) -> f64 { match kind { "goal" => 123.0, "ball" => 40.0, "bottle" => 91.0, "gift" => 78.0, "laptop" => 57.0, "bulb" => 68.0, "chair" => 144.0, "table" => 96.0, "book" => 52.0, "phone" => 48.0, "cup" => 30.0, "balloon" => 206.0, "flower" => 80.0, "sword" => 215.0, "staff" => 220.0, "umbrella" => 160.0, _ => 60.0 } }
 
 /// An actor that is a thing: `{"id", "prop": "bottle", "size": 300}`. It stands on the ground, upright.
-fn Stage.thing(mut s: Stage, a: std.json.Value, at: str, actors: Vec<std.json.Value>) -> std.json.Value {
+fn Stage.thing(mut s: Stage, a: std.json.Value, index: u64, actors: Vec<std.json.Value>) -> std.json.Value {
+    let at = "/actors/$index"
     let p = field(a, "prop")
     let o = if p.as_str() is .Some(k) { json("{'as':${quoted(k)}}") } else { p }
     let kind = text_of(o, "as")
-    known(mut s, kind, PROPS.to_vec(), at, "prop")
     let out = without(without(a, "prop"), "size")
-    if s.notes.errors > 0 { return out }
+    if !s.pay(6000.0, "$at/prop") { return out }
     let name = "prop_${text_of(a, "id")}"
     let high = prop_height(kind)
     // A thing in the hand starts a little behind it, and a ball turns about its middle.
     let foot: f64 = match kind { "book" => 26.0, "phone" | "staff" | "sword" | "umbrella" | "flower" => -6.0, "ball" => 20.0, _ => 0.0 }
     s.rigs.push("{'id':${quoted(name)},'bones':[{'id':'b','angle':${if kind == "book" { "0" } else { "-90" }}}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','x':${num(if kind == "book" { -16.0 } else { -foot })},'parts':[${std.text.join(prop_parts(kind, thing_color(o, kind)), ",")}]}},{'slot':'a','name':'top','shape':{'type':'point','x':${num(high - foot)},'y':0}}]}]}")
+    s.stamp("$at/prop")
+    s.trail.made("$at/rig", "$at/prop")
     let keys = list_of(out, "keys")
-    if keys.is_empty() { keys.push(json("{'t':0}")) }
+    if keys.is_empty() { keys.push(json("{'t':0}")); s.marks[index].push(Mark { at: at.clone() }) }
     let k = keys[0].clone()
     let scale = num_of(a, "size", 0.3 * s.height) / high
-    if field(k, "x").is_null() { k = with(k, "x", .from_f64((s.width / 2.0).round())) }
-    if field(k, "y").is_null() { k = with(k, "y", .from_f64((s.ground - foot * scale).round())) }
-    if field(k, "scale").is_null() { k = with(k, "scale", .from_f64((scale * 1000.0).round() / 1000.0)) }
-    s.cast.push(Who { id: text_of(a, "id"), rig: name.clone(), x: num_of(k, "x", 0.0), y: num_of(k, "y", 0.0), size: scale * high, left: false, beast: true, face: "b", eyes: (0.0, 0.0), palette: Map.new() })
+    if free(k, keys, "x") { k = with(k, "x", .from_f64((s.width / 2.0).round())) }
+    if free(k, keys, "y") { k = with(k, "y", .from_f64((s.ground - foot * scale).round())) }
+    if free(k, keys, "scale") { s.trail.made("$at/keys/0/scale", if field(a, "size").is_null() { at } else { "$at/size" }); k = with(k, "scale", .from_f64((scale * 1000.0).round() / 1000.0)) }
+    s.cast.push(Who { id: text_of(a, "id"), rig: name.clone(), x: at_first(k, keys, "x"), y: at_first(k, keys, "y"), size: scale * high, left: false, beast: true, face: "b", eyes: (0.0, 0.0), palette: Map.new() })
     keys[0] = k
     let flights = list_of(a, "flights")
+    // Its own place on the ground counts more than the foot that it is laid before.
+    let said = list_of(a, "keys")
+    let (free, before) = ((said.is_empty() || !starts_with(said, "x"), said.is_empty() || !starts_with(said, "y")), keys.len())
     out = without(out, "flights")
-    for i in 0..flights.len() { s.fly(flights[i], i, "$at/flights/$i", scale * high, actors, mut keys) }
+    for i in 0..flights.len() {
+        s.fly(flights[i], i, "$at/flights/$i", scale * high, actors, free, before, mut keys)
+        s.stamp("$at/flights/$i")
+        while s.marks[index].len() < keys.len() { s.marks[index].push(Mark { at: "$at/flights/$i", flight: i.to_i64() }) }
+    }
     out = with(with(out, "rig", .Str(name)), "keys", list_from(keys))
     if field(out, "layer").is_null() { out = with(out, "layer", .Str("stage")) }
     // A thing has the light of the people round it.
@@ -99,12 +108,11 @@ fn Stage.thing(mut s: Stage, a: std.json.Value, at: str, actors: Vec<std.json.Va
 fn Stage.holding(mut s: Stage, id: str, layer: str, what: std.json.Value, at: str) {
     let o = if what.as_str() is .Some(k) { json("{'as':${quoted(k)}}") } else { what.clone() }
     let kind = text_of(o, "as")
-    known(mut s, kind, PROPS.to_vec(), at, "holds")
-    if s.notes.errors > 0 { return }
+    if !s.pay(6000.0, "$at/holds") { return }
     let color = thing_color(o, kind)
     let name = "${id}_$kind"
-    s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${std.text.join(prop_parts(kind, color), ",")}]}},{'slot':'a','name':'tip','shape':{'type':'point','x':150,'y':0}}]}]}")
-    s.actors.push("{'id':${quoted(name)},'rig':${quoted(name)},'layer':'$layer','attach':{'actor':${quoted(id)},'point':'hand_l','under':'fingers_l'},'keys':[{'t':0}]}")
+    s.rigs.push("{'id':${quoted(name)},'bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${std.text.join(prop_parts(kind, color), ",")}]}},{'slot':'a','name':'tip','shape':{'type':'point','x':150,'y':0}}]}]}")
+    s.actors.push("{'id':${quoted(name)},'rig':${quoted(name)},'layer':${quoted(layer)},'attach':{'actor':${quoted(id)},'point':'hand_l','under':'fingers_l'},'keys':[{'t':0}]}")
 }
 
 /// Where somebody stands at last, by the keys and the moves that the scene gives.
@@ -117,10 +125,15 @@ priv fn Stage.goes_to(s: Stage, a: std.json.Value) -> f64 {
 
 /// One flight of a thing: `{"start", "by", "to": {"x", "y"}, "height", "duration", "spin", "bounces"}`. It goes as thrown things do,
 /// and hops on when it comes down on the ground.
-priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f64, actors: Vec<std.json.Value>, mut keys: Vec<std.json.Value>) {
-    if f is .Object { keys: names, .. } { for i in 0..names.len() { known(mut s, names[i], ["start", "by", "to", "height", "duration", "spin", "bounces"].to_vec(), at, names[i]) } }
+priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f64, actors: Vec<std.json.Value>, free: (bool, bool), before: u64, mut keys: Vec<std.json.Value>) {
     let floor = s.ground - size / 2.0
     let by = text_of(f, "by")
+    if !by.is_empty() && !actors.any({ a => text_of(a, "id") == by }) {
+        let ids = bm.check.Names.new()
+        for a in actors { let _ = ids.intern(text_of(a, "id")) }
+        s.notes.err(.UnknownRef, "$at/by", "there is no actor \"$by\"", ids.near(by))
+        return
+    }
     if !by.is_empty() && index == 0 {
         // It lies where a foot can reach it.
         for a in actors {
@@ -128,13 +141,21 @@ priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f6
             let to = field(f, "to")
             let from = s.goes_to(a)
             let side: f64 = if num_of(to, "x", from + 1.0) >= from { if text_of(a, "facing") == "left" && num_of(to, "x", from) == from { -1.0 } else { 1.0 } } else { -1.0 }
-            keys[0] = with(with(keys[0], "x", .from_f64((from + side * (0.19 * num_of(a, "size", 0.6 * s.height) + size * 0.4)).round())), "y", .from_f64(floor.round()))
+            if free.0 { let k = with(keys[0], "x", .from_f64((from + side * (0.19 * num_of(a, "size", 0.6 * s.height) + size * 0.4)).round())); keys[0] = k }
+            if free.1 { let k = with(keys[0], "y", .from_f64(floor.round())); keys[0] = k }
         }
     }
     let start = field(f, "start")
     if start.is_null() { start = .from_i64(0) }
     let (x, y, turned) = (0.0f64, 0.0f64, 0.0f64)
-    for k in keys { x = num_of(k, "x", x); y = num_of(k, "y", y); turned = num_of(k, "rotation", turned) }
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        // A key that the scene has for later says nothing of where it is now.
+        if start.as_f64() is .Some(now) && field(k, "t").as_f64() is .Some(then) && then > now && i < before { continue }
+        x = num_of(k, "x", x)
+        y = num_of(k, "y", y)
+        turned = num_of(k, "rotation", turned)
+    }
     let to = field(f, "to")
     let (tx, ty) = (num_of(to, "x", x), num_of(to, "y", floor))
     let high = bm.num.max(num_of(f, "height", bm.num.max(0.12 * s.height, 0.25 * bm.num.abs(tx - x))), 1.0)
@@ -142,7 +163,14 @@ priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f6
     let top = bm.num.min(y, ty) - high
     let (up, down) = (bm.num.sqrt0(y - top), bm.num.sqrt0(ty - top))
     let pull = 0.0021 * s.height * (24.0 / s.fps) * (24.0 / s.fps)
-    let long = bm.num.clamp(num_of(f, "duration", (up + down) / bm.num.sqrt0(pull / 2.0)), 2.0, 600.0)
+    let long = num_of(f, "duration", bm.num.clamp((up + down) / bm.num.sqrt0(pull / 2.0), 2.0, 600.0))
+    let hops: i64 = if bm.num.abs(ty - floor) < 2.0 { field(f, "bounces").as_i64() ?? 2 } else { 0 }
+    // How long it is in the air each time, before any of it is made.
+    let first = bm.num.min(high, ty - top) * 0.3
+    let lasts: Vec<f64> = [bm.num.max(4.0, 2.0 * bm.num.sqrt0(2.0 * first * std.f64.pow(0.3, i.to_f64()) / pull)) for i in 0..hops]
+    let ticks = long
+    for d in lasts { ticks += d }
+    if !s.pay(600.0 + 60.0 * ticks, at) { return }
     let spin = num_of(f, "spin", 1.0) * 360.0 * (if tx >= x { 1.0 } else { -1.0 })
     let peak = long * up / (up + down)
     let put: fn(f64, f64, f64, f64) -> std.json.Value = { t, x, y, r => json("{'dt':${t.round().to_i64()},'x':${num(x)},'y':${num(y)},'rotation':${num(r)}}") }
@@ -150,10 +178,8 @@ priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f6
     let t: f64 = 2.0
     while t < long { let v = (t - peak) / peak; list.push(put(t, bm.num.lerp(x, tx, t / long), top + (y - top) * v * v, turned + spin * t / long)); t += 2.0 }
     list.push(put(long, tx, ty, turned + spin))
-    let hops: i64 = if bm.num.abs(ty - floor) < 2.0 { field(f, "bounces").as_i64() ?? 2 } else { 0 }
-    let (h, dx, at_t, turn) = (bm.num.min(high, ty - top) * 0.3, (tx - x) * 0.3, long.round(), turned + spin)
-    for _ in 0..std.num.min(hops, 6) {
-        let d = bm.num.max(4.0, 2.0 * bm.num.sqrt0(2.0 * h / pull))
+    let (h, dx, at_t, turn) = (first, (tx - x) * 0.3, long.round(), turned + spin)
+    for d in lasts {
         let t: f64 = 2.0
         while t < d { let v = 2.0 * t / d - 1.0; list.push(put(at_t + t, tx + dx * t / d, ty - h * (1.0 - v * v), turn + 0.3 * spin * t / d)); t += 2.0 }
         at_t = (at_t + d).round()

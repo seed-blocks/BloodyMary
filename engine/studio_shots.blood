@@ -14,6 +14,13 @@ priv fn Stage.framing(s: Stage, w: Who, kind: str) -> (f64, f64, f64) {
     (bm.num.clamp(bm.num.min(s.height, s.width * 0.9) / (share * size), 1.0, 12.0), side * dx * size, dy * size)
 }
 
+/// Notes somebody whom the recipes do not know.
+priv fn Stage.missing(mut s: Stage, id: str, at: str) {
+    let ids = bm.check.Names.new()
+    for w in s.cast { let _ = ids.intern(w.id) }
+    s.notes.err(.UnknownRef, at.clone(), "there is no actor \"$id\" with a cast or a size", ids.near(id))
+}
+
 priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str {
     // A whole animal is seen, and its head goes up and down.
     if w.face.is_empty() { return "{'actor':${quoted(w.id)},'x':0,'y':${num(-0.52 * w.size)}$more}" }
@@ -21,7 +28,8 @@ priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str {
 }
 
 /// Frames of light and dark lines that run out from the middle, for an actor pinned to `on`.
-priv fn Stage.burst(mut s: Stage, id: str, layer: str, on: str, bone: str, start: std.json.Value, ticks: i64, inner: f64, color: str, count: u64, back: str, look: str = "") {
+priv fn Stage.burst(mut s: Stage, at: str, id: str, layer: str, on: str, bone: str, start: std.json.Value, ticks: i64, inner: f64, color: str, count: u64, back: str, look: str = "") {
+    if !s.pay(120.0 * count.to_f64() + 25.0 * ticks.to_f64() + 900.0, at) { return }
     let far = 1.25 * bm.num.hypot(s.width, s.height)
     let d = ""
     for i in 0..count {
@@ -83,7 +91,8 @@ priv fn hold_blow(start: std.json.Value, ticks: i64, on: str, mut actors: Vec<st
             if slow > 0.0 {
                 if field(acts[k], "duration").is_null() { acts[k] = with(acts[k], "duration", .from_i64((slow * lasts(text_of(acts[k], "type"))).round().to_i64())) }
             } else if ticks > 0 && field(acts[k], "stop").is_null() && strikes(text_of(acts[k], "type")) {
-                acts[k] = with(with(acts[k], "stop", .from_i64(ticks)), "stops", json("[${quoted(on)}]"))
+                acts[k] = with(acts[k], "stop", .from_i64(ticks))
+                if field(acts[k], "stops").is_null() { acts[k] = with(acts[k], "stops", json("[${quoted(on)}]")) }
             }
         }
         if !acts.is_empty() { actors[i] = with(actors[i], "actions", list_from(acts)) }
@@ -97,11 +106,12 @@ priv fn lasts(kind: str) -> f64 {
     match kind { "slash" => 36.0, "thrust" => 32.0, "punch" => 26.0, "kick" => 29.0, "slam" => 58.0, "jump" => 48.0, "dash" => 32.0, "fall" => 27.0, "hit" => 27.0, "draw" => 34.0, _ => 36.0 }
 }
 
-priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec<std.json.Value>) {
-    let at = "/shots/$index"
+priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut actors: Vec<std.json.Value>) {
     let kind = text_of(shot, "type")
-    known(mut s, kind, SHOTS.to_vec(), at, "type")
-    if shot is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["type", "start", "on", "over", "with", "duration", "zoom", "strength", "material", "color", "by", "of", "side", "frame", "x", "y", "to"].to_vec(), at, keys[i]) } }
+    // What `hold_blow` looks through counts too.
+    let acts: u64 = 0
+    for a in actors { if a.get_view("actions") is .Some(.List { items }) { acts += items.len() } }
+    if !s.pay(9000.0 + 60.0 * acts.to_f64(), at) { return }
     let start = field(shot, "start")
     if start.is_null() { start = .from_i64(0) }
     let on = text_of(shot, "on")
@@ -109,11 +119,7 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
     if on.is_empty() && !both.is_empty() { on = both[0].clone() }
     let needs = kind != "wide" && kind != "rush" && kind != "slow"
     let who = s.find(on)
-    if who.is_none() && (needs || !on.is_empty()) {
-        let ids = bm.check.Names.new()
-        for w in s.cast { let _ = ids.intern(w.id) }
-        s.notes.err(.UnknownRef, "$at/on", if on.is_empty() { "this shot is of somebody" } else { "there is no actor \"$on\" with a cast or a size" }, ids.near(on))
-    }
+    if who.is_none() && !on.is_empty() { s.missing(on, "$at/on") } else if who.is_none() && needs { s.notes.err(.UnknownRef, "$at/on", "this shot is of somebody", "say who with \"on\"") }
     if s.notes.errors > 0 { return }
     let w = who ?? Who { id: "", rig: "", x: s.width / 2.0, y: s.ground, size: s.height * 0.6, left: false, beast: false, face: "", eyes: (0.0, 0.0), palette: Map.new() }
     let long = s.ticks(30.0)
@@ -168,7 +174,9 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
         "over_shoulder" => {
             // The one that is looked at stands off the middle, and the other fills the near edge.
             let (z, dx, dy) = s.framing(w, "medium")
-            let over = s.find(text_of(shot, "over"))
+            let behind = text_of(shot, "over")
+            let over = s.find(behind)
+            if !behind.is_empty() && over.is_none() { s.missing(behind, "$at/over"); return }
             let side: f64 = if over is .Some(o) { if o.x > w.x { 1.0 } else { -1.0 } } else if w.left { -1.0 } else { 1.0 }
             let gap = if over is .Some(o) { bm.num.abs(o.x - w.x) } else { s.width * 0.3 }
             let zoom = num_of(shot, "zoom", bm.num.min(z, s.width / (bm.num.max(gap, 1.0) * 1.12)))
@@ -192,8 +200,8 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
                 let (a, b) = (s.ticks(2.0), s.ticks(4.0))
                 s.ensure("shot_back", false)
                 let own = ",'look':'none'"
-                s.burst("${id}_a", "shot_back", w.id, chest, start, a, 90.0 * unit, "#0c0a12", 56, "#fbfaf5", own.replace("'none'", "{'style':'none'}"))
-                s.burst("${id}_b", "shot_back", w.id, chest, json(later(start, a).replace("'", "\"")), b - a, 110.0 * unit, "#fbfaf5", 60, "#0c0a12", own.replace("'none'", "{'style':'none'}"))
+                s.burst(at, "${id}_a", "shot_back", w.id, chest, start, a, 90.0 * unit, "#0c0a12", 56, "#fbfaf5", own.replace("'none'", "{'style':'none'}"))
+                s.burst(at, "${id}_b", "shot_back", w.id, chest, json(later(start, a).replace("'", "\"")), b - a, 110.0 * unit, "#fbfaf5", 60, "#0c0a12", own.replace("'none'", "{'style':'none'}"))
                 for (n, from, ticks, ink, edge) in [(0u64, 0i64, a, "#000000", "#fbfaf5"), (1, a, b - a, "#ffffff", "#0c0a12")] {
                     s.effects.push("{'id':'shot_${id}_ink_$n','layer':'stage','start':${later(start, from)},'duration':$ticks,'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'tint','color':'$ink','mix':1,'blend':'threshold'}}}")
                     s.effects.push("{'id':'shot_${id}_edge_$n','layer':'stage','start':${later(start, from)},'duration':$ticks,'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'outline','color':'${if n == 0 { "#0c0a12" } else { "#fbfaf5" }}','width':${num(2.4 * unit)}}}}")
@@ -202,10 +210,9 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
                 s.star("${id}_star", w.id, chest, start, b + 2, 66.0 * unit * bm.num.sqrt0(k), color)
             } else { s.star("${id}_star", w.id, chest, start, s.ticks(5.0), 70.0 * unit * bm.num.sqrt0(k), "#fff3c4") }
             s.ensure("shot_front", true)
-            s.burst("${id}_lines", "shot_front", w.id, chest, json(later(start, if k >= 1.0 { s.ticks(4.0) } else { 0 }).replace("'", "\"")), s.ticks(5.0 + 5.0 * k), 230.0 * unit, "#ffffffb8", 46, "")
+            s.burst(at, "${id}_lines", "shot_front", w.id, chest, json(later(start, if k >= 1.0 { s.ticks(4.0) } else { 0 }).replace("'", "\"")), s.ticks(5.0 + 5.0 * k), 230.0 * unit, "#ffffffb8", 46, "")
             s.effects.push("{'id':'shot_${id}_ring','layer':'shot_front','start':${later(start, 0)},'duration':${s.ticks(24.0)},'target':$hit,'kind':{'type':'emitter','emitters':[{'burst':1,'delay':${s.ticks(3.0)},'life':[13,13],'speed':[0,0],'size':[${num(60.0 * unit)},${num(620.0 * unit * k)}],'colors':['#ffffff'],'look':'ring','opacity':0.85}]}}")
             let material = text_of(shot, "material", if k >= 1.0 { "stone" } else { "sparks" })
-            known(mut s, material, MATERIALS.to_vec(), at, "material")
             s.pieces(id, material, hit, start, k, s.ground)
             s.motion.push("{'type':'impact','start':${later(start, 0)},'duration':${s.ticks(10.0 + 8.0 * k)},'strength':${num(bm.num.min(2.0, 0.75 * k))}}")
             s.motion.push("{'type':'pulse','start':${later(start, 0)},'duration':${s.ticks(9.0)},'zoom':${num(0.09 * k)}}")
@@ -213,7 +220,7 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
         }
         "speed_lines" => {
             s.ensure("shot_front", true)
-            s.burst(id, "shot_front", w.id, chest, start, long, 250.0 * unit, text_of(shot, "color", "#ffffffa8"), 52, "")
+            s.burst(at, id, "shot_front", w.id, chest, start, long, 250.0 * unit, text_of(shot, "color", "#ffffffa8"), 52, "")
         }
         "rush" => {
             // Nothing is left of the place but its speed.
@@ -234,10 +241,15 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
             s.actors[s.actors.len() - 1] = s.actors[s.actors.len() - 1].replace("'visible':true,'slots':{'c':{}},'bones':{}}", "'visible':true,'x':${num(if way < 0.0 { 0.0 } else { -2.0 * ww })}}").replace("'visible':false}]}", "'visible':false,'x':${num(if way < 0.0 { -2.0 * ww } else { 0.0 })}}]}")
         }
         "smear" => s.effects.push("{'id':'shot_$id','layer':'stage','start':${later(start, 0)},'duration':$long,'target':{'actor':${quoted(w.id)}},'kind':{'type':'echo','copies':5,'every':1,'opacity':${num(bm.num.min(0.9, 0.42 * k))}}}"),
-        "slow" => hold_blow(json("\"${text_of(shot, "of")}.\""), 0, "", mut actors, bm.num.clamp(num_of(shot, "by", 2.0), 1.0, 6.0)),
+        "slow" => {
+            let of = text_of(shot, "of")
+            let ids = bm.check.Names.new()
+            for a in actors { for x in list_of(a, "actions") { let _ = ids.intern(text_of(x, "id")) } }
+            if of.is_empty() || !ids.index.contains(of) { s.notes.err(.UnknownRef, "$at/of", "there is no action \"$of\" to play slowly", ids.near(of)); return }
+            hold_blow(json("\"${text_of(shot, "of")}.\""), 0, "", mut actors, num_of(shot, "by", 2.0))
+        }
         "debris" => {
             let material = text_of(shot, "material", "stone")
-            known(mut s, material, MATERIALS.to_vec(), at, "material")
             s.pieces(id, material, "{'actor':${quoted(w.id)},'bone':'$chest'}", start, k, s.ground)
         }
         _ => s.eyes(id, [w.id.clone()].to_vec(), both, start, long, at),
