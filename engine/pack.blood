@@ -13,8 +13,9 @@ const FOLDERS: u64 = 3
 const PATHS: u64 = 5
 const MOTIONS: u64 = 6
 
-/// JSON values that a merge may copy. Each use of a pack and each variant of a rig is a copy.
-const MAX_COPIED: u64 = 4000000
+/// Bytes of JSON that a merge may make, about 64 MB. Each use of a pack, each variant of a rig and each
+/// rig that performs a motion is a copy.
+const MAX_COPIED: u64 = 67108864
 pub const MAX_FILES: u64 = 256
 
 /// One file, as read.
@@ -251,24 +252,24 @@ priv fn with(v: std.json.Value, name: str, move to: std.json.Value) -> std.json.
     .Object { keys: names, values: move out }
 }
 
-/// How many values a copy of `v` makes.
+/// What a copy of `v` costs in bytes. Small values cost more than their text, as they do in memory.
 priv fn weight(v: std.json.Value) -> u64 {
-    let sum: u64 = 1
+    let sum: u64 = 8
     match v {
+        .Str { value } => { sum += value.len() }
         .List { items } => { for i in 0..items.len() { sum += weight(items[i]) } }
-        .Object { values, .. } => { for i in 0..values.len() { sum += weight(values[i]) } }
+        .Object { keys, values } => { for i in 0..keys.len() { sum += keys[i].len() + weight(values[i]) } }
         _ => {}
     }
     sum
 }
 
-/// Takes the cost of a copy, or says once that there have been too many.
-fn pay(mut left: u64, v: std.json.Value, file: str, at: str, mut n: bm.check.Notes) -> bool {
+/// Takes the cost of a copy before it is made, or says once that there have been too many.
+priv fn pay(mut left: u64, cost: u64, file: str, at: str, mut n: bm.check.Notes) -> bool {
     if left == 0 { return false }
-    let w = weight(v)
-    if w < left { left -= w; return true }
+    if cost < left { left -= cost; return true }
     left = 0
-    say(mut n, file, .OutOfRange, at, "the packs and variants come to more than $MAX_COPIED values", "name only what the scene needs, as in {\"from\": .., \"rigs\": [\"cat\"]}")
+    say(mut n, file, .OutOfRange, at, "the packs, variants and motions come to more than 64 MB", "name only what the scene needs, as in {\"from\": .., \"rigs\": [\"cat\"]}")
     false
 }
 
@@ -397,18 +398,19 @@ priv fn known_fields(s: Source, fields: Vec<str>, mut n: bm.check.Notes) {
 /// Merges the files into the first one. `asked` holds the `uses` of each. When `n` gets an error, the
 /// result is of no use.
 pub fn merge(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut n: bm.check.Notes) -> Merged {
-    finish(sources, stock(sources, asked, mut n), mut n)
+    let left = MAX_COPIED
+    let shelf = stock(sources, asked, mut left, mut n)
+    finish(sources, shelf, mut left, mut n)
 }
 
 /// All that the first file holds.
-priv fn stock(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut n: bm.check.Notes) -> Shelf {
+priv fn stock(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut left: u64, mut n: bm.check.Notes) -> Shelf {
     let state: Vec<u8> = Vec.filled(sources.len(), 0)
     let order: Vec<u64> = []
     visit(0, sources, mut state, mut order, mut n)
     let fields: Vec<str> = []
     if sources.len() > 1 { fields = scene_fields() }
     let shelves: Vec<Shelf> = [Shelf { items: [], index: Map.new() } for _ in sources]
-    let left = MAX_COPIED
     for k in order {
         let s = sources[k]
         if k > 0 { known_fields(s, fields, mut n) }
@@ -420,7 +422,7 @@ priv fn stock(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut n: bm.check.Notes)
             let from = shelves[s.links[i].to_u64()]
             let take = picked(from, u, s.name, mut n)
             for j in 0..from.items.len() {
-                if !take[j] || !pay(mut left, from.items[j].body, s.name, u.at, mut n) { continue }
+                if !take[j] || !pay(mut left, weight(from.items[j].body), s.name, u.at, mut n) { continue }
                 shelf.join(moved(from.items[j], from, u.prefix, u.yields), sources, s.name, u.at, mut n)
             }
         }
@@ -473,11 +475,12 @@ pub fn inside(root: str, path: str) -> bool {
     !std.path.is_abs(rest) && rest != ".." && !rest.starts_with("../")
 }
 
-priv fn finish(sources: Vec<Source>, shelf: Shelf, mut n: bm.check.Notes) -> Merged {
+priv fn finish(sources: Vec<Source>, shelf: Shelf, mut left: u64, mut n: bm.check.Notes) -> Merged {
     let scene = sources[0].value
     let keep = needed(scene, shelf)
     let out = Merged { value: .Null, places: Map.new(), files: Map.new() }
     let motions: Vec<u64> = [i for i in 0..keep.len() if keep[i] && shelf.items[i].kind == MOTIONS]
+    let moves: Vec<Motion> = [Motion.of(shelf.items[i].clone()) for i in motions]
     let fit: Vec<bool> = Vec.filled(motions.len(), false)
     let lists: Vec<Option<std.json.Value>> = []
     for kind in 0..KINDS.len() {
@@ -491,7 +494,7 @@ priv fn finish(sources: Vec<Source>, shelf: Shelf, mut n: bm.check.Notes) -> Mer
                 let here = if kind == BEATS { "/beats/${bm.check.esc(x.id)}" } else { "/${KINDS[kind]}/${values.len()}" }
                 if kind == RIGS {
                     let made = x.clone()
-                    for k in 0..motions.len() { if perform(mut made, shelf.items[motions[k]], sources, mut n) { fit[k] = true } }
+                    perform(mut made, moves, mut fit, sources, mut left, mut n)
                     out.mark(made, here, sources)
                     values.push(made.body.clone())
                     continue
@@ -506,7 +509,7 @@ priv fn finish(sources: Vec<Source>, shelf: Shelf, mut n: bm.check.Notes) -> Mer
     }
     for k in 0..motions.len() {
         let x = shelf.items[motions[k]]
-        if fit[k] { continue }
+        if fit[k] || left == 0 { continue }
         n.warn(.UnknownRef, x.at.clone(), "no rig here can perform motion \"${x.id}\"", "it needs a rig with \"roles\" and without a clip of that name")
         n.items[n.items.len() - 1].file = sources[x.source].name.clone()
     }
@@ -586,7 +589,8 @@ pub fn kind(pack: std.json.Value) -> str {
 /// with `whole`, one pack of all of them. The layers and beats of a pack stay in it, and those of a
 /// scene do not.
 pub fn parts(sources: Vec<Source>, asked: Vec<Vec<Use>>, whole: bool, mut n: bm.check.Notes) -> Vec<Part> {
-    let shelf = stock(sources, asked, mut n)
+    let left = MAX_COPIED
+    let shelf = stock(sources, asked, mut left, mut n)
     if n.errors > 0 { return [] }
     let scene = sources[0].value.get_view("canvas").is_some()
     let used: Set<str> = Set.new()
