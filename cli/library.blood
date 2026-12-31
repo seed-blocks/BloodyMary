@@ -309,6 +309,8 @@ priv fn link(
 
 /// The most bytes that the files of one scene have together: an hour of stereo with 24 bits is a little less.
 pub const ALL_BYTES: u64 = 1073741824
+/// How many times `most` can be read from files: copies are kept once, but each has to be read to be known for one.
+const READS: u64 = 2
 
 /// The name of a content in the library, and what tells two contents apart.
 pub fn hash(bytes: [u8]) -> str {
@@ -321,6 +323,8 @@ pub fn hash(bytes: [u8]) -> str {
 /// Reads the assets of one scene, each content once, and no more than fits in memory together.
 pub struct Reader {
     bytes: u64 = 0
+    /// Bytes read from files, with those that turned out to be copies.
+    read: u64 = 0
     samples: u64 = 0
     most: u64 = ALL_BYTES
     budget: bm.check.Budget = bm.check.Budget {}
@@ -370,7 +374,11 @@ pub fn Reader.raw(mut r: Reader, id: str, f: bm.pack.File, kind: str) -> Got nee
     } else {
         let .Ok(s) = try std.sys.Fs.stat(real) else { return .Bytes { bytes: [] } }
         if s.len > r.most { return r.large() }
-        if move (try std.sys.Fs.read_regular_bounded(real, r.most)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
+        if s.len > r.most * READS - r.read {
+            return .Large { why: "with this one, over ${r.most * READS} bytes would be read from files, copies counted", hint: "name one file for all that show or play the same" }
+        }
+        r.read += s.len
+        if move (try std.sys.Fs.read_regular_bounded(real, s.len)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
     }
     if bytes.is_empty() { return .Bytes { bytes } }
     // What a copy holds is there already, in a file or in the scene itself.
@@ -534,6 +542,18 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
         o.files.files.insert(a.id.clone(), ready)
     }
     // Those that have the content of another come when all others are there.
+    for x in share(list, refused, mut o.files) {
+        let y = x.clone()
+        o.trace(mut y)
+        o.notes.push(y)
+    }
+    o
+}
+
+/// Leads each asset with the content of another to that one. Answers with what is wrong with the others; `refused`
+/// is what was said of assets that have files. A scene and what goes into the library are held to the same.
+pub fn share(list: Vec<bm.spec.Asset>, refused: Map<str, (bm.check.Code, str, str)>, mut files: bm.check.Assets) -> Vec<bm.check.Note> {
+    let out: Vec<bm.check.Note> = []
     for i in 0..list.len() {
         let .Some(id) = bm.pack.shared(list[i].path) else { continue }
         let (code, message, hint) = (bm.check.Code.OutOfRange, "", "")
@@ -549,14 +569,12 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
             .Some(k) if list[k].kind != list[i].kind => { message = "asset \"$id\" is of another type"; hint = "give this one the type of that, or a file" }
             .Some(_) => {
                 if refused.lookup(id) is .Some((c, m, h)) { code = c; message = m; hint = h }
-                else { o.files.same.insert(list[i].id.clone(), o.files.same.lookup(id) ?? id); continue }
+                else { files.same.insert(list[i].id.clone(), files.same.lookup(id) ?? id); continue }
             }
         }
-        let x = bm.check.Note { level: .Error, code, path: "/assets/$i/path", message, hint }
-        o.trace(mut x)
-        o.notes.push(x)
+        out.push(bm.check.Note { level: .Error, code, path: "/assets/$i/path", message, hint })
     }
-    o
+    out
 }
 
 test "what the library says of a character's skins is true" {

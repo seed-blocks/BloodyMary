@@ -494,3 +494,44 @@ test "data that several assets hold counts once, whatever it is called" {
         assert r.raw("q", bm.pack.File { path: inline(picture(5), "image/x"), root: "" }, "") is .Same { .. }
     }
 }
+
+test "copies of one file are charged for what is read, before it is read" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bm-copies")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        for i in 0..10u64 { std.sys.Fs.write("$root/$i.png", Vec.filled(1000, 7u8))? }
+        let r = bmcli.library.Reader { most: 2000 }
+        let kinds: Vec<str> = []
+        for i in 0..10u64 {
+            kinds.push(match r.raw("a$i", bm.pack.File { path: "$root/$i.png", root: "" }, "") { .Bytes { .. } => "read", .Same { .. } => "same", .Large { .. } => "large", .Outside => "outside" })
+        }
+        // Twice what may be kept can be read, and no more, although only one of them is kept.
+        assert kinds == ["read", "same", "same", "same", "large", "large", "large", "large", "large", "large"]
+        // A name of a file that was read costs nothing.
+        assert r.raw("b", bm.pack.File { path: "$root/2.png", root: "" }, "") is .Same { .. }
+    }
+}
+
+/// Three assets, two of which lead to others. `kind` is the type of the second.
+fn led(first: str, kind: str) -> str {
+    "{\"assets\":[{\"id\":\"a\",\"type\":\"image\",\"path\":\"${inline(picture(3), "image/png")}\"},{\"id\":\"b\",\"type\":\"$kind\",\"path\":\"asset:a\"},{\"id\":\"c\",\"type\":\"image\",\"path\":\"asset:$first\"}]}"
+}
+
+/// The first note that `add` refuses a file with.
+fn refusal(file: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    try { add(file, .Some("it"))?; "kept" } catch { x => if x.notes.is_empty() { x.message } else { "${x.notes[0].code.text()} ${x.notes[0].path}" } }
+}
+
+test "what add refuses of shared content is what loading refuses" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/work/far.json", led("b", "image"))?
+        put("/work/odd.json", led("a", "audio"))?
+        put("/work/near.json", led("a", "image"))?
+        assert refusal("/work/far.json") == "out_of_range /assets/2/path"
+        assert refusal("/work/odd.json") == "out_of_range /assets/1/path"
+        assert refusal("/work/near.json") == "kept"
+        put("/work/s.json", "{\"use\":[{\"from\":\"lib:it\",\"assets\":[\"c\",\"b\"]}],$REST}")?
+        assert [x.message.clone() for x in check("/work/s.json")?.notes if x.level is .Error].is_empty()
+    }
+}
