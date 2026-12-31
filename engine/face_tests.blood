@@ -203,3 +203,32 @@ test "a clip can tell the eyes where to look, until the actor's own key does" {
     let quiet = play("{\"t\":0,\"x\":400,\"y\":560}")?
     for t in 36..46u64 { assert lid(p, t.to_f64()) <= lid(quiet, t.to_f64()) + 0.001 }
 }
+
+/// How far the head and the mouth of the first actor go out of line at a tick, at most, between two ticks of a scene.
+fn jolt(p: bm.eval.Prepared, from: u64, to: u64) -> f64 {
+    let rig = p.model.rigs[0]
+    let worst: f64 = 0.0
+    for bone in ["head", "face", "mouth"] {
+        let b = (rig.bone_names.find_index({ n => n == bone }) ?? 0).to_i32()
+        let way = [bm.eval.corner(rig, shown(p, 0, t.to_f64()), b) for t in from..to]
+        for i in 2..way.len() { worst = bm.num.max(worst, bm.num.hypot(way[i].x - 2.0 * way[i - 1].x + way[i - 2].x, way[i].y - 2.0 * way[i - 1].y + way[i - 2].y)) }
+    }
+    worst
+}
+
+test "a head turns no faster than a neck can when what it looks at leaps, and still gets there" {
+    // From low on one side to high on the other in one tick, thrown past the eyes, and gone to nothing.
+    for way in ["{\"t\":0,\"x\":560,\"y\":760},{\"t\":39,\"x\":560,\"y\":760,\"ease\":\"hold\"},{\"t\":40,\"x\":330,\"y\":330}",
+        "{\"t\":0,\"x\":480,\"y\":640},{\"t\":38,\"x\":480,\"y\":640},{\"t\":40,\"x\":330,\"y\":420}",
+        "{\"t\":0,\"x\":560,\"y\":760},{\"t\":39,\"x\":560,\"y\":760,\"ease\":\"hold\"},{\"t\":40,\"x\":330,\"y\":330,\"scale\":0,\"visible\":false}"] {
+        let other = ",{\"id\":\"b\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[$way]}"
+        let p = play("{\"t\":0,\"x\":400,\"y\":560,\"alive\":false,\"gaze\":{\"actor\":\"b\"}}", other)?
+        let most = jolt(p, 30, 70)
+        if most >= 12.0 { let _ = dbg("$most $way"); assert false }
+        let to = bm.eval.head_of(p, 1, 80.0)
+        assert miss(p, 0, 80.0, to.x, to.y) < 2.0
+        // The head has come round to the other side by then.
+        let f = p.model.rigs[0].bone_names.find_index({ n => n == "face" }) ?? 0
+        assert shown(p, 0, 30.0).bones[f].m.x.z * shown(p, 0, 80.0).bones[f].m.x.z < 0.0
+    }
+}
