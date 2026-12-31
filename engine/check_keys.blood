@@ -19,6 +19,7 @@ pub fn Track.put(
 ) {
     let key = bm.model.ChannelKey {
         t: w.t, v: bm.num.Val.check(v) ?? 0.0, ease: w.ease, exact: w.exact, curve: w.curve,
+        goal: prop is .IkX | .IkY,
     }
     let id = ChannelId { prop, target }
     if k.index.lookup(id) is .Some(i) {
@@ -152,6 +153,21 @@ priv fn skin_set(mut n: Notes, rn: RigNames, mut rig: bm.model.Rig, skins: Vec<s
     (rig.skin_sets.len() - 1).to_u32()
 }
 
+priv fn turn_number(x: f64) -> str {
+    if x == x.round() { "${x.to_i64()}" } else { std.json.encode(x) }
+}
+
+/// Author-written headings are unwrapped. Point out a possible seam
+/// crossing without silently turning a deliberate long arc into a short one.
+priv fn long_turn(mut n: Notes, from: f64, to: f64, at: str) {
+    let delta = to - from
+    if bm.num.abs(delta) <= 180.0 { return }
+    let whole = (delta / 360.0).round() * 360.0
+    if bm.num.abs(delta - whole) < 0.00000001 { return }
+    n.warn(.OutOfRange, "$at/turn", "the figure turns more than half a circle between these keys",
+        "for the shorter way, write ${turn_number(to - whole)} instead of ${turn_number(to)}")
+}
+
 /// Expands sparse keys, and the named poses in them, into one channel per property.
 priv fn compile_keys(
     mut n: Notes, keys: Vec<bm.spec.Key>, r: bm.spec.Rig, scope: Scope, mut rn: RigNames,
@@ -159,13 +175,20 @@ priv fn compile_keys(
 ) -> Vec<bm.model.Channel> {
     let k = Track.new()
     let last: i64 = -1
+    let heading: Option<f64> = .None
     for i in 0..keys.len() {
         let key = keys[i]
         let at = "$base/keys/$i"
         if n.wait(key.t, "$at/t") { continue }
         if key.t < last { n.err(.KeyOrder, "$at/t", "tick ${key.t} comes after tick $last", "sort the keys by t") }
         last = key.t
-        let w = n.timing(key.t, key.ease, key.curve, key.turn, at)
+        let w = n.timing(key.t, key.ease, key.curve, if key.turn is .Exact { .Exact } else { .Shortest }, at)
+        if key.turn is .Degrees(a) {
+            if r.turnaround.is_none() { n.err(.OutOfRange, "$at/turn", "a turn in degrees needs a rig with turnaround") }
+            k.opt(mut n, .Turn, 0, w, .Some(a), .Angle, at, "turn")
+            if n.errors == 0 && heading is .Some(from) { long_turn(mut n, from, a, at) }
+            heading = .Some(a)
+        }
         k.opt(mut n, .X, 0, w, key.x, .Coord, at, "x")
         k.opt(mut n, .Y, 0, w, key.y, .Coord, at, "y")
         k.opt(mut n, .Rotation, 0, w, key.rotation, .Angle, at, "rotation")
@@ -286,6 +309,7 @@ priv fn point_ref(mut n: Notes, rig: bm.model.Rig, rn: RigNames, id: str, at: st
 
 priv fn compile_actors(
     mut n: Notes, s: bm.spec.Scene, mut scope: Scope, mut rigs: Vec<bm.model.Rig>, mut names: Vec<RigNames>,
+    images: Vec<bm.model.Image>,
 ) -> (Vec<bm.model.Actor>, Vec<u32>) {
     for i in 0..s.actors.len() { let _ = scope.actors.add(s.actors[i].id, mut n, "/actors/$i") }
     let parents: Vec<i32> = []
@@ -352,19 +376,6 @@ priv fn compile_actors(
             }
         }
         let channels = compile_keys(mut n, a.keys, s.rigs[g], scope, mut names[g], mut rigs[g], at)
-        if a.size is .Some(size) && scope.boxes.lookup(a.rig) is .Some(box) {
-            let height = n.range(size, 1.0, 100000.0, at, "size")
-            let factor = height / (box.y1 - box.y0)
-            let initial = bm.model.ChannelKey { t: bm.num.Coord(0.0), ease: .Hold, v: bm.num.Val.check(n.range(factor, 0.0, 1000.0, at, "size")) ?? 1.0 }
-            let keyed = false
-            for c in mut channels {
-                if !(c.prop is .Scale) { continue }
-                keyed = true
-                for k in mut c.keys { k.v = bm.num.Val.check(n.range(k.v * factor, 0.0, 1000.0, at, "size")) ?? 1.0 }
-                if c.keys[0].t > 0.0 { c.keys.insert(0, initial) ?? () }
-            }
-            if !keyed { channels.push(bm.model.Channel { prop: .Scale, target: 0, keys: [initial] }) }
-        }
         let plays: Vec<bm.model.Play> = []
         for k in 0..a.play.len() {
             let p = a.play[k]
@@ -375,6 +386,14 @@ priv fn compile_actors(
         let ahead = n.range(a.ahead.to_f64(), 0.0, 100000.0, at, "ahead")
         out.push(bm.model.Actor { id: a.id.clone(), rig, layer, skins: set, palette, attach, channels, plays, contacts: [], repeat: n.copies(a.repeat, "$at/repeat"), ahead, guard: a.guard, freezes: bm.model.led(ahead, []) })
     }
+    // The atlas needs the skin sets from actor keys. Sizes in turn must be known before actions.
+    for i in 0..rigs.len() {
+        if s.rigs[i].turnaround is .Some(q) {
+            let atlas = directions(mut n, q, names[i], rigs[i], "/rigs/$i/turnaround")
+            rigs[i].atlas = move atlas
+        }
+    }
+    if n.errors == 0 { measure_frames(mut n, s, mut scope, rigs, images, mut out) }
     if out.len() == s.actors.len() {
         action_ids(mut n, s)
         let planned: f64 = 0.0

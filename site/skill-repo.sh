@@ -23,6 +23,6 @@ It works for Claude Code, Codex, Cursor, Gemini CLI, omp and every other agent t
 
 **`bm` itself has no public download yet.** Without it the skill cannot make a film. https://bloodymary.dev/llms.txt says how things stand.
 
-Copyright 2026 Seed Blocks Pty Ltd. Free for noncommercial use (PolyForm Noncommercial 1.0.0); commercial use needs a licence: hello@seedblocks.com. This repository is written from the one of the engine by `site/skill-repo.sh`; changes made here are lost.
+Copyright 2026 Seed Blocks Pty Ltd. MIT with one added condition: a commercial product built on it needs a licence, hello@seedblocks.com. This repository is written from the one of the engine by `site/skill-repo.sh`; changes made here are lost.
 TEXT
 echo "wrote $to: $(find "$to" -type f | wc -l | tr -d ' ') files"

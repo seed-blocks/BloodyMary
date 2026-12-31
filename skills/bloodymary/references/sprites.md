@@ -136,8 +136,36 @@ From the side: hair, far arm, trunk, far leg, near leg, near arm, head, scarf. I
 A turnaround needs front, three-quarter, side, three-quarter back and back, in one sheet or as edits of one picture, all of the same height on one ground line. The left side is the right one mirrored, so give the figure nothing that is on one side only.
 
 - Cut **the same parts with the same names** in every view, and write the same joints for each.
-- Arms and legs can pass smoothly from view to view: a point is told by its bone, how far along it lies, and how far across. Heads and trunks cannot; they change drawing at the middle of the turn, behind a blink or a step.
-- Today a slot changes its drawing with `views` by the yaw of its bone. A whole figure that turns is not proven with pictures yet.
+- Put `turnaround` on the rig, and `turn` in degrees on the actor's keys. `examples/turn.json` has five drawings on one skeleton. Use the same names for the parts of the `default` skin as for the views. A slot with no view parts keeps its usual drawing. A slot with some, but not all, holds its nearest drawing for a missing view; `bm check` reports it.
+- For a **smooth turn**, use one mesh layout per slot: in every view use the same vertex numbers for the same landmarks (eyes, mouth, cuff, toes), and the same triangles in the same order. Give each view its own vertices, weights, picture and UVs. The corners travel continuously. The picture switches at the halfway shape so the eyes, hands and prints never double. Only for plain areas, put e.g. `"blend":["cloth","hair_mass"]` under `turnaround` to mix their colours as well. Other layouts slide and swap at the middle; `bm check` names those slots. This use of keyed views follows Rivers, Igarashi and Durand, [2.5D Cartoon Models](https://people.csail.mit.edu/alecr/cartoon/), 2010.
+- Keying the attachment or selecting it by expression takes precedence. `views` **on a slot** still follows bone yaw, not the direction of the whole body.
+
+<!-- try {"canvas":{"width":360,"height":360},"duration":32,"layers":[{"id":"main"}],"rigs":[{"id":"mary","bones":[{"id":"hip"},{"id":"nose"},{"id":"hair_back"},{"id":"upper_arm_l"}],"slots":[{"id":"arm_r","bone":"hip"},{"id":"leg_r","bone":"hip"},{"id":"leg_l","bone":"hip"},{"id":"trunk","bone":"hip"},{"id":"head","bone":"hip"},{"id":"arm_l","bone":"upper_arm_l"}],"skins":[{"id":"default"}],@}],"actors":[{"id":"mary","rig":"mary","layer":"main","keys":[{"t":0,"turn":90},{"t":30,"turn":20}]}]} -->
+```json
+"turnaround": {
+  "views": [{"id":"front","at":0},{"id":"quarter","at":40},{"id":"side","at":90},{"id":"reverse","at":140},{"id":"back","at":180}],
+  "mirror": true,
+  "depth": {"nose":31,"hair_back":-26},
+  "rest": {"side":{"upper_arm_l":{"y":4}}},
+  "order": {"quarter":["arm_r","leg_r","leg_l","trunk","head","arm_l"]}
+}
+```
+
+Angles run from -180 to 180 for the drawings. With `mirror`, negative angles reflect the right view and exchange bones and slots ending in `_l` and `_r`. Name an explicit left view at the opposite angle for a part that is different. `rest` adds bone offsets, interpolated between views. `order` names slots from back to front; it changes halfway to the next drawing. Unlisted slots come last in their usual array order.
+
+For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["head","hair"],"eyes":["pupil_l","pupil_r"],"range":65}`. List the slots that really exist. If the eyes are painted into the face, omit `eyes`: only separate eye drawings can look first. With the body at 40, try `{"t":12,"gaze":{"camera":true}}`, then `{"t":44,"gaze":{"turn":180}}`. The second number is the direction to look, not an angle to add. Eyes lead, then the head turns up to its range. The chest takes the remaining angle and the feet follow. `{"gaze":{}}` releases the look.
+
+For a close shot, cut holes inside the eyelids and put a second mesh behind the face, with whites extending past those holes. Name its slot in `eyes` and set `"eye_travel":5` on `head`. This keeps the eye mesh registered with the head view but lets the pupils move up to five rig pixels before the nose turns. Reduce the travel if an iris leaves its eye.
+
+### One character from five drawings
+
+1. **Ask for one sheet.** “The same woman in five full-length standing drawings in one row: front, three-quarter facing right, right profile, three-quarter back, back. Identical height and proportions, one ground line. Arms away from the jacket, feet apart, no props, transparent background. Soft shapes, one tomato-red jacket, no outlines.” For other expressions, edit this sheet rather than drawing a different person.
+2. **Cut.** In each view separate `trunk`, `head`, `arm_l`, `arm_r`, `leg_l`, `leg_r`. The `_l` arm stays the same arm, even when it passes behind the trunk. Fill in what was hidden, complete shoulder and thigh caps, and continue the neck into the collar. Keep a transparent border around every crop.
+3. **Mark joints once.** Use the front drawing for the skeleton. Mark shoulder, elbow, wrist, hip, knee and ankle in each crop. Make identical grids through those landmarks in every drawing, with UVs measured as fractions of the cropped picture. Put mesh vertices in the front skeleton's rest space. Weight each joint across a band, not on a single line.
+4. **Name views.** Use the `turnaround` above. Put each mesh in the same skin under its slot and the view id as `name`. Keep prints, scarf, face and hands out of `blend`. Look at both sides of every change with `bm render examples/turn.json -o out/%04d.png` and `bm critique examples/turn.json --full`.
+5. **Move.** A `move` on a turnaround rig looks along the trip at 90 degrees either way; add `"three_quarter":true` on the move to use 60 when a quarter drawing exists. A reversal takes about ten ticks through the front. A keyed `turn` wins. Allow at least twelve ticks and leave the feet free for a large turn in place: each foot lifts while the other bears weight.
+
+This is not a reconstruction of the hidden side of a face. A print can visibly change at the middle, an asymmetric haircut can change sides across the mirror line, and a foot cannot reach beyond the length of the leg. Supply real left views for asymmetry and a closer drawing for a large gap.
 
 ## Faults and repairs
 
