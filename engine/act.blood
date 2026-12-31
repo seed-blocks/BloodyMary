@@ -308,6 +308,8 @@ priv struct Stage {
     /// A pose that was gone into to stay, such as sitting, until something moves the feet again.
     kept: Option<Pose>
     shows: Vec<Played>
+    /// Where a gesture bends the body on purpose.
+    bent: Vec<bm.model.Span>
     index: Map<str, u32>
     placed: Vec<Root>
     /// How strong each mood is when an action starts.
@@ -514,6 +516,16 @@ priv fn wants(a: bm.spec.Action) -> (Vec<bool>, bool) {
     }
 }
 
+/// Whether the actor's own keys take it somewhere in the next moment.
+priv fn Stage.carried(s: Stage, t: f64) -> bool {
+    for c in s.own {
+        if c.prop is .X && bm.channel.sample(c, t) is .Some(x) && bm.channel.sample(c, t + 0.4 * s.fps) is .Some(y) {
+            return bm.num.abs(y - x) > 0.05 * s.reach()
+        }
+    }
+    false
+}
+
 priv fn Stage.trip_now(s: Stage, t: f64) -> i64 {
     let i = s.runs.len()
     while i > 0 {
@@ -639,8 +651,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
     // Getting up, turning and going all end a pose that was to stay.
     if !light { release(mut s, t) }
     if a is .Move { to, style: asked, speed: pace, lean: bent, energy: swing, path, .. } {
-        // Who feels like sneaking does not stroll.
-        let style = if s.moods[6] >= 0.5 && asked is .Walk { bm.spec.Style.Sneak } else { asked }
+        let style = gait_of(s.moods, asked)
         let (speed, lean, energy) = moody(s.moods, pace, bent, swing)
         run.kind = .Trip
         run.rank = 0
@@ -750,14 +761,16 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         }
         .GetUp { .. } => { run.script = get_up(still, s.lying()) }
         _ => {
-            let .Some(show) = cast_of(s, rig, a, run, c, trip >= 0) else {
+            // On the move by a trip, or by a clip and the own keys.
+            let afoot = trip >= 0 || s.carried(t)
+            let .Some(show) = cast_of(s, rig, a, run, c, afoot) else {
                 if a is .Pose { name, .. } { unknown_pose(mut n, name, at) }
                 return t
             }
             run.script = show.script.clone()
             run.amount = 1.0
             if show.whole && trip >= 0 { s.runs[trip.to_u64()].end = t }
-            run.claims = if show.whole { all(true) } else if trip >= 0 { upper(all(true)) } else { all(true) }
+            run.claims = if show.whole { all(true) } else if afoot { upper(all(true)) } else { all(true) }
             run.claims[ROOT_X] = false
             run.claims[ROOT_Y] = false
             if trip >= 0 && !show.whole {
@@ -785,6 +798,10 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
     run.end = t + bm.num.max(1.0, (run.script.end() * run.pace).round())
     let shown = s.shows.len()
     if shown > 0 && s.shows[shown - 1].pace == 0.0 {
+        // Over a walk the trunk and the legs are not the gesture's, so nothing there is meant.
+        if run.claims[HIP] && stoops(a) && bending(run.script, run.still) is .Some((from, to)) {
+            s.bent.push(bm.model.Span { start: t + from * run.pace, end: if s.shows[shown - 1].show.stay { 1.0e9 } else { t + to * run.pace }, why: .Stoop })
+        }
         s.shows[shown - 1].pace = run.pace
         s.shows[shown - 1].end = run.end
     }
@@ -1310,7 +1327,7 @@ pub fn write(
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
         outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
-        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, kept: .None, shows: [], index: index.clone(), placed: placed.clone(), moods: [0.0; 8], seed, ready: -1.0, sag: 0.0, planned: 0.0, before: planned, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
+        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, kept: .None, shows: [], bent: [], index: index.clone(), placed: placed.clone(), moods: [0.0; 8], seed, ready: -1.0, sag: 0.0, planned: 0.0, before: planned, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
@@ -1388,9 +1405,7 @@ pub fn write(
                 }
             }
         }
-        if list[i] is .Move { style, .. } && style is .Sneak { out.sneaks.push(bm.model.Span { start: t, end: ends }) }
-        // Who bows, cries or sits is bent on purpose, and so is whoever gets up from it.
-        if s.shows.len() > 0 && s.shows[s.shows.len() - 1].start == t { out.sneaks.push(bm.model.Span { start: t, end: ends + s.fps }) }
+        if list[i] is .Move { style, .. } && gait_of(s.moods, style) is .Sneak { out.sneaks.push(bm.model.Span { start: t, end: ends }) }
     }
     let stop: f64 = 0.0
     for r in s.runs { stop = bm.num.max(stop, r.end) }
@@ -1420,6 +1435,7 @@ pub fn write(
         if s.outs[i].keys.is_empty() { continue }
         out.channels.push(bm.model.Channel { prop: s.outs[i].prop, target: s.outs[i].target.to_u32(), keys: s.outs[i].keys.clone() })
     }
+    out.sneaks.append_copy(s.bent)
     cue_channels(s.shows, s.body, a, rig, mut out.channels)
     out
 }

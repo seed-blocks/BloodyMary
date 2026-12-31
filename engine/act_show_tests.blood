@@ -109,3 +109,44 @@ test "a pointing arm goes in a line to its mark" {
         assert bm.num.abs(bm.num.deg(bm.num.shortest(is, want))) < 5.0
     }
 }
+
+test "a gesture over a walk does not hide what is wrong with the walk, and a bow is no slouch" {
+    // The clip walks on bent knees and the key bends the back.
+    let rig = bm.act_tests.figure(0)
+    for i in 0..rig.clips.len() {
+        if rig.clips[i].id != "walk" { continue }
+        for k in 0..rig.clips[i].keys.len() {
+            let b = rig.clips[i].keys[k].bones.lookup("hip") ?? bm.spec.BonePose {}
+            if b.y is .Some(y) { rig.clips[i].keys[k].bones.insert("hip", bm.spec.BonePose { y: .Some(y + 26.0) }) }
+        }
+    }
+    let far = 100.0 + 96.0 * bm.preset.WALK_SPEED
+    let keys = "{\"t\":0,\"x\":100,\"y\":300,\"bones\":{\"spine\":{\"angle\":-45}}},{\"t\":96,\"x\":$far}"
+    // A trip that the engine walks itself, with the same bent back.
+    let slouched = "{\"t\":0,\"x\":100,\"y\":300},{\"t\":1,\"bones\":{\"spine\":{\"angle\":-45}}}"
+    for wave in ["", ",{\"type\":\"wave\",\"start\":10,\"duration\":70}"] {
+        let s = bm.act_tests.stage(rig.clone(), wave.replace(",{", "{"), keys, 97, 24)?
+        s.canvas.width = 1200
+        s.actors[0].play = [bm.spec.Play { clip: "walk" }]
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = c.model else { assert false; return }
+        let codes = [f.code.text() for f in bm.critique.watch(bm.eval.prepare(m.clone()), 0, 97).findings]
+        assert codes.any({ x => x == "bent_knees" }) && !codes.any({ x => x == "foot_slide" })
+        let .Some(p) = bm.act_tests.play(0, "{\"type\":\"move\",\"to\":700}$wave", slouched, 110, 24)? else { assert false; return }
+        assert bm.critique.watch(p, 0, 90).findings.any({ f => f.code is .Slouch })
+    }
+    let .Some(q) = bm.act_tests.play(0, "{\"type\":\"bow\"}", bm.act_tests.START, 90, 24)? else { assert false; return }
+    assert !bm.critique.watch(q, 0, 90).findings.any({ f => f.code is .Slouch })
+}
+
+test "no mood spoils the walk under it" {
+    for mood in ["proud", "tired", "sad", "happy", "angry", "scared", "sneaky", "drunk"] {
+        for amount in [0.5f64, 1.0] {
+            let keys = "{\"t\":0,\"x\":100,\"y\":300,\"mood\":{\"type\":\"$mood\",\"amount\":$amount}}"
+            let .Some(p) = bm.act_tests.play(0, "{\"type\":\"move\",\"to\":560}", keys, 170, 24)? else { assert false; return }
+            let found = [f.code.text() for f in bm.critique.watch(p, 0, 170).findings if !(f.code is .OffScreen)]
+            if !found.is_empty() { let _ = dbg("$mood $amount $found") }
+            assert found.is_empty()
+        }
+    }
+}

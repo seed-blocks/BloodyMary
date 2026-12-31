@@ -1174,6 +1174,9 @@ pub fn Root.of(a: bm.model.Actor, channels: Vec<bm.model.Channel>, rig: bm.model
 /// Whether some gesture is aimed at another actor, whose way has to be known first.
 pub fn aims(list: Vec<bm.spec.Action>) -> bool { list.any { a => aim_of(a) is .Some(w) && w.actor.is_some() } }
 
+/// Who feels like sneaking does not stroll.
+priv fn gait_of(m: [f64; 8], asked: bm.spec.Style) -> bm.spec.Style { if m[6] >= 0.5 && asked is .Walk { .Sneak } else { asked } }
+
 priv fn moody(m: [f64; 8], speed: f64, lean: f64, energy: f64) -> (f64, f64, f64) {
     let (v, l, e) = (speed, lean, energy)
     for i in 0..8u64 {
@@ -1218,10 +1221,30 @@ priv fn cast_of(s: Stage, rig: bm.model.Rig, a: bm.spec.Action, r: Run, c: Commo
     .Some(show)
 }
 
+/// The gestures that bend the back or the knees on purpose.
+priv fn stoops(a: bm.spec.Action) -> bool {
+    a is .Bow { .. } | .Sit { .. } | .Kneel { .. } | .Lean { .. } | .Push { .. } | .Pull { .. } | .Throw { .. } | .Catch { .. } | .Laugh { .. } |
+        .Cry { .. } | .Facepalm { .. } | .Plead { .. } | .Tremble { .. } | .Pose { .. }
+}
+
+/// From when to when a script holds the body bent, in its own time: from the beat before to the beat after.
+priv fn bending(s: Script, n: Pose) -> Option<(f64, f64)> {
+    let (from, to) = (-1.0f64, -1.0f64)
+    for i in 0..s.beats.len() {
+        let p = s.beats[i].p
+        if bm.num.abs(p.spine + p.chest - n.spine - n.chest) < 10.0 && p.hy > n.hy - 0.08 { continue }
+        if from < 0.0 { from = if i > 0 { s.beats[i - 1].t } else { 0.0 } }
+        to = s.beats[std.num.min(i + 1, s.beats.len() - 1)].t + LAST
+    }
+    if from < 0.0 { .None } else { .Some((from, to)) }
+}
+
 /// Ends a pose that was kept: the hands and the order of the arms go back to what they were.
 priv fn release(mut s: Stage, t: f64) {
     if s.kept.is_none() { return }
     s.kept = .None
+    // Getting up out of it takes a moment.
+    for k in mut s.bent { if k.end == 1.0e9 { k.end = t + 0.6 * s.fps } }
     let show = Show.new()
     show.hands(4.0, "", "")
     show.cues.push((4.0, Cue.Over { on: false }))
