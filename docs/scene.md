@@ -485,7 +485,7 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 | `off_screen`, `tiny` | the camera misses the figure, its head or its feet; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
 | `unread` | an attachment, expression or skin shows for under 3 ticks | hold it for 3 ticks |
 | `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
-| `footfall` | an animal with four legs walks with two hind or two fore feet landing in a row | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
+| `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
 
 `--strict` exits with 1 when there is a fault, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.

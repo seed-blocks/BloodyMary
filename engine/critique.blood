@@ -950,8 +950,8 @@ priv fn backwards(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, fps
     }
 }
 
-/// The order in which four feet land in a walk. Each hind foot is followed by a fore one: two feet of one end in
-/// a row leave the other end to stand alone.
+/// The order in which four feet land in a walk: a hind foot, the fore foot of its side, then the other two.
+/// Diagonal feet that land together are a slow trot, which has no such order.
 priv fn footfall(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, fps: f64, mut out: List) {
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
     let .Some(b) = rig.beast else { return }
@@ -961,22 +961,25 @@ priv fn footfall(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, fps: f64, m
         for i in from..to { for l in 0..4u64 { if g.bears[i * 4 + l] { on += 0.25 / (to - from).to_f64() } } }
         // Faster gaits put down two feet of an end in turn, and so does an animal that gathers speed.
         if on < 0.55 { continue }
-        let (pairs, wrong) = (0.0f64, 0.0f64)
+        let (pairs, wrong, together) = (0.0f64, 0.0f64, 0.0f64)
+        // What lands after the near fore, far fore, near hind and far hind foot.
+        let after: [u64; 4] = [3, 2, 0, 1]
         let order: Vec<str> = []
         let last: Option<(u64, u64)> = .None
         for (i, l, _) in g.steps {
             if i < from || i >= to { continue }
-            if last is .Some((_, m)) {
+            if last is .Some((j, m)) {
                 pairs += 1.0
-                if (l < 2) == (m < 2) { wrong += 1.0 }
+                if l + m == 3 && (i - j).to_f64() <= bm.num.max(1.0, 0.06 * fps) { together += 1.0 }
+                else if l != after[m] { wrong += 1.0 }
             }
             last = .Some((i, l))
             if order.len() < 5 { order.push(foot_name(rig, k.body.legs[l])) }
         }
-        if pairs < 8.0 || wrong / pairs <= 0.3 { continue }
+        if pairs < 8.0 || together / pairs > 0.3 || wrong / pairs <= 0.3 { continue }
         out.add(p, index, "", "", Mark {
             code: .Footfall, fault: wrong / pairs > 0.45, a: g.a + from, b: g.a + to, value: 100.0 * wrong / pairs, limit: 30.0, gap: fps.to_u64(),
-        }, "in this walk ${say(100.0 * wrong / pairs)}% of the landings follow one of the same end; the feet land ${std.text.join(order, ", ")}",
+        }, "in this walk ${say(100.0 * wrong / pairs)}% of the landings are out of order; the feet land ${std.text.join(order, ", ")}",
             "land them a quarter of the cycle apart: a hind foot, the fore foot of its side, the other hind foot, the other fore foot; or use a `move` action")
     }
 }
