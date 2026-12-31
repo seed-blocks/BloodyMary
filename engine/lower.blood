@@ -1,0 +1,703 @@
+/// Scenes as Pivot files. Pivot has lines, circles, images and flat polygons on absolute angles, so
+/// a scene is evaluated and measured, and what has no equal is noted as a loss.
+namespace bm.lower
+
+/// Pixels per unit of the parts that become images.
+const PER_UNIT: f64 = 2.0
+const MAX_BAKED: u64 = 100000
+const MAX_OBJECTS: u64 = 2000000
+const MAX_KINDS: u64 = 65534
+/// The longest key of a Pivot file.
+const MAX_SPAN: f64 = 65535.0
+
+// ---- losses ----
+
+/// One note for each thing, however often it is met.
+priv struct Losses { notes: Vec<bm.check.Note>, seen: Set<str> }
+
+priv fn Losses.add(mut l: Losses, code: bm.check.Code, move path: str, message: str) {
+    if !l.seen.insert(path.clone()) { return }
+    l.notes.push(bm.check.Note { level: .Warning, code, path, message: message.clone(), hint: "" })
+}
+
+/// Where part `n` is in the scene file. Parts are numbered through all skins of a rig.
+priv fn part_path(m: bm.model.Model, r: u64, n: u64) -> str {
+    let left = n
+    for s in 0..m.rigs[r].skins.len() {
+        let here = m.rigs[r].skins[s].parts.len()
+        if left < here { return "/rigs/$r/skins/$s/parts/$left" }
+        left -= here
+    }
+    "/rigs/$r"
+}
+
+// ---- figure types ----
+
+/// What a segment follows as the pose changes.
+@derive(Copy)
+priv enum Follows {
+    /// From the parent's tip to the start of the bone.
+    Gap
+    Bone
+    /// The x axis of the slot's drawing plane.
+    Plane { slot: u32, part: u32 }
+}
+
+@derive(Copy)
+priv struct Measure { angle: f64, length: f64, bend: f64 }
+
+/// A figure type of the file, and how to pose it.
+priv struct Kind {
+    number: u16
+    bones: Vec<u32>
+    follows: Vec<Follows>
+    /// The joint at the tip of each bone.
+    tips: Vec<u16>
+}
+
+priv struct Work {
+    doc: bm.pivot.Document
+    losses: Losses
+    kinds: Vec<Kind>
+    known: Map<str, u32>
+    /// Parts already drawn as images, by actor and part.
+    drawn: Map<u64, Option<bm.pivot.Picture>>
+    objects: u64
+}
+
+priv fn transparency(alpha: u32, opacity: f64) -> u8 {
+    255 - (alpha.to_f64() * bm.num.unit(opacity)).round().to_u8()
+}
+
+priv fn ink(c: bm.model.Color, palette: Vec<u32>, opacity: f64) -> bm.pivot.Ink {
+    let v = if c.name >= 0 { palette[c.name.to_u64()] } else { c.rgba }
+    bm.pivot.Ink { rgb: v >> 8, transparency: transparency(v & 255, opacity) }
+}
+
+/// Bones that can start away from their parent's tip.
+priv fn gaps(m: bm.model.Model, r: u64) -> Vec<bool> {
+    let rig = m.rigs[r]
+    let out: Vec<bool> = [b.x != 0.0 || b.y != 0.0 || b.z != 0.0 for b in rig.bones]
+    for c in rig.connectors { out[c.bone.to_u64()] = true }
+    for e in rig.expressions {
+        for b in e.bones { if b.x != 0.0 || b.y != 0.0 || b.z != 0.0 { out[b.bone.to_u64()] = true } }
+    }
+    for c in rig.clips { for k in c.channels { if k.prop is .BoneX | .BoneY | .BoneZ { out[k.target.to_u64()] = true } } }
+    for a in m.actors {
+        if a.rig.to_u64() != r { continue }
+        for k in a.channels { if k.prop is .BoneX | .BoneY | .BoneZ { out[k.target.to_u64()] = true } }
+    }
+    out
+}
+
+/// Pivot takes PNG and JPEG as they are.
+priv fn native_file(i: bm.model.Image) -> Vec<u8> {
+    let f = i.file
+    if f.len() > 2 && (f[0] == 0x89 || (f[0] == 0xff && f[1] == 0xd8)) { return f.clone() }
+    let caps = image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }
+    match (try image.decode(f, caps)) {
+        .Ok(img) => image.png_encode(img) ?? [],
+        .Err(_) => [],
+    }
+}
+
+priv fn pixel(x: f64) -> i32 { bm.num.clamp(x.round(), -1000000.0, 1000000.0).to_i32() }
+
+/// An image with its two points on whole pixels, which are never the same one.
+priv fn picture(ax: f64, ay: f64, bx: f64, by: f64, move bytes: Vec<u8>) -> bm.pivot.Picture {
+    let out = bm.pivot.Picture { ax: pixel(ax), ay: pixel(ay), bx: pixel(bx), by: pixel(by), bytes }
+    if out.ax == out.bx && out.ay == out.by { out.bx += 1 }
+    out
+}
+
+/// The length on the bone's x axis that an image's points span. A bone without length lends one unit.
+priv fn reach(rig: bm.model.Rig, bone: u64) -> f64 {
+    let l: f64 = rig.bones[bone].length
+    if l > 0.0 { l } else { 1.0 }
+}
+
+/// An image whose points are the pixels under the start of its bone and `length` along it.
+pub fn anchored(img: bm.codec.PartImage, length: f64) -> Option<bm.pivot.Picture> {
+    let .Some(back) = img.to_bone.invert() else { return .None }
+    let a = back.apply(0.0, 0.0)
+    let b = back.apply(length, 0.0)
+    .Some(picture(a.x, a.y, b.x, b.y, img.png.clone()))
+}
+
+/// Part `n` drawn as an image whose points lie under the ends of its bone.
+priv fn Work.raster(
+    mut w: Work, p: bm.eval.Prepared, owner: Option<u64>, r: u64, n: u64, bone: u64,
+) -> Option<bm.pivot.Picture> {
+    // Colours come from an actor, so a rig without one has no images.
+    let .Some(actor) = owner else { return .None }
+    let id = actor << 32 | n
+    if w.drawn.lookup(id) is .Some(d) { return d }
+    let made: Option<bm.pivot.Picture> = .None
+    if bm.bake.part_image(p, actor, n, PER_UNIT) is .Some(img) {
+        made = anchored(img, reach(p.model.rigs[r], bone))
+    }
+    w.drawn.insert(id, made.clone())
+    made
+}
+
+/// The slots that show something, from back to front.
+priv fn shown(a: bm.eval.Actor) -> Vec<u64> { [i.to_u64() for i in a.order if a.slots[i.to_u64()].part >= 0] }
+
+/// The figure type for what `a` shows now, made when it is new.
+priv fn Work.kind(mut w: Work, p: bm.eval.Prepared, index: u64, a: bm.eval.Actor) -> Option<u64> {
+    let r = p.model.actors[index].rig.to_u64()
+    let palette = p.model.actors[index].palette
+    let key = "$r"
+    for c in palette { key.push(",$c") }
+    for i in shown(a) {
+        let s = a.slots[i]
+        key.push("|$i ${s.part} ${transparency(255, s.opacity)} ${s.width}")
+    }
+    if w.known.lookup(key) is .Some(k) { return .Some(k.to_u64()) }
+    if w.kinds.len() >= MAX_KINDS {
+        w.losses.add(.Dropped, "/actors/$index", "a Pivot file has room for $MAX_KINDS different looks")
+        return .None
+    }
+    let (f, kind) = w.figure(p, .Some(index), r, palette, a)
+    w.doc.figures.push(move f)
+    kind.number = w.doc.figures.len().to_u16()
+    w.known.insert(key, w.kinds.len().to_u32())
+    w.kinds.push(move kind)
+    .Some(w.kinds.len() - 1)
+}
+
+/// Builds a figure from the parts `a` shows. Every bone gets a segment, and its first line, circle
+/// or image is that segment. Other parts of the bone are segments beside it.
+priv fn Work.figure(
+    mut w: Work, p: bm.eval.Prepared, owner: Option<u64>, r: u64, palette: Vec<u32>, a: bm.eval.Actor,
+) -> (bm.pivot.Figure, Kind) {
+    let m = p.model
+    let rig = m.rigs[r]
+    let f = bm.pivot.Figure.new(rig.id.clone(), [])
+    let kind = Kind { number: 0, bones: [], follows: [], tips: Vec.filled(rig.bones.len(), 0) }
+    let start: Vec<u16> = Vec.filled(rig.bones.len(), 0)
+    let apart = gaps(m, r)
+    let clear = bm.pivot.Segment { joint: 0, length: 0.0, ink: bm.pivot.Ink { transparency: 255 } }
+    for b in 0..rig.bones.len() {
+        let up = if rig.bones[b].parent < 0 { 0u16 } else { kind.tips[rig.bones[b].parent.to_u64()] }
+        if apart[b] {
+            up = add(mut f, mut kind, clear, up, b, .Gap)
+        }
+        start[b] = up
+        kind.tips[b] = add(mut f, mut kind, clear, up, b, .Bone)
+        f.segments[kind.tips[b].to_u64() - 1].aux = if rig.bones[b].fixed { 1 } else { 0 }
+    }
+    let taken = Vec.filled(rig.bones.len(), false)
+    // What is drawn, from back to front: a segment, or a polygon counted from the end.
+    let drawn: Vec<(bool, u64)> = []
+    for i in shown(a) {
+        let slot = rig.slots[i]
+        let b = slot.bone.to_u64()
+        let n = a.slots[i].part.to_u64()
+        let o = a.slots[i].opacity
+        let at = part_path(m, r, n)
+        if !(slot.blend is .Normal) { w.losses.add(.Dropped, "/rigs/$r/slots/$i/blend", "Pivot has no blend modes") }
+        if f.segments.len() >= bm.pivot.MAX_SEGMENTS || f.polygons.len() >= bm.pivot.MAX_POLYGONS {
+            w.losses.add(.Dropped, at, "a Pivot figure has no room for more parts")
+            continue
+        }
+        let s = clear
+        let follows = Follows.Bone
+        match rig.parts[n].attachment {
+            .Capsule { width, color, cap } => {
+                s.primitive = if cap is .Round { .Line } else { .SquareLine }
+                s.thickness = (width * a.slots[i].width).to_f32()
+                s.ink = ink(color, palette, o)
+            }
+            .Disc { mode, width, color } => {
+                s.primitive = match mode { .Fill => .FilledCircle, .Ring => .Ring, .White => .WhiteCircle }
+                s.thickness = (width * a.slots[i].width).to_f32()
+                s.ink = ink(color, palette, o)
+            }
+            .Span { image: k, a: from, b: to, mirror, .. } => {
+                s.primitive = .Image
+                s.mirror = mirror
+                s.media = f.images.len().to_u16()
+                s.ink.transparency = transparency(255, o)
+                f.images.push(picture(from.x, from.y, to.x, to.y, native_file(m.images[k.to_u64()])))
+            }
+            .Shape { .. } | .Sprite { .. } | .Brush { .. } => {
+                w.losses.add(.Rasterized, at, "the part becomes an image")
+                let .Some(d) = w.raster(p, owner, r, n, b) else { continue }
+                s.primitive = .Image
+                s.media = f.images.len().to_u16()
+                s.ink.transparency = transparency(255, o)
+                f.images.push(move d)
+                follows = .Plane { slot: i.to_u32(), part: n.to_u32() }
+            }
+            .Polygon { bones, fill, .. } => {
+                if bones.len() > 65535 {
+                    w.losses.add(.Dropped, at, "a Pivot polygon has 65535 corners at most")
+                    continue
+                }
+                let color = match fill {
+                    .Solid { color } => color,
+                    .Linear { stops, .. } | .Radial { stops, .. } => {
+                        w.losses.add(.Dropped, "$at/shape/fill", "a polygon keeps only the first colour of its gradient")
+                        stops[0].color
+                    }
+                }
+                drawn.push((true, f.polygons.len()))
+                f.polygons.push(bm.pivot.Polygon {
+                    ink: ink(color, palette, o),
+                    joints: [if c < 0 { 0u16 } else { kind.tips[c.to_u64()] } for c in bones],
+                })
+                continue
+            }
+            .Mesh { .. } => {
+                w.losses.add(.Dropped, at, "Pivot has no meshes")
+                continue
+            }
+            .Clip { .. } => {
+                w.losses.add(.Dropped, at, "Pivot has no clips")
+                continue
+            }
+            .Point { .. } => continue,
+        }
+        if follows is .Bone && !taken[b] {
+            taken[b] = true
+            let k = kind.tips[b].to_u64() - 1
+            let old = f.segments[k]
+            f.segments[k] = bm.pivot.Segment { parent: old.parent, joint: old.joint, aux: old.aux, ..s }
+            drawn.push((false, k))
+        } else {
+            drawn.push((false, f.segments.len()))
+            let _ = add(mut f, mut kind, s, start[b], b, follows)
+        }
+    }
+    let count = f.segments.len()
+    f.ranks = Vec.filled(count + f.polygons.len(), 0)
+    let seen = Vec.filled(f.ranks.len(), false)
+    for (poly, k) in drawn { seen[if poly { count + k } else { k }] = true }
+    let next: u16 = 0
+    for i in 0..seen.len() { if !seen[i] { f.ranks[i] = next; next += 1 } }
+    for (poly, k) in drawn { f.ranks[if poly { count + k } else { k }] = next; next += 1 }
+    let pose = measure(rig, kind, a)
+    for i in 0..count {
+        f.segments[i].angle = pose[i].angle
+        f.segments[i].length = pose[i].length.to_f32()
+        f.segments[i].bend = pose[i].bend
+    }
+    (f, kind)
+}
+
+/// Appends a segment and answers its joint.
+priv fn add(
+    mut f: bm.pivot.Figure, mut kind: Kind, s: bm.pivot.Segment, parent: u16, bone: u64, follows: Follows,
+) -> u16 {
+    let joint = (f.segments.len() + 1).to_u16()
+    f.segments.push(bm.pivot.Segment { parent, joint, ..s })
+    kind.bones.push(bone.to_u32())
+    kind.follows.push(follows)
+    joint
+}
+
+// ---- poses ----
+
+/// The heading on the canvas of a direction in the actor's space.
+priv fn heading(t: svg.Transform, x: f64, y: f64) -> f64 { std.f64.atan2(t.b * x + t.d * y, t.a * x + t.c * y) }
+
+priv fn mirrored(t: svg.Transform) -> bool { t.a * t.d - t.b * t.c < 0.0 }
+
+priv fn between(t: svg.Transform, a: bm.num.Vec2, b: bm.num.Vec2) -> Measure {
+    Measure { angle: heading(t, b.x - a.x, b.y - a.y), length: a.dist(b), bend: 0.0 }
+}
+
+priv fn flat(rig: bm.model.Rig, f: bm.pose.Frame) -> bool {
+    let e: f64 = 0.000000001
+    f.m.z.z > 0.0 && bm.num.abs(f.m.x.z) < e && bm.num.abs(f.m.y.z) < e &&
+        (rig.strength == 0.0 || (bm.num.abs(f.start.z) < e && bm.num.abs(f.tip.z) < e))
+}
+
+/// Every segment of `kind` as `a` has it. Lengths are before the actor's scale. A bone that leaves
+/// the plane is measured by its shadow.
+priv fn measure(rig: bm.model.Rig, kind: Kind, a: bm.eval.Actor) -> Vec<Measure> {
+    let out: Vec<Measure> = Vec.with_capacity(kind.bones.len())
+    for i in 0..kind.bones.len() {
+        let b = kind.bones[i].to_u64()
+        let f = a.bones[b]
+        let from = bm.pose.project(rig, f.start)
+        out.push(match kind.follows[i] {
+            .Gap => {
+                let up = rig.bones[b].parent
+                let tip = if up < 0 { bm.num.vec2(0.0, 0.0) } else { bm.pose.project(rig, a.bones[up.to_u64()].tip) }
+                between(a.world, tip, from)
+            }
+            .Bone => if flat(rig, f) {
+                Measure {
+                    angle: heading(a.world, f.m.x.x, f.m.x.y), length: f.length,
+                    bend: if mirrored(a.world) { -f.bend } else { f.bend },
+                }
+            } else {
+                between(a.world, from, bm.pose.project(rig, f.tip))
+            },
+            .Plane { slot, part } => {
+                let s = slot.to_u64()
+                let t = bm.eval.part_plane(rig, f, s, part.to_u64(), a.slots[s].faced)
+                Measure {
+                    angle: heading(a.world, t.a, t.b), length: reach(rig, b) * bm.num.hypot(t.a, t.b), bend: 0.0,
+                }
+            }
+        })
+    }
+    out
+}
+
+/// The one colour laid over the figure, as Pivot packs it. Images keep their own colours there.
+priv fn Work.cover(mut w: Work, m: bm.model.Model, index: u64, a: bm.eval.Actor) -> u32 {
+    let r = m.actors[index].rig.to_u64()
+    let tint: Option<u32> = if a.tint & 255 != 0 { .Some(a.tint) } else { .None }
+    let one = true
+    let any = false
+    for i in shown(a) {
+        let image = match m.rigs[r].parts[a.slots[i].part.to_u64()].attachment {
+            .Capsule { .. } | .Disc { .. } | .Polygon { .. } => false,
+            .Mesh { .. } | .Clip { .. } | .Point { .. } => continue,
+            _ => true,
+        }
+        let own = a.slots[i].tint
+        any = any || own & 255 != 0
+        if image {
+            if own & 255 != 0 || a.tint & 255 != 0 {
+                w.losses.add(.Dropped, "/rigs/$r/slots/$i/tint", "Pivot does not tint images")
+            }
+            continue
+        }
+        if tint is .None { tint = .Some(own) }
+        one = one && (if a.tint & 255 != 0 { own & 255 == 0 } else { tint == .Some(own) })
+    }
+    if any && !one { w.losses.add(.Dropped, "/rigs/$r/slots", "Pivot has one tint for the whole figure") }
+    if a.tint & 255 == 0 && !one { return 0 }
+    let c = tint ?? 0
+    if c & 255 == 0 { return 0 }
+    c >> 24 | (c >> 16 & 255) << 8 | (c >> 8 & 255) << 16 | (c & 255) << 24
+}
+
+priv fn small(x: f64) -> f32 { bm.num.clamp(x, -10000000000000.0, 10000000000000.0).to_f32() }
+
+// ---- one key ----
+
+/// Actors that are drawn, from back to front.
+priv fn stacked(m: bm.model.Model, f: bm.eval.Frame) -> Vec<u64> {
+    let out: Vec<u64> = [
+        i for i in 0..m.actors.len() if f.actors[i].visible && m.layers[m.actors[i].layer.to_u64()].visible
+    ]
+    out.sort_by { a, b =>
+        let by_layer = m.actors[a].layer.cmp(m.actors[b].layer)
+        if !(by_layer is .Equal) {
+            by_layer
+        } else if f.actors[a].z != f.actors[b].z {
+            if f.actors[a].z < f.actors[b].z { .Less } else { .Greater }
+        } else {
+            a.cmp(b)
+        }
+    }
+    // Pivot cannot put a figure between the parts of another, so it goes below all of it.
+    for i in m.order {
+        let c = i.to_u64()
+        let .Some(j) = m.actors[c].attach else { continue }
+        if j.under < 0 { continue }
+        if !out.contains(c) || !out.contains(j.actor.to_u64()) { continue }
+        out.retain { x => x != c }
+        let next: Vec<u64> = []
+        for x in out {
+            if x == j.actor.to_u64() { next.push(c) }
+            next.push(x)
+        }
+        out = next
+    }
+    out
+}
+
+/// The scene at a tick as a key of the document.
+priv fn Work.key(mut w: Work, p: bm.eval.Prepared, f: bm.eval.Frame, duration: u16) -> bm.pivot.Keyframe {
+    let m = p.model
+    let k = bm.pivot.Keyframe { duration, background: w.doc.backgrounds.len().to_u16() }
+    let slot_of: Vec<i32> = Vec.filled(m.actors.len(), -1)
+    let kind_of: Vec<u64> = Vec.filled(m.actors.len(), 0)
+    let back = stacked(m, f)
+    let there = Vec.filled(m.actors.len(), false)
+    for i in back { there[i] = true }
+    for i in 0..m.actors.len() {
+        if !there[i] || k.objects.len() >= 65535 { continue }
+        let a = f.actors[i]
+        let .Some(n) = w.kind(p, i, a) else { continue }
+        slot_of[i] = k.objects.len().to_i32()
+        kind_of[i] = n
+        let number = w.kinds[n].number
+        let color = w.cover(m, i, a)
+        let layer = m.layers[bm.eval.root_layer(m, i.to_u32()).to_u64()]
+        let o = bm.pivot.Object {
+            id: (i + 1).to_u32(), figure: number, scale: small(a.scale), color,
+            transparency: transparency(255, a.opacity), angles: [],
+            x: small(a.world.e + bm.camera.parallax(layer.parallax_x, f.calm.x, m.width.to_f64() / 2.0)),
+            y: small(a.world.f + bm.camera.parallax(layer.parallax_y, f.calm.y, m.height.to_f64() / 2.0)),
+        }
+        let own = w.doc.figures[number.to_u64() - 1]
+        o.mirror = !own.images.is_empty() && mirrored(a.world)
+        let (longer, bent) = (false, false)
+        let pose = measure(m.rigs[m.actors[i].rig.to_u64()], w.kinds[n], a)
+        for s in 0..pose.len() {
+            o.angles.push(pose[s].angle)
+            o.lengths.push(small(pose[s].length))
+            o.bends.push(pose[s].bend)
+            longer = longer || o.lengths[s] != own.segments[s].length
+            bent = bent || pose[s].bend != own.segments[s].bend
+        }
+        if !longer { o.lengths = [] }
+        if !bent { o.bends = [] }
+        k.objects.push(move o)
+    }
+    for i in 0..m.actors.len() {
+        let .Some(j) = m.actors[i].attach else { continue }
+        let holder = j.actor.to_u64()
+        if slot_of[i] < 0 || slot_of[holder] < 0 || j.slot >= 0 { continue }
+        let at = bm.eval.corner(m.rigs[m.actors[holder].rig.to_u64()], f.actors[holder], j.bone)
+        // A figure that keeps a distance from its joint only has a root.
+        if at.dist(bm.num.vec2(f.actors[i].world.e, f.actors[i].world.f)) > 0.000001 { continue }
+        let joint: u16 = if j.bone < 0 { 0 } else { w.kinds[kind_of[holder]].tips[j.bone.to_u64()] }
+        k.objects[slot_of[i].to_u64()].join = .Some(bm.pivot.Join { slot: slot_of[holder].to_u16(), joint })
+    }
+    k.order = [slot_of[i].to_u16() for i in back if slot_of[i] >= 0]
+    let (x, y) = (f.view.x - m.width.to_f64() / 2.0, f.view.y - m.height.to_f64() / 2.0)
+    if x != 0.0 || y != 0.0 || f.view.span != 1.0 || f.view.angle != 0.0 {
+        k.camera = .Some(bm.pivot.Camera { x: small(x), y: small(y), angle: f.view.angle, scale: small(f.view.span) })
+    }
+    w.objects += k.objects.len()
+    k
+}
+
+// ---- which ticks get a key ----
+
+priv fn steady(c: bm.model.Channel) -> bool {
+    if c.keys[0].t != 0.0 { return false }
+    for k in c.keys { if k.v != c.keys[0].v { return false } }
+    true
+}
+
+/// Collects the ticks that every moving channel must share.
+priv struct Shared { ticks: Vec<f64>, ease: bm.spec.Ease }
+
+/// True when Pivot tweens the channel as we do. `long` says which turns the long way are its way too.
+priv fn Shared.takes(mut s: Shared, c: bm.model.Channel) -> bool {
+    let n = c.keys.len()
+    let turns = c.prop.kind() is .Angle
+    let plain = c.prop is .BoneBend
+    if n < 2 || c.keys[0].t != 0.0 { return false }
+    let first = s.ticks.is_empty()
+    if first {
+        for k in c.keys {
+            let t: f64 = k.t
+            s.ticks.push(t)
+        }
+        s.ease = c.keys[0].ease
+        if !(s.ease is .Linear | .Pivot) { return false }
+    }
+    if n != s.ticks.len() { return false }
+    for i in 0..n {
+        let k = c.keys[i]
+        if k.t != s.ticks[i] || (i + 1 < n && k.ease != s.ease) { return false }
+        if turns && i + 1 < n {
+            // Pivot turns joints the short way and bends as plain numbers. Within half a turn
+            // the two are the same.
+            let far = bm.num.abs(c.keys[i + 1].v - k.v) >= bm.num.PI
+            if far && k.exact != plain { return false }
+        }
+    }
+    true
+}
+
+/// The ticks at which keys alone give the same motion in Pivot, or `.None` when it must be baked.
+priv fn native_ticks(p: bm.eval.Prepared) -> Option<Shared> {
+    let m = p.model
+    let s = Shared { ticks: [], ease: .Linear }
+    if !m.camera.follows.is_empty() || !m.camera.motions.is_empty() { return .None }
+    for c in m.camera.channels { if !steady(c) && !s.takes(c) { return .None } }
+    if !m.camera.channels.is_empty() {
+        for l in m.layers { if l.parallax_x != 1.0 || l.parallax_y != 1.0 { return .None } }
+    }
+    for a in m.actors {
+        let rig = m.rigs[a.rig.to_u64()]
+        if !a.plays.is_empty() || rig.strength != 0.0 || rig.by_depth || !rig.locks.is_empty() ||
+            !rig.connectors.is_empty() { return .None }
+        for b in rig.bones {
+            if b.z != 0.0 || b.yaw != 0.0 || b.pitch != 0.0 || !b.inherit { return .None }
+            if b.max_angle - b.min_angle < 30000.0 { return .None }
+        }
+        if a.attach is .Some(j) {
+            let holder = m.actors[j.actor.to_u64()]
+            if j.rotation || j.scale || j.slot >= 0 || !m.layers[holder.layer.to_u64()].visible { return .None }
+            for c in holder.channels { if c.prop is .Visible { return .None } }
+            for c in a.channels { if (c.prop is .X | .Y) && (!steady(c) || c.keys[0].v != 0.0) { return .None } }
+        }
+        let (whole, root) = (false, false)
+        for c in a.channels {
+            if c.prop is .IkX | .IkY | .IkRotation | .IkMix | .IkSpace | .Path | .PathAt | .PathOrient | .BoneZ |
+                .BoneYaw | .BonePitch { return .None }
+            if steady(c) { continue }
+            match c.prop {
+                .X | .Y | .Scale | .Opacity | .Tint | .SlotTint | .BoneBend => {}
+                .Rotation => { whole = true }
+                .BoneAngle => { root = root || rig.bones[c.target.to_u64()].parent < 0 }
+                .BoneLength => {
+                    let b = rig.bones[c.target.to_u64()]
+                    for k in c.keys { if k.v < b.min_length || k.v > b.max_length { return .None } }
+                }
+                _ => return .None,
+            }
+            if !s.takes(c) { return .None }
+        }
+        // Pivot turns the two as one angle.
+        if whole && root { return .None }
+    }
+    let end = m.duration.to_f64() - 1.0
+    if s.ticks.is_empty() { s.ticks.push(0.0) }
+    let last = s.ticks[s.ticks.len() - 1]
+    if last > end { return .None }
+    for i in 1..s.ticks.len() { if s.ticks[i] - s.ticks[i - 1] > MAX_SPAN { return .None } }
+    // Pivot's last key is one tick long, so the last pose is kept by more keys. The first of them
+    // comes a tick later: that near, it does not bend the curve before it.
+    if last < end && s.ease is .Pivot { s.ticks.push(last + 1.0) }
+    while s.ticks[s.ticks.len() - 1] < end {
+        let at = s.ticks[s.ticks.len() - 1]
+        s.ticks.push(bm.num.min(end, at + MAX_SPAN))
+    }
+    .Some(s)
+}
+
+// ---- the files ----
+
+priv fn argb(c: bm.model.Color) -> u32 { c.rgba >> 8 | 0xff000000 }
+
+priv fn Work.backdrop(mut w: Work, m: bm.model.Model) {
+    let .Some(p) = m.background else { return }
+    let (width, height) = (m.width.to_f64(), m.height.to_f64())
+    let fill = match p {
+        .Solid { color } => bm.pivot.Fill.Solid { color: argb(color) },
+        .Linear { x1, y1, x2, y2, stops } => {
+            if stops.len() > 2 { w.losses.add(.Dropped, "/canvas/background/stops", "Pivot's gradients have two colours") }
+            bm.pivot.Fill.Gradient {
+                radial: false, from_color: argb(stops[0].color), to_color: argb(stops[stops.len() - 1].color),
+                x1: small(x1 / width), y1: small(y1 / height), x2: small(x2 / width), y2: small(y2 / height),
+            }
+        }
+        .Radial { cx, cy, r, stops } => {
+            if stops.len() > 2 { w.losses.add(.Dropped, "/canvas/background/stops", "Pivot's gradients have two colours") }
+            bm.pivot.Fill.Gradient {
+                radial: true, from_color: argb(stops[0].color), to_color: argb(stops[stops.len() - 1].color),
+                x1: small(cx / width), y1: small(cy / height), x2: small((cx + r) / width), y2: small(cy / height),
+            }
+        }
+    }
+    if fill == (bm.pivot.Fill.Solid { color: 0xffffffff }) { return }
+    w.doc.backgrounds.push(bm.pivot.Background { name: "Background", fill })
+}
+
+priv fn Work.new(m: bm.model.Model) -> Work {
+    Work {
+        doc: bm.pivot.Document.new(m.width, m.height), losses: Losses { notes: [], seen: Set.new() }, kinds: [],
+        known: Map.new(), drawn: Map.new(), objects: 0,
+    }
+}
+
+/// The scene as a Pivot 5 file. Keys are kept where Pivot moves between them in the same way, and
+/// otherwise every tick is a key.
+pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered {
+    let m = p.model
+    let w = Work.new(m)
+    w.doc.fps = m.fps
+    w.doc.easing = false
+    w.backdrop(m)
+    for i in 0..m.layers.len() {
+        if m.layers[i].opacity != 1.0 { w.losses.add(.Dropped, "/layers/$i/opacity", "Pivot has no layer opacity") }
+        if !(m.layers[i].blend is .Normal) { w.losses.add(.Dropped, "/layers/$i/blend", "Pivot has no blend modes") }
+    }
+    for i in 0..m.effects.len() { w.losses.add(.Dropped, "/effects/$i", "Pivot has no effects or filters") }
+    for i in 0..m.actors.len() {
+        if m.actors[i].attach is .Some(j) {
+            if j.under >= 0 {
+                w.losses.add(.Dropped, "/actors/$i/attach/under", "the figure goes below the whole of the other")
+            }
+        }
+        let r = m.actors[i].rig
+        if m.rigs[r.to_u64()].strength != 0.0 {
+            w.losses.add(.Dropped, "/rigs/$r/perspective", "line widths do not grow with nearness")
+        }
+    }
+    let f = bm.eval.Frame.new()
+    if native_ticks(p) is .Some(s) {
+        w.doc.easing = s.ease is .Pivot
+        for i in 0..s.ticks.len() {
+            let length = if i + 1 < s.ticks.len() { s.ticks[i + 1] - s.ticks[i] } else { 1.0 }
+            bm.eval.frame(p, s.ticks[i], mut f)
+            let k = w.key(p, f, length.to_u16())
+            w.doc.keys.push(move k)
+        }
+    } else {
+        for t in 0..m.duration.to_u64() {
+            if t >= MAX_BAKED || w.objects > MAX_OBJECTS {
+                w.losses.add(.Dropped, "/duration", "the file ends at tick $t, because it has a key for every tick")
+                break
+            }
+            bm.eval.frame(p, t.to_f64(), mut f)
+            let k = w.key(p, f, 1)
+            w.doc.keys.push(move k)
+        }
+    }
+    bm.codec.Lowered { bytes: bm.pivot.write(w.doc), losses: w.losses.notes }
+}
+
+/// The first rig at rest, in the skins and colours of the first actor that has it.
+pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
+    let m = p.model
+    let w = Work.new(m)
+    for r in 1..m.rigs.len() { w.losses.add(.Dropped, "/rigs/$r", "a stk file holds one figure") }
+    for i in 0..m.actors.len() {
+        if !m.actors[i].channels.is_empty() || !m.actors[i].plays.is_empty() {
+            w.losses.add(.Dropped, "/actors/$i", "a stk file holds no animation")
+        }
+    }
+    if !m.camera.channels.is_empty() || !m.camera.follows.is_empty() || !m.camera.motions.is_empty() {
+        w.losses.add(.Dropped, "/camera", "a stk file holds no animation")
+    }
+    for i in 0..m.effects.len() { w.losses.add(.Dropped, "/effects/$i", "a stk file holds no effects") }
+    let f = if m.rigs.is_empty() {
+        w.losses.add(.Dropped, "/rigs", "there is no rig, so the figure is empty")
+        bm.pivot.Figure.new("", [bm.pivot.Segment { joint: 1, length: 0.0, ink: bm.pivot.Ink { transparency: 255 } }])
+    } else {
+        let rig = m.rigs[0]
+        let index = m.actors.find_index { a => a.rig == 0 }
+        let skins = if index is .Some(i) { m.actors[i].skins } else { std.u32.MAX }
+        let palette = if index is .Some(i) { m.actors[i].palette.clone() } else { rig.palette.clone() }
+        let slots: Vec<bm.eval.Slot> = []
+        for i in 0..rig.slots.len() {
+            let s = rig.slots[i]
+            let (name, faced) =
+                bm.eval.choose(bm.model.NAME_AUTO, s, i.to_u32(), .None, rig.bones[s.bone.to_u64()].yaw)
+            slots.push(bm.eval.Slot {
+                part: bm.eval.lookup(rig, skins, i.to_u32(), name), faced, z: s.z, opacity: s.opacity, tint: s.tint,
+                width: 1.0,
+            })
+        }
+        let order: Vec<u32> = [i.to_u32() for i in 0..slots.len()]
+        order.sort_by { a, b =>
+            let (x, y) = (slots[a.to_u64()].z, slots[b.to_u64()].z)
+            if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+        }
+        let rest = bm.eval.Actor {
+            visible: true, opacity: 1.0, tint: 0, z: 0.0, world: svg.tf_identity(), scale: 1.0, skins, expression: -1,
+            bones: p.rigs[0].rest.clone(), slots, iks: [], order, bounds: bm.camera.Box.empty(),
+        }
+        for i in shown(rest) {
+            if rest.slots[i].tint & 255 != 0 { w.losses.add(.Dropped, "/rigs/0/slots/$i/tint", "a stk file holds no tint") }
+        }
+        let (made, _) = w.figure(p, index, 0, palette, rest)
+        made
+    }
+    bm.codec.Lowered { bytes: bm.pivot.write_figure(f), losses: w.losses.notes }
+}

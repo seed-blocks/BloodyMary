@@ -666,3 +666,232 @@ test "text becomes outlines with their lower edge on the segment" {
         assert near(start.x, 50.0 - x, 0.0001) && near(start.y, 0.0, 0.0001)
     }
 }
+
+// ---- scenes as files ----
+
+/// JSON with single quotes, which need no escapes here.
+fn scene(text: str) -> bm.eval.Prepared {
+    let got = bm.pivot.decode(hex(BLANK), "") ?? bm.codec.Imported {
+        scene: bm.spec.Scene { canvas: bm.spec.Canvas { width: 1, height: 1 }, duration: 1 },
+        assets: bm.check.Assets.none(), notes: [],
+    }
+    match (try bm.spec.parse(text.replace("'", "\""))) { .Ok(s) => { got.scene = s.clone() }, .Err(e) => { dbg("$e") } }
+    got.assets.files.insert("img", png())
+    compiled(got) ?? bm.eval.prepare(bm.model.Model {
+        width: 1, height: 1, fps: 1, duration: 1, background: .None, images: [], rigs: [], layers: [], paths: [],
+        actors: [], order: [], camera: bm.model.Camera { channels: [], follows: [], motions: [] }, effects: [],
+    })
+}
+
+fn shown_at(p: bm.eval.Prepared, f: bm.eval.Frame, name: str) -> Option<u64> {
+    for i in 0..p.model.actors.len() {
+        let id = p.model.actors[i].id
+        if f.actors[i].visible && (id == name || id.starts_with("${name}_")) { return .Some(i) }
+    }
+    .None
+}
+
+/// The farthest any joint of `p` is from its place in the file made of it, over every tick.
+/// A figure that is missing, or one too many, counts as infinitely far.
+fn drift(p: bm.eval.Prepared, bytes: Vec<u8>) -> f64 {
+    let far: f64 = 1000000000.0
+    let .Some(q) = (try play(bytes)).ok() else { return far }
+    if q.model.duration != p.model.duration || q.model.fps != p.model.fps { return far }
+    let worst: f64 = 0.0
+    for t in 0..p.model.duration {
+        let (f, g) = (at(p, t.to_f64()), at(q, t.to_f64()))
+        worst = bm.num.max(worst, bm.num.abs(f.view.x - g.view.x) + bm.num.abs(f.view.span - g.view.span))
+        worst = bm.num.max(worst, bm.num.abs(f.view.y - g.view.y) + bm.num.abs(bm.num.shortest(f.view.angle, g.view.angle)))
+        for i in 0..p.model.actors.len() {
+            let found = shown_at(q, g, "figure_${i + 1}")
+            if found.is_some() != f.actors[i].visible { return far }
+            let .Some(k) = found else { continue }
+            // Joints of the file are numbered along the bones, with one more for each offset.
+            let rig = p.model.rigs[p.model.actors[i].rig.to_u64()]
+            let id: u64 = 0
+            for b in 0..rig.bones.len() {
+                id += if rig.bones[b].x != 0.0 || rig.bones[b].y != 0.0 { 2 } else { 1 }
+                worst = bm.num.max(worst, bm.eval.corner(rig, f.actors[i], b.to_i32()).dist(tip(q, g, k, "b$id")))
+            }
+        }
+    }
+    worst
+}
+
+const ARM: str = """
+    {'id': 'arm', 'bones': [
+      {'id': 'a', 'length': 60, 'angle': -90, 'stretch': {'min': 0.5, 'max': 2}}, {'id': 'b', 'parent': 'a', 'length': 40, 'angle': 30},
+      {'id': 'c', 'parent': 'b', 'x': 5, 'y': -3, 'length': 20, 'bend': 20}
+    ], 'slots': [
+      {'id': 's1', 'bone': 'a', 'attachment': 'x'}, {'id': 's2', 'bone': 'b', 'attachment': 'x'},
+      {'id': 's3', 'bone': 'c', 'attachment': 'x'}, {'id': 's4', 'bone': 'c', 'attachment': 'x', 'z': -1}
+    ], 'skins': [{'id': 'default', 'parts': [
+      {'slot': 's1', 'name': 'x', 'shape': {'type': 'capsule', 'width': 6, 'color': '#ff0000'}},
+      {'slot': 's2', 'name': 'x', 'shape': {'type': 'disc', 'mode': 'ring', 'width': 3, 'color': '#00ff0080'}},
+      {'slot': 's3', 'name': 'x', 'shape': {'type': 'polygon', 'bones': ['root', 'a', 'b'], 'fill': {'type': 'solid', 'color': '#0000ff'}}},
+      {'slot': 's4', 'name': 'x', 'shape': {'type': 'span', 'asset': 'img', 'ax': 0, 'ay': 2, 'bx': 2, 'by': 2}}
+    ]}]MORE}
+    """
+
+fn arm_scene(more: str, actors: str, rest: str) -> bm.eval.Prepared {
+    let rig = ARM.replace("MORE", more)
+    scene("""
+        {'canvas': {'width': 640, 'height': 480}, 'duration': 21, 'assets': [{'id': 'img', 'type': 'image', 'path': 'i.png'}],
+        'rigs': [$rig], 'layers': [{'id': 'l'}], 'actors': [$actors]$rest}
+        """)
+}
+
+fn keys_in(bytes: Vec<u8>) -> u64 { (bm.pivot.read(bytes) ?? bm.pivot.Document.new(1, 1)).keys.len() }
+
+test "two keys stay two keys, and every joint moves as before" {
+    for ease in ["linear", "pivot"] {
+        let p = arm_scene("", """
+            {'id': 'one', 'rig': 'arm', 'layer': 'l', 'keys': [
+                {'t': 0, 'ease': '$ease', 'x': 100, 'y': 200, 'scale': 1, 'bones': {'a': {'angle': -90, 'length': 60}, 'b': {'angle': 170}, 'c': {'bend': 20}}},
+                {'t': 12, 'ease': '$ease', 'x': 300, 'y': 220, 'scale': 2, 'bones': {'a': {'angle': -20, 'length': 90}, 'b': {'angle': -170}, 'c': {'bend': -90}}},
+                {'t': 20, 'x': 310, 'y': 100, 'scale': 1.5, 'bones': {'a': {'angle': 0, 'length': 50}, 'b': {'angle': -30}, 'c': {'bend': 0}}}
+            ]}
+            """, ", 'camera': {'keys': [{'t': 0, 'ease': '$ease', 'x': 320, 'zoom': 1}, {'t': 12, 'ease': '$ease', 'x': 400, 'zoom': 2}, {'t': 20, 'x': 320, 'zoom': 1}]}")
+        assert p.model.actors.len() == 1
+        let out = bm.lower.piv(p)
+        assert keys_in(out.bytes) == 3 && out.losses.is_empty()
+        assert drift(p, out.bytes) < 0.001
+    }
+}
+
+test "a pose that stays after its last key bends no curve" {
+    let p = arm_scene("", """
+        {'id': 'one', 'rig': 'arm', 'layer': 'l', 'keys': [
+            {'t': 0, 'ease': 'pivot', 'x': 0}, {'t': 4, 'ease': 'pivot', 'x': 100}, {'t': 10, 'x': 120}
+        ]}
+        """, "")
+    let out = bm.lower.piv(p)
+    assert keys_in(out.bytes) == 5 && drift(p, out.bytes) < 0.001
+    // The measure itself notices a key that is off.
+    let d = bm.pivot.read(out.bytes)?
+    d.keys[1].objects[0].x += 0.5
+    assert drift(p, bm.pivot.write(d)) > 0.4
+}
+
+test "what Pivot cannot move is a key for every tick" {
+    let still = "'x': 300, 'y': 300"
+    let cases = [
+        ("", "{'t': 0, 'ease': 'inout', $still}, {'t': 20, 'x': 9}", ""),
+        ("", "{'t': 0, 'turn': 'exact', 'rotation': 0, $still}, {'t': 20, 'rotation': 720}", ""),
+        ("", "{'t': 0, 'flip_x': false, 'rotation': 30, $still}, {'t': 7, 'flip_x': true}", ""),
+        ("", "{'t': 0, $still}, {'t': 5, 'visible': false}, {'t': 9, 'visible': true}", ""),
+        ("", "{'t': 0, $still, 'slots': {'s1': {'attachment': ''}}}, {'t': 5, 'slots': {'s1': {'attachment': 'x'}}}", ""),
+        (", 'ik': [{'id': 'hand', 'tip': 'b', 'length': 2}]",
+            "{'t': 0, $still, 'ik': {'hand': {'x': 330, 'y': 260}}}, {'t': 20, 'ik': {'hand': {'x': 280, 'y': 340}}}", ""),
+        (", 'clips': [{'id': 'wave', 'duration': 8, 'keys': [{'t': 0, 'bones': {'b': {'angle': 0}}}, {'t': 4, 'bones': {'b': {'angle': 90}}}]}]",
+            "{'t': 0, $still}", ", 'play': [{'clip': 'wave'}]"),
+        (", 'locks': [{'bone': 'b', 'angle': 45}]", "{'t': 0, $still}, {'t': 20, 'bones': {'a': {'angle': 90}}}", ""),
+    ]
+    for (more, keys, play) in cases {
+        let p = arm_scene(more, "{'id': 'one', 'rig': 'arm', 'layer': 'l', 'keys': [$keys]$play}", "")
+        assert p.model.actors.len() == 1
+        let out = bm.lower.piv(p)
+        assert keys_in(out.bytes) == 21 && drift(p, out.bytes) < 0.001
+    }
+}
+
+test "a figure on a joint is joined, and one beside it only follows" {
+    let first = "{'id': 'one', 'rig': 'arm', 'layer': 'l', 'keys': [{'t': 0, 'x': 300, 'y': 300, 'bones': {'a': {'angle': -90}}}, {'t': 20, 'x': 200, 'y': 300, 'bones': {'a': {'angle': 0}}}]}"
+    let hang = "'attach': {'actor': 'one', 'bone': 'b', 'inherit_rotation': false, 'inherit_scale': false}"
+    let p = arm_scene("", "$first, {'id': 'two', 'rig': 'arm', 'layer': 'l', $hang}", "")
+    let out = bm.lower.piv(p)
+    assert keys_in(out.bytes) == 2 && drift(p, out.bytes) < 0.001
+    assert bm.pivot.read(out.bytes)?.keys[0].objects[1].join == .Some(bm.pivot.Join { slot: 0, joint: 2 })
+    let q = arm_scene("", "$first, {'id': 'two', 'rig': 'arm', 'layer': 'l', 'attach': {'actor': 'one', 'bone': 'b'}, 'keys': [{'t': 0, 'x': 9}]}", "")
+    let turned = bm.lower.piv(q)
+    assert keys_in(turned.bytes) == 21 && drift(q, turned.bytes) < 0.001
+    assert bm.pivot.read(turned.bytes)?.keys[0].objects[1].join == .None
+}
+
+test "depth is measured by its shadow" {
+    let rig = """
+        {'id': 'r', 'perspective': {'strength': 1, 'distance': 600}, 'bones': [
+        {'id': 'a', 'length': 100, 'yaw': 40}, {'id': 'b', 'parent': 'a', 'length': 50, 'angle': 30, 'pitch': 20, 'yaw': -70}],
+        'skins': [{'id': 'default'}]}
+        """
+    let p = scene("""
+        {'canvas': {'width': 640, 'height': 480}, 'duration': 8, 'rigs': [$rig], 'layers': [{'id': 'l'}],
+        'actors': [{'id': 'x', 'rig': 'r', 'layer': 'l', 'keys': [{'t': 0, 'x': 300, 'bones': {'a': {'yaw': 0}}}, {'t': 7, 'bones': {'a': {'yaw': 170}}}]}]}
+        """)
+    assert p.model.actors.len() == 1
+    let out = bm.lower.piv(p)
+    assert keys_in(out.bytes) == 8 && drift(p, out.bytes) < 0.001
+}
+
+test "parts keep their look, their order and the image file" {
+    let p = arm_scene("", "{'id': 'one', 'rig': 'arm', 'layer': 'l', 'keys': [{'t': 0, 'opacity': 0.8, 'tint': '#10203040'}]}", "")
+    let out = bm.lower.piv(p)
+    let d = bm.pivot.read(out.bytes)?
+    let f = d.figures[1]
+    // a, b, the offset of c, c with the image.
+    assert f.segments.len() == 4 && f.polygons.len() == 1 && f.images.len() == 1 && f.images[0].bytes == png()
+    assert f.segments[0].primitive is .Line && f.segments[0].ink == bm.pivot.Ink { rgb: 0xff0000 } && f.segments[0].thickness == 6.0
+    assert f.segments[1].primitive is .Ring && f.segments[1].ink == bm.pivot.Ink { rgb: 0x00ff00, transparency: 127 }
+    assert f.segments[2].ink.transparency == 255 && f.segments[3].primitive is .Image
+    assert f.polygons[0].joints == [0, 1, 2]
+    // The offset, the image, the line, the circle, the polygon.
+    assert f.ranks == [2, 3, 0, 1, 4]
+    let o = d.keys[0].objects[0]
+    assert o.color == 0x40302010 && o.transparency == 51
+    assert out.losses.len() == 1 && out.losses[0].path == "/rigs/0/slots/3/tint"
+}
+
+test "a drawn part is held by the pixels under its bone" {
+    let to_bone = svg.Transform { a: 0.5, b: 0.0, c: 0.0, d: 0.5, e: -10.0, f: -5.0 }
+    let got = bm.lower.anchored(bm.codec.PartImage { png: png(), width: 2, height: 2, to_bone }, 30.0)
+    assert got == .Some(bm.pivot.Picture { ax: 20, ay: 10, bx: 80, by: 10, bytes: png() })
+}
+
+test "losses are noted once each" {
+    let p = scene("""
+        {'canvas': {'width': 640, 'height': 480}, 'duration': 5, 'layers': [{'id': 'l', 'opacity': 0.5, 'blend': 'add'}],
+        'rigs': [{'id': 'r', 'bones': [{'id': 'a'}], 'slots': [
+            {'id': 's', 'bone': 'a', 'attachment': 'x', 'blend': 'screen'}, {'id': 'm', 'bone': 'a', 'attachment': 'x'},
+            {'id': 'c', 'bone': 'a', 'attachment': 'x'}, {'id': 'd', 'bone': 'a', 'attachment': 'x', 'tint': '#ff000080'}
+        ], 'skins': [{'id': 'default', 'parts': [
+            {'slot': 's', 'name': 'x', 'shape': {'type': 'shape', 'parts': [{'d': 'M0 0H9V9Z', 'fill': {'type': 'solid', 'color': '#123456'}}]}},
+            {'slot': 'm', 'name': 'x', 'shape': {'type': 'mesh', 'fill': {'type': 'solid', 'color': '#123456'}, 'vertices': [[0, 0], [9, 0], [0, 9]], 'triangles': [[0, 1, 2]]}},
+            {'slot': 'c', 'name': 'x', 'shape': {'type': 'capsule', 'width': 2, 'color': '#123456'}},
+            {'slot': 'd', 'name': 'x', 'shape': {'type': 'capsule', 'width': 2, 'color': '#123456'}}
+        ]}]}, {'id': 'q', 'bones': [{'id': 'a'}], 'skins': [{'id': 'default'}]}],
+        'actors': [{'id': 'x', 'rig': 'r', 'layer': 'l', 'keys': [{'t': 0, 'ease': 'in', 'x': 0}, {'t': 4, 'x': 9}]}],
+        'effects': [{'id': 'e', 'duration': 5, 'target': {'actor': 'x'}, 'layer': 'l', 'kind': {'type': 'filter', 'filter': {'type': 'blur'}}}]}
+        """)
+    let out = bm.lower.piv(p)
+    let paths: Vec<str> = [n.path.clone() for n in out.losses]
+    paths.sort()
+    assert paths == [
+        "/effects/0", "/layers/0/blend", "/layers/0/opacity", "/rigs/0/skins/0/parts/0", "/rigs/0/skins/0/parts/1",
+        "/rigs/0/slots", "/rigs/0/slots/0/blend",
+    ]
+    for n in out.losses { assert (n.code is .Rasterized) == (n.path == "/rigs/0/skins/0/parts/0") && n.level is .Warning }
+    let still = bm.lower.stk(p)
+    let more: Vec<str> = [n.path.clone() for n in still.losses]
+    assert more.contains("/rigs/1") && more.contains("/actors/0") && more.contains("/effects/0")
+}
+
+test "a stk holds the first rig at rest" {
+    let p = arm_scene("", "{'id': 'one', 'rig': 'arm', 'layer': 'l'}", "")
+    let out = bm.lower.stk(p)
+    assert out.losses.is_empty()
+    let f = bm.pivot.read_figure(out.bytes, "arm")?
+    assert f.segments.len() == 4 && near(f.segments[0].angle, -bm.num.PI / 2.0, 0.000000001)
+    assert f.segments[0].length == 60.0 && near(f.segments[1].angle, -bm.num.PI / 3.0, 0.000000001)
+    assert near(f.segments[3].bend, bm.num.rad(20.0), 0.000000001) && f.polygons.len() == 1
+}
+
+test "an imported file lowered again shows the same" {
+    verify.property(seed: 15, trials: 150) { mut t =>
+        let d = document(mut t)
+        d.trailer = []
+        match (try played(d)) {
+            .Err(_) => false,
+            .Ok(p) => drift(p, bm.lower.piv(p).bytes) < 0.001,
+        }
+    }
+}
