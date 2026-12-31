@@ -1,0 +1,452 @@
+/// Animated GIF in two passes: count every frame's colours, then write the frames.
+namespace bm.gif
+
+/// Index 0 of the colour table is transparent, so this many are left for colours.
+pub const MAX_COLORS: u64 = 255
+/// Past this many distinct colours the counter keeps a coarse histogram instead.
+pub const EXACT_COLORS: u64 = 65536
+
+priv const COUNT_SLOTS: u64 = 131072
+priv const BINS: u64 = 32768
+priv const CACHE_SLOTS: u64 = 65536
+priv const CELLS: u64 = 4096
+priv const LZW_SLOTS: u64 = 16384
+priv const LZW_LIMIT: u32 = 4096
+priv const CLEAR_PIXEL: u32 = 0xffff_ffff
+
+/// The time of frame `n` in centiseconds. Rounding the running total keeps a long clip in time.
+/// The rounding repeats every `fps` frames, so no frame number is too large.
+pub fn delay(n: u64, fps: u32) -> u64
+    requires fps >= 1 && fps <= 50
+{
+    let f = fps.to_u64()
+    let i = n % f
+    std.num.max((200 * (i + 1) + f) / (2 * f) - (200 * i + f) / (2 * f), 1)
+}
+
+/// One channel over white. 255 is odd, so no sum lies halfway between two results.
+priv fn over_white(c: u8, a: u32) -> u32 { (c.to_u32() * a + 255 * (255 - a) + 127) / 255 }
+
+/// The pixel at byte `i` as `0xrrggbb` over white, or `CLEAR_PIXEL`: GIF has no partial alpha.
+priv fn matted(rgba: [u8], i: u64) -> u32 {
+    let a = rgba[i + 3].to_u32()
+    if a < 128 { return CLEAR_PIXEL }
+    if a == 255 { return (rgba[i].to_u32() << 16) | (rgba[i + 1].to_u32() << 8) | rgba[i + 2].to_u32() }
+    (over_white(rgba[i], a) << 16) | (over_white(rgba[i + 1], a) << 8) | over_white(rgba[i + 2], a)
+}
+
+@overflow(wrap)
+priv fn hash(x: u32) -> u64 { (x.to_u64() * 0x9e37_79b9_7f4a_7c15) >> 40 }
+
+/// How often a colour was seen. `color` is `0xrrggbb`.
+@derive(Copy)
+priv struct Tally { color: u32, count: u64 }
+
+/// Channel sums, so that a bin stands for the mean of its pixels and not for its centre.
+@derive(Copy)
+priv struct Bin { count: u64, r: u64, g: u64, b: u64 }
+
+/// The first pass: how often each colour occurs in the clip.
+pub struct Counter {
+    /// Open addressing. A `count` of 0 marks a free slot.
+    priv slots: Vec<Tally>,
+    priv used: u64,
+    /// Empty until there are too many colours for `slots`.
+    priv bins: Vec<Bin>,
+}
+
+pub fn Counter.new() -> Counter {
+    Counter { slots: Vec.filled(COUNT_SLOTS, Tally { color: 0, count: 0 }), used: 0, bins: Vec.new() }
+}
+
+pub fn Counter.add(mut counter: Counter, rgba: [u8])
+    requires rgba.len() % 4 == 0
+{
+    let last = CLEAR_PIXEL
+    let run: u64 = 0
+    let i: u64 = 0
+    while i < rgba.len() {
+        let c = matted(rgba, i)
+        if c != last {
+            tally(mut counter, last, run)
+            last = c
+            run = 0
+        }
+        run += 1
+        i += 4
+    }
+    tally(mut counter, last, run)
+}
+
+priv fn tally(mut c: Counter, color: u32, count: u64) {
+    if color == CLEAR_PIXEL || count == 0 { return }
+    if c.bins.len() > 0 {
+        bin(mut c.bins, color, count)
+        return
+    }
+    let at = hash(color) % COUNT_SLOTS
+    while c.slots[at].count > 0 && c.slots[at].color != color { at = (at + 1) % COUNT_SLOTS }
+    if c.slots[at].count > 0 {
+        c.slots[at].count += count
+    } else if c.used < EXACT_COLORS {
+        c.slots[at] = Tally { color, count }
+        c.used += 1
+    } else {
+        c.bins = Vec.filled(BINS, Bin { count: 0, r: 0, g: 0, b: 0 })
+        for t in c.slots {
+            if t.count > 0 { bin(mut c.bins, t.color, t.count) }
+        }
+        c.slots = Vec.new()
+        bin(mut c.bins, color, count)
+    }
+}
+
+priv fn bin(mut bins: Vec<Bin>, color: u32, count: u64) {
+    let r = (color >> 16).to_u64()
+    let g = ((color >> 8) & 255).to_u64()
+    let b = (color & 255).to_u64()
+    let at = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)
+    let old = bins[at]
+    bins[at] = Bin { count: old.count + count, r: old.r + r * count, g: old.g + g * count, b: old.b + b * count }
+}
+
+priv fn mean(sum: u64, count: u64) -> u32 { ((sum + count / 2) / count).to_u32() }
+
+/// The colours of a clip, without the transparent entry.
+pub struct Palette { priv colors: Vec<u32> }
+
+/// Up to 255 colours are kept as they are. More are reduced by median cut.
+pub fn Counter.palette(counter: Counter) -> Palette {
+    let seen: Vec<Tally> = Vec.new()
+    for t in counter.slots {
+        if t.count > 0 { seen.push(t) }
+    }
+    for b in counter.bins {
+        if b.count > 0 {
+            let color = (mean(b.r, b.count) << 16) | (mean(b.g, b.count) << 8) | mean(b.b, b.count)
+            seen.push(Tally { color, count: b.count })
+        }
+    }
+    if seen.len() > MAX_COLORS { return Palette { colors: median_cut(mut seen) } }
+    let colors: Vec<u32> = Vec.with_capacity(seen.len())
+    for t in seen { colors.push(t.color) }
+    std.slice.sort_u32(mut colors)
+    Palette { colors }
+}
+
+/// A run of tallies that will share one colour. `spread` is the squared error along `shift`,
+/// the channel where that error is largest.
+@derive(Copy)
+priv struct Group { from: u64, to: u64, color: u32, shift: u32, spread: f64 }
+
+priv fn channel(color: u32, shift: u32) -> u64 { ((color >> shift) & 255).to_u64() }
+
+priv fn group(seen: [Tally], from: u64, to: u64) -> Group {
+    let out = Group { from, to, color: 0, shift: 0, spread: 0.0 }
+    let total: u64 = 0
+    for i in from..to { total += seen[i].count }
+    for shift in [16u32, 8, 0] {
+        let sum: u64 = 0
+        for i in from..to { sum += channel(seen[i].color, shift) * seen[i].count }
+        out.color |= mean(sum, total) << shift
+        let middle = sum.to_f64() / total.to_f64()
+        let spread = 0.0
+        for i in from..to {
+            let off = channel(seen[i].color, shift).to_f64() - middle
+            spread += off * off * seen[i].count.to_f64()
+        }
+        if spread > out.spread {
+            out.spread = spread
+            out.shift = shift
+        }
+    }
+    out
+}
+
+/// Cuts the group with the largest weighted variance at its weighted median, until the table is full.
+priv fn median_cut(mut seen: Vec<Tally>) -> Vec<u32> {
+    let groups: Vec<Group> = Vec.with_capacity(MAX_COLORS)
+    groups.push(group(seen, 0, seen.len()))
+    while groups.len() < MAX_COLORS {
+        let worst: u64 = 0
+        for i in 1..groups.len() {
+            if groups[i].spread > groups[worst].spread { worst = i }
+        }
+        let g = groups[worst]
+        // Bins can share a mean, so a group of several may have nothing left to cut.
+        if g.spread <= 0.0 { break }
+        // The whole colour breaks ties, so the order the pixels came in does not matter.
+        std.slice.sort_unstable_by(mut seen[g.from..g.to]) { a, b =>
+            let x = (channel(a.color, g.shift) << 24) | a.color.to_u64()
+            let y = (channel(b.color, g.shift) << 24) | b.color.to_u64()
+            x.cmp(y)
+        }
+        let total: u64 = 0
+        for i in g.from..g.to { total += seen[i].count }
+        let cut = g.from + 1
+        let below = seen[g.from].count
+        while cut + 1 < g.to && below * 2 < total {
+            below += seen[cut].count
+            cut += 1
+        }
+        groups[worst] = group(seen, g.from, cut)
+        groups.push(group(seen, cut, g.to))
+    }
+    let out: Vec<u32> = Vec.with_capacity(groups.len())
+    for g in groups { out.push(g.color) }
+    out
+}
+
+/// Nearest-colour search. RGB space is divided into 16 x 16 x 16 cells, and each keeps the few
+/// entries that can be nearest to a colour inside it.
+priv struct Matcher {
+    colors: Vec<u32>,
+    /// `color << 8 | index` by hash. No colour has index 0, so 0 marks a free slot.
+    cache: Vec<u32>,
+    /// Where a cell's entries lie in `near`. An empty range means not worked out yet.
+    cells: Vec<(u32, u32)>,
+    near: Vec<u8>,
+}
+
+priv fn gap(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+priv fn fill_cell(mut m: Matcher, cell: u32) {
+    let least: Vec<u32> = Vec.with_capacity(m.colors.len())
+    let bound = 0xffff_ffffu32
+    for c in m.colors {
+        let nearest: u32 = 0
+        let farthest: u32 = 0
+        for k in 0u32..3 {
+            let v = (c >> (k * 8)) & 255
+            let lo = ((cell >> (k * 4)) & 15) << 4
+            let hi = lo + 15
+            let inside = if v < lo { lo - v } else if v > hi { v - hi } else { 0 }
+            let across = std.num.max(gap(v, lo), gap(v, hi))
+            nearest += inside * inside
+            farthest += across * across
+        }
+        least.push(nearest)
+        bound = std.num.min(bound, farthest)
+    }
+    let from = m.near.len().to_u32()
+    for i in 0..least.len() {
+        if least[i] <= bound { m.near.push(i.to_u8()) }
+    }
+    m.cells[cell.to_u64()] = (from, m.near.len().to_u32())
+}
+
+/// The table index of the entry nearest to `color`, the lowest on a tie; 0 if there are none.
+priv fn nearest(mut m: Matcher, color: u32) -> u32 {
+    let slot = hash(color) % CACHE_SLOTS
+    let hit = m.cache[slot]
+    if hit != 0 && hit >> 8 == color { return hit & 255 }
+    if m.colors.len() == 0 { return 0 }
+    let r = color >> 16
+    let g = (color >> 8) & 255
+    let b = color & 255
+    let cell = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)
+    if m.cells[cell.to_u64()].1 == 0 { fill_cell(mut m, cell) }
+    let (from, to) = m.cells[cell.to_u64()]
+    let best: u32 = 0
+    let least = 0xffff_ffffu32
+    for i in from..to {
+        let at = m.near[i.to_u64()]
+        let c = m.colors[at.to_u64()]
+        let dr = gap(c >> 16, r)
+        let dg = gap((c >> 8) & 255, g)
+        let db = gap(c & 255, b)
+        let d = dr * dr + dg * dg + db * db
+        if d < least {
+            least = d
+            best = at.to_u32() + 1
+        }
+    }
+    m.cache[slot] = (color << 8) | best
+    best
+}
+
+/// The second pass. Each frame is written whole and cleared before the next.
+pub struct Writer {
+    priv w: u64,
+    priv h: u64,
+    priv fps: u32,
+    priv dither: bool,
+    /// The colour table holds `1 << bits` entries.
+    priv bits: u32,
+    priv count: u64,
+    priv out: Vec<u8>,
+    priv indices: Vec<u8>,
+    priv matcher: Matcher,
+    /// Dither error for this row and the next: three channels a pixel, one spare pixel each side.
+    priv here: Vec<i32>,
+    priv below: Vec<i32>,
+    priv codes: Vec<u32>,
+}
+
+pub fn Writer.new(w: u32, h: u32, fps: u32, palette: Palette, dither: bool) -> Writer
+    requires w >= 1 && w <= 65535 && h >= 1 && h <= 65535 && fps >= 1 && fps <= 50
+{
+    let bits: u32 = 1
+    while (1u64 << bits) < palette.colors.len() + 1 { bits += 1 }
+    let out: Vec<u8> = Vec.new()
+    out.push_bytes(b"GIF89a")
+    out.push_u16_le(w.to_u16())
+    out.push_u16_le(h.to_u16())
+    // A global table, 8 bits a channel in the source, background 0, square pixels.
+    out.push((0xf0 | (bits - 1)).to_u8())
+    out.push_bytes([0, 0])
+    out.push_u24_be(0)
+    for c in palette.colors { out.push_u24_be(c) }
+    for _ in palette.colors.len() + 1..1u64 << bits { out.push_u24_be(0) }
+    // Loop count 0 repeats for ever.
+    out.push_bytes(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
+    let errors = if dither { (w.to_u64() + 2) * 3 } else { 0 }
+    Writer {
+        w: w.to_u64(), h: h.to_u64(), fps, dither, bits, count: 0, out,
+        indices: Vec.with_capacity(w.to_u64() * h.to_u64()),
+        matcher: Matcher {
+            colors: palette.colors.clone(),
+            cache: Vec.filled(CACHE_SLOTS, 0u32),
+            cells: Vec.filled(CELLS, (0u32, 0u32)),
+            near: Vec.new(),
+        },
+        here: Vec.filled(errors, 0i32),
+        below: Vec.filled(errors, 0i32),
+        codes: Vec.filled(LZW_SLOTS, 0u32),
+    }
+}
+
+pub fn Writer.frame(mut writer: Writer, rgba: [u8])
+    requires rgba.len() == writer.w * writer.h * 4
+{
+    writer.indices.clear()
+    if writer.dither {
+        dithered(mut writer, rgba)
+    } else {
+        let i: u64 = 0
+        while i < rgba.len() {
+            let c = matted(rgba, i)
+            let index = if c == CLEAR_PIXEL { 0u32 } else { nearest(mut writer.matcher, c) }
+            writer.indices.push(index.to_u8())
+            i += 4
+        }
+    }
+    // Graphic control: disposal 2 (clear to background), with index 0 transparent.
+    writer.out.push_bytes([0x21, 0xf9, 4, 9])
+    writer.out.push_u16_le(delay(writer.count, writer.fps).to_u16())
+    writer.out.push_bytes([0, 0, 0x2c, 0, 0, 0, 0])
+    writer.out.push_u16_le(writer.w.to_u16())
+    writer.out.push_u16_le(writer.h.to_u16())
+    writer.out.push(0)
+    lzw(writer.indices, std.num.max(writer.bits, 2), mut writer.codes, mut writer.out)
+    writer.count += 1
+}
+
+pub fn Writer.finish(move writer: Writer) -> Vec<u8> {
+    writer.out.push(0x3b)
+    writer.out
+}
+
+/// Sierra Lite: half of a pixel's error goes right, a quarter down-left and a quarter down.
+priv fn dithered(mut w: Writer, rgba: [u8]) {
+    // The last row of the frame before left its errors here.
+    for e in mut w.below { e = 0 }
+    let i: u64 = 0
+    for _ in 0..w.h {
+        std.mem.swap(mut w.here, mut w.below)
+        for e in mut w.below { e = 0 }
+        for x in 0..w.w {
+            let c = matted(rgba, i)
+            i += 4
+            if c == CLEAR_PIXEL {
+                w.indices.push(0)
+                continue
+            }
+            let at = (x + 1) * 3
+            let wanted: u32 = 0
+            for k in 0u32..3 {
+                let v = channel(c, 16 - k * 8).to_i32() + w.here[at + k.to_u64()]
+                wanted = (wanted << 8) | std.num.min(std.num.max(v, 0), 255).to_u32()
+            }
+            let index = nearest(mut w.matcher, wanted)
+            w.indices.push(index.to_u8())
+            if index == 0 { continue }
+            let got = w.matcher.colors[index.to_u64() - 1]
+            if got == wanted { continue }
+            for k in 0u32..3 {
+                let shift = 16 - k * 8
+                let e = channel(wanted, shift).to_i32() - channel(got, shift).to_i32()
+                let to = at + k.to_u64()
+                w.here[to + 3] += e / 2
+                w.below[to - 3] += e / 4
+                w.below[to] += e / 4
+            }
+        }
+    }
+}
+
+/// Packs codes low bit first into blocks of at most 255 bytes, each led by its length.
+@derive(Copy)
+priv struct Bits { held: u32, count: u32, block: u64 }
+
+priv fn put(mut b: Bits, code: u32, width: u32, mut out: Vec<u8>) {
+    b.held |= code << b.count
+    b.count += width
+    while b.count >= 8 {
+        put_byte(mut b, mut out)
+        b.held = b.held >> 8
+        b.count -= 8
+    }
+}
+
+priv fn put_byte(mut b: Bits, mut out: Vec<u8>) {
+    if out.len() - b.block == 256 {
+        out[b.block] = 255
+        b.block = out.len()
+        out.push(0)
+    }
+    out.push((b.held & 255).to_u8())
+}
+
+/// Writes one image's data. `codes` maps `prefix << 8 | index` to its code by open addressing,
+/// both packed in one word as `key << 12 | code`. No string has code 0, so 0 marks a free slot.
+priv fn lzw(indices: [u8], root: u32, mut codes: Vec<u32>, mut out: Vec<u8>) {
+    let clear = 1u32 << root
+    out.push(root.to_u8())
+    let bits = Bits { held: 0, count: 0, block: out.len() }
+    out.push(0)
+    for c in mut codes { c = 0 }
+    let width = root + 1
+    let next = clear + 2
+    put(mut bits, clear, width, mut out)
+    let prefix = indices[0].to_u32()
+    for i in 1..indices.len() {
+        let index = indices[i].to_u32()
+        let key = (prefix << 8) | index
+        let at = hash(key) % LZW_SLOTS
+        while codes[at] != 0 && codes[at] >> 12 != key { at = (at + 1) % LZW_SLOTS }
+        if codes[at] != 0 {
+            prefix = codes[at] & 4095
+            continue
+        }
+        put(mut bits, prefix, width, mut out)
+        prefix = index
+        if next < LZW_LIMIT {
+            codes[at] = (key << 12) | next
+            // The reader learns a code one step late, so it widens after `next` itself needs it.
+            if next == 1u32 << width { width += 1 }
+            next += 1
+        } else {
+            put(mut bits, clear, width, mut out)
+            for c in mut codes { c = 0 }
+            width = root + 1
+            next = clear + 2
+        }
+    }
+    put(mut bits, prefix, width, mut out)
+    if next == 1u32 << width && width < 12 { width += 1 }
+    put(mut bits, clear + 1, width, mut out)
+    if bits.count > 0 { put_byte(mut bits, mut out) }
+    out[bits.block] = (out.len() - bits.block - 1).to_u8()
+    out.push(0)
+}
