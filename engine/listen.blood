@@ -59,6 +59,8 @@ priv fn remark(mut s: Sheet, code: bm.critique.Code, part: str, a: u64, b: u64, 
     s.put(.Note, code, part, a, b, value, 0.0, message, hint)
 }
 
+priv fn tick_at(s: Sheet, sample: u64) -> u64 { s.tick(sample) }
+
 /// The same for the other files of this namespace.
 priv fn hear(
     mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
@@ -99,6 +101,7 @@ pub fn judge(p: bm.eval.Prepared, mut out: bm.critique.Pile, mut cover: bm.criti
     let natures: Vec<Nature> = [nature(f.wav) for f in a.files]
     let dry = mono(raw)
     let said: Vec<f32> = []
+    let spans: Vec<(u64, u64)> = []
     for i in 0..a.tracks.len() {
         let t = a.tracks[i]
         if t.volume < 0.01 && t.channels.is_empty() { continue }
@@ -107,9 +110,11 @@ pub fn judge(p: bm.eval.Prepared, mut out: bm.critique.Pile, mut cover: bm.criti
         if !asked && !natures[t.file.to_u64()].voice { continue }
         let voice = mono(bm.mix.alone(m, i))
         masked(mut s, m, a, i, asked, voice, dry)
+        let (one, two, _) = bm.mix.seams(m, i)
+        spans.push((one, two))
         if said.is_empty() { said = voice.clone() } else { for k in 0..said.len() { said[k] = said[k] + voice[k] } }
     }
-    if !said.is_empty() { lips(mut s, p, said, mut cover) }
+    if !said.is_empty() { lips(mut s, p, said, spans, mut cover) }
     sync(mut s, p, a, natures, cues, heard, mut cover)
     s.out.trim()
     out.dropped += s.out.dropped
@@ -121,6 +126,10 @@ priv fn Sheet.loudness(mut s: Sheet, loud: f64, volume: f64, heard: Vec<f32>) {
     if loud < -60.0 {
         s.add(true, .Silence, "", 0, n - 1, (n.to_f64() / SR), 0.0, "the scene has `audio`, and nothing at all is heard", "add `sounds`, `music` or `tracks`, set `auto`, or raise a `volume` that is 0")
     } else if loud < -20.0 {
+        // A few short sounds in the quiet are no mix that could be louder.
+        let (busy, all) = (0u64, n / 2400)
+        for k in 0..all { if db(power(heard, k * 2400, (k + 1) * 2400)) > -50.0 { busy += 1 } }
+        if busy * 10 < all * 4 { return }
         s.add(loud < -26.0, .Loudness, "", 0, n - 1, loud, -20.0, "the mix is at ${short(loud)} LUFS, much quieter than other films, which are at -14",
             if volume < 0.7 { "raise `audio.volume` to 1" } else { "raise the `volume` of what should be heard: the mix has too little sound to be brought up" })
     } else if loud > -10.0 {
@@ -129,23 +138,47 @@ priv fn Sheet.loudness(mut s: Sheet, loud: f64, volume: f64, heard: Vec<f32>) {
 }
 
 /// Recordings whose peaks were cut off before they came here. The mix itself never clips.
+priv fn level_at(v: f32, top: f32) -> bool {
+    let u = if v < 0.0f32 { -v } else { v }
+    u >= top * 0.9995f32 && u <= top * 1.0005f32
+}
+
+/// The level at which the peaks of a wave are cut: its highest one, or a lower one that it stays at again and again,
+/// as a file has that was turned down after it was cut.
+priv fn ceiling(x: Vec<f32>) -> f32 {
+    let top: f32 = 0.0
+    for v in x { if v > top { top = v } else if -v > top { top = -v } }
+    let flats: Map<i64, u64> = Map.new()
+    let (run, best, most) = (1u64, 0i64, 0u64)
+    for k in 1..x.len() {
+        let same = x[k] == x[k - 1]
+        if same { run += 1; if run != 4 { continue } } else { run = 1; continue }
+        let v = (bm.num.abs(x[k].to_f64()) * 32768.0).round().to_i64()
+        // Quiet stretches stay at a value for other reasons.
+        if v.to_f64() < 0.2 * 32768.0 * top.to_f64() { continue }
+        let n = (flats.get_cloned(v) ?? 0) + 1
+        flats.insert(v, n)
+        if n > most { most = n; best = v }
+    }
+    if most >= 12 { (best.to_f64() / 32768.0).to_f32() } else { top }
+}
+
 priv fn clipped(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio) {
     for i in 0..a.tracks.len() {
         let known = false
         for j in 0..i { if a.tracks[j].file == a.tracks[i].file { known = true } }
         if known { continue }
         let w = a.files[a.tracks[i].file.to_u64()].wav
-        let (runs, flat) = (0u64, 0u64)
+        let (runs, flat, low, high) = (0u64, 0u64, 0u64, 0u64)
         for side in 0..2u64 {
             let x = if side == 0 { w.left } else { w.right }
-            let top: f32 = 0.0
-            for v in x { if v > top { top = v } else if -v > top { top = -v } }
-            if top < 0.25 { continue }
+            let top = ceiling(x)
+            if top < 0.1 { continue }
             let run: u64 = 0
             for k in 0..=x.len() {
                 // A cut peak stays at the highest value that there is.
-                if k < x.len() && (if x[k] < 0.0 { -x[k] } else { x[k] }) >= top * 0.9995f32 { run += 1; continue }
-                if run >= 3 { runs += 1; flat += run }
+                if k < x.len() && level_at(x[k], top) { run += 1; continue }
+                if run >= 3 { if runs == 0 || k - run < low { low = k - run }; high = std.num.max(high, k); runs += 1; flat += run }
                 run = 0
             }
         }
@@ -153,6 +186,16 @@ priv fn clipped(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio) {
         if runs < 4 { continue }
         let (from, to, _) = bm.mix.seams(m, i)
         if to <= from { continue }
+        // Only the part of the file that is cut flat, when the track plays it once.
+        let t = a.tracks[i]
+        if !t.repeat {
+            let skip = t.offset / s.fps * SR
+            let (x, y) = (low.to_f64() / w.rate.to_f64() * SR - skip, high.to_f64() / w.rate.to_f64() * SR - skip)
+            let (x, y) = (from + bm.num.max(x, 0.0).to_u64(), from + bm.num.max(y, 0.0).to_u64())
+            if x >= to || y <= from { continue }
+            from = x
+            to = std.num.max(std.num.min(y, to), x + 1)
+        }
         s.add(share > 0.1, .Clipped, a.tracks[i].id, from, to - 1, share, 0.0, "the recording of `${a.tracks[i].id}` is clipped: its peaks are cut flat in $runs places", "record or export it again with 3 dB of headroom; a lower `volume` here does not mend it")
     }
 }
@@ -353,6 +396,12 @@ priv fn classes(k: bm.spec.SoundKind) -> Vec<Class> {
 
 /// Sounds against what is seen: each blow, explosion, footfall, bounce and landing against the sound that is
 /// meant for it.
+priv fn wet(m: bm.model.Model, tick: f64) -> bool {
+    let (wet, dry) = (false, false)
+    for e in m.effects { if bm.num.abs(e.start - tick) < 1.5 { if e.liquid.is_some() { wet = true } else { dry = true } } }
+    wet && !dry
+}
+
 priv fn sync(
     mut s: Sheet, p: bm.eval.Prepared, a: bm.model.Audio, natures: Vec<Nature>, cues: Vec<bm.cues.Cue>, heard: Vec<f32>,
     mut cover: bm.critique.Coverage,
@@ -394,6 +443,8 @@ priv fn sync(
             .Effect if c.order.kind is .Boom | .Hit => .Some(.Blow),
             _ => .None,
         }
+        // Drops that fall into a sea, or the sea itself, strike nothing at the tick that the effect begins.
+        if c.why is .Effect && wet(m, c.tick) { continue }
         if class is .Some(k) && c.volume > 0.08 { causes.push(Cause { tick: c.tick, class: k, actor: -1 }) }
     }
     for b in bm.critique.bumps(p) { if b.fall || b.back { causes.push(Cause { tick: b.tick.to_f64(), class: .Thing, actor: b.actor.to_i32() }) } }
@@ -413,6 +464,17 @@ priv fn sync(
             if d < reach && (near is .None || near is .Some((_, e)) && d < e) { near = .Some((c, d)) }
         }
         if near is .Some((c, _)) { answered[c] = true; owner.push(.Some(c)) } else { owner.push(.None) }
+    }
+    // A sound that is near nothing and a thing that has none, in reach of each other, belong together after all.
+    for i in 0..written.len() {
+        if owner[i].is_some() { continue }
+        let near: Option<(u64, f64)> = .None
+        for c in 0..causes.len() {
+            if answered[c] || !written[i].of.contains(causes[c].class) { continue }
+            let d = bm.num.abs(written[i].at.to_f64() - causes[c].tick / fps * SR)
+            if d < 0.9 * SR && (near is .None || near is .Some((_, e)) && d < e) { near = .Some((c, d)) }
+        }
+        if near is .Some((c, _)) { answered[c] = true; owner[i] = .Some(c) }
     }
     let closest: Vec<f64> = Vec.filled(causes.len(), 1.0e12)
     for i in 0..written.len() {

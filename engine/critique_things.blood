@@ -8,10 +8,20 @@ priv fn corner_of(k: Track, t: u64, far: bool) -> bm.num.Vec2 {
     if far { bm.num.vec2(b.x1, b.y1) } else { bm.num.vec2(b.x0, b.y0) }
 }
 
+/// Degrees that a thing turned in space from tick `s` to tick `t`.
+priv fn spun(k: Track, s: u64, t: u64) -> f64 {
+    let (a, b) = (k.ticks[s].axes, k.ticks[t].axes)
+    let same = a.x.x * b.x.x + a.x.y * b.x.y + a.x.z * b.x.z + a.y.x * b.y.x + a.y.y * b.y.y + a.y.z * b.y.z + a.z.x * b.z.x + a.z.y * b.z.y + a.z.z * b.z.z
+    bm.num.deg(bm.num.acos1((same - 1.0) / 2.0))
+}
+
 /// How far it moved, turned or grew on the way to tick `t`, in pixels of the screen.
 priv fn stir_of(k: Track, t: u64) -> f64 {
     if t == 0 || !k.ticks[t].box.valid || !k.ticks[t - 1].box.valid { return 0.0 }
-    bm.num.max(corner_of(k, t, false).dist(corner_of(k, t - 1, false)), corner_of(k, t, true).dist(corner_of(k, t - 1, true))) * k.ticks[t].zoom
+    let far = bm.num.max(corner_of(k, t, false).dist(corner_of(k, t - 1, false)), corner_of(k, t, true).dist(corner_of(k, t - 1, true)))
+    // A solid that turns fills the same box.
+    let turn = spun(k, t - 1, t)
+    bm.num.max(far, if turn > 0.05 { bm.num.rad(turn) * 0.5 * k.ticks[t].size } else { 0.0 }) * k.ticks[t].zoom
 }
 
 /// Where a thing is for its flight: its root, or its middle when the root rests and the art moves.
@@ -45,7 +55,8 @@ priv fn bumps_of(m: bm.model.Model, index: u64, k: Track, a: u64, b: u64, mut ou
     for i in 1..n {
         // Tick a + i is the last one before the way changes. A hit between two ticks spreads over both.
         let t = a + i
-        if last is .Some(q) && t <= q + 3 { continue }
+        // What nobody sees needs no sound.
+        if !k.ticks[t].seen || (last is .Some(q) && t <= q + 3) { continue }
         let floor = 0.011 * m.height.to_f64() / k.ticks[t].zoom
         for wide in [0u64, 1] {
             if i + wide >= n || i < 1 + wide { continue }
@@ -118,14 +129,18 @@ priv fn stuck(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, others:
         if hits.any({ h => h.tick + 1 >= from - 1 && h.tick <= from + 1 && h.fall }) { continue }
         let busy: u64 = 0
         for q in from..t { if others[q] > 0 { busy += 1 } }
-        if busy * 10 < (t - from) * 6 { continue }
+        let alone = busy * 10 < (t - from) * 6
         // It goes on as before afterwards, or it went round and round before: then the stop is no arrival.
-        let on = t + 2 < b && stir_of(k, t + 1) > 0.5 * usual && stir_of(k, t + 1) < 2.0 * usual
+        // What turns on the spot arrives nowhere. It may make up for the time that it lost.
+        let place = k.ticks[from - 1].root.dist(k.ticks[from - need].root) * k.ticks[from].zoom < 0.2 * usual * need.to_f64() && spun(k, from - need, from - 1) > 5.0
+        let on = t + 2 < b && stir_of(k, t + 1) > 0.5 * usual && stir_of(k, t + 1) < (if place { 4.0 } else { 2.0 }) * usual
         let (u, v) = (corner_of(k, from - 1, false), corner_of(k, from - need, false))
         let (gone, path) = (u.dist(v) * k.ticks[from].zoom, 0.0f64)
         for q in from - need + 1..from { path += stir_of(k, q) }
         let round = path > 3.0 * bm.num.max(gone, 1.0)
         if !on && !round { continue }
+        // A card that comes, stays and leaves is no fault when nothing else moves.
+        if alone && !(on && place && bm.num.abs(end - usual) < 0.2 * usual) { continue }
         stops.push((from, t, on))
     }
     for (from, to, on) in stops {
@@ -133,7 +148,7 @@ priv fn stuck(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, others:
         if stops.len() > 2 { return }
         note(mut out, p, index, "", "stuck", Mark {
             code: .Frozen, fault: true, a: from, b: to, value: (to - from).to_f64(), limit: hold.to_f64(), gap: 0,
-        }, "it moves, stands still from one tick to the next for ${to - from} ticks${if on { ", and then goes on as before" } else { "" }}, while the rest of the scene goes on",
+        }, "it moves, stands still from one tick to the next for ${to - from} ticks${if on { ", and then goes on as before" } else { "" }}",
             "key its motion through these ticks, or let it slow down with the ease `out` if it is meant to stop")
     }
 }
@@ -174,6 +189,62 @@ priv fn ran_down(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, othe
         code: .Frozen, fault: false, a: stop, b, value: still.to_f64(), limit: fps, gap: 0,
     }, "it goes to and fro evenly ${n + 1} times and then hangs still for $still ticks, while the rest of the scene goes on",
         "go on with its keys or loop them in a clip, or let the swings grow smaller if it is meant to come to rest")
+}
+
+/// A turn in space that comes out of nowhere in one tick.
+priv fn whirls(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, mut out: List, mut jumped: Vec<bool>) {
+    let actor = p.model.actors[index]
+    if actor.attach.is_some() || !actor.repeat.is_empty() { return }
+    let made: u64 = 0
+    for t in a + 3..b {
+        if t + 2 >= b { return }
+        let turn = spun(k, t - 1, t)
+        if turn < 15.0 || jumped[t] || !k.ticks[t].seen { continue }
+        let back = spun(k, t - 1, t + 1) < 0.5 * turn
+        let calm = bm.num.max(bm.num.max(spun(k, t - 3, t - 2), spun(k, t - 2, t - 1)), if back { spun(k, t + 1, t + 2) } else { bm.num.max(spun(k, t, t + 1), spun(k, t + 1, t + 2)) })
+        if turn < 4.0 * calm + 8.0 { continue }
+        if made >= MAX_FINDINGS { out.lost += 1; continue }
+        let .Some(why) = explain(p, index, 0, (t + out.from).to_f64()) else { continue }
+        made += 1
+        jumped[t] = true
+        note(mut out, p, index, "", why, Mark { code: .Pop, fault: true, a: t, b: if back { t + 2 } else { t + 1 }, value: turn, limit: 15.0, gap: 1 },
+            "it turns by ${say(turn)} degrees in one tick${if back { " and back" } else { "" }}, out of line with the ticks around it", why)
+    }
+}
+
+/// Takes back the slides of a figure that something carries: a board, a cart or a lift under its feet that goes the
+/// same way at the same pace.
+priv fn carried(tracks: Vec<Track>, m: bm.model.Model, mut out: List) {
+    let keep: Vec<Found> = []
+    for x in move std.mem.take(mut out.items) {
+        if !(x.f.code is .FootSlide) || !borne(tracks, m, x.actor, x.f.from - out.from, x.f.to - out.from) { keep.push(x) }
+    }
+    out.items = keep
+}
+
+priv fn borne(tracks: Vec<Track>, m: bm.model.Model, index: u64, from: u64, to: u64) -> bool {
+    let k = tracks[index]
+    let legs = k.body.legs.len()
+    if legs == 0 || to < from + 2 { return false }
+    let mid = (from + to - 1) / 2
+    for i in 0..tracks.len() {
+        let o = tracks[i]
+        if i == index || o.body.character || m.actors[i].attach.is_some() || o.ticks.len() < to { continue }
+        let fits = true
+        let gone: f64 = 0.0
+        for (s, t) in [(from, mid), (mid, to - 1)] {
+            if t <= s { continue }
+            let (u, v) = (o.ticks[t].root.x - o.ticks[s].root.x, k.ticks[t].root.x - k.ticks[s].root.x)
+            gone += bm.num.abs(u)
+            if !o.ticks[s].seen || !o.ticks[t].seen || bm.num.abs(u - v) > 0.06 * bm.num.abs(v) + 0.5 { fits = false }
+            let foot = { let q = k.feet[t * legs + lowest(k, t)]; if q.toe.y > q.ankle.y { q.toe } else { q.ankle } }
+            let b = o.ticks[t].box
+            let near = 0.15 * k.body.leg * k.ticks[t].scale
+            if !b.valid || foot.x < b.x0 - near || foot.x > b.x1 + near || foot.y < b.y0 - near || foot.y > b.y1 + near { fits = false }
+        }
+        if fits && gone > 1.0 { return true }
+    }
+    false
 }
 
 /// Jumps of size or turn, which leave the root in its place.

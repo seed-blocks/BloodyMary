@@ -448,3 +448,78 @@ test "a caption that another one keeps from the screen is missed" {
         }
     }
 }
+
+@timeout(ms: 60000)
+test "text over a repeated wall is read, and so is a caption with an outline" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        for (wall, reads) in [("#2f8781", true), ("#e9eeea", false)] {
+            let s = titles("WE READ THIS", 1, 48, 0, 48)?
+            let fill: bm.spec.Paint = .Solid { color: wall.clone() }
+            s.rigs.push(bm.spec.Rig {
+                id: "wall", bones: [bm.spec.Bone { id: "b" }], slots: [bm.spec.Slot { id: "s", bone: "b", attachment: .Some("a") }],
+                skins: [bm.spec.Skin { id: "default", parts: [bm.spec.Part { slot: "s", name: "a", shape: .Shape { parts: [bm.spec.ShapePart { d: "M-9 -9h400v300h-400Z", fill: .Some(fill) }] } }] }],
+            })
+            s.actors.insert(0, bm.spec.Actor { id: "wall", rig: "wall", layer: "l", keys: [bm.spec.Key { t: 0, x: .Some(0.0), y: .Some(0.0) }], repeat: .Some(bm.spec.Repeat { count: 2, x: 900.0 }) })?
+            assert looked(compiled(bm.spec.write(s), [("f", font()?)])?, 0, 48)?.findings.any({ f => f.code is .TextContrast }) == !reads
+        }
+        let p = compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#101418\"}},\"duration\":90,\"captions\":true,\"voice\":{\"voice\":\"v\",\"engine\":\"fast\"},\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"lines\":[{\"id\":\"one\",\"start\":4,\"text\":\"We leave at dawn, all of us.\"}]}", [("f", font()?)])?
+        assert report(p)?.findings.all({ f => !(f.code is .TextContrast | .TextCovered | .TextBrief) })
+    }
+}
+
+@timeout(ms: 60000)
+test "a shot of one tick flashes, and a cut does not" {
+    provide { std.tasks.PoolTasks } {
+        for (back, sees) in [(21u64, true), (60, false)] {
+            let s = bm.preset.humanoid()
+            s.duration = 72
+            let shot: bm.spec.CameraKey = bm.spec.CameraKey { t: 0, x: .Some(320.0), y: .Some(180.0), ease: .Hold }
+            s.camera = .Some(bm.spec.Camera { keys: [shot.clone(), bm.spec.CameraKey { t: 20, x: .Some(1500.0), ..shot.clone() }, bm.spec.CameraKey { t: back.to_i64(), ..shot.clone() }] })
+            assert report(compiled(bm.spec.write(s), [])?)?.findings.any({ f => f.code is .Flash && f.part == "camera" }) == sees
+        }
+    }
+}
+
+/// Two spoken lines at ticks 5 and 50 of about 30 ticks each. The first has a text of its own, and the second one from
+/// 50 up to `until`, or none.
+fn spoken(until: u64) -> bm.critique.Report needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, bm.beats.Malformed, bmcli.Failure } {
+    let second = if until > 50 { ",{\"id\":\"c2\",\"rig\":\"t2\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":320,\"y\":330,\"visible\":false},{\"t\":50,\"visible\":true},{\"t\":$until,\"visible\":false}]}" } else { "" }
+    let rigs: Vec<str> = ["{\"id\":\"t${i + 1}\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"text\",\"asset\":\"f\",\"text\":\"${if i == 0 { "Hello there." } else { "And good bye." }}\",\"size\":26,\"align\":\"center\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}}}]}]}" for i in 0..2u64]
+    let text = "{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#101418\"}},\"duration\":96,\"voice\":{\"voice\":\"v\",\"engine\":\"fast\"},\"lines\":[{\"id\":\"one\",\"start\":5,\"text\":\"Hello there.\"},{\"id\":\"two\",\"start\":50,\"text\":\"And good bye.\"}],\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[${std.text.join(rigs, ",")}],\"actors\":[{\"id\":\"c1\",\"rig\":\"t1\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":320,\"y\":330,\"visible\":false},{\"t\":5,\"visible\":true},{\"t\":35,\"visible\":false}]}$second]}"
+    let takes = bm.voice.Takes.none()
+    let s = bm.wav.Stereo.new(60000)
+    for i in 0..60000u64 { s.l[i] = (0.4 * std.f64.sin(i.to_f64() * 0.1)).to_f32() }
+    for w in bm.voice.wants(std.json.Value.parse(text) catch { _ => return spoken(until)? }) { takes.files.insert(w.key.clone(), bm.wav.write(s, 48000, 0, 60000)) }
+    let got = bm.beats.read_with(text, takes)?
+    let .Some(scene) = move got.scene else { assert false; return spoken(until)? }
+    let all = bm.check.Assets { files: Map.new(), voice: takes.clone() }
+    all.files.insert("f", font()?)
+    let c = bm.check.compile(scene, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return spoken(until)? }
+    report(bm.eval.prepare(move m))?
+}
+
+@timeout(ms: 60000)
+test "a line without its text is missed when others have one" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        for (until, sees) in [(80u64, false), (0, true), (60, true)] {
+            assert spoken(until)?.findings.any({ f => f.code is .CaptionLost && f.part == "two" }) == sees
+        }
+    }
+}
+
+@timeout(ms: 60000)
+test "a card of the same colour that comes over a text is no poor contrast" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        // The card lies over the text, or the text over the card, from tick `from` on.
+        for (over, from, faint) in [(true, 40u64, false), (true, 9, false), (false, 9, true), (false, 0, true)] {
+            let text = ("READ ME", 40.0f64, 330.0f64, 200.0f64, "#f5f3ee", 0u64, 96u64)
+            let card = ("", 500.0f64, 80.0f64, 140.0f64, "#f5f3ee", from, 96u64)
+            let r = sheet(if over { [text, card] } else { [card, text] })?
+            assert r.findings.any({ f => f.code is .TextContrast }) == faint
+        }
+        // Under it all the time, it is covered.
+        assert hidden(sheet([("READ ME", 40.0, 330.0, 200.0, "#f5f3ee", 0, 96), ("", 500.0, 80.0, 140.0, "#f5f3ee", 0, 96)])?)
+    }
+}
