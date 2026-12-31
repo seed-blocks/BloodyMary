@@ -28,6 +28,15 @@ Use a worktree when work runs in parallel. Each one has one owner, one topic and
 
 Never use `--force` or `-D` to get past a refusal: it means that work is not merged. Before you report a task as done, `git worktree list` shows only the main checkout, or your report says which worktrees remain and why.
 
+## Clean up after yourself
+
+Before you report, delete what you made and no longer need: temp files and folders, test copies, frames, strips, probe scenes, browser tabs and profiles, servers and processes.
+
+- Keep what git holds, what your report names, and generated media that somebody still needs.
+- Never delete what you did not make, and never stop a process by a pattern that could match another agent's: only your own process ids.
+- A cleanup command names full paths and stops when its folder is missing: `cd <path> && rm ...`, never `cd <path>; rm ...`.
+- End the report with one line: what you deleted, how much, what remains and where.
+
 ## Reviews
 
 Every milestone is reviewed before anything is built on it. A milestone is a merged feature branch, or a group merged together.
