@@ -541,15 +541,41 @@ test "a camera that turns round flickers nothing, and hides no thing that goes o
         let path = [320.0f64, 312.6, 292.9, 265.3, 234.1, 204.2, 180.7, 168.8, 171.6, 183.0, 196.4, 212.5, 231.4, 252.3]
         for out_by in [1.0f64, 0.6, 1.7] {
             for blinks in [false, true] {
-                // With a small swing it is back at the same place, as in a shake, and nothing is told.
-                if blinks && out_by < 1.0 { continue }
                 let keys: Vec<str> = ["{\"t\":$t,\"x\":${320.0 + (path[t] - 320.0) * out_by},\"y\":200}" for t in 0..path.len()]
                 let houses: Vec<str> = ["{\"id\":\"h$i\",\"rig\":\"house\",\"layer\":\"back\",\"keys\":[{\"t\":0,\"x\":${190.0 * i.to_f64() - 100.0},\"y\":${150 + i * 13}}${if blinks && i == 2 { ",{\"t\":7,\"visible\":false},{\"t\":8,\"visible\":true}" } else { "" }}]}" for i in 0..6u64]
                 let r = report(compiled("{\"canvas\":{\"width\":640,\"height\":400,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#cfe0ea\"}},\"duration\":30,\"layers\":[{\"id\":\"back\",\"parallax\":{\"x\":0.4}}],\"rigs\":[{\"id\":\"house\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0H110V260H0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#8fa3b3\"}}]}}]}]}],\"actors\":[${std.text.join(houses, ",")}],\"camera\":{\"keys\":[${std.text.join(keys, ",")}]}}", [])?)?
                 for f in r.findings { if f.code is .Flicker | .Flash { let _ = dbg("$out_by $blinks ${f.actor} ${f.from}:${f.to} ${f.message}") } }
-                assert r.findings.any({ f => f.code is .Flicker && f.actor == "h2" }) == blinks
+                assert r.findings.any({ f => f.code is .Flicker && f.actor == "h2" && f.from == 7 && f.to == 8 }) == blinks
                 assert r.findings.all({ f => !(f.code is .Flicker) || f.actor == "h2" })
             }
         }
+    }
+}
+
+/// Three signs that stand still, before a camera that goes `a` a tick up to tick 7 and `b` after it, or that shakes.
+priv fn signs(a: f64, b: f64, shake: bool, tint: bool, sign: str) -> bm.critique.Report needs { std.tasks.Tasks } fails { bm.beats.Malformed, bmcli.Failure } {
+    let keys: Vec<str> = ["{\"t\":$t,\"x\":${320.0 + (if t <= 7 { a * t.to_f64() } else { 7.0 * a + b * (t.to_f64() - 7.0) })},\"y\":180}" for t in 0..24u64]
+    let camera = if shake { "\"motion\":[{\"type\":\"shake\",\"duration\":24,\"seed\":3}]" } else { "\"keys\":[${std.text.join(keys, ",")}]" }
+    let effects = if tint { ",\"effects\":[{\"id\":\"e\",\"layer\":\"l\",\"start\":7,\"duration\":1,\"target\":{\"actor\":\"s1\"},\"kind\":{\"type\":\"filter\",\"filter\":{\"type\":\"tint\",\"color\":\"#00ffee\",\"mix\":1}}}]" } else { "" }
+    let actors: Vec<str> = ["{\"id\":\"s$i\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":${120 + 200 * i},\"y\":${150 + 20 * i},\"ease\":\"hold\"}${if i == 1 { sign } else { "" }}]}" for i in 0..3u64]
+    report(compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#cfe0ea\"}},\"duration\":24,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-70 -80h140v160h-140Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#b5533c\"}}]}}]}]}],\"actors\":[${std.text.join(actors, ",")}]$effects,\"camera\":{$camera}}", [])?)?
+}
+
+@timeout(ms: 60000)
+test "a camera that moves makes no flicker and hides none, and what it leaves uncompared is counted" {
+    provide { std.tasks.PoolTasks } {
+        let dim = ",{\"t\":7,\"slots\":{\"s\":{\"opacity\":0}},\"ease\":\"hold\"},{\"t\":8,\"slots\":{\"s\":{\"opacity\":1}}}"
+        for (a, b, shake) in [(-10.0f64, 6.0f64, false), (-10.0, -10.0, false), (-1.2, 1.2, false), (0.0, 0.0, true)] {
+            for (tint, sign, found) in [(false, "", false), (true, "", true), (false, dim.clone(), true)] {
+                let r = signs(a, b, shake, tint, sign)?
+                for f in r.findings { if f.code is .Flicker | .Flash { let _ = dbg("$a $b $shake $tint ${f.from}:${f.to} ${f.message}") } }
+                assert (a, shake, tint, has(r, .Flicker)) == (a, shake, tint, found)
+            }
+        }
+        // It throws the whole picture out of the frame and brings it back.
+        let far = signs(-150.0, 150.0, false, false, "")?
+        assert !has(far, .Flicker)
+        assert far.coverage.checks.any({ c => c.check == "flicker" && c.judged < c.due })
+        assert far.coverage.skipped.any({ s => s.check == "flicker" && s.why.contains("the camera moves") })
     }
 }
