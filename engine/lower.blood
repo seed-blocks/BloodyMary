@@ -4,9 +4,20 @@ namespace bm.lower
 
 /// Pixels per unit of the parts that become images.
 const PER_UNIT: f64 = 2.0
-const MAX_BAKED: u64 = 100000
-const MAX_OBJECTS: u64 = 2000000
-const MAX_KINDS: u64 = 65534
+/// How much one file may hold.
+@derive(Copy)
+pub struct Limits {
+    /// Figure types. Their count is a `u16` that also counts an empty one and the built-in one.
+    kinds: u64 = 65533
+    /// Figures in one key.
+    crowd: u64 = 65535
+    /// Figures in all keys.
+    objects: u64 = 2000000
+    /// Keys, when every tick has one.
+    baked: u64 = 100000
+    /// Unpacked bytes.
+    bytes: u64 = bm.pivot.MAX_FILE
+}
 /// The longest key of a Pivot file.
 const MAX_SPAN: f64 = 65535.0
 
@@ -63,6 +74,9 @@ priv struct Work {
     /// Parts already drawn as images, by actor and part.
     drawn: Map<u64, Option<bm.pivot.Picture>>
     objects: u64
+    limits: Limits
+    /// By rig, the bones that can start away from their parent's tip.
+    apart: Vec<Vec<bool>>
 }
 
 priv fn transparency(alpha: u32, opacity: f64) -> u8 {
@@ -154,9 +168,13 @@ priv fn Work.kind(mut w: Work, p: bm.eval.Prepared, index: u64, a: bm.eval.Actor
         key.push("|$i ${s.part} ${transparency(255, s.opacity)} ${s.width}")
     }
     if w.known.lookup(key) is .Some(k) { return .Some(k.to_u64()) }
-    if w.kinds.len() >= MAX_KINDS {
-        w.losses.add(.Dropped, "/actors/$index", "a Pivot file has room for $MAX_KINDS different looks")
+    if w.kinds.len() >= w.limits.kinds {
+        w.losses.add(.Dropped, "/actors/$index", "a Pivot file has room for ${w.limits.kinds} different looks")
         return .None
+    }
+    let name = p.model.rigs[r].id
+    if !bm.pivot.keeps_name(name) {
+        w.losses.add(.Dropped, "/rigs/$r/id", "a Pivot name has 255 characters at most, all of them in Windows-1252")
     }
     let (f, kind) = w.figure(p, .Some(index), r, palette, a)
     w.doc.figures.push(move f)
@@ -176,11 +194,10 @@ priv fn Work.figure(
     let f = bm.pivot.Figure.new(rig.id.clone(), [])
     let kind = Kind { number: 0, bones: [], follows: [], tips: Vec.filled(rig.bones.len(), 0) }
     let start: Vec<u16> = Vec.filled(rig.bones.len(), 0)
-    let apart = gaps(m, r)
     let clear = bm.pivot.Segment { joint: 0, length: 0.0, ink: bm.pivot.Ink { transparency: 255 } }
     for b in 0..rig.bones.len() {
         let up = if rig.bones[b].parent < 0 { 0u16 } else { kind.tips[rig.bones[b].parent.to_u64()] }
-        if apart[b] {
+        if w.apart[r][b] {
             up = add(mut f, mut kind, clear, up, b, .Gap)
         }
         start[b] = up
@@ -205,6 +222,9 @@ priv fn Work.figure(
         let follows = Follows.Bone
         match rig.parts[n].attachment {
             .Capsule { width, color, cap } => {
+                if cap is .Butt {
+                    w.losses.add(.Dropped, "$at/shape/cap", "butt ends become square ends, which reach further")
+                }
                 s.primitive = if cap is .Round { .Line } else { .SquareLine }
                 s.thickness = (width * a.slots[i].width).to_f32()
                 s.ink = ink(color, palette, o)
@@ -219,18 +239,30 @@ priv fn Work.figure(
                 s.mirror = mirror
                 s.media = f.images.len().to_u16()
                 s.ink.transparency = transparency(255, o)
-                f.images.push(picture(from.x, from.y, to.x, to.y, native_file(m.images[k.to_u64()])))
+                let d = picture(from.x, from.y, to.x, to.y, native_file(m.images[k.to_u64()]))
+                if d.ax.to_f64() != from.x || d.ay.to_f64() != from.y || d.bx.to_f64() != to.x || d.by.to_f64() != to.y {
+                    w.losses.add(.Dropped, "$at/shape", "the two points of an image move to whole pixels")
+                }
+                f.images.push(move d)
             }
             .Shape { .. } | .Sprite { .. } | .Brush { .. } => {
+                let .Some(d) = w.raster(p, owner, r, n, b) else {
+                    if p.rigs[r].boxes[n].valid {
+                        w.losses.add(.Dropped, at, "the part cannot be drawn as an image, so it is left out")
+                    }
+                    continue
+                }
                 w.losses.add(.Rasterized, at, "the part becomes an image")
-                let .Some(d) = w.raster(p, owner, r, n, b) else { continue }
                 s.primitive = .Image
                 s.media = f.images.len().to_u16()
                 s.ink.transparency = transparency(255, o)
                 f.images.push(move d)
                 follows = .Plane { slot: i.to_u32(), part: n.to_u32() }
             }
-            .Polygon { bones, fill, .. } => {
+            .Polygon { bones, fill, rule } => {
+                if rule is .NonZero && bones.len() > 3 {
+                    w.losses.add(.Dropped, "$at/shape/rule", "where a Pivot polygon crosses itself it has holes")
+                }
                 if bones.len() > 65535 {
                     w.losses.add(.Dropped, at, "a Pivot polygon has 65535 corners at most")
                     continue
@@ -378,6 +410,15 @@ priv fn Work.cover(mut w: Work, m: bm.model.Model, index: u64, a: bm.eval.Actor)
     c >> 24 | (c >> 16 & 255) << 8 | (c >> 8 & 255) << 16 | (c & 255) << 24
 }
 
+/// A bone that leaves the plane is drawn as a straight line, so its bend is lost.
+priv fn Work.bends(mut w: Work, rig: bm.model.Rig, r: u64, a: bm.eval.Actor) {
+    for b in 0..a.bones.len() {
+        if a.bones[b].bend != 0.0 && !flat(rig, a.bones[b]) {
+            w.losses.add(.Dropped, "/rigs/$r/bones", "bent bones that turn out of the plane become straight")
+        }
+    }
+}
+
 priv fn small(x: f64) -> f32 { bm.num.clamp(x, -10000000000000.0, 10000000000000.0).to_f32() }
 
 // ---- one key ----
@@ -398,33 +439,54 @@ priv fn stacked(m: bm.model.Model, f: bm.eval.Frame) -> Vec<u64> {
         }
     }
     // Pivot cannot put a figure between the parts of another, so it goes below all of it.
+    let there: Set<u64> = Set.new()
+    for i in out { let _ = there.insert(i) }
+    let below: Map<u64, Vec<u64>> = Map.new()
+    let moved: Set<u64> = Set.new()
     for i in m.order {
         let c = i.to_u64()
         let .Some(j) = m.actors[c].attach else { continue }
-        if j.under < 0 { continue }
-        if !out.contains(c) || !out.contains(j.actor.to_u64()) { continue }
-        out.retain { x => x != c }
-        let next: Vec<u64> = []
-        for x in out {
-            if x == j.actor.to_u64() { next.push(c) }
-            next.push(x)
+        let holder = j.actor.to_u64()
+        if j.under < 0 || !there.contains(c) || !there.contains(holder) { continue }
+        let list = below.remove(holder) ?? []
+        list.push(c)
+        below.insert(holder, move list)
+        let _ = moved.insert(c)
+    }
+    if moved.len() == 0 { return out }
+    let free: Vec<u64> = [i for i in out if !moved.contains(i)]
+    out.clear()
+    free.reverse()
+    // An actor waits here until all that goes below it is out.
+    while !free.is_empty() {
+        let i = free[free.len() - 1]
+        if below.remove(i) is .Some(list) {
+            list.reverse()
+            free.append_move(move list)
+            continue
         }
-        out = next
+        free.truncate(free.len() - 1)
+        out.push(i)
     }
     out
 }
 
-/// The scene at a tick as a key of the document.
-priv fn Work.key(mut w: Work, p: bm.eval.Prepared, f: bm.eval.Frame, duration: u16) -> bm.pivot.Keyframe {
+/// The scene at a tick as a key of the document, with the actors in `back` from back to front.
+priv fn Work.key(
+    mut w: Work, p: bm.eval.Prepared, f: bm.eval.Frame, back: Vec<u64>, duration: u16,
+) -> bm.pivot.Keyframe {
     let m = p.model
     let k = bm.pivot.Keyframe { duration, background: w.doc.backgrounds.len().to_u16() }
     let slot_of: Vec<i32> = Vec.filled(m.actors.len(), -1)
     let kind_of: Vec<u64> = Vec.filled(m.actors.len(), 0)
-    let back = stacked(m, f)
     let there = Vec.filled(m.actors.len(), false)
     for i in back { there[i] = true }
     for i in 0..m.actors.len() {
-        if !there[i] || k.objects.len() >= 65535 { continue }
+        if !there[i] { continue }
+        if k.objects.len() >= w.limits.crowd {
+            w.losses.add(.Dropped, "/actors/$i", "a Pivot key has room for ${w.limits.crowd} figures")
+            continue
+        }
         let a = f.actors[i]
         let .Some(n) = w.kind(p, i, a) else { continue }
         slot_of[i] = k.objects.len().to_i32()
@@ -441,6 +503,7 @@ priv fn Work.key(mut w: Work, p: bm.eval.Prepared, f: bm.eval.Frame, duration: u
         let own = w.doc.figures[number.to_u64() - 1]
         o.mirror = !own.images.is_empty() && mirrored(a.world)
         let (longer, bent) = (false, false)
+        w.bends(m.rigs[m.actors[i].rig.to_u64()], m.actors[i].rig.to_u64(), a)
         let pose = measure(m.rigs[m.actors[i].rig.to_u64()], w.kinds[n], a)
         for s in 0..pose.len() {
             o.angles.push(pose[s].angle)
@@ -575,7 +638,15 @@ priv fn native_ticks(p: bm.eval.Prepared) -> Option<Shared> {
 priv fn argb(c: bm.model.Color) -> u32 { c.rgba >> 8 | 0xff000000 }
 
 priv fn Work.backdrop(mut w: Work, m: bm.model.Model) {
-    let .Some(p) = m.background else { return }
+    let .Some(p) = m.background else {
+        w.losses.add(.Dropped, "/canvas/background", "Pivot has no clear background, so it is white")
+        return
+    }
+    let whole = match p {
+        .Solid { color } => color.rgba & 255 == 255,
+        .Linear { stops, .. } | .Radial { stops, .. } => stops.find_index { q => q.color.rgba & 255 != 255 }.is_none(),
+    }
+    if !whole { w.losses.add(.Dropped, "/canvas/background", "Pivot's backgrounds are solid all through") }
     let (width, height) = (m.width.to_f64(), m.height.to_f64())
     let fill = match p {
         .Solid { color } => bm.pivot.Fill.Solid { color: argb(color) },
@@ -598,25 +669,31 @@ priv fn Work.backdrop(mut w: Work, m: bm.model.Model) {
     w.doc.backgrounds.push(bm.pivot.Background { name: "Background", fill })
 }
 
-priv fn Work.new(m: bm.model.Model) -> Work {
+priv fn Work.new(m: bm.model.Model, limits: Limits) -> Work {
     Work {
         doc: bm.pivot.Document.new(m.width, m.height), losses: Losses { notes: [], seen: Set.new() }, kinds: [],
-        known: Map.new(), drawn: Map.new(), objects: 0,
+        known: Map.new(), drawn: Map.new(), objects: 0, limits, apart: [gaps(m, r) for r in 0..m.rigs.len()],
+    }
+}
+
+priv fn Work.layer_losses(mut w: Work, m: bm.model.Model) {
+    for i in 0..m.layers.len() {
+        if m.layers[i].opacity != 1.0 { w.losses.add(.Dropped, "/layers/$i/opacity", "Pivot has no layer opacity") }
+        if !(m.layers[i].blend is .Normal) { w.losses.add(.Dropped, "/layers/$i/blend", "Pivot has no blend modes") }
     }
 }
 
 /// The scene as a Pivot 5 file. Keys are kept where Pivot moves between them in the same way, and
 /// otherwise every tick is a key.
-pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered {
+pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered { piv_within(p, Limits {}) }
+
+pub fn piv_within(p: bm.eval.Prepared, limits: Limits) -> bm.codec.Lowered {
     let m = p.model
-    let w = Work.new(m)
+    let w = Work.new(m, limits)
     w.doc.fps = m.fps
     w.doc.easing = false
     w.backdrop(m)
-    for i in 0..m.layers.len() {
-        if m.layers[i].opacity != 1.0 { w.losses.add(.Dropped, "/layers/$i/opacity", "Pivot has no layer opacity") }
-        if !(m.layers[i].blend is .Normal) { w.losses.add(.Dropped, "/layers/$i/blend", "Pivot has no blend modes") }
-    }
+    w.layer_losses(m)
     for i in 0..m.effects.len() { w.losses.add(.Dropped, "/effects/$i", "Pivot has no effects or filters") }
     for i in 0..m.actors.len() {
         if m.actors[i].attach is .Some(j) {
@@ -630,35 +707,49 @@ pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered {
         }
     }
     let f = bm.eval.Frame.new()
-    if native_ticks(p) is .Some(s) {
+    let native = native_ticks(p)
+    let ticks: Vec<f64> = []
+    if native is .Some(s) {
         w.doc.easing = s.ease is .Pivot
-        for i in 0..s.ticks.len() {
-            let length = if i + 1 < s.ticks.len() { s.ticks[i + 1] - s.ticks[i] } else { 1.0 }
-            bm.eval.frame(p, s.ticks[i], mut f)
-            let k = w.key(p, f, length.to_u16())
-            w.doc.keys.push(move k)
-        }
+        ticks = s.ticks.clone()
     } else {
-        for t in 0..m.duration.to_u64() {
-            if t >= MAX_BAKED || w.objects > MAX_OBJECTS {
-                w.losses.add(.Dropped, "/duration", "the file ends at tick $t, because it has a key for every tick")
-                break
-            }
-            bm.eval.frame(p, t.to_f64(), mut f)
-            let k = w.key(p, f, 1)
-            w.doc.keys.push(move k)
-        }
+        for t in 0..std.num.min(m.duration.to_u64(), limits.baked) { ticks.push(t.to_f64()) }
+        if m.duration.to_u64() > limits.baked { w.cut(limits.baked.to_f64()) }
     }
-    bm.codec.Lowered { bytes: bm.pivot.write(w.doc), losses: w.losses.notes }
+    for i in 0..ticks.len() {
+        bm.eval.frame(p, ticks[i], mut f)
+        let back = stacked(m, f)
+        if w.objects + back.len() > limits.objects {
+            w.cut(ticks[i])
+            break
+        }
+        let length = if i + 1 < ticks.len() { ticks[i + 1] - ticks[i] } else { 1.0 }
+        let k = w.key(p, f, back, length.to_u16())
+        w.doc.keys.push(move k)
+    }
+    let body = bm.pivot.payload(w.doc)
+    if body.len() > limits.bytes {
+        w.losses.add(.Dropped, "", "the file is larger than ${limits.bytes} bytes, which is too large to be read again")
+    }
+    bm.codec.Lowered { bytes: bm.pivot.pack(body), losses: w.losses.notes }
+}
+
+priv fn Work.cut(mut w: Work, t: f64) {
+    w.losses.add(.Dropped, "/duration", "the file ends at tick $t, because it has no room for more keys")
 }
 
 /// The first rig at rest, in the skins and colours of the first actor that has it.
 pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let m = p.model
-    let w = Work.new(m)
+    let w = Work.new(m, Limits {})
     for r in 1..m.rigs.len() { w.losses.add(.Dropped, "/rigs/$r", "a stk file holds one figure") }
+    let index = m.actors.find_index { a => a.rig == 0 }
+    if m.background.is_some() { w.losses.add(.Dropped, "/canvas/background", "a stk file holds no background") }
+    w.layer_losses(m)
     for i in 0..m.actors.len() {
-        if !m.actors[i].channels.is_empty() || !m.actors[i].plays.is_empty() {
+        if index != .Some(i) {
+            w.losses.add(.Dropped, "/actors/$i", "a stk file holds one figure")
+        } else if !m.actors[i].channels.is_empty() || !m.actors[i].plays.is_empty() {
             w.losses.add(.Dropped, "/actors/$i", "a stk file holds no animation")
         }
     }
@@ -671,7 +762,6 @@ pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
         bm.pivot.Figure.new("", [bm.pivot.Segment { joint: 1, length: 0.0, ink: bm.pivot.Ink { transparency: 255 } }])
     } else {
         let rig = m.rigs[0]
-        let index = m.actors.find_index { a => a.rig == 0 }
         let skins = if index is .Some(i) { m.actors[i].skins } else { std.u32.MAX }
         let palette = if index is .Some(i) { m.actors[i].palette.clone() } else { rig.palette.clone() }
         let slots: Vec<bm.eval.Slot> = []
@@ -696,6 +786,7 @@ pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
         for i in shown(rest) {
             if rest.slots[i].tint & 255 != 0 { w.losses.add(.Dropped, "/rigs/0/slots/$i/tint", "a stk file holds no tint") }
         }
+        w.bends(rig, 0, rest)
         let (made, _) = w.figure(p, index, 0, palette, rest)
         made
     }

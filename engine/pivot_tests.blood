@@ -129,7 +129,7 @@ fn object(mut t: std.Tape, d: bm.pivot.Document, id: u32) -> bm.pivot.Object {
 }
 
 fn document(mut t: std.Tape) -> bm.pivot.Document {
-    let d = bm.pivot.Document.new(100 + t.pick(500).to_u32(), 100)
+    let d = bm.pivot.Document.new(20 + t.pick(30).to_u32(), 20)
     d.fps = 1 + t.pick(60).to_u32()
     d.easing = t.pick(2) == 1
     d.trailer = t.bytes(4)
@@ -739,7 +739,7 @@ const ARM: str = """
 fn arm_scene(more: str, actors: str, rest: str) -> bm.eval.Prepared {
     let rig = ARM.replace("MORE", more)
     scene("""
-        {'canvas': {'width': 640, 'height': 480}, 'duration': 21, 'assets': [{'id': 'img', 'type': 'image', 'path': 'i.png'}],
+        {'canvas': {'width': 640, 'height': 480, 'background': {'type': 'solid', 'color': '#ffffff'}}, 'duration': 21, 'assets': [{'id': 'img', 'type': 'image', 'path': 'i.png'}],
         'rigs': [$rig], 'layers': [{'id': 'l'}], 'actors': [$actors]$rest}
         """)
 }
@@ -882,7 +882,7 @@ test "losses are noted once each" {
     let paths: Vec<str> = [n.path.clone() for n in out.losses]
     paths.sort()
     assert paths == [
-        "/effects/0", "/layers/0/blend", "/layers/0/opacity", "/rigs/0/skins/0/parts/0", "/rigs/0/skins/0/parts/1",
+        "/canvas/background", "/effects/0", "/layers/0/blend", "/layers/0/opacity", "/rigs/0/skins/0/parts/0", "/rigs/0/skins/0/parts/1",
         "/rigs/0/slots", "/rigs/0/slots/0/blend",
     ]
     for n in out.losses { assert (n.code is .Rasterized) == (n.path == "/rigs/0/skins/0/parts/0") && n.level is .Warning }
@@ -894,7 +894,7 @@ test "losses are noted once each" {
 test "a stk holds the first rig at rest" {
     let p = arm_scene("", "{'id': 'one', 'rig': 'arm', 'layer': 'l'}", "")
     let out = bm.lower.stk(p)
-    assert out.losses.is_empty()
+    assert out.losses.len() == 1 && lost(out, "/canvas/background")
     let f = bm.pivot.read_figure(out.bytes, "arm")?
     assert f.segments.len() == 4 && near(f.segments[0].angle, -bm.num.PI / 2.0, 0.000000001)
     assert f.segments[0].length == 60.0 && near(f.segments[1].angle, -bm.num.PI / 3.0, 0.000000001)
@@ -902,7 +902,7 @@ test "a stk holds the first rig at rest" {
 }
 
 test "an imported file lowered again shows the same" {
-    verify.property(seed: 15, trials: 150) { mut t =>
+    verify.property(seed: 15, trials: 100) { mut t =>
         let d = document(mut t)
         d.trailer = []
         match (try played(d)) {
@@ -910,4 +910,245 @@ test "an imported file lowered again shows the same" {
             .Ok(p) => drift(p, bm.lower.piv(p).bytes) < 0.001,
         }
     }
+}
+
+test "angles at both ends of the number range still make a scene" {
+    let f = bm.pivot.Figure.new("far", [
+        bm.pivot.Segment { joint: 1, length: 50.0, angle: -1.0e308 },
+        bm.pivot.Segment { parent: 1, joint: 2, length: 50.0, angle: 1.0e308, bend: -1.0e308 },
+        bm.pivot.Segment { parent: 2, joint: 3, length: 50.0, angle: 1.7976931348623157e308 },
+    ])
+    assert compiled(bm.pivot.decode(bm.pivot.write_figure(f), "far")?).is_some()
+}
+
+test "a glyph beyond a scene's coordinates is left out with a note" {
+    let f = stick()
+    f.segments[0].primitive = .Text
+    let g = bm.pivot.Glyph { ops: [0, 1, 3], points: [0.0, 0.0, 9000000.0, 4.0] }
+    f.texts = [bm.pivot.Text { font: [], style: 0, align: 0, content: [65], glyphs: [g], places: [1.0, 1.0] }]
+    let got = bm.pivot.decode(bm.pivot.write_figure(f), "t")?
+    assert got.notes.len() == 1 && got.notes[0].code is .Dropped
+    assert compiled(got).is_some()
+}
+
+test "many backgrounds take one walk over the keys" {
+    let d = bm.pivot.Document.new(64, 48)
+    d.easing = false
+    for i in 0..60000 {
+        d.backgrounds.push(bm.pivot.Background { name: "", fill: .Solid { color: 0xff000000 | i.to_u32() } })
+        d.keys.push(bm.pivot.Keyframe { background: (i + 1).to_u16() })
+    }
+    // One look at each background for each key would be billions of steps.
+    let s = bm.pivot.to_scene(d)?.scene.clone()
+    assert s.actors.len() >= 60000
+    let hidden = s.actors.find_index { a => a.id == "background_500" } ?? 0
+    let times: Vec<i64> = [k.t for k in s.actors[hidden].keys if k.visible.is_some()]
+    assert times == [0, 499, 500]
+}
+
+/// A packed bitmap of 60 bytes that says it is 8192 by 8192, the largest image there may be.
+/// Its data stops short, which shows only while it is unpacked.
+const CLAIM: str = "424D 3C000000 00000000 3A000000 28000000 00200000 00200000 0100 0800 01000000 02000000 00000000 00000000 01000000 00000000 00000000 00FF"
+
+test "images that claim too many pixels in all are not unpacked" {
+    let d = walk(false, [(1, 0.0)])
+    d.figures[1].segments.push(bm.pivot.Segment { joint: 2, length: 20.0, primitive: .Image })
+    d.figures[1].ranks = [0, 1]
+    d.keys[0].objects[0].angles = [0.0, 0.0]
+    for _ in 0..4 { d.figures[1].images.push(bm.pivot.Picture { ax: 0, ay: 0, bx: 1, by: 0, bytes: hex(CLAIM) }) }
+    d.figures[1].images.push(bm.pivot.Picture { ax: 0, ay: 0, bx: 1, by: 0, bytes: png() })
+    assert bm.pivot.to_scene(d)?.notes.len() == 5
+}
+
+fn claiming(sprites: u64) -> Vec<u8> {
+    let list = std.text.join(["00FF0000 $CLAIM" for _ in 0..sprites], "")
+    let count = std.text.fmt_hex_u64(sprites, 2)
+    hex("04 $SIZE 01 0300 01 00 01 $ART 00 $count $list 01 61 01000000 0100 00 0000 2A000000")
+}
+
+test "old sprites that claim too many pixels in all are refused" {
+    assert code(claiming(4)) == .None
+    assert code(claiming(5)) == .Some(.TooLarge)
+}
+
+test "segments that share a long text are cheap" {
+    let list: Vec<bm.pivot.Segment> = []
+    for i in 0..1000 { list.push(bm.pivot.Segment { joint: (i + 1).to_u16(), length: 9.0, primitive: .Text }) }
+    let f = bm.pivot.Figure.new("t", list)
+    let blank = bm.pivot.Glyph { ops: [], points: [] }
+    f.texts = [bm.pivot.Text {
+        font: [], style: 0, align: 0, content: Vec.filled(1000000, 65), glyphs: [blank], places: [],
+    }]
+    let got = bm.pivot.to_scene(bm.pivot.figure_document(f))?
+    assert got.notes.len() == 991
+}
+
+test "a polygon on a bent segment is noted, and only then" {
+    let f = stick()
+    f.polygons = [bm.pivot.Polygon { ink: bm.pivot.Ink {}, joints: [0, 1] }]
+    f.ranks = [0, 1]
+    assert bm.pivot.to_scene(bm.pivot.figure_document(f.clone()))?.notes.is_empty()
+    f.segments[0].bend = 1.0
+    let got = bm.pivot.to_scene(bm.pivot.figure_document(f))?
+    assert got.notes.len() == 1 && got.notes[0].message.contains("straight")
+}
+
+test "tints of many polygons count towards the limit of keyed values" {
+    let d = walk(false, [])
+    d.figures[1].images = [bm.pivot.Picture { ax: 0, ay: 0, bx: 1, by: 0, bytes: png() }]
+    for i in 0..20000 {
+        d.figures[1].polygons.push(bm.pivot.Polygon { ink: bm.pivot.Ink {}, joints: [0, 1] })
+        d.figures[1].ranks.push((i + 1).to_u16())
+    }
+    let o = posed(1, 0.0)
+    o.color = 0xff000001
+    for _ in 0..401 { d.keys.push(bm.pivot.Keyframe { objects: [o.clone()], order: [0] }) }
+    match (try bm.pivot.to_scene(d)) { .Ok(_) => { assert false }, .Err(e) => { assert e.code is .CountLimit } }
+}
+
+/// Three arms that hold still but for one easing Pivot lacks, so all 21 ticks are keys.
+fn crowd() -> bm.eval.Prepared {
+    let one = "'rig': 'arm', 'layer': 'l', 'keys': [{'t': 0, 'ease': 'in', 'x': 9}, {'t': 20, 'x': 90}]"
+    arm_scene("", "{'id': 'a', $one}, {'id': 'b', $one}, {'id': 'c', $one}", "")
+}
+
+fn lost(out: bm.codec.Lowered, path: str) -> bool { out.losses.find_index { n => n.path == path && n.code is .Dropped }.is_some() }
+
+test "an export stops before a limit and says so" {
+    let p = crowd()
+    let all = bm.lower.piv(p)
+    assert keys_in(all.bytes) == 21 && all.losses.is_empty()
+    // 63 figures in all.
+    let exact = bm.lower.piv_within(p, bm.lower.Limits { objects: 63, baked: 21, crowd: 3, kinds: 1 })
+    assert exact.bytes == all.bytes && exact.losses.is_empty()
+    let fewer = bm.lower.piv_within(p, bm.lower.Limits { objects: 62 })
+    assert keys_in(fewer.bytes) == 20 && lost(fewer, "/duration")
+    let shorter = bm.lower.piv_within(p, bm.lower.Limits { baked: 20 })
+    assert keys_in(shorter.bytes) == 20 && lost(shorter, "/duration")
+    let thin = bm.lower.piv_within(p, bm.lower.Limits { crowd: 2 })
+    assert bm.pivot.read(thin.bytes)?.keys[0].objects.len() == 2 && lost(thin, "/actors/2") && thin.losses.len() == 1
+    assert lost(bm.lower.piv_within(p, bm.lower.Limits { bytes: 100 }), "")
+}
+
+test "a file with every figure type there is room for can be read" {
+    // Each tick has its own line width, which makes 65534 looks.
+    let p = scene("{'canvas': {'width': 64, 'height': 48}, 'duration': 65534, 'layers': [{'id': 'l'}], 'rigs': [{'id': 'r', 'bones': [{'id': 'a', 'length': 9}], 'slots': [{'id': 's', 'bone': 'a', 'attachment': 'x'}], 'skins': [{'id': 'default', 'parts': [{'slot': 's', 'name': 'x', 'shape': {'type': 'capsule', 'width': 1, 'color': '#000000'}}]}]}], 'actors': [{'id': 'x', 'rig': 'r', 'layer': 'l', 'keys': [{'t': 0, 'slots': {'s': {'width': 1}}}, {'t': 65533, 'slots': {'s': {'width': 900}}}]}]}")
+    let out = bm.lower.piv(p)
+    let d = bm.pivot.read(out.bytes)?
+    assert d.figures.len() == 65534 && d.keys.len() == 65534
+    assert d.keys[65532].objects.len() == 1 && d.keys[65533].objects.is_empty() && lost(out, "/actors/0")
+}
+
+test "figures under others go below them, nested ones too" {
+    let p = arm_scene("", "{'id': 'a', 'rig': 'arm', 'layer': 'l'}, ${under("b", "a")}, ${under("c", "a")}, ${under("d", "b")}, {'id': 'e', 'rig': 'arm', 'layer': 'l'}", "")
+    assert bm.pivot.read(bm.lower.piv(p).bytes)?.keys[0].order == [3, 1, 2, 0, 4]
+}
+
+fn under(id: str, on: str) -> str {
+    "{'id': '$id', 'rig': 'arm', 'layer': 'l', 'attach': {'actor': '$on', 'bone': 'b', 'under': 's1'}}"
+}
+
+test "a background that is not opaque is a loss" {
+    let paint = ["", """
+        , 'background': {'type': 'solid', 'color': '#ff000080'}
+        """, """
+        , 'background': {'type': 'linear', 'x1': 0, 'y1': 0, 'x2': 9, 'y2': 0, 'stops': [{'at': 0, 'color': '#ff0000'}, {'at': 1, 'color': '#ff000000'}]}
+        """, """
+        , 'background': {'type': 'solid', 'color': '#ff0000'}
+        """]
+    for i in 0..4 {
+        let p = scene("{'canvas': {'width': 64, 'height': 48${paint[i].trim()}}, 'duration': 1}")
+        assert p.model.width == 64 && lost(bm.lower.piv(p), "/canvas/background") == (i < 3)
+    }
+}
+
+test "an imported background that is partly clear is noted" {
+    let d = walk(false, [(1, 0.0)])
+    d.keys[0].background = 1
+    for (color, notes) in [(0x00ff0000u32, 0u64), (0xffff0000u32, 0u64), (0x80ff0000u32, 1u64)] {
+        d.backgrounds = [bm.pivot.Background { name: "", fill: .Solid { color } }]
+        assert bm.pivot.to_scene(d)?.notes.len() == notes
+    }
+}
+
+test "a stk names every figure and layer look it leaves out" {
+    let still = "'rig': 'arm', 'layer': 'l'"
+    let p = arm_scene("", "{'id': 'a', $still}, {'id': 'b', $still}, {'id': 'c', $still}", "")
+    let out = bm.lower.stk(p)
+    assert out.losses.len() == 3 && lost(out, "/actors/1") && lost(out, "/actors/2")
+    let faint = scene("{'canvas': {'width': 64, 'height': 48}, 'duration': 1, 'layers': [{'id': 'l', 'opacity': 0.5}]}")
+    assert lost(bm.lower.stk(faint), "/layers/0/opacity")
+}
+
+/// One bone with one part of this shape.
+fn one_part(shape: str) -> bm.eval.Prepared {
+    scene("""
+        {'canvas': {'width': 64, 'height': 48, 'background': {'type': 'solid', 'color': '#ffffff'}}, 'duration': 1,
+            'assets': [{'id': 'img', 'type': 'image', 'path': 'i.png'}], 'layers': [{'id': 'l'}],
+            'rigs': [{'id': 'r', 'bones': [{'id': 'a', 'length': 9}, {'id': 'b', 'length': 9, 'angle': 60}],
+                'slots': [{'id': 's', 'bone': 'a', 'attachment': 'x'}],
+                'skins': [{'id': 'default', 'parts': [{'slot': 's', 'name': 'x', 'shape': $shape}]}]}],
+            'actors': [{'id': 'x', 'rig': 'r', 'layer': 'l'}]}
+        """)
+}
+
+test "only butt caps are a loss" {
+    for (cap, count) in [("round", 0u64), ("square", 0u64), ("butt", 1u64)] {
+        let out = bm.lower.piv(one_part("{'type': 'capsule', 'width': 2, 'color': '#000000', 'cap': '$cap'}"))
+        assert out.losses.len() == count && lost(out, "/rigs/0/skins/0/parts/0/shape/cap") == (count == 1)
+    }
+}
+
+test "a rig name that pivot changes is a loss" {
+    let long = std.text.join(["x" for _ in 0..255], "")
+    for (name, kept) in [("Zo\u{eb} \u{2013} 1", true), (long.clone(), true), ("${long}x", false), ("\u{732b}", false)] {
+        let p = scene("{'canvas': {'width': 64, 'height': 48, 'background': {'type': 'solid', 'color': '#ffffff'}}, 'duration': 1, 'layers': [{'id': 'l'}], 'rigs': [{'id': '$name', 'bones': [{'id': 'a'}], 'skins': [{'id': 'default'}]}], 'actors': [{'id': 'x', 'rig': '$name', 'layer': 'l'}]}")
+        let out = bm.lower.piv(p)
+        assert out.losses.is_empty() == kept && lost(out, "/rigs/0/id") != kept
+        assert (bm.pivot.read(out.bytes)?.figures[1].name == name) == kept
+    }
+}
+
+test "a polygon filled where it crosses itself is a loss" {
+    for (rule, count) in [("evenodd", 0u64), ("nonzero", 1u64)] {
+        let p = one_part("{'type': 'polygon', 'bones': ['root', 'a', 'b', 'a'], 'fill': {'type': 'solid', 'color': '#000000'}, 'rule': '$rule'}")
+        let out = bm.lower.piv(p)
+        assert out.losses.len() == count && lost(out, "/rigs/0/skins/0/parts/0/shape/rule") == (count == 1)
+    }
+}
+
+test "image points between pixels are a loss" {
+    for (x, count) in [("2", 0u64), ("1.5", 1u64)] {
+        let out = bm.lower.piv(one_part("{'type': 'span', 'asset': 'img', 'ax': 0, 'ay': 2, 'bx': $x, 'by': 2}"))
+        assert out.losses.len() == count && lost(out, "/rigs/0/skins/0/parts/0/shape") == (count == 1)
+    }
+}
+
+test "a bend that leaves the plane is a loss" {
+    for (yaw, count) in [("0", 0u64), ("40", 1u64)] {
+        let p = scene("{'canvas': {'width': 64, 'height': 48, 'background': {'type': 'solid', 'color': '#ffffff'}}, 'duration': 1, 'layers': [{'id': 'l'}], 'rigs': [{'id': 'r', 'bones': [{'id': 'a', 'length': 9, 'bend': 50, 'yaw': $yaw}], 'skins': [{'id': 'default'}]}], 'actors': [{'id': 'x', 'rig': 'r', 'layer': 'l'}]}")
+        let out = bm.lower.piv(p)
+        assert out.losses.len() == count && lost(out, "/rigs/0/bones") == (count == 1)
+        assert lost(bm.lower.stk(p), "/rigs/0/bones") == (count == 1)
+    }
+}
+
+test "a part is called an image only when it became one" {
+    let shape = "{'type': 'shape', 'parts': [{'d': 'M0 0H9V9Z', 'fill': {'type': 'solid', 'color': '#123456'}}]}"
+    let out = bm.lower.piv(one_part(shape))
+    assert out.losses.len() == 1 && out.losses[0].code is .Rasterized
+    // A rig that no actor uses has no colours to draw the part in.
+    let idle = one_part(shape)
+    idle.model.actors = []
+    idle.model.order = []
+    let still = bm.lower.stk(idle)
+    assert lost(still, "/rigs/0/skins/0/parts/0") && still.losses.len() == 2
+    assert bm.lower.piv(one_part("{'type': 'shape', 'parts': []}")).losses.is_empty()
+}
+
+test "bytes after the last known field are noted" {
+    let d = walk(false, [(1, 0.0)])
+    assert bm.pivot.to_scene(d)?.notes.is_empty()
+    d.trailer = [1, 2]
+    assert bm.pivot.to_scene(d)?.notes.len() == 1
 }

@@ -2,10 +2,10 @@
 /// segment, and a figure id becomes an actor for each type and joint it is seen with.
 namespace bm.pivot
 
-/// Angles that a file may key in all. More than this would not fit in memory as a scene.
+/// Angles and polygon tints that a file may key in all. More than this would not fit in memory as a scene.
 const MAX_POSED: u64 = 8000000
 const MAX_ACTORS: u64 = 65535
-/// Bytes of glyph outlines in one scene.
+/// Characters of text, and bytes of the outlines they become, in one scene.
 const MAX_OUTLINES: u64 = 8000000
 
 priv struct Build {
@@ -71,9 +71,12 @@ priv fn Build.image(mut b: Build, id: str, bytes: Vec<u8>) -> Loaded {
     let ext = "png"
     let (w, h) = (1.0f64, 1.0f64)
     let limit = bm.check.MAX_PIXELS.to_u64()
-    let left = std.num.min(limit, 4 * limit - std.num.min(4 * limit, b.pixels))
-    if left > 0 && (try image.decode(bytes, image.Caps { max_pixels: left })) is .Ok(img) {
-        b.pixels += img.w.to_u64() * img.h.to_u64()
+    let caps = image.Caps { max_pixels: limit }
+    // What the header claims counts, because an image that fails late costs as much as a good one.
+    let size = match (try image.inspect(bytes, caps)) { .Ok(h) => h.w.to_u64() * h.h.to_u64(), .Err(_) => 0 }
+    let room = b.pixels + size <= 4 * limit
+    if room { b.pixels += size }
+    if room && size > 0 && (try image.decode(bytes, caps)) is .Ok(img) {
         w = img.w.to_f64()
         h = img.h.to_f64()
         if bytes[0] == 0x89 {
@@ -128,7 +131,7 @@ priv fn glyph_path(g: Glyph, x: f64, y: f64) -> Option<str> {
         }
         at += n
     }
-    if bm.path.first_error(d).is_some() { return .None }
+    if bm.path.parse(d).is_err() { return .None }
     .Some(d)
 }
 
@@ -136,6 +139,12 @@ priv fn glyph_path(g: Glyph, x: f64, y: f64) -> Option<str> {
 priv fn words(
     mut b: Build, t: Text, ink: Ink, length: f64, reverse: bool, mirror: bool, at: str,
 ) -> bm.spec.Attachment {
+    if b.outlines > MAX_OUTLINES {
+        b.notes.warn(.Dropped, at.clone(), "the file has more text than a scene can hold")
+        return .Shape { parts: [] }
+    }
+    // Segments may share one long text, so each use counts.
+    b.outlines += t.content.len()
     let known = alphabet(t.content)
     let parts: Vec<bm.spec.ShapePart> = []
     let (x0, x1, y1) = (1000000.0f64, -1000000.0f64, -1000000.0f64)
@@ -199,8 +208,9 @@ priv fn Build.pose(
         let angle = if angles.is_empty() { s.angle } else { angles[i] }
         // A negative length or scale points the other way.
         if (length < 0.0) != back { angle += bm.num.PI }
+        // Turned into one circle here, two angles can never be too far apart to subtract.
         out.push(Pose {
-            angle, length: b.fit(bm.num.abs(length), 0.0, 100000.0), bend: b.fit(bend, -10000.0, 10000.0),
+            angle: bm.num.wrap_pi(angle), length: b.fit(bm.num.abs(length), 0.0, 100000.0), bend: b.fit(bend, -10000.0, 10000.0),
         })
     }
     // From the end, no parent has to be before its children.
@@ -301,14 +311,12 @@ priv fn Build.rig(mut b: Build, f: Figure, t: u64, g: Rigged) {
     }
     if shaded { b.notes.warn(.Dropped, "$at/slots", "segments with two colours show only the first") }
     let bent = false
+    let curved: Set<u16> = Set.new()
+    for k in 0..n { if g.rest[k].bend != 0.0 || g.keyed_bend[k] { let _ = curved.insert(f.segments[k].joint) } }
     for i in 0..f.polygons.len() {
         let p = f.polygons[i]
         let joints: Vec<str> = [if j == 0 { "root" } else { "b$j" } for j in p.joints]
-        for j in p.joints {
-            for k in 0..n {
-                if j != 0 && f.segments[k].joint == j { bent = bent || g.rest[k].bend != 0.0 || g.keyed_bend[k] }
-            }
-        }
+        for j in p.joints { bent = bent || curved.contains(j) }
         let slot = "p${i + 1}"
         let part = bm.spec.Part {
             slot: slot.clone(), name: MAIN.clone(),
@@ -571,10 +579,19 @@ priv fn backing(a: Keyframe, next: Option<view Keyframe>) -> Backing {
     Backing { under: p, over: q, mix: 0.0, to: 255.0 }
 }
 
+/// The spec does not say what alpha means here. We take 0 and 255 as solid and note the rest.
+priv fn Build.solid(mut b: Build, color: u32) -> str {
+    let alpha = color >> 24
+    if alpha != 0 && alpha != 255 {
+        b.notes.warn(.Dropped, "/canvas/background", "a background colour that is partly clear becomes solid")
+    }
+    web(color)
+}
+
 priv fn Build.paint(mut b: Build, f: Fill) -> Option<bm.spec.Paint> {
     match f {
         .Image { .. } => .None,
-        .Solid { color } => .Some(.Solid { color: web(color) }),
+        .Solid { color } => .Some(.Solid { color: b.solid(color) }),
         .Gradient { radial, from_color, to_color, x1, y1, x2, y2 } => {
             let (w, h) = (b.scene.canvas.width.to_f64(), b.scene.canvas.height.to_f64())
             let ax = b.fit(x1.to_f64() * w, -1000000.0, 1000000.0)
@@ -582,7 +599,7 @@ priv fn Build.paint(mut b: Build, f: Fill) -> Option<bm.spec.Paint> {
             let bx = b.fit(x2.to_f64() * w, -1000000.0, 1000000.0)
             let by = b.fit(y2.to_f64() * h, -1000000.0, 1000000.0)
             let stops: Vec<bm.spec.Stop> = [
-                bm.spec.Stop { at: 0.0, color: web(from_color) }, bm.spec.Stop { at: 1.0, color: web(to_color) },
+                bm.spec.Stop { at: 0.0, color: b.solid(from_color) }, bm.spec.Stop { at: 1.0, color: b.solid(to_color) },
             ]
             if !radial { return .Some(.Linear { x1: ax, y1: ay, x2: bx, y2: by, stops }) }
             let r = b.fit(bm.num.hypot(bx - ax, by - ay), 0.0, 100000.0)
@@ -642,34 +659,49 @@ priv fn backgrounds(mut b: Build, d: Document, cues: Vec<Cue>) {
             b.scene.actors.push(bm.spec.Actor { id: id.clone(), rig: id, layer: "background" })
         }
     }
+    let acts: Vec<Act> = [Act { keys: [], last: .None } for _ in 0..rigs.len()]
+    // A key changes only what it or the key before it uses.
     for k in rigs.keys_view() {
-        let keys: Vec<bm.spec.Key> = []
-        // Visible, on top, and how strong at the last key.
-        let last: Option<(bool, bool, f64)> = .None
-        for c in 0..cues.len() {
-            let s = plan[c]
-            let over = s.over == k && s.under != k && (s.mix > 0.0 || s.to > 0.0)
-            let (from, to) = if over { (s.mix / 255.0, s.to / 255.0) } else { (1.0f64, 1.0f64) }
-            let state = (over || s.under == k, over, from)
-            let t = cues[c].start
-            if last != .Some(state) {
-                keys.push(bm.spec.Key {
-                    t, ease: .Hold, visible: .Some(state.0), z: .Some(if over { 1.0 } else { 0.0 }),
-                })
-                keys.push(bm.spec.Key { t, ease: if from == to { .Hold } else { .Linear }, opacity: .Some(from) })
-            } else if from != to {
-                keys.push(bm.spec.Key { t, opacity: .Some(from) })
-            }
-            last = .Some(state)
-            if from != to {
-                // The ramp ends one tick early, because the next key starts afresh.
-                let n = d.keys[cues[c].key].duration.to_f64()
-                let end = from + (to - from) * (n - 1.0) / n
-                keys.push(bm.spec.Key { t: t + n.to_i64() - 1, ease: .Hold, opacity: .Some(end) })
-                last = .Some((state.0, state.1, end))
-            }
+        if k != plan[0].under && k != plan[0].over {
+            acts[(rigs.lookup(k) ?? 0)].cue(plan[0], k, 0, 1)
         }
-        b.scene.actors[(rigs.lookup(k) ?? 0)].keys = move keys
+    }
+    let before = plan[0]
+    for c in 0..cues.len() {
+        let s = plan[c]
+        let touched = [s.under, s.over, before.under, before.over]
+        for i in 0..4 {
+            let k = touched[i]
+            let again = false
+            for j in 0..i { again = again || touched[j] == k }
+            if !again { acts[(rigs.lookup(k) ?? 0)].cue(s, k, cues[c].start, d.keys[cues[c].key].duration) }
+        }
+        before = s
+    }
+    for i in 0..acts.len() { b.scene.actors[i].keys = acts[i].keys.clone() }
+}
+
+/// The keys of one background, and what the last of them shows: visible, on top, and how strong.
+priv struct Act { keys: Vec<bm.spec.Key>, last: Option<(bool, bool, f64)> }
+
+/// Adds what background `k` needs for a key at `t` that lasts `ticks`.
+priv fn Act.cue(mut a: Act, s: Backing, k: u16, t: i64, ticks: u16) {
+    let over = s.over == k && s.under != k && (s.mix > 0.0 || s.to > 0.0)
+    let (from, to) = if over { (s.mix / 255.0, s.to / 255.0) } else { (1.0f64, 1.0f64) }
+    let state = (over || s.under == k, over, from)
+    if a.last != .Some(state) {
+        a.keys.push(bm.spec.Key { t, ease: .Hold, visible: .Some(state.0), z: .Some(if over { 1.0 } else { 0.0 }) })
+        a.keys.push(bm.spec.Key { t, ease: if from == to { .Hold } else { .Linear }, opacity: .Some(from) })
+    } else if from != to {
+        a.keys.push(bm.spec.Key { t, opacity: .Some(from) })
+    }
+    a.last = .Some(state)
+    if from != to {
+        // The ramp ends one tick early, because the next key starts afresh.
+        let n = ticks.to_f64()
+        let end = from + (to - from) * (n - 1.0) / n
+        a.keys.push(bm.spec.Key { t: t + n.to_i64() - 1, ease: .Hold, opacity: .Some(end) })
+        a.last = .Some((state.0, state.1, end))
     }
 }
 
@@ -704,7 +736,11 @@ pub fn to_scene(d: Document) -> bm.codec.Imported fails { bm.codec.CodecError } 
         if k.duration == 0 { continue }
         cues.push(Cue { key: i, start: at })
         at += k.duration.to_i64()
-        for o in k.objects { posed += o.angles.len() }
+        for o in k.objects {
+            let f = d.figures[o.figure.to_u64() - 1]
+            posed += o.angles.len()
+            if tinted(o.color) && !f.images.is_empty() { posed += f.polygons.len() }
+        }
     }
     // From version 5 on, the last key is one tick long.
     if !d.held && !cues.is_empty() { at = cues[cues.len() - 1].start + 1 }
@@ -715,6 +751,9 @@ pub fn to_scene(d: Document) -> bm.codec.Imported fails { bm.codec.CodecError } 
             duration: std.num.max(at, 1), layers: [bm.spec.Layer { id: "figures" }],
         },
         files: Map.new(), notes: bm.check.Notes { items: [], errors: 0 }, cut: false, pixels: 0, outlines: 0,
+    }
+    if !d.trailer.is_empty() {
+        b.notes.warn(.Dropped, "", "${d.trailer.len()} bytes at the end of the file have no known meaning")
     }
     if d.fps > 240 { b.notes.warn(.OutOfRange, "/canvas/fps", "${d.fps} frames a second become 240") }
     backgrounds(mut b, d, cues)

@@ -110,11 +110,15 @@ priv fn raw_sprite(mut r: std.bytes.Reader) -> Picture fails { bm.codec.CodecErr
     Picture { ax: 0, ay: h.to_i32(), bx: w.to_i32(), by: h.to_i32(), bytes }
 }
 
-/// A sprite of version 4: a key colour and a BMP.
-priv fn bmp_sprite(mut r: std.bytes.Reader) -> Picture fails { bm.codec.CodecError } {
+/// A sprite of version 4: a key colour and a BMP. `pixels` counts what the file's sprites unpack
+/// to: a packed BMP of a few bytes can claim millions.
+priv fn bmp_sprite(mut r: std.bytes.Reader, mut pixels: u64) -> Picture fails { bm.codec.CodecError } {
     let key = u32_of(mut r)?
     let file = bmp_of(mut r)?
-    match (try image.decode(file, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() })) {
+    let caps = image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }
+    if (try image.inspect(file, caps)) is .Ok(h) { pixels += h.w.to_u64() * h.h.to_u64() }
+    if pixels > 4 * caps.max_pixels { fail stop(.TooLarge, r.pos()) }
+    match (try image.decode(file, caps)) {
         .Ok(img) => {
             let (w, h) = (img.w, img.h)
             Picture {
@@ -126,7 +130,7 @@ priv fn bmp_sprite(mut r: std.bytes.Reader) -> Picture fails { bm.codec.CodecErr
 }
 
 priv fn old_figure(
-    mut r: std.bytes.Reader, version: u8,
+    mut r: std.bytes.Reader, version: u8, mut pixels: u64,
 ) -> (Figure, Map<u16, u32>) fails { bm.codec.CodecError } {
     let at = r.pos()
     let n = u8_of(mut r)?
@@ -142,7 +146,7 @@ priv fn old_figure(
     let f = Figure.new("", list)
     if pictures {
         let count = u8_of(mut r)?
-        for _ in 0..count { f.images.push(if version == 4 { bmp_sprite(mut r)? } else { raw_sprite(mut r)? }) }
+        for _ in 0..count { f.images.push(if version == 4 { bmp_sprite(mut r, mut pixels)? } else { raw_sprite(mut r)? }) }
     }
     for s in f.segments {
         if s.primitive is .Image && s.media.to_u64() >= f.images.len() { fail stop(.BadReference, at) }
@@ -227,8 +231,9 @@ priv fn legacy(b: [u8]) -> Document fails { bm.codec.CodecError } {
     let kinds = if version == 4 { u16_of(mut r)? } else { u8_of(mut r)?.to_u16() }
     if kinds < 2 { fail stop(.BadValue, kinds_at) }
     let joints: Vec<Map<u16, u32>> = [joints_of(d.figures[0].segments, 0)?]
+    let pixels: u64 = 0
     for _ in 2..kinds {
-        let (f, j) = old_figure(mut r, version)?
+        let (f, j) = old_figure(mut r, version, mut pixels)?
         d.figures.push(move f)
         joints.push(move j)
     }
