@@ -406,12 +406,13 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
             out.push(Stored { id: id.clone(), version: last, kind: kind.clone(), bytes: total, new: false })
             continue
         }
-        if last >= 999999999 { fail bmcli.failure(bmcli.INVALID, "out_of_range", "\"$id\" has no version left") }
+        let top = bmcli.library.highest(folder, id) catch { e => fail io("read the library", e) }
+        if top >= 999999999 { fail bmcli.failure(bmcli.INVALID, "out_of_range", "\"$id\" has no version left") }
         let dir = bmcli.library.item_dir(folder, id)
-        solid(folder, "items/$id/@${last + 1}.json")?
+        solid(folder, "items/$id/@${top + 1}.json")?
         std.sys.Fs.make_dir_all(dir) catch { e => fail io("make $dir", e) }
-        bmcli.command.write(std.path.join(dir, "@${last + 1}.json"), body)?
-        out.push(Stored { id: id.clone(), version: last + 1, kind: kind.clone(), bytes: total, new: true })
+        bmcli.command.write(std.path.join(dir, "@${top + 1}.json"), body)?
+        out.push(Stored { id: id.clone(), version: top + 1, kind: kind.clone(), bytes: total, new: true })
     }
     if a.json { return bmcli.command.say(std.json.encode(AddReport { ok: true, folder, items: out }))? }
     for s in out {
@@ -461,17 +462,15 @@ pub fn remove(a: bmcli.LibRemove) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     defer std.sys.Fs.Lock.release(move lock)
     let dir = bmcli.library.item_dir(folder, r.id)
     for v in gone { solid(folder, "items/${r.id}/@$v.json")? }
+    let top = bmcli.library.highest(folder, r.id) catch { e => fail io("read the library", e) }
+    if gone.contains(top) {
+        // First, so that the number is never free.
+        solid(folder, "items/${r.id}/@$top.gone")?
+        bmcli.command.write(std.path.join(dir, "@$top.gone"), [])?
+    }
     for v in gone {
         let path = std.path.join(dir, "@$v.json")
         std.sys.Fs.remove(path) catch { e => fail io("remove $path", e) }
-    }
-    // An item can have others below it, so only folders that are empty go.
-    let parts = r.id.split("/")
-    while !parts.is_empty() {
-        let up = bmcli.library.item_dir(folder, std.text.join(parts, "/"))
-        if !listing_in(up)?.is_empty() { break }
-        std.sys.Fs.remove_tree(up) catch { e => fail io("remove $up", e) }
-        parts.truncate(parts.len() - 1)
     }
     bmcli.command.say("removed ${std.text.join(["lib:${r.id}@$v" for v in gone], ", ")} from $folder; bm lib gc frees the files that nothing else names")?
 }

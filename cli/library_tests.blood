@@ -117,7 +117,7 @@ test "removing an item leaves the items below its name" {
         bmcli.shelf.remove(bmcli.LibRemove { id: "city", lib: .Some("/lib"), global: false })?
         assert bmcli.library.catalog("/lib")? == ["city/street"]
         bmcli.shelf.remove(bmcli.LibRemove { id: "city/street@1", lib: .Some("/lib"), global: false })?
-        assert !std.sys.Fs.exists("/lib/items/city")?
+        assert bmcli.library.catalog("/lib")?.is_empty()
     }
 }
 
@@ -234,6 +234,22 @@ test "nothing is written or removed through a link in the library" {
             let three: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false })
             assert three is .Err(_)
             assert std.sys.Fs.list("/far")?.len() == 3 && std.sys.Fs.list("/far/cat")?.len() == 1
+        }
+    }
+}
+
+test "a version that was removed never comes back as something else" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work")?
+        put("/work/cat.json", rig("cat", "a.png"))?
+        let shade: u8 = 0
+        for (gone, now) in [("", 1u64), ("", 2), ("cat@2", 3), ("cat@1", 4), ("cat", 5), ("cat", 6)] {
+            if !gone.is_empty() { bmcli.shelf.remove(bmcli.LibRemove { id: gone.clone(), lib: .Some("/lib"), global: false })? }
+            shade += 1
+            std.sys.Fs.write("/work/a.png", picture(shade))?
+            add("/work/cat.json", .None)?
+            let list = bmcli.library.versions("/lib", "cat")?
+            assert list[list.len() - 1] == now
         }
     }
 }
