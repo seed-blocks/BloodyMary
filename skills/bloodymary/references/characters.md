@@ -102,20 +102,21 @@ Blinks, breath and eye darts happen by themselves.
 
 ## Animals
 
-`bm new dog|cat|horse|wolf|bird|spider -o dog.json` writes a whole scene. Take only its rig, and give it a size and colours in one line:
+`bm new dog -o scene.json` writes a whole scene. In a scene of your own an animal is one line, with its height in pixels, the seed that keeps it the same, and colours if you want others:
 
 ```json
-"use": [{"from": "./dog.json", "rigs": ["dog"]}],
-"rigs": [{"id": "rex", "extends": "dog", "scale": 3, "palette": {"coat": "#8d99ae", "dark": "#5c677d"}}]
+"actors": [{"id": "rex", "cast": {"as": "dog", "seed": 3, "palette": {"coat": "#8d99ae", "dark": "#5c677d"}}, "size": 300,
+            "keys": [{"t": 0, "x": -100}], "actions": [{"type": "move", "to": 640, "style": "gallop"}, {"type": "sit"}]}]
 ```
+
+Kinds: `dog cat horse fox wolf bird spider`, and breeds such as `beagle husky corgi tabby ginger bay pinto`; `docs/scene.md`, The short way, lists all.
 
 - `move` with `style` `walk trot canter gallop stalk bound`; a bird has `walk hop` and `fly {to, height, glide}`; a spider `walk run`. In leg lengths a second: walk 1.75, trot 4.1, canter 5, gallop 9. For a run that slows down, write two or three moves in a row: gallop, trot, then `sit`.
 - `sit lie get_up jump pounce look {at} bark {times} howl sniff shake scratch stretch eat idle peck`. `sit` and `lie` keep their posture.
-- **A cute one needs other proportions.** The starters are lean adults with a long back, which looks stiff when it sits. For a puppy, shorten the back and enlarge the head; the gait stays right:
-  `"bones": {"back_1": {"length": 17}, "back_2": {"length": 17}, "withers": {"length": 20}, "head": {"scale": 1.4}}` (leave `croup`, or the tail comes off).
+- **For a cute one** cast a `puppy`. Try a few seeds with `--frame`.
 - They face right; a `move` to the left turns them. They cannot turn to face the camera: `look` at a point high and toward the viewer's side, or cut to a closer shot. `bark` opens the jaw of the head that is there. If you draw a front view of your own, swap the whole head for it and draw its barking mouth as a second full drawing: a mouth laid over a closed smile was the worst fault in our tests.
 - **Barks and howls make no sound by themselves.** Footfalls do. Bring a sound file as a `track` at `bark.start`, or tell the owner that it is missing.
-- Colour names differ for each animal: `bm lib add dog.json && bm lib show dog` lists them.
+- Colours of dogs, cats, foxes, wolves and horses: `coat dark light muzzle ear inner paw`. A name that the animal does not have changes nothing and gives no note, so look at a still.
 
 ## Moments
 
