@@ -717,6 +717,8 @@ All steps are done or none. The file is written only when the result passes the 
 
 Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
 
+A command writes all its files or none. When it fails, the files that were there are as they were, and nothing is left beside them. Only `bm voice` keeps what it has, because a recording may have been paid for.
+
 ## Notes from `bm critique`
 
 `bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style; a `note` says what was seen and is probably meant, such as a held title card, a sign that blinks again and again, or a foot that shifts between two poses. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
