@@ -78,6 +78,8 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
 
+`examples/motion_graphics.json` shows everything from here to the liquids, one after the other.
+
 ### Lines that draw themselves
 
 A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
