@@ -8,6 +8,7 @@ bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: anim
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
+bm pose scene.json --frames 0:240      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -17,6 +18,8 @@ bm render scene.json -o out.mp4
 Work in that order: **check, pose, critique, critique --full, look at the strips, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
+
+`bm pose --frames A:B` prints `{"fps", "width", "height", "from", "to", "trail", "frames": [...]}`, where each of `frames` is what `--frame` prints for that tick. The scene is read and prepared once, so a program that draws the figure itself asks once and not for each tick. `--actor ID` leaves out all other actors, which makes the answer of a full scene much shorter.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
