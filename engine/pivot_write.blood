@@ -1,0 +1,240 @@
+/// Writing version 5 and the modern `.stk`.
+namespace bm.pivot
+
+priv fn put_f32(mut out: Vec<u8>, v: f32) { out.push_u32_le(std.f32.to_bits(v)) }
+priv fn put_f64(mut out: Vec<u8>, v: f64) { out.push_u64_le(std.f64.to_bits(v)) }
+priv fn put_flag(mut out: Vec<u8>, v: bool) { out.push(if v { 1 } else { 0 }) }
+
+priv fn put_rgb(mut out: Vec<u8>, rgb: u32) {
+    out.push((rgb >> 16 & 255).to_u8())
+    out.push((rgb >> 8 & 255).to_u8())
+    out.push((rgb & 255).to_u8())
+}
+priv fn put_ink(mut out: Vec<u8>, i: Ink) {
+    put_rgb(mut out, i.rgb)
+    out.push(i.transparency)
+}
+
+/// The first 255 characters as Windows text. A character it lacks becomes `?`.
+priv fn put_name(mut out: Vec<u8>, name: str) {
+    let at = out.len()
+    out.push(0)
+    for c in name.chars() {
+        if out.len() - at > 255 { break }
+        let v: u32 = c
+        if v < 128 { out.push(v.to_u8()); continue }
+        let byte: u8 = '?'
+        for b in 128u32..256 { if std.text.windows_1252_char(b.to_u8()) == c { byte = b.to_u8() } }
+        out.push(byte)
+    }
+    out[at] = (out.len() - at - 1).to_u8()
+}
+
+priv fn put_blob(mut out: Vec<u8>, bytes: Vec<u8>) {
+    out.push_u64_le(out.len() + 8 + bytes.len())
+    out.push_bytes(bytes)
+}
+
+priv fn put_units(mut out: Vec<u8>, units: Vec<u16>) {
+    out.push_u32_le(units.len().to_u32())
+    for u in units { out.push_u16_le(u) }
+}
+
+priv fn put_text(mut out: Vec<u8>, t: Text) {
+    put_units(mut out, t.font)
+    out.push(t.style)
+    out.push_u32_le(t.align)
+    put_units(mut out, t.content)
+    out.push(t.glyphs.len().to_u8())
+    for g in t.glyphs {
+        let nodes: u32 = 0
+        for op in g.ops { nodes += if op == 2 { 3 } else { 1 } }
+        out.push_u32_le(nodes)
+        for i in 0..g.ops.len() {
+            if i % 2 == 0 { out.push(g.ops[i]) } else { out[out.len() - 1] |= g.ops[i] << 4 }
+        }
+        for p in g.points { put_f32(mut out, p) }
+    }
+    for p in t.places { put_f32(mut out, p) }
+}
+
+priv fn put_figure(mut out: Vec<u8>, f: Figure, named: bool) {
+    let flags: u8 = 0xbf
+    for i in 0..f.segments.len() {
+        let s = f.segments[i]
+        if !(s.primitive is .Line) { flags &= 0xfe }
+        if s.aux != 0 { flags &= 0xfd }
+        if s.ink.rgb != 0 { flags &= 0xfb }
+        if s.ink.transparency != 0 { flags &= 0xf7 }
+        if s.joint.to_u64() != i + 1 { flags &= 0xdf }
+        if s.second.is_some() { flags &= 0x7f }
+    }
+    for i in 0..f.ranks.len() { if f.ranks[i].to_u64() != i { flags &= 0xef } }
+    if f.outline.is_some() { flags |= 0x40 }
+    out.push(flags)
+    out.push_u16_le(f.segments.len().to_u16())
+    let bends: u16 = 0
+    for s in f.segments {
+        out.push_u16_le(s.parent)
+        if flags & 0x20 == 0 { out.push_u16_le(s.joint) }
+        put_f32(mut out, s.length)
+        put_f64(mut out, s.angle)
+        put_f32(mut out, s.thickness)
+        if flags & 1 == 0 {
+            out.push(match s.primitive {
+                .Line => 0, .WhiteCircle => 1, .Image => 2, .FilledCircle => 3, .Ring => 4, .Text => 5, .SquareLine => 6,
+            })
+        }
+        if flags & 2 == 0 { out.push(s.aux) }
+        if flags & 4 == 0 { put_rgb(mut out, s.ink.rgb) }
+        if flags & 8 == 0 { out.push(s.ink.transparency) }
+        if flags & 0x80 == 0 {
+            put_flag(mut out, s.second.is_some())
+            if s.second is .Some(i) { put_ink(mut out, i) }
+        }
+        if s.primitive is .Image | .Text {
+            out.push_u16_le(s.media)
+            put_flag(mut out, s.reverse)
+            put_flag(mut out, s.mirror)
+        }
+        if s.bend != 0.0 { bends += 1 }
+    }
+    out.push_u16_le(bends)
+    for i in 0..f.segments.len() {
+        if f.segments[i].bend == 0.0 { continue }
+        out.push_u16_le(i.to_u16())
+        put_f64(mut out, f.segments[i].bend)
+    }
+    if !f.images.is_empty() {
+        out.push_u16_le(f.images.len().to_u16())
+        for p in f.images {
+            for v in [p.ax, p.ay, p.bx, p.by] { out.push_u32_le(v.to_u32()) }
+            put_blob(mut out, p.bytes)
+        }
+    }
+    if !f.texts.is_empty() {
+        out.push_u16_le(f.texts.len().to_u16())
+        for t in f.texts { put_text(mut out, t) }
+    }
+    out.push_u16_le(f.polygons.len().to_u16())
+    for p in f.polygons {
+        out.push_u16_le(p.joints.len().to_u16())
+        put_ink(mut out, p.ink)
+        for j in p.joints { out.push_u16_le(j) }
+    }
+    if flags & 0x10 == 0 { for v in f.ranks { out.push_u16_le(v) } }
+    if f.outline is .Some(o) {
+        put_f32(mut out, o.thickness)
+        put_ink(mut out, o.ink)
+    }
+    if named { put_name(mut out, f.name) }
+}
+
+priv fn put_object(mut out: Vec<u8>, o: Object, media: bool, slot_now: Vec<u16>) {
+    out.push_u32_le(o.id)
+    out.push_u16_le(o.figure)
+    put_f32(mut out, o.scale)
+    out.push_u32_le(o.color)
+    out.push(o.transparency)
+    if media { put_flag(mut out, o.mirror) }
+    for a in o.angles { put_f64(mut out, a) }
+    put_f32(mut out, o.x)
+    put_f32(mut out, o.y)
+    out.push_u16_le(if o.lengths.is_empty() { 0 } else { 1 })
+    for v in o.lengths { put_f32(mut out, v) }
+    out.push_u16_le(if o.bends.is_empty() { 0 } else { 1 })
+    for v in o.bends { put_f64(mut out, v) }
+    put_flag(mut out, o.join.is_some())
+    if o.join is .Some(j) {
+        out.push_u16_le(slot_now[j.slot.to_u64()])
+        out.push_u16_le(j.joint)
+    }
+}
+
+priv fn put_key(mut out: Vec<u8>, d: Document, k: Keyframe, duration: u16) {
+    out.push_u16_le(duration)
+    out.push(k.mix)
+    out.push_u16_le(k.background)
+    if k.mix != 0 { out.push_u16_le(k.second) }
+    out.push_u16_le(k.objects.len().to_u16())
+    // Pivot keeps objects by signed id. Joins and the draw order name the slots that result.
+    let sorted: Vec<u64> = [i for i in 0..k.objects.len()]
+    sorted.sort_by { a, b =>
+        let by_id = k.objects[a].id.to_i32().cmp(k.objects[b].id.to_i32())
+        if by_id is .Equal { a.cmp(b) } else { by_id }
+    }
+    let slot_now: Vec<u16> = Vec.filled(sorted.len(), 0)
+    for i in 0..sorted.len() { slot_now[sorted[i]] = i.to_u16() }
+    for i in sorted {
+        let o = k.objects[i]
+        put_object(mut out, o, has_media(d.figures[o.figure.to_u64() - 1]), slot_now)
+    }
+    for v in k.order { out.push_u16_le(slot_now[v.to_u64()]) }
+    put_flag(mut out, k.camera.is_none())
+    if k.camera is .Some(c) {
+        put_f32(mut out, c.x)
+        put_f32(mut out, c.y)
+        put_f64(mut out, c.angle)
+        put_f32(mut out, c.scale)
+    }
+}
+
+/// The unpacked bytes of a version 5 file.
+pub fn payload(d: Document) -> Vec<u8> {
+    let out: Vec<u8> = [5]
+    out.push_u32_le(d.width)
+    out.push_u32_le(d.height)
+    out.push_u16_le((d.backgrounds.len() + 1).to_u16())
+    for b in d.backgrounds {
+        match b.fill {
+            .Image { bytes } => {
+                out.push(if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] == 0xd8 { 1 } else { 0 })
+                put_blob(mut out, bytes)
+            }
+            .Solid { color } => {
+                out.push(2)
+                out.push_u32_le(color)
+            }
+            .Gradient { radial, from_color, to_color, x1, y1, x2, y2 } => {
+                out.push(if radial { 4 } else { 3 })
+                out.push_u32_le(from_color)
+                out.push_u32_le(to_color)
+                for v in [x1, y1, x2, y2] { put_f32(mut out, v) }
+            }
+        }
+        put_name(mut out, b.name)
+    }
+    out.push_u16_le((d.figures.len() + 1).to_u16())
+    for i in 1..d.figures.len() { put_figure(mut out, d.figures[i], true) }
+    let count_at = out.len()
+    out.push_u32_le(0)
+    let count: u32 = 0
+    for k in d.keys {
+        // A held pose is two equal keys, the second one tick long.
+        if d.held && k.duration > 1 {
+            put_key(mut out, d, k, k.duration - 1)
+            put_key(mut out, d, k, 1)
+            count += 2
+        } else {
+            put_key(mut out, d, k, k.duration)
+            count += 1
+        }
+    }
+    out.put_u32_le(count_at, count)
+    out.push_u32_le(d.fps)
+    put_flag(mut out, !d.easing)
+    out.push_bytes(d.trailer)
+    out
+}
+
+/// A version 5 `.piv`. The document must be one that `read` could have made.
+pub fn write(d: Document) -> Vec<u8> { std.compress.deflate.deflate_zlib_level(payload(d), 6) }
+
+/// A modern `.stk`.
+pub fn write_figure(f: Figure) -> Vec<u8> {
+    let body: Vec<u8> = []
+    put_figure(mut body, f, false)
+    let out: Vec<u8> = [0x7a]
+    out.push_bytes(std.compress.deflate.deflate_zlib_level(body, 6))
+    out
+}
