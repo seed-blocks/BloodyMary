@@ -112,6 +112,8 @@ priv struct Body {
     spine: Vec<u32>
     /// A figure with limbs, as opposed to a prop, a plant or a line of letters.
     character: bool
+    /// An unlabelled solid's edges and IK controls are not limbs.
+    solid_prop: bool
     /// The long bones, whose turns the eye follows.
     main: Vec<u32>
     height: f64
@@ -257,6 +259,12 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
         }
     }
     let height = low - top
+    let main: Vec<u32> = []
+    let size = bm.num.max(height, right - left)
+    for i in 0..rig.bones.len() { if rig.bones[i].length >= 0.12 * size { main.push(i.to_u32()) } }
+    if rig.roles.is_none() && rig.beast.is_none() && !rig.parts.is_empty() && rig.parts.all({ p => p.attachment is .Solid { .. } }) {
+        return Body { legs: [], spine: [], character: false, solid_prop: true, main, height: size, leg: 0.0, stand: 0.0, lean: 0.0 }
+    }
     let legs = named_legs(rig)
     if height > 1.0 && legs.is_empty() {
         for many in [true, false] {
@@ -305,9 +313,6 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
             if rig.bones[i].length >= 0.15 * height { limbs += 1 }
         }
     }
-    let main: Vec<u32> = []
-    let size = bm.num.max(height, right - left)
-    for i in 0..rig.bones.len() { if rig.bones[i].length >= 0.12 * size { main.push(i.to_u32()) } }
     let leg: f64 = 0.0
     let stand: f64 = 0.0
     for l in legs {
@@ -315,7 +320,7 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
         stand += (low - f[l.chain[0].to_u64()].start.y) / legs.len().to_f64()
     }
     let character = !legs.is_empty() || (rig.bones.len() > 6 && !spine.is_empty() && limbs >= 2)
-    Body { legs, spine, character, main, height: size, leg, stand, lean }
+    Body { legs, spine, character, solid_prop: false, main, height: size, leg, stand, lean }
 }
 
 // ---- what is kept of each tick ----
@@ -525,6 +530,7 @@ priv fn record(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) 
         let base = if up >= 0 && rig.bones[i.to_u64()].inherit { a.bones[up.to_u64()].end.heading() } else { 0.0 }
         k.turns.push(bm.num.shortest(base, q.flat.heading()))
     }
+    if k.body.solid_prop { return }
     for i in 0..a.iks.len() {
         let g = a.iks[i]
         let far: f64 = 0.0
@@ -1877,7 +1883,7 @@ priv fn bodies(p: bm.eval.Prepared, from: f64) -> Vec<Track> {
         let r = m.actors[i].rig.to_u64()
         let b = body(m.rigs[r], p.rigs[r].rest)
         // A rest pose can be drawn lying flat. Then the first pose of the actor tells more.
-        if b.legs.is_empty() && m.rigs[r].bones.len() > 4 {
+        if !b.solid_prop && b.legs.is_empty() && m.rigs[r].bones.len() > 4 {
             bm.eval.one(p, i, from, mut pose)
             let posed = body(m.rigs[r], pose[i].bones)
             if !posed.legs.is_empty() || (posed.character && !b.character) { b = posed }
@@ -1933,7 +1939,7 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
             let still = if k.body.legs.is_empty() { Vec.new() } else { stands(k, list, fps) }
             for (a, b) in list {
                 pops(p, i, k, a, b, mut out, mut jumped)
-                overreach(p, i, k, a, b, mut out)
+                if !k.body.solid_prop { overreach(p, i, k, a, b, mut out) }
                 backwards(p, i, k, a, b, fps, mut out)
                 if !k.body.character {
                     turns_over(p, i, k, a, b, mut out, jumped[i])

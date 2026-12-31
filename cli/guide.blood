@@ -118,10 +118,37 @@ pub fn record(files: Vec<(str, str)>) -> str {
     std.json.encode(all)
 }
 
-priv fn written(path: str) -> Map<str, str> needs { std.sys.Fs } {
-    let text: Option<str> = try std.sys.Fs.read_text(path)
-    let kept: Option<Map<str, str>> = try std.json.decode<Map<str, str>>(text ?? "{}")
-    kept ?? Map.new()
+/// Only a record of skill files with their original BLAKE3 digests establishes ownership.
+priv fn written(path: str) -> Map<str, str> needs { std.sys.Fs } fails { bmcli.Failure } {
+    let bytes = std.sys.Fs.read(path) catch {
+        e => {
+            if e.kind is .NotFound { return Map.new() }
+            fail bmcli.failure(bmcli.IO, "io", "could not read $path: $e")
+        }
+    }
+    let invalid = bmcli.failure(bmcli.IO, "changed", "nothing was written: $path is not a skill record. --force replaces it")
+    let text = std.text.from_utf8_slice(bytes) ?? { fail invalid.clone() }
+    let kept = std.json.decode<Map<str, str>>(text) catch { _ => fail invalid.clone() }
+    if !kept.contains("SKILL.md") { fail invalid.clone() }
+    for name in kept.keys_view() {
+        let digest = kept.lookup(name) ?? ""
+        if !bmcli.book.FILES.any({ f => f.path == name }) || digest.len() != 64 { fail invalid.clone() }
+        for c in std.bytes.of_str(digest) { if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { fail invalid.clone() } }
+    }
+    kept
+}
+
+/// Check each component before following it, including a dangling link at the destination.
+priv fn unlinked(base: str, path: str) needs { std.sys.Fs } fails { bmcli.Failure } {
+    let at = base.clone()
+    for name in path.split("/") {
+        if name.is_empty() || name == "." { continue }
+        at = std.path.join(at, name)
+        match (try std.sys.Fs.lstat(at)) {
+            .Ok(s) => if s.kind is .Symlink { fail bmcli.failure(bmcli.IO, "linked", "cannot install through the link $at; use real folders and files") },
+            .Err(e) => if !(e.kind is .NotFound) { fail bmcli.failure(bmcli.IO, "io", "could not inspect $at: $e") },
+        }
+    }
 }
 
 pub fn skill(a: bmcli.Skill) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
@@ -133,20 +160,36 @@ pub fn skill(a: bmcli.Skill) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.F
         bmcli.command.say(text.trim_end())?
         return
     }
-    let target = if (std.path.file_name(dir) ?? "") == NAME { dir.clone() } else { std.path.join(dir, NAME) }
-    let kept = written(std.path.join(target, RECORD))
-    let changed: Vec<str> = []
-    for f in bmcli.book.FILES {
-        let path = std.path.join(target, f.path)
-        let there = try std.sys.Fs.read(path)
-        if there is .Ok(bytes) {
-            if bytes != std.bytes.of_str(f.text) && (kept.get(f.path) ?? "") != bmcli.library.hash(bytes) { changed.push(f.path.clone()) }
-        } else if there is .Err(e) && !(e.kind is .NotFound) {
-            fail bmcli.failure(bmcli.IO, "io", "could not read $path: $e")
-        }
+    // The caller chooses the skills folder. Only the tree that we put in it must have no links.
+    let folder = if (std.path.file_name(dir) ?? "") == NAME { bmcli.library.folder_of(dir) } else { dir.clone() }
+    let base = if std.path.is_abs(folder) { "/" } else {
+        std.sys.Fs.resolve(".") catch { e => fail bmcli.failure(bmcli.IO, "io", "could not resolve the current folder: $e") }
     }
-    if !changed.is_empty() && !a.force {
-        fail bmcli.failure(bmcli.IO, "changed", "nothing was written: in $target somebody changed ${std.text.join(changed, ", ")}. --force writes over them")
+    // Resolve a link before applying a following "..", even when the final folder is not there yet.
+    for part in folder.split("/") {
+        if part.is_empty() || part == "." { continue }
+        let .Some(next) = bmcli.rooted.inside("/", std.path.join(base, part)) else { fail bmcli.failure(bmcli.IO, "io", "could not resolve $folder") }
+        base = next
+    }
+    unlinked(base, NAME)?
+    let target = std.path.join(base, NAME)
+    unlinked(target, RECORD)?
+    for f in bmcli.book.FILES { unlinked(target, f.path)? }
+    if !a.force {
+        let kept = written(std.path.join(target, RECORD))?
+        let changed: Vec<str> = []
+        for f in bmcli.book.FILES {
+            let path = std.path.join(target, f.path)
+            let there = try std.sys.Fs.read(path)
+            if there is .Ok(bytes) {
+                if (kept.get(f.path) ?? "") != bmcli.library.hash(bytes) { changed.push(f.path.clone()) }
+            } else if there is .Err(e) && !(e.kind is .NotFound) {
+                fail bmcli.failure(bmcli.IO, "io", "could not read $path: $e")
+            }
+        }
+        if !changed.is_empty() {
+            fail bmcli.failure(bmcli.IO, "changed", "nothing was written: in $target these files changed or were not installed by bm: ${std.text.join(changed, ", ")}. --force writes over them")
+        }
     }
     bmcli.publish.all({ mut b =>
         for f in bmcli.book.FILES {
