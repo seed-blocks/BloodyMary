@@ -582,6 +582,8 @@ pub struct Subject {
     need: u64
     /// It may have been there before the ticks that are watched, or stay after them.
     cut: bool = false
+    /// The same text shows a second time, as with a shadow of its own.
+    twin: bool = false
     /// Its box on the screen at its steadiest, and how much of that is outside the frame.
     outside: f64
     place: bm.critique.Place
@@ -646,6 +648,83 @@ priv fn Cast.miss(mut c: Cast, actor: u32, slot: i32, t: u64) {
     if c.away.len() < 1024 { c.away.push((actor, slot, t, 1)) }
 }
 
+/// Marks texts that show twice at once: the lower one is a shadow or an echo of the upper one.
+priv fn twins(p: bm.eval.Prepared, mut all: Vec<Subject>) {
+    let m = p.model
+    // By the number of letters and the tick, so that only neighbours are compared.
+    let of: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..all.len() {
+        if all[i].letters == 0 { continue }
+        let list = of.get_cloned(all[i].letters) ?? []
+        list.push(i)
+        of.insert(all[i].letters, list)
+    }
+    let marked: Vec<bool> = Vec.filled(all.len(), false)
+    for list in of.values_view() {
+        for x in 0..list.len() {
+            for y in x + 1..std.num.min(x + 16, list.len()) {
+                let (a, b) = (all[list[x]], all[list[y]])
+                if a.to <= b.from || b.to <= a.from { continue }
+                let (u, v) = (a.place, b.place)
+                let near = bm.num.abs(u.x - v.x) < 0.3 * u.height && bm.num.abs(u.y - v.y) < 0.3 * u.height && bm.num.abs(u.width - v.width) < 0.1 * u.width
+                let same = m.actors[a.actor.to_u64()].rig == m.actors[b.actor.to_u64()].rig || bm.num.abs(u.width - v.width) < 0.02 * u.width
+                if near && same { marked[list[x]] = true; marked[list[y]] = true }
+            }
+        }
+    }
+    for i in 0..all.len() { if marked[i] { all[i].twin = true } }
+}
+
+/// Two texts of like size that lie on each other, and captions that never get their turn.
+pub fn crossed(p: bm.eval.Prepared, all: Vec<Subject>, whole: bool, mut out: bm.critique.Pile) {
+    let m = p.model
+    let texts: Vec<u64> = []
+    for i in 0..all.len() {
+        let rig = m.rigs[m.actors[all[i].actor.to_u64()].rig.to_u64()]
+        // The box is that of the actor, so only what is nothing but its text can be compared.
+        if all[i].slot >= 0 && rig.slots.len() == 1 && !all[i].twin { texts.push(i) }
+    }
+    for x in 0..texts.len() {
+        for y in x + 1..texts.len() {
+            let (a, b) = (all[texts[x]], all[texts[y]])
+            if a.actor == b.actor { continue }
+            let (from, to) = (std.num.max(a.from, b.from), std.num.min(a.to, b.to))
+            if to < from + 4 { continue }
+            let (u, v) = (a.place, b.place)
+            let (w, h) = (bm.num.min(u.x + u.width, v.x + v.width) - bm.num.max(u.x, v.x), bm.num.min(u.y + u.height, v.y + v.height) - bm.num.max(u.y, v.y))
+            if w <= 0.0 || h <= 0.0 || bm.num.max(u.height, v.height) > 1.8 * bm.num.min(u.height, v.height) { continue }
+            let share = w * h / bm.num.max(bm.num.min(u.width * u.height, v.width * v.height), 1.0)
+            if share < 0.25 || h < 0.4 * bm.num.min(u.height, v.height) { continue }
+            // Texts that move past each other cross for a moment.
+            if (to - from).to_f64() < 0.4 * m.fps.to_f64() { continue }
+            let (one, two) = (m.actors[a.actor.to_u64()].id.clone(), m.actors[b.actor.to_u64()].id.clone())
+            out.put(bm.critique.Finding {
+                level: .Fault, code: .TextCovered, actor: two, part: "", from, to, value: short(100.0 * share), limit: 25.0,
+                message: "this text and that of `$one` lie on each other for ${to - from} ticks", hint: "give each a place of its own, or let one leave before the other comes", place: .Some(v),
+            })
+        }
+    }
+    if !whole { return }
+    for i in 0..m.actors.len() {
+        let actor = m.actors[i]
+        if !actor.id.starts_with("@") || actor.hidden { continue }
+        let rig = m.rigs[actor.rig.to_u64()]
+        for n in 0..rig.parts.len() {
+            if rig.parts[n].letters == 0 { continue }
+            let (shown, first, last) = (0u64, 0u64, 0u64)
+            for s in all { if s.actor.to_u64() == i && s.part == n.to_i32() { if shown == 0 { first = s.from }; shown += s.to - s.from; last = s.to } }
+            let (long, need) = (shown.to_f64() / m.fps.to_f64(), time_for(rig.parts[n].letters))
+            // One that shows once and too briefly is told by its own check.
+            if long >= 0.5 * need || (shown > 0 && last - first == shown) { continue }
+            out.put(bm.critique.Finding {
+                level: .Fault, code: .TextBrief, actor: "", part: rig.names[rig.parts[n].name.to_u64()].clone(), from: first, to: std.num.max(last, first + 1), value: short(long), limit: short(need),
+                message: "a caption of ${rig.parts[n].letters} characters shows for ${short(long)} s in all, because another one takes its place",
+                hint: "let the lines follow each other: start the second with `gap` after the first, or shorten one of them",
+            })
+        }
+    }
+}
+
 /// Texts that are switched on for half a second or more and never come into the frame.
 pub fn Cast.lost(c: Cast, p: bm.eval.Prepared, mut out: bm.critique.Pile) {
     for (actor, slot, from, ticks) in c.away {
@@ -689,6 +768,7 @@ pub fn Cast.subjects(move c: Cast, p: bm.eval.Prepared, from: u64, to: u64, mut 
     all.retain { s => s.to - s.from >= 3 }
     all.sort_by { a, b => if (a.slot < 0) != (b.slot < 0) { if a.slot < 0 { .Greater } else { .Less } } else { a.from.cmp(b.from) } }
     for s in mut all { s.cut = (s.from == from && from > 0) || (s.to == to && to < p.model.duration.to_u64()) }
+    twins(p, mut all)
     let more = c.dropped + (if all.len() > MAX_SUBJECTS { all.len() - MAX_SUBJECTS } else { 0 })
     if more > 0 {
         for i in std.num.min(MAX_SUBJECTS, all.len())..all.len() { cover.count(if all[i].slot < 0 { code(.Merged) } else { "text" }, 0, all[i].to - all[i].from) }
@@ -846,9 +926,15 @@ pub fn verdict(p: bm.eval.Prepared, s: Subject, seen: Vec<Seen>, mut out: bm.cri
         }
     }
     let covered = once(good, { q => q.covered })
-    if covered > 0.15 {
+    // Something passes in front, and there is time to read it before or after.
+    let clear = 0u64
+    for q in good { if q.covered < 0.08 { clear += 1 } }
+    let passes = long * clear.to_f64() / good.len().to_f64() >= time_for(s.letters)
+    // Letters of a tenth of the frame are read by a half of them, and stand behind a figure as part of the picture.
+    let large = middle([q.line for q in good]) >= 0.1
+    if covered > 0.15 && !s.twin {
         out.put(bm.critique.Finding {
-            level: if covered > 0.35 { .Fault } else { .Warning }, code: .TextCovered, value: short(100.0 * covered), limit: 15.0,
+            level: if passes || (large && covered < 0.6) { .Note } else if covered > 0.35 { .Fault } else { .Warning }, code: .TextCovered, value: short(100.0 * covered), limit: 15.0,
             message: "${short(100.0 * covered)}% of this text is behind something else",
             hint: "put it on a layer further to the front, give its actor a higher `z`, or move one of the two", ..base.clone()
         })
