@@ -127,3 +127,38 @@ test "echoes draw all copies again, and are counted so" {
     let drawn = steps(bm.stage_tests.items(p, 60.0))
     assert drawn > 33.0 * 500.0 && drawn <= bm.cost.frame(p.model).steps
 }
+
+/// A slot that turns one dashed line into another, `count` times. Both are 20 long and drawn `size` times as large.
+fn turning(size: i64, count: i64) -> str {
+    let line = "{\"type\":\"shape\",\"scale_x\":$size,\"parts\":[{\"d\":\"M0 0H20\",\"stroke\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"dash\":[1,1]}]}"
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"p\",\"repeat\":{\"count\":$count}}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":$line},{\"slot\":\"s\",\"name\":\"q\",\"shape\":$line}]}]",
+        ",\"keys\":[{\"t\":0,\"slots\":{\"s\":{\"morph\":{\"to\":\"q\",\"at\":0.5}}}}]")
+}
+
+test "dashes of a morph count at the size that its shapes are drawn" {
+    let p = bm.stage_tests.ready(turning(900, 2))?
+    let drawn = steps(bm.stage_tests.items(p, 0.0))
+    assert drawn > 18000.0 && drawn <= bm.cost.frame(p.model).steps
+    assert refused(turning(900, 4096))? == "/actors/0" && refused(turning(1, 4096))? == ""
+}
+
+test "sampled: no morph draws more dashes than was counted" {
+    verify.property(seed: 3, trials: 60) { mut t =>
+        let shapes: Vec<str> = []
+        for _ in 0..2 {
+            let lines: Vec<str> = []
+            for _ in 0..1 + t.pick(3) {
+                let dash = 1 + t.pick(9)
+                lines.push("{\"d\":\"M0 0H${1 + t.pick(60)}V${t.pick(60)}\",\"stroke\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"dash\":[$dash,1]}")
+            }
+            shapes.push("\"shape\":{\"type\":\"shape\",\"scale_x\":${1 + t.pick(300)},\"scale_y\":${1 + t.pick(300)},\"parts\":[${std.text.join(lines, ",")}]},\"follow_stretch\":${t.pick(2) == 0}")
+        }
+        let at = t.pick(11).to_f64() / 10.0
+        let s = bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",${shapes[0]}},{\"slot\":\"s\",\"name\":\"q\",${shapes[1]}}]}]",
+            ",\"keys\":[{\"t\":0,\"bones\":{\"b\":{\"length\":${1 + t.pick(60)}}},\"slots\":{\"s\":{\"morph\":{\"to\":\"q\",\"at\":$at}}}}]").replace("\"length\":20}],", "\"length\":20,\"stretch\":{\"min\":0.1,\"max\":5}}],")
+        let c = bm.stage_tests.compiled(s) catch { std.json.Bad { .. } => return false }
+        let .Some(m) = move c.model else { return false }
+        let p = bm.eval.prepare(move m)
+        steps(bm.stage_tests.items(p, 0.0)) <= bm.cost.frame(p.model).steps
+    }
+}

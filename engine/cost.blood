@@ -32,14 +32,19 @@ priv fn points(p: svg.PathBuf) -> f64 {
     sum
 }
 
-/// The length of a path, and the number of its subpaths.
-priv fn length(p: svg.PathBuf) -> (f64, f64) {
+/// The length of a path as `tf` draws it, and the number of its subpaths.
+priv fn length(p: svg.PathBuf, tf: svg.Transform = svg.tf_identity()) -> (f64, f64) {
     let b = svg.path_bbox(p)
     if !b.valid { return (0.0, 0.0) }
     let sum: f64 = 0.0
     let list = bm.outline.contours(p, bm.num.max(0.0001, bm.num.max(b.max_x - b.min_x, b.max_y - b.min_y) / 4000.0))
     // Lines cut the corners of curves, so a finer look at the path finds it a little longer.
-    for c in list { sum += c.length() * 1.05 }
+    for c in list {
+        for i in 1..c.points.len() {
+            let (x, y) = (c.points[i].x - c.points[i - 1].x, c.points[i].y - c.points[i - 1].y)
+            sum += bm.num.hypot(tf.a * x + tf.c * y, tf.b * x + tf.d * y) * 1.05
+        }
+    }
     (sum, list.len().to_f64())
 }
 
@@ -68,27 +73,40 @@ priv fn shape(parts: Vec<bm.model.ShapePart>, d: Does, whole: bool) -> f64 {
 }
 
 /// The parts of a slot on their way from one to another: every point of both, for two paints of the
-/// fill and two of the stroke.
-priv fn morph(list: Vec<Vec<bm.model.ShapePart>>) -> f64 {
-    let (all, most, far, dash) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
-    for parts in list {
-        let (sum, long, n) = (0.0f64, 0.0f64, 0.0f64)
-        for p in parts {
-            let (l, k) = length(p.path)
-            sum += points(p.path) + 4.0 * k + 8.0
-            long += l
+/// fill and two of the stroke. The outlines are cut into dashes at the size that they are drawn.
+priv fn morph(list: Vec<(svg.Transform, Vec<bm.model.ShapePart>)>) -> f64 {
+    let most: f64 = 0.0
+    // The longest outline and the closest dashes that parts of each number have.
+    let far: Vec<f64> = []
+    let rate: Vec<f64> = []
+    for (tf, parts) in list {
+        let (sum, n) = (0.0f64, 0.0f64)
+        for i in 0..parts.len() {
+            let (l, k) = length(parts[i].path, tf)
+            if i == far.len() { far.push(0.0); rate.push(0.0) }
+            far[i] = bm.num.max(far[i], l)
+            sum += points(parts[i].path) + 4.0 * k + 8.0
             n += k
             let pattern: f64 = 0.0
-            for x in p.dash { pattern += x }
-            if pattern > 0.0 { dash = bm.num.max(dash, p.dash.len().to_f64() / 2.0 / pattern) }
+            for x in parts[i].dash { pattern += x }
+            if pattern > 0.0 { rate[i] = bm.num.max(rate[i], parts[i].dash.len().to_f64() / 2.0 / pattern) }
         }
         most = bm.num.max(most, sum + 8.0 * n)
-        far = bm.num.max(far, long)
-        all += 1.0
     }
-    // An ease can carry a shape 0.4 past its end.
-    let marks = bm.num.min(dash * far * 3.0, (bm.outline.MAX_DASHES + 1.0) * all)
+    let marks: f64 = 0.0
+    // What stays, goes and comes are three lines. An ease can carry a shape 0.4 past its end.
+    for i in 0..far.len() { marks += bm.num.min(far[i] * rate[i], bm.outline.MAX_DASHES + 1.0) * 3.0 }
     10.0 + 10.0 * most + 8.0 * marks
+}
+
+/// How much longer than another a part can be drawn, when only one of them stretches with the bone.
+priv fn stretch(r: bm.model.Rig, slot: u64) -> f64 {
+    let (some, all) = (false, true)
+    for p in r.parts { if p.slot.to_u64() == slot { some = some || p.follow; all = all && p.follow } }
+    if all || !some { return 1.0 }
+    let b = r.bones[r.slots[slot].bone.to_u64()]
+    let long = bm.num.div_or(b.max_length, b.length, 1.0)
+    bm.num.max(1.0, bm.num.max(long, if b.min_length < b.length { bm.num.div_or(b.length, b.min_length, 1000000.0) } else { 1.0 }))
 }
 
 priv fn text(x: bm.model.Text, d: Does) -> f64 {
@@ -165,8 +183,12 @@ priv fn slots(r: bm.model.Rig, d: Vec<Does>, whole: bool) -> Vec<f64> {
     if !whole { return out }
     for i in 0..out.len() {
         if !d[i].morphs { continue }
-        let list: Vec<Vec<bm.model.ShapePart>> = []
-        for p in r.parts { if p.slot.to_u64() == i { if p.attachment is .Shape { parts, .. } { list.push(parts.clone()) } } }
+        let list: Vec<(svg.Transform, Vec<bm.model.ShapePart>)> = []
+        let k = stretch(r, i)
+        for p in r.parts {
+            if p.slot.to_u64() != i { continue }
+            if p.attachment is .Shape { tf, parts } { list.push((svg.Transform { a: tf.a * k, c: tf.c * k, ..tf }, parts.clone())) }
+        }
         out[i] = bm.num.max(out[i], morph(list))
     }
     out
