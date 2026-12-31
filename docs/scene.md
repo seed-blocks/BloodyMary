@@ -3,7 +3,7 @@
 A scene is one JSON file. `bm` checks it, tells you where everything is, and renders it. You never need a window.
 
 ```sh
-bm new humanoid -o scene.json          # a character with a walk, faces and two skins
+bm new humanoid -o scene.json          # a character with a walk, faces and two skins, written out in full
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -43,7 +43,74 @@ Units are pixels, degrees and ticks (one tick is one frame). x points right, y p
 }
 ```
 
+Most scenes do not need to write a rig at all: see [Use things again](#use-things-again).
+
 A `background` paint on the canvas is optional. Without one, WebM, PNG, APNG and GIF are transparent.
+
+## Use things again
+
+Do not copy a rig into each scene. Name it:
+
+```json
+{
+  "use": ["lib:humanoid"],
+  "canvas": {"width": 640, "height": 360}, "duration": 72,
+  "layers": [{"id": "main"}],
+  "rigs": [
+    {"id": "ana", "extends": "humanoid", "palette": {"top": "#2a9d8f", "hair": "#1c1418"}},
+    {"id": "kid", "extends": "humanoid", "scale": 0.6, "bones": {"head": {"scale": 1.45}}}
+  ],
+  "actors": [
+    {"id": "ana", "rig": "ana", "layer": "main", "play": [{"clip": "walk"}], "keys": [{"t": 0, "x": 120, "y": 330}]},
+    {"id": "kid", "rig": "kid", "layer": "main", "play": [{"clip": "walk"}], "keys": [{"t": 0, "x": 60, "y": 335}]}
+  ]
+}
+```
+
+`examples/cast.json` is a scene like this one. It is 1 KB, and 88 KB when written out in full.
+
+### `use`
+
+Each entry is `"lib:ID"` (the newest version), `"lib:ID@2"` (always that one), `"./pack.json"`, or an object:
+
+```json
+{"from": "./pack.json", "rigs": ["cat"], "as": "my_", "override": true}
+```
+
+- A **pack** is a JSON file with any of `rigs, assets, folders, layers, paths, beats, motions`, and an `about` line. It can `use` other packs. A scene works as a pack too: the rest of it is left out.
+- `rigs`, `assets` and the other lists take only what they name, with what that stands on. `as` goes before every name of the pack.
+- Two items with one name are a `duplicate_id`, and the note names both files. With `override`, what is named already wins over this pack.
+- Paths count from the file that names them. A pack, and what it names, must be below the scene's folder, or in the library.
+- Layers of a pack lie behind those of the scene.
+- A note about something in a pack has a `file`, and its `path` points into that file.
+
+### Variants
+
+`"extends": "ID"` starts from another rig, of this file or of a pack. What the variant says replaces the same thing in the base:
+
+- `palette`, `poses` and `roles`: name by name.
+- `bones`, `slots`, `skins`, `expressions`, `ik`, `springs`, `clips`, `locks` and `connectors`: a **list** adds members, or replaces those of the same id (in a skin, part by part). An **object** changes fields: `"bones": {"head": {"length": 70}}`.
+
+Any rig can have a `scale`, and so can a bone: it then resizes with its art and all that hangs on it. A clip and a pose resize with the rig. When a variant changes a `length`, the art stretches to it (`drawn` keeps the length that it was made for). Longer legs need a higher `hip`.
+
+### Motions
+
+A **motion** is a clip for every rig that has `roles`. It names bones and ik chains by role, and counts from how the rig rests, with lengths in legs:
+
+```json
+{"motions": [{"id": "dip", "duration": 12, "keys": [
+  {"t": 0, "bones": {"hip": {"y": 0}}},
+  {"t": 6, "bones": {"hip": {"y": 0.2}, "spine": {"angle": 12}}, "ik": {"hand_f": {"x": 0.3, "y": -0.4}}}
+]}]}
+```
+
+Actors play it as `{"clip": "dip"}`. The roles are `hip, spine, chest, neck, head, weapon`, and for ik `hand_f, hand_b, foot_f, foot_b`. Chains that a key leaves out stay as they are, so pin the feet with `{"x": 0, "y": 0}`. A rig's own clip of the same name wins.
+
+### The library
+
+`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`.
+
+A library folder holds `items/ID/@N.json`, one pack for each version.
 
 ## Rigs
 
@@ -129,7 +196,7 @@ Key the foot targets in world space, or use a clip with actor-space targets and 
 | Code | Meaning |
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one |
-| `duplicate_id`, `cycle` | a name used twice; something that hangs on itself |
+| `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
 | `missing_attachment` | a name that the `default` skin lacks |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
