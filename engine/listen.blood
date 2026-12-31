@@ -33,27 +33,30 @@ priv fn band(x: Vec<f32>, low: f64, high: f64) -> Vec<f32> {
 }
 
 /// What a report gathers. Ticks are those of the scene.
-priv struct Sheet { fps: f64, last: u64, out: Vec<bm.critique.Finding> }
+priv struct Sheet { fps: f64, last: u64, out: bm.critique.Pile }
 
 priv fn Sheet.tick(s: Sheet, sample: u64) -> u64 { std.num.min((sample.to_f64() / SR * s.fps).to_u64(), s.last - 1) }
 
-priv fn Sheet.add(
-    mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
+priv fn Sheet.put(
+    mut s: Sheet, level: bm.critique.Level, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
 ) {
-    if s.out.len() >= 100 { return }
+    let (from, to) = (s.tick(a), std.num.max(s.tick(b), s.tick(a)) + 1)
+    if !s.out.wants(from, to) { return }
     // Two judges can hear the same fault, one in the file and one in the mix.
-    for q in s.out { if q.code == code && (q.part == part || q.part.is_empty() || part.is_empty()) && !(code is .OffSync | .Unheard | .Masked) && q.from <= s.tick(b) + 1 && s.tick(a) <= q.to { return } }
-    s.out.push(bm.critique.Finding {
-        level: if fault { .Fault } else { .Warning }, code, actor: "", part: part.clone(), from: s.tick(a),
-        to: std.num.max(s.tick(b), s.tick(a)) + 1, value: short(value), limit: short(limit), message: message.clone(), hint: hint.clone(),
+    for q in s.out.items { if q.code == code && (q.part == part || q.part.is_empty() || part.is_empty()) && !(code is .OffSync | .Unheard | .Masked) && q.from <= s.tick(b) + 1 && s.tick(a) <= q.to { return } }
+    s.out.put(bm.critique.Finding {
+        level, code, actor: "", part: part.clone(), from, to,
+        value: short(value), limit: short(limit), message: message.clone(), hint: hint.clone(),
     })
 }
 
+priv fn Sheet.add(
+    mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
+) { s.put(if fault { .Fault } else { .Warning }, code, part, a, b, value, limit, message, hint) }
+
 /// Something that is worth a word and may well be meant.
 priv fn remark(mut s: Sheet, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, message: str, hint: str) {
-    let n = s.out.len()
-    s.add(false, code, part, a, b, value, 0.0, message, hint)
-    if s.out.len() > n { s.out[n].level = .Note }
+    s.put(.Note, code, part, a, b, value, 0.0, message, hint)
 }
 
 /// The same for the other files of this namespace.
@@ -62,7 +65,7 @@ priv fn hear(
 ) { s.add(fault, code, part, a, b, value, limit, message, hint) }
 
 /// Listens to the whole scene, since loudness and music count over all of it.
-pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
+pub fn judge(p: bm.eval.Prepared, mut out: bm.critique.Pile, mut cover: bm.critique.Coverage) {
     let m = p.model
     let ticks = m.duration.to_u64()
     let .Some(a) = m.audio else {
@@ -77,8 +80,9 @@ pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: 
     }
     let done = raw.clone()
     let loud = bm.loudness.master(mut done, bm.mix.LOUDNESS, a.volume, bm.mix.CEILING, 10.0)
-    cover.count("sound", ticks, ticks)
-    let s = Sheet { fps: m.fps.to_f64(), last: std.num.max(ticks, 1), out: [] }
+    let asked_for = std.num.min(out.to, ticks) - std.num.min(out.from, ticks)
+    cover.count("sound", asked_for, asked_for)
+    let s = Sheet { fps: m.fps.to_f64(), last: std.num.max(ticks, 1), out: bm.critique.Pile.new(out.from, out.to) }
     let heard = mono(done)
     s.loudness(loud, a.volume, heard)
     clipped(mut s, m, a)
@@ -105,7 +109,9 @@ pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: 
         if t.spoken { mouths(mut s, m, a, i, voice, mut cover) }
     }
     sync(mut s, p, a, natures, cues, heard, mut cover)
-    out.append_move(move s.out)
+    s.out.trim()
+    out.dropped += s.out.dropped
+    for f in move s.out.items { out.put(f) }
 }
 
 priv fn Sheet.loudness(mut s: Sheet, loud: f64, volume: f64, heard: Vec<f32>) {
@@ -174,8 +180,7 @@ priv fn holes(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>
     let ends: Vec<u64> = [bm.mix.seams(m, i).1 for i in 0..a.tracks.len()]
     let n = laid.len()
     let i: u64 = 480
-    let made: u64 = 0
-    while i + 480 < n && made < 20 {
+    while i + 480 < n {
         if laid[i] > 0.00005 || laid[i] < -0.00005 { i += 1; continue }
         let e = i
         while e < n && laid[e] <= 0.00005 && laid[e] >= -0.00005 { e += 1 }
@@ -189,7 +194,6 @@ priv fn holes(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>
                 let left = power(heard, i + (e - i) / 4, e - (e - i) / 4)
                 if left < 0.06 * bm.num.min(power(heard, i - 480, i), power(heard, e, e + 480)) {
                     s.add(true, .Dropout, "", i, e, long * 1000.0, 4.0, "the sound drops out for ${short(long * 1000.0)} ms and goes on", "the recording has a hole there: export it again, or hide the place under another sound")
-                    made += 1
                 }
             }
         }
@@ -206,8 +210,8 @@ priv fn breaks(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32
         seams.push(to)
         seams.append_move(rounds)
     }
-    let (made, i) = (0u64, 482u64)
-    while i + 482 < laid.len() && made < 10 {
+    let i: u64 = 482
+    while i + 482 < laid.len() {
         let d = laid[i] - laid[i - 1]
         if d < 0.05f32 && d > -0.05f32 { i += 1; continue }
         let (jump, times) = leap(laid, i)
@@ -217,7 +221,6 @@ priv fn breaks(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32
         if times > 12.0 && same && leap(heard, i).1 > 6.0 && !seams.any({ q => q + 48 >= i && q <= i + 48 }) {
             s.add(jump > 0.1, .Click, "", i, i, jump, 0.05, "the wave of a track breaks off here and goes on elsewhere, which is heard as a click",
                 "if the track has `keys` with the ease `hold` here, use `linear` over 2 ticks; otherwise mend the file with a short crossfade")
-            made += 1
             i += 4800
         }
         i += 1
@@ -466,6 +469,10 @@ priv fn sync(
         }
         if near is .Some((c, _)) { answered[c] = true; owner.push(.Some(c)) } else { owner.push(.None) }
     }
+    let closest: Vec<f64> = Vec.filled(causes.len(), 1.0e12)
+    for i in 0..written.len() {
+        if owner[i] is .Some(c) { closest[c] = bm.num.min(closest[c], bm.num.abs(written[i].at.to_f64() - causes[c].tick / fps * SR)) }
+    }
     for i in 0..written.len() {
         let q = written[i]
         let .Some(c) = owner[i] else { continue }
@@ -473,8 +480,7 @@ priv fn sync(
         let cause = causes[c].tick / fps * SR
         let d = q.at.to_f64() - cause
         // Of several sounds for one thing, the nearest is meant for it.
-        let taken = false
-        for j in 0..written.len() { if j != i && owner[j] is .Some(o) && o == c && bm.num.abs(written[j].at.to_f64() - cause) < bm.num.abs(d) { taken = true } }
+        let taken = bm.num.abs(d) > closest[c]
         // With `auto` a blow or a step has its own sound in time already.
         if taken || (a.auto && !(causes[c].class is .Thing)) && bm.num.abs(d) > 0.2 * SR { continue }
         let real = onset(low, high, q.at) ?? q.at

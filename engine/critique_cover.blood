@@ -222,9 +222,46 @@ pub fn figures(p: bm.eval.Prepared) -> Vec<bool> {
     [body(p.model.rigs[a.rig.to_u64()], p.rigs[a.rig.to_u64()].rest).character for a in p.model.actors]
 }
 
+/// Where the judges put what they find. What was not asked for never takes a place, and when there are too many the
+/// worst stay and the others are counted.
+pub struct Pile { from: u64, to: u64, only: Option<str>, items: Vec<Finding> = [], dropped: u64 = 0 }
+
+/// For findings that touch the ticks `from` up to `to`, and are of the actor `only` or of nobody.
+pub fn Pile.new(from: u64, to: u64, only: Option<str> = .None) -> Pile { Pile { from, to, only: only.clone() } }
+
+pub fn Pile.wants(l: Pile, from: u64, to: u64) -> bool { from < l.to && to > l.from }
+
+/// How far a value is on the wrong side of its limit, whichever side that is.
+priv fn Finding.excess(f: Finding) -> f64 {
+    let (v, l) = (bm.num.abs(f.value) + 0.000001, bm.num.abs(f.limit) + 0.000001)
+    bm.num.max(v / l, l / v)
+}
+
+priv fn worse(x: Finding, y: Finding) -> std.Ordering {
+    if x.level != y.level { return x.level.rank().cmp(y.level.rank()) }
+    let (a, b) = (x.excess(), y.excess())
+    if a > b { .Less } else if a < b { .Greater } else { x.from.cmp(y.from) }
+}
+
+pub fn Pile.put(mut l: Pile, move f: Finding) {
+    if !l.wants(f.from, f.to) { return }
+    if l.only is .Some(id) && !f.actor.is_empty() && f.actor != id { return }
+    l.items.push(f)
+    if l.items.len() >= 4 * MAX_FINDINGS { l.trim() }
+}
+
+pub fn Pile.trim(mut l: Pile) {
+    if l.items.len() <= MAX_FINDINGS { return }
+    l.items.sort_by { x, y => worse(x, y) }
+    l.dropped += l.items.len() - MAX_FINDINGS
+    l.items.truncate(MAX_FINDINGS)
+}
+
 /// Adds the findings of other judges, with the worst first.
-pub fn Report.include(mut r: Report, move more: Vec<Finding>) {
-    r.findings.append_move(move more)
+pub fn Report.include(mut r: Report, move more: Pile) {
+    more.trim()
+    r.dropped += more.dropped
+    r.findings.append_move(move more.items)
     r.findings.sort_by { x, y => x.level.rank().cmp(y.level.rank()) }
     if r.findings.len() > MAX_FINDINGS {
         r.dropped += r.findings.len() - MAX_FINDINGS

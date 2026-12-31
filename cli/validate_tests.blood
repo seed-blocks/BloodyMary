@@ -214,17 +214,17 @@ test "figures that melt into their background, and threads between drops" {
             alike.clean += 1
             if has(report(figure(seed, ""))?, .Merged) { alike.cried += 1 }
             wet.clean += 1
-            let calm: Vec<bm.critique.Finding> = []
+            let calm = bm.critique.Pile.new(0, 1000)
             let cover = bm.critique.Coverage.new(0, 40, 40)
             bm.look.threads(drops(seed, 0, 0.0)?, 0, 40, mut calm, mut cover)
-            if !calm.is_empty() { wet.cried += 1 }
+            if !calm.items.is_empty() { wet.cried += 1 }
             for k in weakest()..3 {
                 alike.planted[k] += 1
                 if has(report(figure(seed, ["a0", "e8", "fc"][k]))?, .Merged) { alike.caught[k] += 1 }
                 wet.planted[k] += 1
-                let found: Vec<bm.critique.Finding> = []
+                let found = bm.critique.Pile.new(0, 1000)
                 bm.look.threads(drops(seed, 1 + seed % 3, [1.5f64, 4.0, 7.0][k])?, 0, 40, mut found, mut cover)
-                if !found.is_empty() { wet.caught[k] += 1 }
+                if !found.items.is_empty() { wet.caught[k] += 1 }
             }
         }
         std.test.assert_eq("\n${alike.line()}\n${wet.line()}$wrong", alike.holds() && wet.holds(), !MEASURE)
@@ -318,3 +318,58 @@ test "a lamp that blinks again and again and a picture that is held are notes, a
         }
     }
 }
+
+// ---- what a report may leave out, and says so ----
+
+fn looked(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None) -> bm.critique.Report needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    bmcli.validate.run(p, from, to, only, false)?.report
+}
+
+/// The ticks that a check judged and those it was due for.
+fn share_of(r: bm.critique.Report, check: str) -> (u64, u64) {
+    for c in r.coverage.checks { if c.check == check { return (c.judged, c.due) } }
+    (0, 0)
+}
+
+/// The text `title` in `count` copies as actors of their own, over `ticks`, shown from `on` to `off`.
+fn titles(title: str, count: u64, ticks: u64, on: u64, off: u64) -> bm.spec.Scene fails { std.json.Bad } {
+    let actors: Vec<str> = ["{\"id\":\"t$i\",\"rig\":\"t\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":160,\"y\":${20 + i % 12 * 13},\"visible\":${on == 0}},{\"t\":${std.num.max(on, 1)},\"visible\":true},{\"t\":$off,\"visible\":false}]}" for i in 0..count]
+    bm.spec.parse("{\"canvas\":{\"width\":320,\"height\":180,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#101820\"}},\"duration\":$ticks,\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"t\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"text\",\"asset\":\"f\",\"text\":\"$title\",\"size\":16,\"align\":\"center\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}}}]}]}],\"actors\":[${std.text.join(actors, ",")}]}")?
+}
+
+@timeout(ms: 90000)
+test "the actor that is asked about is judged, however many texts there are" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let s = titles("HELLO", 125, 8, 0, 100)?
+        let hero = bm.preset.humanoid()
+        s.rigs.push(hero.rigs[0].clone())
+        s.actors.push(bm.spec.Actor { keys: [bm.spec.Key { t: 0, x: .Some(160.0), y: .Some(170.0), scale: .Some(0.5) }], play: [], ..hero.actors[0].clone() })
+        s.actors[125].layer = "l"
+        let r = looked(compiled(bm.spec.write(s), [("f", font()?)])?, 0, 8, .Some(125))?
+        let (judged, due) = share_of(r, "merged")
+        assert judged == 8 && due == 8
+        assert !r.coverage.skipped.any({ q => q.why.contains("more than one report") })
+    }
+}
+
+
+/// Explosions at `ticks` in silence, but for the first one.
+fn blasts(ticks: Vec<u64>, duration: u64) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let list: Vec<str> = ["{\"id\":\"e$i\",\"layer\":\"l\",\"start\":${ticks[i]},\"duration\":6,\"target\":{\"x\":32,\"y\":32},\"kind\":{\"type\":\"explosion\",\"style\":\"fireball\"}}" for i in 0..ticks.len()]
+    compiled("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"effects\":[${std.text.join(list, ",")}],\"audio\":{\"auto\":false,\"music\":{\"mood\":\"calm\"},\"sounds\":[{\"start\":${ticks[0]},\"type\":\"boom\"}]}}", [])?
+}
+
+@timeout(ms: 90000)
+test "earlier findings do not push out those that are asked for, and what is left out is counted" {
+    provide { std.tasks.PoolTasks } {
+        let p = blasts([i * 12 + 10 for i in 0..230u64], 2800)?
+        let late = looked(p, 2640, 2760)?
+        assert late.findings.any({ f => f.code is .Unheard && f.from >= 2640 })
+        let all = bm.critique.Pile.new(0, 2800)
+        let cover = bm.critique.Coverage.new(0, 2800, 2800)
+        bm.listen.judge(p, mut all, mut cover)
+        assert all.items.len() == bm.critique.MAX_FINDINGS && all.dropped >= 29
+    }
+}
+
+
