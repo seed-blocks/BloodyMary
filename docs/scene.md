@@ -181,6 +181,24 @@ Key the foot targets in world space, or use a clip with actor-space targets and 
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
+### Liquids
+
+An effect of the kind `liquid` lets drops, bodies and a surface run into each other. Everything counts from the target.
+
+```json
+{"id": "sea", "layer": "main", "start": 0, "duration": 120, "target": {"x": 960, "y": 820}, "kind": {
+  "type": "liquid", "fill": {"type": "solid", "color": "#2563ff"}, "smoothing": 0.5, "rim": {"width": 8, "angle": -110},
+  "surface": {"y": 300, "to": 0, "duration": 50,
+    "waves": [{"height": 14, "length": 520, "speed": 5}, {"height": 8, "length": 260, "speed": -3}],
+    "splashes": [{"t": 60, "x": 0, "strength": 120}]},
+  "emitters": [{"burst": 24, "delay": 60, "speed": [10, 24], "spread": 50, "gravity": 0.9, "life": [24, 40], "size": [40, 8]}]}}
+```
+
+- **`emitters`** give drops as wide as their `size`. Their colours and looks do not count.
+- **`bones`** wraps every bone of the target actor in liquid that thick, and **`slots`** makes the shapes or the text of its slots liquid.
+- **`surface`** fills what is below `y`, between `left` and `right` and down to `depth`. It rises to `to`, and adds up its `waves` and `splashes`.
+- `smoothing` is how far things reach for each other, `threshold` makes the whole swell (below 1) or draw back, and `rim` lights the edge that looks toward its `angle`.
+
 ## Notes from `bm check`
 
 | Code | Meaning |

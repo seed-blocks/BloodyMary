@@ -1,0 +1,62 @@
+namespace bm.liquid_tests
+
+fn wet(kind: str, more: str = "") -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 -20H20V20H-20Z\"}]}}]", ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40}]", ",\"effects\":[{\"id\":\"e\",\"duration\":50,\"layer\":\"l\",\"target\":{\"actor\":\"a\"$more},\"kind\":{\"type\":\"liquid\",\"fill\":${bm.stage_tests.solid("#0000ff")}$kind}}]")
+}
+
+fn pool(smoothing: f64, threshold: f64) -> bm.model.Liquid {
+    bm.model.Liquid {
+        bones: 0.0, slots: [], surface: .None, fill: .Solid { color: bm.model.Color { rgba: 255 } }, smoothing, threshold, rim: .None,
+    }
+}
+
+/// How many pieces drops of radius 20 at these places on a line make.
+fn pieces(at: Vec<f64>, smoothing: f64) -> u64 {
+    let drops = [bm.liquid.Drop { x, y: 0.0, r: 20.0 } for x in at]
+    let seen = bm.camera.Box { valid: true, x0: -500.0, y0: -100.0, x1: 500.0, y1: 100.0 }
+    let path = bm.liquid.outline(pool(smoothing, 1.0), drops, [], false, 0.0, 0.0, seen, 1.0)
+    bm.outline.contours(path, 0.1).len()
+}
+
+fn covered(px: Vec<u8>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..px.len() / 4 { sum += px[i * 4 + 3].to_f64() / 255.0 }
+    sum
+}
+
+test "drops keep their size alone, and join when they come near" {
+    let drop = ",\"emitters\":[{\"burst\":1,\"life\":[40,40],\"speed\":[0,0],\"size\":[40,40]}]"
+    for k in ["0.1", "0.5", "1"] {
+        let area = covered(bm.stage_tests.shot(wet("$drop,\"smoothing\":$k"), 5.0)?)
+        assert area > 1230.0 && area < 1270.0
+    }
+    assert pieces([-60.0, 60.0], 0.5) == 2
+    assert pieces([-22.0, 22.0], 0.5) == 1
+    assert pieces([-22.0, 22.0], 0.05) == 2
+}
+
+test "a slot of liquid has the form of its shape, and a bone is as thick as it says" {
+    let area = covered(bm.stage_tests.shot(wet(",\"slots\":[\"s\"]"), 5.0)?)
+    assert area > 1580.0 && area < 1610.0
+    // A bone of 20 with a radius of 10 on each side and at both ends.
+    let bone = covered(bm.stage_tests.shot(wet(",\"bones\":10"), 5.0)?)
+    assert bone > 700.0 && bone < 725.0
+}
+
+test "a surface rises to its level, and nothing splashes before its time" {
+    let s = ",\"surface\":{\"y\":40,\"to\":10,\"duration\":20,\"splashes\":[{\"t\":30,\"x\":0,\"strength\":20,\"length\":60}]}"
+    let p = bm.stage_tests.ready(wet(s))?
+    let full = [covered(bm.stage_tests.pixels(p, t)?) for t in [0.0f64, 20.0, 30.0]]
+    assert full[0] < 1.0
+    // 30 rows of 120 pixels are below y = 50.
+    assert bm.num.abs(full[1] - 3600.0) < 20.0 && full[2] == full[1]
+    assert bm.stage_tests.pixels(p, 33.0)? != bm.stage_tests.pixels(p, 30.0)?
+    assert covered(bm.stage_tests.pixels(p, 50.0)?) == 0.0
+}
+
+test "a liquid of nothing is refused, and so are more drops than can be drawn" {
+    for (kind, at) in [("", ""), (",\"slots\":[\"x\"]", "/slots/0"), (",\"emitters\":[{\"rate\":50,\"life\":[90,90]}]", "/emitters")] {
+        let c = bm.stage_tests.compiled(wet(kind))?
+        assert c.model is .None && c.notes[0].path == "/effects/0/kind$at"
+    }
+}
