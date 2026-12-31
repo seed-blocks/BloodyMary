@@ -31,18 +31,28 @@ priv fn Past.at(mut s: Past, p: bm.eval.Prepared, actor: u64, tick: f64) -> u64 
     i
 }
 
-/// Where a target is, before the camera.
-priv fn locate(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: f64) -> bm.num.Vec2 {
+/// A place on `actor` at `tick` as a place on `layer`, so that an effect meets its actor on the screen.
+priv fn on_layer(p: bm.eval.Prepared, layer: u32, actor: u64, tick: f64, at: bm.num.Vec2) -> bm.num.Vec2 {
+    let from = bm.eval.root_layer(p.model, actor.to_u32())
+    let .Some(tf) = bm.eval.between(p, from, layer, bm.num.max(tick, 0.0)) else { return at }
+    let q = tf.apply(at.x, at.y)
+    bm.num.vec2(q.x, q.y)
+}
+
+/// Where a target of an effect on `layer` is, before the camera.
+priv fn locate(p: bm.eval.Prepared, mut past: Past, layer: u32, t: bm.model.Target, tick: f64) -> bm.num.Vec2 {
     if t.actor < 0 { return bm.num.vec2(t.x, t.y) }
     let a = t.actor.to_u64()
     let i = past.at(p, a, tick)
     let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
     let at = bm.eval.place_of(rig, past.actors[i][a], t.bone, t.slot, t.name)
-    bm.num.vec2(at.e + t.x, at.f + t.y)
+    on_layer(p, layer, a, tick, bm.num.vec2(at.e + t.x, at.f + t.y))
 }
 
 /// A place along one of the actor's bones, where longer bones are picked more often.
-priv fn on_bones(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: f64, pick: f64, along: f64) -> bm.num.Vec2 {
+priv fn on_bones(
+    p: bm.eval.Prepared, mut past: Past, layer: u32, t: bm.model.Target, tick: f64, pick: f64, along: f64,
+) -> bm.num.Vec2 {
     if t.actor < 0 { return bm.num.vec2(t.x, t.y) }
     let i = past.at(p, t.actor.to_u64(), tick)
     let a = past.actors[i][t.actor.to_u64()]
@@ -56,11 +66,11 @@ priv fn on_bones(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: 
             let f = a.bones[i]
             let q = bm.pose.project(rig, f.start).lerp(bm.pose.project(rig, f.tip), along)
             let c = a.world.apply(q.x, q.y)
-            return bm.num.vec2(c.x + t.x, c.y + t.y)
+            return on_layer(p, layer, t.actor.to_u64(), tick, bm.num.vec2(c.x + t.x, c.y + t.y))
         }
         left -= rig.bones[i].length
     }
-    bm.num.vec2(a.world.e + t.x, a.world.f + t.y)
+    on_layer(p, layer, t.actor.to_u64(), tick, bm.num.vec2(a.world.e + t.x, a.world.f + t.y))
 }
 
 /// A seed for use `k` of item `n`. Wraps, so that long scenes cannot overflow it.
@@ -219,8 +229,8 @@ priv fn particle(
 /// Ticks from an effect's start to a beam's shot, and where the shot's tip is.
 priv fn beam_tip(p: bm.eval.Prepared, mut past: Past, e: bm.model.Effect, b: bm.model.Beam, t: f64) -> bm.num.Vec2 {
     let k = bm.num.unit((t - e.start - b.charge) / b.travel)
-    let from = locate(p, mut past, e.target, t)
-    let to = locate(p, mut past, b.aim, t)
+    let from = locate(p, mut past, e.layer, e.target, t)
+    let to = locate(p, mut past, e.layer, b.aim, t)
     from.lerp(to, 1.0 - (1.0 - k) * (1.0 - k))
 }
 
@@ -272,8 +282,10 @@ priv fn emit(
         // A burst stays where its target was when the effect began.
         let from: f64 = if steady { birth } else { 0.0 + fx.start }
         let at = if fx.beam is .Some(b) { beam_tip(p, mut past, fx, b, from) }
-            else if e.bones { on_bones(p, mut past, fx.target, from, bm.brush.rand(n, 7, seed), bm.brush.rand(n, 8, seed)) }
-            else { locate(p, mut past, fx.target, from) }
+            else if e.bones { on_bones(
+                p, mut past, fx.layer, fx.target, from, bm.brush.rand(n, 7, seed), bm.brush.rand(n, 8, seed),
+            ) }
+            else { locate(p, mut past, fx.layer, fx.target, from) }
         particle(e, at, n, seed, age, life, tf, mut out)
         drawn += 1.0
     }
@@ -314,7 +326,7 @@ priv fn beam(
 ) {
     let age = t - fx.start
     if age < 0.0 || age >= fx.duration { return }
-    let from = locate(p, mut past, fx.target, t)
+    let from = locate(p, mut past, fx.layer, fx.target, t)
     let w: f64 = b.width
     // The muzzle glow grows through the charge and stays while the beam runs.
     let ready = if b.charge > 0.0 { bm.num.unit(age / b.charge) } else { 1.0 }

@@ -663,17 +663,40 @@ priv fn blank() -> Actor {
 pub fn frame(p: Prepared, t: f64, mut out: Frame) {
     out.tick = t
     actors(p, t, mut out.actors)
-    out.calm = bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
-    out.view = bm.camera.shake(out.calm, p.model.camera.motions, p.model.fps.to_f64(), t)
+    let (calm, view) = views(p, t)
+    out.calm = calm
+    out.view = view
+}
+
+/// The camera at `t`, before and after its shakes.
+priv fn views(p: Prepared, t: f64) -> (bm.camera.View, bm.camera.View) {
+    let calm = bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
+    (calm, bm.camera.shake(calm, p.model.camera.motions, p.model.fps.to_f64(), t))
 }
 
 /// Canvas space to screen space for a layer, with its parallax.
-pub fn layer_transform(p: Prepared, f: Frame, layer: u32) -> svg.Transform {
+pub fn layer_transform(p: Prepared, f: Frame, layer: u32) -> svg.Transform { seen_by(p, f.calm, f.view, layer) }
+
+priv fn seen_by(p: Prepared, calm: bm.camera.View, shaken: bm.camera.View, layer: u32) -> svg.Transform {
     let (w, h) = (p.model.width.to_f64(), p.model.height.to_f64())
     let l = p.model.layers[layer.to_u64()]
-    let dx = bm.camera.parallax(l.parallax_x, f.calm.x, w / 2.0)
-    let dy = bm.camera.parallax(l.parallax_y, f.calm.y, h / 2.0)
-    svg.tf_mul(f.view.transform(w, h), svg.tf_translate(dx, dy))
+    if l.screen { return svg.tf_identity() }
+    let dx = bm.camera.parallax(l.parallax_x, calm.x, w / 2.0)
+    let dy = bm.camera.parallax(l.parallax_y, calm.y, h / 2.0)
+    let v = if l.depth == 1.0 { shaken } else { bm.camera.distant(calm, shaken, l.depth) }
+    svg.tf_mul(v.transform(w, h), svg.tf_translate(dx, dy))
+}
+
+/// Canvas space of layer `from` to canvas space of layer `to` at `t`, or `.None` when they are one.
+/// Layers that differ only in parallax count as one, because their art is placed in the same world.
+pub fn between(p: Prepared, from: u32, to: u32, t: f64) -> Option<svg.Transform> {
+    let a = p.model.layers[from.to_u64()]
+    let b = p.model.layers[to.to_u64()]
+    if from == to || (a.screen && b.screen) { return .None }
+    if !a.screen && !b.screen && a.depth == 1.0 && b.depth == 1.0 { return .None }
+    let (calm, view) = views(p, t)
+    let .Some(back) = seen_by(p, calm, view, to).invert() else { return .None }
+    .Some(svg.tf_mul(back, seen_by(p, calm, view, from)))
 }
 
 /// The layer whose parallax an actor has: that of the first actor in its chain of attachments.

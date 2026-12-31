@@ -1,0 +1,103 @@
+/// Layers and shots: what the camera does to a picture.
+namespace bm.direction_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+fn ready(text: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return ready(text)? }
+    bm.eval.prepare(move m)
+}
+
+fn codes(text: str) -> Vec<str> fails { std.json.Bad } {
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    [n.path.clone() for n in c.notes if n.level is .Error]
+}
+
+fn shot(p: bm.eval.Prepared, t: f64) -> Vec<u8> fails { svg.Error } {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 160, 120)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+const WILD: str = "{\"keys\":[{\"t\":0,\"x\":-90,\"y\":300,\"zoom\":0.3,\"angle\":70},{\"t\":20,\"x\":400,\"y\":-50,\"zoom\":7,\"angle\":-200}],\"follow\":[{\"targets\":[{\"actor\":\"far\"}],\"start\":3,\"duration\":15,\"zoom_fit\":1}],\"motion\":[{\"type\":\"shake\",\"duration\":20,\"strength\":2,\"zoom\":0.5}]}"
+
+/// Two bones, one attached to the other, with a glow, sparks, a beam and a blur, all on layer `l`.
+/// `far` is a small thing on a layer of its own for the camera to follow.
+fn stage(layer: str, camera: str) -> str {
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":40,\"angle\":-60}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"line\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"line\",\"shape\":{\"type\":\"capsule\",\"width\":9,\"color\":\"#cc3311\"}}]}]}"
+    let actors = "{\"id\":\"far\",\"rig\":\"r\",\"layer\":\"w\",\"keys\":[{\"t\":0,\"x\":9000,\"opacity\":0},{\"t\":20,\"x\":9900,\"y\":80}]},{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":40,\"y\":80},{\"t\":20,\"x\":90}]},{\"id\":\"c\",\"rig\":\"r\",\"layer\":\"w\",\"attach\":{\"actor\":\"a\",\"bone\":\"b\"}}"
+    let hand = "\"target\":{\"actor\":\"c\",\"bone\":\"b\"}"
+    let effects = "{\"id\":\"g\",\"duration\":20,\"layer\":\"l\",$hand,\"kind\":{\"type\":\"filter\",\"filter\":{\"type\":\"glow\"}}},{\"id\":\"p\",\"duration\":20,\"layer\":\"l\",$hand,\"kind\":{\"type\":\"aura\"}},{\"id\":\"m\",\"duration\":20,\"layer\":\"l\",$hand,\"kind\":{\"type\":\"beam\",\"charge\":2,\"aim\":{\"x\":10,\"y\":10}}},{\"id\":\"u\",\"duration\":20,\"layer\":\"l\",\"target\":{},\"kind\":{\"type\":\"filter\",\"filter\":{\"type\":\"blur\",\"radius\":1}}}"
+    "{\"canvas\":{\"width\":160,\"height\":120},\"duration\":20,\"layers\":[{\"id\":\"w\"},{\"id\":\"l\"$layer}],\"rigs\":[$rig],\"actors\":[$actors],\"effects\":[$effects]$camera}"
+}
+
+test "a screen layer looks the same under any camera" {
+    let calm = ready(stage(",\"space\":\"screen\"", ""))?
+    let wild = ready(stage(",\"space\":\"screen\"", ",\"camera\":$WILD"))?
+    let moved = ready(stage("", ",\"camera\":$WILD"))?
+    for t in [0.0f64, 7.0, 16.0] {
+        assert shot(calm, t)? == shot(wild, t)?
+        assert shot(calm, t)? != shot(moved, t)?
+    }
+}
+
+test "without depth and parallax a layer keeps still under pans and zooms" {
+    let camera = ",\"camera\":{\"keys\":[{\"t\":0,\"x\":-90,\"y\":300,\"zoom\":0.3},{\"t\":19,\"x\":400,\"y\":-50,\"zoom\":7}]}"
+    let screen = ready(stage(",\"space\":\"screen\"", camera))?
+    let deep = ready(stage(",\"depth\":0,\"parallax\":{\"x\":0,\"y\":0}", camera))?
+    let f = bm.eval.Frame.new()
+    for t in [0.0f64, 7.0, 16.0] {
+        bm.eval.frame(deep, t, mut f)
+        for (x, y) in [(0.0f64, 0.0f64), (160.0, 120.0), (31.0, 77.0)] {
+            let q = bm.eval.layer_transform(deep, f, 1).apply(x, y)
+            assert near(q.x, x, 0.000001) && near(q.y, y, 0.000001)
+            let s = bm.eval.layer_transform(screen, f, 1).apply(x, y)
+            assert s.x == x && s.y == y
+        }
+    }
+}
+
+test "a layer grows by the zoom to the power of its depth, and shakes as far as the others" {
+    let camera = ",\"camera\":{\"keys\":[{\"t\":0,\"x\":80,\"y\":60,\"zoom\":4}],\"motion\":[{\"type\":\"shake\",\"start\":5,\"duration\":10,\"roll\":0}]}"
+    let half = ready(stage(",\"depth\":0.5", camera))?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(half, 0.0, mut f)
+    // Ten pixels right of the centre, at half of a zoom of 4.
+    let q = bm.eval.layer_transform(half, f, 1).apply(90.0, 60.0)
+    assert near(q.x, 100.0, 0.000001) && near(q.y, 60.0, 0.000001)
+    bm.eval.frame(half, 8.0, mut f)
+    let a = bm.eval.layer_transform(half, f, 0).apply(80.0, 60.0)
+    let b = bm.eval.layer_transform(half, f, 1).apply(80.0, 60.0)
+    assert bm.num.abs(a.x - 80.0) > 0.1 && near(a.x, b.x, 0.000001) && near(a.y, b.y, 0.000001)
+}
+
+test "an effect meets its actor on the screen when their layers differ" {
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"skins\":[{\"id\":\"default\"}]}"
+    let effect = "{\"id\":\"e\",\"duration\":9,\"layer\":\"w\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"emitter\",\"emitters\":[{\"burst\":1,\"speed\":[0,0],\"size\":[4,4]}]}}"
+    let p = ready("{\"canvas\":{\"width\":160,\"height\":120},\"duration\":9,\"layers\":[{\"id\":\"w\"},{\"id\":\"l\",\"space\":\"screen\"}],\"rigs\":[$rig],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":30,\"y\":20}]}],\"effects\":[$effect],\"camera\":{\"keys\":[{\"t\":0,\"x\":500,\"zoom\":2,\"angle\":30}]}}")?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 3.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let seen = false
+    for i in items {
+        if i is .Fill { path, tf, .. } {
+            let b = svg.path_bbox(path)
+            let q = tf.apply((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0)
+            seen = near(q.x, 30.0, 0.000001) && near(q.y, 20.0, 0.000001)
+        }
+    }
+    assert seen
+}
+
+test "the camera cannot follow an actor on the screen" {
+    let camera = ",\"camera\":{\"follow\":[{\"targets\":[{\"actor\":\"c\"}],\"duration\":5}]}"
+    assert codes(stage(",\"space\":\"screen\"", camera))? == ["/camera/follow/0/targets/0/actor"]
+    assert codes(stage(",\"depth\":1.5", ""))? == ["/layers/1/depth"]
+}
