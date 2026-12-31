@@ -173,6 +173,7 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at
             drawn.push((stems.len() - 1).to_u32())
         }
     }
+    if rig.id.len() > bm.sticknodes.MAX_TEXT { lost.drop(at, "the name is cut to ${bm.sticknodes.MAX_TEXT} bytes") }
     if stems.len() > bm.check.MAX_BONES + 1 {
         lost.drop(at, "a rig read back from the file keeps ${bm.check.MAX_BONES} of the ${stems.len() - 1} nodes it needs")
     }
@@ -196,7 +197,9 @@ priv fn sorted(rig: bm.model.Rig, stems: Vec<Stem>, drawn: Vec<u32>, tips: Vec<u
     let kids: Vec<Vec<u32>> = Vec.filled(stems.len(), [])
     for i in 1..stems.len() { kids[stems[i].parent.to_u64()].push(i.to_u32()) }
     let place: Vec<u32> = Vec.filled(stems.len(), 0)
-    let out = Plan { stems: [], ids: [], tips: [], figure: bm.sticknodes.Figure { name: rig.id.clone() } }
+    // The format's limit on a text.
+    let name = rig.id[..rig.id.floor_char_boundary(std.num.min(rig.id.len(), bm.sticknodes.MAX_TEXT))].clone()
+    let out = Plan { stems: [], ids: [], tips: [], figure: bm.sticknodes.Figure { name } }
     let todo: Vec<u32> = [0]
     while !todo.is_empty() {
         let i = todo[todo.len() - 1].to_u64()
@@ -339,6 +342,21 @@ priv fn poses(
 
 // ---- whole files ----
 
+/// The unpacked bytes a project may take. Its reader stops at 512 MiB.
+const MAX_BYTES: u64 = 503316480
+
+/// How much of the reader's limits a project has used.
+priv struct Room { bytes: u64, values: u64 }
+
+priv fn Room.full(r: Room) -> bool { r.bytes > MAX_BYTES || r.values > bm.sticknodes.MAX_VALUES }
+
+/// Counts a figure's own definition.
+priv fn Room.define(mut r: Room, f: bm.sticknodes.Figure) {
+    r.bytes += bm.sticknodes.write_figure(f).len() + f.name.len() + 4
+    r.values += bm.sticknodes.values_of(f)
+    for q in f.polyfills { r.values += q.ids.len() }
+}
+
 /// The first rig at rest, as a `.nodes` figure.
 pub fn nodes(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let lost = Losses.new()
@@ -441,6 +459,7 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
         }
     }
 
+    let room = Room { bytes: 1024, values: 0 }
     let out = bm.sticknodes.Project { name: "scene", fps: m.fps.to_i32() }
     let plans: Vec<Plan> = []
     let orders: Vec<Vec<u32>> = []
@@ -451,6 +470,11 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
         let b = body(rig, p.rigs[r].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
         let rest = poses(q, rig, b, rest_slots(rig), rig.palette, 0, mut lost, at)
         q.define(rig, rest)
+        room.define(q.figure)
+        if r >= bm.sticknodes.MAX_ASSETS || room.full() {
+            lost.drop(at, "the project is full, so the rigs from $r on and their actors are left out")
+            break
+        }
         out.figures.push(q.figure.clone())
         plans.push(move q)
         orders.push(slot_order(rig))
@@ -459,12 +483,23 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let color: u32 = 0xffffff00
     if m.background is .Some(b) { color = first_color(b, []) }
     let (instances, records) = (0u64, 0u64)
+    let record = bm.sticknodes.pose_size(bm.sticknodes.LATEST, false)
     for t in 0..ticks {
         bm.eval.frame(p, t.to_f64(), mut f)
-        let cast: Vec<u32> = [i.to_u32() for i in 0..m.actors.len() if on_stage(m, f, i)]
+        let cast: Vec<u32> = [
+            i.to_u32() for i in 0..m.actors.len() if on_stage(m, f, i) && m.actors[i].rig.to_u64() < plans.len()
+        ]
         instances += cast.len()
-        for i in cast { records += plans[m.actors[i.to_u64()].rig.to_u64()].stems.len() }
-        if instances > bm.sticknodes.MAX_INSTANCES || records > bm.sticknodes.MAX_POSES {
+        // More than a frame and an instance take without their poses.
+        room.bytes += 512 + cast.len() * 512
+        room.values += cast.len()
+        for i in cast {
+            let g = m.actors[i.to_u64()].rig.to_u64()
+            records += plans[g].stems.len()
+            room.bytes += plans[g].stems.len() * record
+            room.values += bm.sticknodes.values_of(out.figures[g])
+        }
+        if instances > bm.sticknodes.MAX_INSTANCES || records > bm.sticknodes.MAX_POSES || room.full() {
             lost.drop("/duration", "the project is full, so the ticks from $t on are left out")
             break
         }
@@ -486,7 +521,7 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
             if m.actors[i].attach is .Some(j) {
                 let k = j.actor.to_u64()
                 // A child held at a tip can hang there. Any other place is only written down.
-                if j.bone >= 0 && on_stage(m, f, k) {
+                if j.bone >= 0 && on_stage(m, f, k) && m.actors[k].rig.to_u64() < plans.len() {
                     let e = bm.eval.corner(m.rigs[m.actors[k].rig.to_u64()], f.actors[k], j.bone)
                     if e.dist(bm.num.vec2(a.world.e, a.world.f)) < 0.0001 {
                         let host = plans[m.actors[k].rig.to_u64()].tips[j.bone.to_u64()].to_u64()
