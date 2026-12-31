@@ -1,15 +1,17 @@
 #!/bin/sh
 # Draws the moving pictures, their stills, the link card and the icon of bloodymary.dev into site/.
-# LAUNCH is the folder of the launch film. Needs ffmpeg and cwebp.
+# `BM` names the binary and `LAUNCH` the folder of the launch film. Needs ffmpeg and cwebp. Run site/make.sh afterwards.
 set -eu
-cd "$(dirname "$0")/../.."
-BM="$PWD/${BM:-out/bm}"
-LAUNCH="${LAUNCH:-examples/launch}"
-OUT=out/site
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+BM="${BM:-$root/out/bm}"
+LAUNCH="${LAUNCH:-$root/examples/launch}"
+case "$BM" in /*) ;; */*) BM="$PWD/$BM" ;; esac
+case "$LAUNCH" in /*) ;; *) LAUNCH="$PWD/$LAUNCH" ;; esac
+cd "$root"
+OUT=out/pictures
 rm -rf "$OUT"
 mkdir -p "$OUT/frames" site/media
-"$BM" new cat -o "$OUT/cat_rig.json"
-python3 examples/site/pictures.py "$LAUNCH" "$OUT"
+python3 -B examples/site/pictures.py "$LAUNCH" "$OUT"
 
 # scene, name, size, frames a second, compression, frame of the still
 picture() {

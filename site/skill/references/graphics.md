@@ -11,7 +11,7 @@ Everything on screen is an actor with a rig. For graphics, a rig is one bone and
  "skins": [{"id": "default", "parts": [{"slot": "t", "name": "t", "shape": {"type": "text", "asset": "font", "text": "HELLO", "size": 200, "align": "center", "fill": {"type": "solid", "color": "#ffffff"}}}]}]}
 ```
 
-Swap the `shape` for `{"type": "shape", "parts": [{"d": "M0 0 H400 V200 H0 Z", "fill": ...}]}` and it is a card. Move the actor by keys `x, y, scale, rotation, opacity`. When there are more than about ten of them, write the JSON with a short script: the rigs differ only in text and size. The font comes from `"assets": [{"id": "font", "type": "font", "path": "fonts/Anton-Regular.ttf"}]`; pick one that fits the subject, any TrueType file will do (macOS: `/System/Library/Fonts/Supplemental/*.ttf`).
+Swap the `shape` for `{"type": "shape", "parts": [{"d": "M0 0 H400 V200 H0 Z", "fill": ...}]}` and it is a card. Move the actor by keys `x, y, scale, rotation, opacity`. When there are more than about ten of them, write the JSON with a short script: the rigs differ only in text and size. The font comes from `"assets": [{"id": "font", "type": "font", "path": "lib:poster"}]`; `lib:round`, `lib:serif`, `lib:sans` and `lib:poster` come with `bm`, and any TrueType file beside the scene will do.
 
 ## Moving text
 
