@@ -37,7 +37,7 @@ bm check scene.json
 
 ## The loop
 
-1. **Reuse.** `bm lib list` first. A character that will come back, or that came from an earlier video, belongs in the library: `bm lib add ana.json`, then `"use": ["lib:ana"]`. Change a built-in one with `"extends"` and a `palette`; do not copy a rig into the scene, because a rig is 100 KB and a variant is one line.
+1. **Reuse.** `bm lib list` first. Somebody from `cast` comes back by the same line: copy the actor with its `cast`, `seed` and `size`; there is nothing to put into the library. A rig of your own or from a picture belongs there: `bm lib add ana.json`, then `"use": ["lib:ana"]`. Change it with `"extends"` and a `palette`; do not copy a rig into the scene, because a rig is 100 KB and a variant is one line.
 2. **Write small.** Get every shot blocked with plain shapes and actions, then add. Tie things to names, not to numbers: `beats`, lines (`hello`, `hello.end`) and actions with an `id` (`cut.contact`) can stand wherever a tick is asked for, with an offset (`"cut.contact-6"`). When the voice changes length, everything follows.
 3. **`bm check scene.json`** names every error with its place and a hint. Fix them all in one go.
 4. **Voice before polish.** `bm voice scene.json` makes the recordings, and real lengths replace guesses. Without Vois, see `references/sound.md`.
