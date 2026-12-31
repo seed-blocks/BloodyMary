@@ -97,3 +97,35 @@ test "strength and fades mix a filter with what it was given" {
     assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 15.0)?, 30, 30) == [100, 50, 25, 255]
     assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 6.0)?, 30, 30) == [0, 0, 0, 255]
 }
+
+/// The middle pixel of a red square that multiplies a blue one on the layer below, with `effects`.
+fn multiplied(effects: str) -> [u8; 4] fails { std.json.Bad, svg.Error } {
+    let shape = "\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M20 20h20v20h-20z\",\"fill\":{\"type\":\"solid\",\"color\":\"$$ink\"}}]}"
+    let slot = "{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\""
+    let skin = "\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",$shape}]}],\"bones\":[{\"id\":\"b\"}],\"palette\":{\"ink\":\"#ff8040\"}"
+    let text = "{\"canvas\":{\"width\":60,\"height\":60},\"duration\":20,\"layers\":[{\"id\":\"low\"},{\"id\":\"top\"}],\"rigs\":[{\"id\":\"plain\",\"slots\":[$slot}],$skin},{\"id\":\"mul\",\"slots\":[$slot,\"blend\":\"multiply\"}],$skin}],\"actors\":[{\"id\":\"under\",\"rig\":\"plain\",\"layer\":\"low\",\"palette\":{\"ink\":\"#4080ff\"}},{\"id\":\"x\",\"rig\":\"mul\",\"layer\":\"top\"}],\"effects\":[$effects]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return CLEAR }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 60, 60)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    at(out, 30, 30)
+}
+
+test "a filter that does nothing leaves blending with what is below alone" {
+    let plain = multiplied("")?
+    assert near(plain[0].to_f64(), 64.0, 2.0) && near(plain[2].to_f64(), 64.0, 2.0)
+    // On the actor and on its layer, by strength and at the first tick of a fade.
+    for target in ["{\"actor\":\"x\"}", "{\"x\":1}"] {
+        for more in ["\"strength\":0", "\"fade_in\":5"] {
+            let e = "{\"id\":\"e\",\"duration\":20,\"layer\":\"top\",\"target\":$target,$more,\"kind\":{\"type\":\"filter\",\"filter\":{\"type\":\"tint\"}}}"
+            assert multiplied(e)? == plain
+        }
+    }
+}
