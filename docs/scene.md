@@ -4,6 +4,7 @@ A scene is one JSON file. `bm` checks it, tells you where everything is, and ren
 
 ```sh
 bm new humanoid -o scene.json          # a character with a walk, faces and two skins
+bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: animals that act by `actions`
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
 bm critique scene.json                 # what is wrong with the motion, and which key to change
@@ -128,6 +129,45 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `freeze` stops the actor for `duration` ticks, with its keys and clips, and everything after it comes that much later. Write every other `start` as if there were no freeze.
 - Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
 
+### Animals
+
+Animals take the same `actions` by roles of their own. `bm new dog`, `cat`, `horse`, `wolf`, `bird` and `spider` have them. The rig faces right at rest and stands on its origin, and `l` is the near side.
+
+```json
+"roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
+          "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+```
+
+- **Four legs:** the trunk runs from `hip`, the croup, to `chest`, the withers. Every bone between them bends, and so does every bone between the withers and the `head`. A back with two bones or more between croup and withers is supple.
+- **Legs** are IK chains of 2 or 3 bones with the paw or hoof as `foot`. The rest pose says which way each joint bends, so draw the stifle forward, the hock and the elbow back. `jaw`, `tail`, `ears` and `sole` are optional.
+- **A bird** has `hip`, `head`, `foot_f`, `foot_b` and `"wings": ["wing_l", "wing_r"]`, the first bone of each.
+- **A crawler** has `hip` and `legs`, 4 to 16 IK chains from front to back, each near leg before its far one.
+
+`{"type": "move", "to": 900, "style": "trot"}` takes `speed`, `duration`, `lean`, `energy`, `face` and `path` as above. On a `path` the body pitches with the ground. Moves that follow each other the same way run into each other, so walk, trot, canter and gallop in a row speed up.
+
+| `style` | Feet | Leg lengths a second |
+|---|---|---|
+| `walk` | four beats: a hind foot, then the fore one of its side | 1.75 |
+| `trot` | diagonal pairs with a flight after each | 4.1 |
+| `canter` | three beats and a flight | 5 |
+| `gallop` | hind pair, then fore pair. A supple back flies twice a cycle, stretched and gathered; a stiff one only gathered | 9 or 8.4 |
+| `stalk` | a slow, low walk with a level head | 0.6 |
+| `bound` | both hind feet, then both fore feet | 5.2 |
+
+`"lead": "far"` puts the far forefoot last in a canter, gallop or bound; the default is `near`. A bird walks or takes `hop`. A crawler steps in waves, faster with `run`.
+
+| Action | Does |
+|---|---|
+| `idle` | breathes, flicks an ear, swings the tail, rests a hind foot |
+| `sit`, `lie`, `get_up` | keep their posture until something else is asked for. A `move` or a `jump` gets up by itself |
+| `jump` | to `to_x`, `to_y`, by `height` pixels; `pounce` leaps higher and lands on its forefeet |
+| `look` | at `{"actor"}` or `{"x", "y"}` |
+| `bark` | `times` 2; `howl`, `sniff`, `shake`, `scratch`, `stretch` and `eat` have no fields of their own |
+| `fly` | a bird goes to `to` and ends `height` above the ground; 0 lands. `"glide": true` holds the wings out |
+| `peck` | a bird, `times` 3 |
+
+`look`, `bark`, `howl` and `sniff` with a `start` inside a `move` go on top of it. All take `duration` and `intensity` 0 to 2. An animal that waits still breathes.
+
 ### Which value wins
 
 1. **Numbers:** the rest value, then each `play` entry in order, then the actor's own key, then the expression's offsets, then IK, then locks and connectors, then springs.
@@ -246,6 +286,8 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
 | `off_screen`, `tiny` | the camera misses the figure, its head or its feet; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
 | `unread` | an attachment, expression or skin shows for under 3 ticks | hold it for 3 ticks |
+| `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
+| `footfall` | an animal with four legs walks with two hind or two fore feet landing in a row | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
 
 `--strict` exits with 1 when there is a fault, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
