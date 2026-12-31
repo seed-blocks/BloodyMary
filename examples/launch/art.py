@@ -113,7 +113,7 @@ def cast():
              "shoe": "#d9d7e0", "shoetoe": "#e4e2ea", "shoeline": "#a5a1b4", "sole": "#85819a"}
     shade = {k: "#0c2a30" for k in draft} | {"pants": "#081d22", "pantshade": "#061519", "shade": "#081d22", "hair": "#061519", "hairlight": "#12383e", "hairdark": "#040f12", "iris": "#fff8e8", "irisdark": "#fff8e8",
                                               "white": "#fff8e8", "whiteshade": "#fff8e8", "ink": "#061519", "brow": "#040f12", "scarf": "#123c42", "mouth": "#fff8e8", "lip": "#040f12", "blush": "#00000000", "blushline": "#00000000"}
-    return {"about": "Mary, who invented this, and her old take", "use": ["lib:humanoid"], "rigs": [
+    return {"about": "Mary, who invented this, and her old take", "use": [{"from": "./figure.json", "rigs": ["humanoid"]}], "rigs": [
         {"id": "mary", "extends": "humanoid", "palette": mary},
         {"id": "old", "extends": "humanoid", "palette": draft},
         {"id": "shade", "extends": "humanoid", "palette": shade},

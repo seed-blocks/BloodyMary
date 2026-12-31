@@ -354,7 +354,7 @@ def film():
         r["clips"] = [stiff()]
     horse = json.loads((HERE / "horse.json").read_text())["rigs"]
     return {
-        "bm": 1, "use": ["lib:humanoid"], "canvas": {"width": 1920, "height": 1080, "fps": 30, "background": solid(PAPER)}, "duration": END,
+        "bm": 1, "use": [{"from": "./figure.json", "rigs": ["humanoid"]}], "canvas": {"width": 1920, "height": 1080, "fps": 30, "background": solid(PAPER)}, "duration": END,
         "assets": [{"id": "display", "type": "font", "path": "fonts/Sansita-Black.ttf"}, {"id": "mono", "type": "font", "path": "../assets/fonts/JetBrainsMono-Bold.ttf"}, {"id": "stroll", "type": "audio", "path": "../../out/launch/stroll.wav"}],
         "layers": [{"id": "iris", "space": "screen"}] + world_layers() + [{"id": "behind"}, {"id": "road"}, {"id": "page", "space": "screen", "matte": {"by": "iris", "mode": "invert"}},
                    {"id": "stage"}, {"id": "fx"}, {"id": "marks"}, {"id": "words", "space": "screen"}],
@@ -380,7 +380,7 @@ def take(n):
         actor = {"id": "mary", "rig": "mary", "layer": "stage", "keys": [{"t": 0, "x": 420, "y": Y, "scale": S}], "actions": [{"type": "move", "start": 0, "to": 1380, "style": "walk"}]}
         audio = {"auto": True}
     mary = art.cast()["rigs"][0] | {"clips": [stiff()]}
-    return {"bm": 1, "use": ["lib:humanoid"], "canvas": {"width": 1920, "height": 1080, "fps": 30, "background": solid(PAPER)}, "duration": 110, "layers": world_layers() + [{"id": "stage"}],
+    return {"bm": 1, "use": [{"from": "./figure.json", "rigs": ["humanoid"]}], "canvas": {"width": 1920, "height": 1080, "fps": 30, "background": solid(PAPER)}, "duration": 110, "layers": world_layers() + [{"id": "stage"}],
             "rigs": art.world()["rigs"] + [mary], "actors": world_actors() + [actor], "effects": [rim("mary", 0, 110)], "audio": audio}
 
 

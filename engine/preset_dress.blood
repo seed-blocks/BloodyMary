@@ -1,0 +1,326 @@
+/// What makes a figure of the starter somebody: how the body is built at each age, an old face, a beard and a plait that
+/// hang by their weight, and what is worn on the head, the back and a leg.
+namespace bm.preset
+
+pub const AGES: [str; 4] = ["child", "teen", "adult", "old"]
+
+/// A body over the skeleton of the starter. Everything is a share of what the starter has.
+priv struct Fit {
+    /// The trunk across, the legs and the arms along, the limbs across.
+    wide: f64
+    leg: f64
+    arm: f64
+    thick: f64
+    head: f64
+    neck: f64
+    whole: f64
+    /// How bent somebody stands, and how fast they go.
+    stoop: f64
+    pace: f64
+}
+
+/// A head that is read from afar, on a trunk that is one shape with the shoulders, and legs that do not look like sticks.
+priv fn fit_of(age: str) -> Fit {
+    match age {
+        "child" => Fit { wide: 1.22, leg: 0.7, arm: 0.9, thick: 1.22, head: 1.62, neck: 0.4, whole: 0.66, stoop: 0.0, pace: 1.12 },
+        "teen" => Fit { wide: 1.16, leg: 0.9, arm: 0.98, thick: 1.1, head: 1.32, neck: 0.62, whole: 0.93, stoop: 0.12, pace: 1.04 },
+        "old" => Fit { wide: 1.42, leg: 0.74, arm: 0.98, thick: 1.22, head: 1.36, neck: 0.5, whole: 0.92, stoop: 1.0, pace: 0.66 },
+        _ => Fit { wide: 1.32, leg: 0.86, arm: 0.98, thick: 1.2, head: 1.28, neck: 0.58, whole: 1.0, stoop: 0.0, pace: 1.0 },
+    }
+}
+
+priv fn grow(a: bm.spec.Attachment, along: f64, across: f64) -> bm.spec.Attachment {
+    let .Shape { x, y, rotation, scale_x, scale_y, parts } = a else { return a.clone() }
+    bm.spec.Attachment.Shape { x: x * along, y: y * across, rotation, scale_x: scale_x * along, scale_y: scale_y * across, parts: parts.clone() }
+}
+
+/// Gives the bones, the drawings, the clips and the poses of the starter the measures of `f`.
+priv fn refit(mut r: bm.spec.Rig, mut parts: Vec<bm.spec.Part>, f: Fit) {
+    let hip = HIP * f.leg
+    for b in mut r.bones {
+        if b.id == "hip" { b.y = hip }
+        if b.id.starts_with("thigh_") { b.length *= f.leg; b.x *= f.wide }
+        if b.id.starts_with("shin_") { b.length *= f.leg }
+        if b.id.starts_with("upper_arm_") { b.length *= f.arm; b.y *= 0.84 * f.wide; b.x -= 2.0 }
+        if b.id.starts_with("forearm_") { b.length *= f.arm }
+        if b.id.starts_with("hand_") { b.scale = .Some(1.16) }
+        if b.id == "neck" { b.length *= f.neck }
+        if b.id == "tail_1" { b.y *= f.wide }
+    }
+    for q in mut parts {
+        let id = q.slot
+        if id.starts_with("thigh") || id.starts_with("shin") { q.shape = grow(q.shape, f.leg, f.thick) }
+        if id.starts_with("upper_arm") && q.shape is .Shape { parts: drawn, .. } {
+            // The shoulder is round, so that the sleeve comes out of the trunk at every lift of the arm.
+            let round = drawn.clone()
+            round.insert(0, ball(1.0, 0.0, 10.2 * f.thick / f.arm, 10.4, "$$sleeve")) ?? ()
+            if q.shape.clone() is .Shape { x, y, rotation, scale_x, scale_y, .. } { q.shape = bm.spec.Attachment.Shape { x, y, rotation, scale_x, scale_y, parts: round } }
+        }
+        if id.starts_with("upper_arm") || id.starts_with("forearm") { q.shape = grow(q.shape, f.arm, f.thick) }
+        if id.starts_with("foot") { q.shape = grow(q.shape, 1.06, 1.06) }
+        if id == "pelvis" { q.shape = grow(q.shape, f.wide, 1.0) }
+        if id == "collar" || id == "neck" { q.shape = grow(q.shape, 1.0, 0.4 + 0.6 * f.wide) }
+        if q.shape.clone() is .Mesh { asset, fill, vertices, uvs, triangles, weights, .. } {
+            let moved: Vec<Vec<f64>> = [[r2(v[0] * f.wide), r2(if v[1] > HIP { v[1] * f.leg } else { v[1] - HIP + hip })] for v in vertices]
+            q.shape = bm.spec.Attachment.Mesh { asset: asset.clone(), fill: if fill is .Some(p) { .Some(across(p, f.wide)) } else { .None }, vertices: moved, uvs: uvs.clone(), triangles: triangles.clone(), weights: weights.clone() }
+        }
+    }
+    for c in mut r.clips { for k in mut c.keys {
+        if k.bones.lookup("hip") is .Some(h) { k.bones.insert("hip", lifted(h, f.leg)) }
+        for id in ["foot_l", "foot_r"] {
+            if k.ik.lookup(id) is .Some(p) { k.ik.insert(id.clone(), bm.spec.IkPose { x: .Some((p.x ?? 0.0) * f.leg), y: .Some(((p.y ?? 0.0) + 10.0) * f.leg - 10.0), ..p }) }
+        }
+    } }
+    let poses = r.poses.clone()
+    for id in poses.keys_view() {
+        let own = (poses.lookup(id) ?? Map.new()).clone()
+        if own.lookup("hip") is .Some(h) { own.insert("hip", lifted(h, f.leg)) }
+        r.poses.insert(id.clone(), own)
+    }
+    if r.roles is .Some(k) { r.roles = .Some(bm.spec.Roles { stoop: if f.stoop > 0.0 { .Some(f.stoop) } else { .None }, pace: if f.pace != 1.0 { .Some(f.pace) } else { .None }, ..k.clone() }) }
+}
+
+priv fn lifted(p: bm.spec.BonePose, k: f64) -> bm.spec.BonePose { bm.spec.BonePose { y: if p.y is .Some(v) { .Some(v * k) } else { .None }, ..p } }
+
+/// A paint that runs across the trunk, over a trunk `k` times as wide.
+priv fn across(p: bm.spec.Paint, k: f64) -> bm.spec.Paint {
+    match p {
+        .Linear { x1, y1, x2, y2, stops } => bm.spec.Paint.Linear { x1: x1 * k, y1, x2: x2 * k, y2, stops: stops.clone() },
+        _ => p.clone(),
+    }
+}
+
+/// Stripes across `from` to `to`, `n` of the second colour.
+priv fn striped(a: str, b: str, from: f64, to: f64, n: u64, upright: bool = true) -> bm.spec.Paint {
+    let stops: Vec<bm.spec.Stop> = []
+    let all = (2 * n + 1).to_f64()
+    for i in 0..2 * n + 1 {
+        let c = if i % 2 == 0 { a } else { b }
+        stops.push(bm.spec.Stop { at: i.to_f64() / all + 0.0001, color: c.clone() })
+        stops.push(bm.spec.Stop { at: (i + 1).to_f64() / all, color: c.clone() })
+    }
+    if upright { bm.spec.Paint.Linear { x1: from, y1: 0.0, x2: to, y2: 0.0, stops } } else { bm.spec.Paint.Linear { x1: 0.0, y1: from, x2: 0.0, y2: to, stops } }
+}
+
+// ---- an old face ----
+
+/// What the years do: a longer nose and larger ears, a soft jaw, lids that hang, and lines where a face folds.
+priv fn elder(mut r: bm.spec.Rig, mut parts: Vec<bm.spec.Part>) {
+    for q in mut parts {
+        let turned = FACES.to_vec().find_index { f => f.0 == q.name }
+        if turned is .Some(i) && q.slot == "nose" {
+            let at = [0.0f64, 17.0, 21.6][i]
+            q.shape = placed(q.shape, at, 6.0, if i == 0 { 1.5 } else { 1.0 }, 1.2)
+        }
+        if turned is .Some(i) && q.slot == "ears" { q.shape = placed(q.shape, [0.0f64, -14.0, -6.0][i], 4.0, if i == 0 { 1.03 } else { 1.22 }, 1.3) }
+        if turned is .Some(i) && q.slot == "head" && q.shape.clone() is .Shape { x, y, rotation, scale_x, scale_y, parts: list } {
+            // Jowls, one on each side of the chin.
+            let yaw = FACES[i].1
+            let (a, b) = (on_head(-38.0, 20.0, 22.0, yaw), on_head(38.0, 20.0, 22.0, yaw))
+            let soft = list.clone()
+            soft.insert(0, oval(a.0 + 4.0 * std.f64.sin(bm.num.rad(yaw)), 19.6, 8.4, 8.0, "$$skin")) ?? ()
+            if i == 0 { soft.insert(0, oval(b.0, 19.6, 8.4, 8.0, "$$skin")) ?? () } else { soft.insert(0, oval(b.0 - 6.0, 19.6, 8.0, 8.0, "$$skin")) ?? () }
+            q.shape = bm.spec.Attachment.Shape { x, y, rotation, scale_x: scale_x * 1.03, scale_y, parts: soft }
+        }
+    }
+    for (name, yaw) in FACES {
+        let (hid, c) = (yaw > 60.0, "$$crease")
+        let far: f64 = if hid { 0.01 } else { 1.1 }
+        let lines: Vec<bm.spec.ShapePart> = []
+        for (y, wide) in [(-18.6f64, 26.0f64)] {
+            lines.push(stroked(line_of([crease(yaw, -wide, y + 1.2), crease(yaw, -0.4 * wide, y - 0.6), crease(yaw, 0.4 * wide, y - 0.6), crease(yaw, bm.num.min(wide, 84.0 - yaw), y + 1.2)]), c, 1.0))
+        }
+        for side in [-1.0f64, 1.0] {
+            let w: f64 = if side > 0.0 { far } else { 1.15 }
+            // Bags below the eyes, crow's feet, and the fold from the nose round the mouth.
+            lines.push(stroked(line_of([crease(yaw, side * 38.0, 9.0), crease(yaw, side * 26.0, 11.8), crease(yaw, side * 13.0, 10.2)]), c, w))
+            lines.push(stroked(line_of([crease(yaw, side * 51.0, 1.0), crease(yaw, side * 61.0, -1.4)]), c, w))
+            lines.push(stroked(line_of([crease(yaw, side * 51.0, 4.0), crease(yaw, side * 62.0, 5.6)]), c, w))
+            lines.push(stroked(line_of([crease(yaw, side * 17.0, 9.6), crease(yaw, side * 29.0, 13.6), crease(yaw, side * 32.0, 19.0)]), c, 1.2 * w))
+        }
+        parts.push(part("lines", name, shape(lines)))
+    }
+    slip(mut r.slots, "mouth", turning("lines"))
+}
+
+priv fn crease(yaw: f64, a: f64, y: f64) -> (f64, f64) { on_head(a, y, 24.0, yaw) }
+
+/// A drawing made larger about a place in it.
+priv fn placed(a: bm.spec.Attachment, cx: f64, cy: f64, kx: f64, ky: f64) -> bm.spec.Attachment {
+    let .Shape { x, y, rotation, scale_x, scale_y, parts } = a else { return a.clone() }
+    bm.spec.Attachment.Shape { x: x + cx * (1.0 - kx), y: y + cy * (1.0 - ky), rotation, scale_x: scale_x * kx, scale_y: scale_y * ky, parts: parts.clone() }
+}
+
+// ---- hair that hangs ----
+
+const PLAIT: u64 = 7
+
+/// A plait from the nape down the back, or over the shoulder of somebody seen from the front.
+priv fn plait(mut r: bm.spec.Rig, mut parts: Vec<bm.spec.Part>, front: bool) {
+    let ids: Vec<str> = []
+    for i in 1..=PLAIT {
+        let id = "plait_$i"
+        // Bones that hang on the head count from its crown, along its height.
+        r.bones.push(if i == 1 { bm.spec.Bone { x: -44.0, y: if front { -23.0 } else { -25.0 }, ..bone(id, "head", 14.0, if front { 176.0 } else { -176.0 }) } } else { bone(id, "plait_${i - 1}", 14.0, 0.0) })
+        let last = i == PLAIT
+        let w = 10.2 - 0.62 * i.to_f64()
+        let list: Vec<bm.spec.ShapePart> = if last { [
+            block(-2.0, -5.2, 6.0, 10.4, 2.4, "$$accent"),
+            blob([(3.0, -4.0), (10.0, -6.2), (17.0, -3.4), (22.0, 0.6), (16.0, 3.8), (9.0, 6.0), (3.0, 4.0)], "$$hair"), stroked("M5 -1.4C10 -2.6 14 -1.6 18 0", "$$hairlight", 1.4),
+        ] } else { [
+            // Two strands that cross: one lies over the other, turn about.
+            blob([(-4.0, 0.0), (0.0, -w), (8.0, -w - 0.6), (15.6, -3.0), (17.0, 1.6), (9.0, 2.6), (2.0, 2.0)], if i % 2 == 0 { "$$hair" } else { "$$hairdark" }),
+            blob([(-4.0, 0.0), (0.0, w), (8.0, w + 0.6), (15.6, 3.0), (17.0, -1.6), (9.0, -2.6), (2.0, -2.0)], if i % 2 == 0 { "$$hairdark" } else { "$$hair" }),
+            stroked(if i % 2 == 0 { "M1 ${r2(-w * 0.62)}C6 ${r2(-w * 0.8)} 10 ${r2(-w * 0.6)} 14 -1.6" } else { "M1 ${r2(w * 0.62)}C6 ${r2(w * 0.8)} 10 ${r2(w * 0.6)} 14 1.6" }, "$$hairlight", 1.5),
+        ] }
+        parts.push(part(id, "plait", shape(list)))
+        ids.push(id)
+    }
+    // It lies on the back of the clothes, below the head and the near arm.
+    let i = PLAIT
+    while i > 0 { slip(mut r.slots, "head", slot("plait_$i", "plait_$i", "plait")); i -= 1 }
+    // Its weight says where it hangs, and the head only where it begins.
+    r.springs.push(bm.spec.Spring { id: "plait", bones: ids, stiffness: 0.05, bend: 0.3, drag: 0.16, gravity: 1.5, wind: 0.5 })
+}
+
+/// A beard down to the chest: one cloth over the chin, which hangs from it and swings.
+priv fn big_beard(mut r: bm.spec.Rig, mut parts: Vec<bm.spec.Part>, front: bool) {
+    let (up, k): (f64, f64) = (-SPINE - CHEST, 1.0)
+    for b in r.bones { if b.id == "hip" { up += b.y }; if b.id == "neck" { up -= b.length }; if b.id == "head" { k = b.scale ?? 1.0 } }
+    let ids: Vec<str> = []
+    for i in 1..4u64 {
+        r.bones.push(if i == 1 { bm.spec.Bone { x: -51.0, y: 5.0, ..bone("beard_1", "head", 19.0, 180.0) } } else { bone("beard_$i", "beard_${i - 1}", 19.0, 0.0) })
+        // A length that is keyed down trims the beard.
+        r.bones[r.bones.len() - 1].stretch = .Some(bm.spec.Range { min: 0.0, max: 1.5 })
+        ids.push("beard_$i")
+    }
+    // Half its width at each height of the face, and whether a lock stands out there.
+    let rows: Vec<(f64, f64)> = [(-2.0, 25.0), (4.0, 26.6), (10.0, 26.2), (16.0, 28.4), (22.0, 27.4), (28.0, 29.4), (34.0, 27.6), (40.0, 28.2), (46.0, 25.0), (52.0, 24.0), (58.0, 19.4), (64.0, 16.6), (70.0, 10.6), (76.0, 5.0)]
+    // The cloth itself does not turn with the head. It is as wide as it looks from where the figure mostly looks.
+    let s: f64 = if front { 0.0 } else { 0.8 }
+    let vertices: Vec<Vec<f64>> = []
+    let weights: Vec<Vec<bm.spec.Weight>> = []
+    let triangles: Vec<Vec<i64>> = []
+    for i in 0..rows.len() {
+        let (y, w) = rows[i]
+        // The cheeks stay free: above the mouth it is open in the middle, which the mouth and the moustache cover.
+        let mid = 7.0 * s + 0.05 * y * s
+        for u in [-1.0f64, -0.5, 0.0, 0.5, 1.0] {
+            let lift: f64 = if i == 0 { if bm.num.abs(u) == 1.0 { -9.0 } else if u == 0.0 { 24.6 } else { 15.0 } } else if i == 1 && bm.num.abs(u) < 1.0 { if u == 0.0 { 19.6 } else { 12.0 } } else if i == 2 && bm.num.abs(u) < 1.0 { if u == 0.0 { 14.6 } else { 8.6 } } else if i == 3 && u == 0.0 { 9.6 } else { 0.0 }
+            let x = mid + u * w * bm.num.lerp(1.0, if u > 0.0 { 0.66 } else { 0.74 }, s)
+            vertices.push([r2(x * k), r2(up + (y + lift - 29.0) * k)])
+            let d = (y - 20.0) / 19.0
+            let hang: Vec<(str, f64)> = [("head", 1.0 - bm.num.smooth(d + 0.4)), ("beard_1", bm.num.smooth(d + 0.4) * (1.0 - bm.num.smooth(d - 0.6))), ("beard_2", bm.num.smooth(d - 0.6) * (1.0 - bm.num.smooth(d - 1.6))), ("beard_3", bm.num.smooth(d - 1.6))]
+            weights.push([bm.spec.Weight { bone: id.clone(), weight: v } for (id, v) in hang if v > 0.0005])
+        }
+    }
+    for a in 0..rows.len() - 1 { for b in 0..4u64 {
+        let i = (a * 5 + b).to_i64()
+        triangles.push([i, i + 1, i + 6])
+        triangles.push([i, i + 6, i + 5])
+    } }
+    let fill = bm.spec.Paint.Linear { x1: 0.0, y1: up - 24.0 * k, x2: 0.0, y2: up + 66.0 * k, stops: [bm.spec.Stop { at: 0.0, color: "$$hair" }, bm.spec.Stop { at: 0.55, color: "$$hair" }, bm.spec.Stop { at: 1.0, color: "$$hairdark" }] }
+    parts.push(part("big_beard", "beard", bm.spec.Attachment.Mesh { asset: .None, fill: .Some(fill), vertices, uvs: [], triangles, weights }))
+    for (name, yaw) in FACES {
+        let s = std.f64.sin(bm.num.rad(yaw))
+        // The moustache lies over it and hides where it begins.
+        let m = on_head(0.0, 13.0, 25.0, yaw).0 + 2.0 * s
+        let (a, b) = (19.0f64, 19.0 * bm.num.lerp(1.0, 0.5, s))
+        parts.push(part("big_lip", name, shape([
+            blob([(m, 9.0), (m + b * 0.42, 8.0), (m + b * 0.8, 11.0), (m + b * 1.14, 13.0), (m + b * 0.8, 15.4), (m + b * 0.4, 13.8), (m, 12.0), (m - a * 0.4, 13.8), (m - a * 0.8, 15.4), (m - a * 1.14, 13.0), (m - a * 0.8, 11.0), (m - a * 0.42, 8.0)], "$$hair"),
+            stroked(line_of([(m - 3.0, 10.6), (m - a * 0.5, 11.2), (m - a * 0.9, 13.4)]), "$$hairlight", 1.3), stroked(line_of([(m + 3.0, 10.6), (m + b * 0.5, 11.2), (m + b * 0.9, 13.4)]), "$$hairlight", 1.3),
+        ])))
+    }
+    // Curls that go with the hanging part.
+    for i in 1..4u64 {
+        let w = [22.0f64, 18.0, 8.0][i - 1]
+        let locks: Vec<bm.spec.ShapePart> = []
+        for (k, u) in [(0u64, -0.86f64), (1, -0.5), (2, -0.14), (3, 0.2), (4, 0.54), (5, 0.84)] {
+            // Each lock is a flat S, and its neighbours begin higher or lower.
+            let from: f64 = if k % 2 == 0 { -5.0 } else { 6.0 }
+            let y = u * w
+            let bow = 0.16 * w * (if k % 2 == 0 { 1.0 } else { -1.0 })
+            locks.push(stroked(line_of([(from, y - bow * 0.5), (from + 5.0, y + bow * 0.7), (from + 10.0, y - bow * 0.3), (from + 15.0, y * 0.92 + bow * 0.5)]), if k % 3 == 1 { "$$hairlight" } else { "$$hairdark" }, 1.7))
+        }
+        parts.push(part("curl_$i", "curl", shape(locks)))
+    }
+    slip(mut r.slots, "mouth", slot("big_beard", "head", "beard"))
+    for i in 1..4u64 { slip(mut r.slots, "mouth", slot("curl_$i", "beard_$i", "curl")) }
+    slip(mut r.slots, "mouth", turning("big_lip"))
+    r.springs.push(bm.spec.Spring { id: "beard", bones: ids, stiffness: 0.24, bend: 0.5, drag: 0.14, gravity: 0.5, wind: 0.6 })
+}
+
+// ---- on the head, the back and a leg ----
+
+/// A woolly hat with a rolled edge and a bobble.
+priv fn beanie(cx: f64, s: f64) -> Vec<bm.spec.ShapePart> {
+    let out: Vec<bm.spec.ShapePart> = [
+        oval(cx - 3.0 * s, -54.0, 9.0, 8.6, "$$trimhat"), oval(cx - 5.0 * s, -56.4, 4.4, 3.8, "$$hatlight"),
+        blob([(cx - 31.6, -14.0), (cx - 31.0, -28.0), (cx - 23.0, -41.0), (cx - 9.0, -48.0), (cx + 9.0, -48.0), (cx + 23.0, -41.0), (cx + 30.6, -28.0), (cx + 31.0, -14.0), (cx, -19.0)], "$$hat"),
+    ]
+    for u in [-0.72f64, -0.36, 0.0, 0.36, 0.72] {
+        let bow = cx + 31.0 * u + 3.0 * s
+        out.push(stroked("M${r2(bow)} -20C${r2(bow - 1.0 * u)} -32 ${r2(cx + 24.0 * u)} -41 ${r2(cx + 12.0 * u)} -46", "$$hatshade", 1.5))
+    }
+    out.push(blob([(cx - 32.6, -16.0), (cx - 29.0, -22.6), (cx - 12.0, -25.0), (cx + 12.0, -25.0), (cx + 29.0, -22.6), (cx + 32.0, -16.0), (cx + 30.0, -9.6), (cx + 12.0, -12.4), (cx - 12.0, -12.4), (cx - 30.0, -9.6)], "$$hat"))
+    for i in 0..11u64 {
+        let u = (i.to_f64() - 5.0) / 5.4
+        let (x, y) = (cx + 31.0 * u, -23.8 + 2.6 * u * u)
+        out.push(stroked("M${r2(x)} ${r2(y)}V${r2(y + 10.4)}", "$$hatshade", 1.3))
+    }
+    out.push(stroked(line_of([(cx - 31.0, -22.0), (cx - 12.0, -24.8), (cx + 12.0, -24.8), (cx + 30.6, -22.0)]), "$$hatshade", 1.2))
+    out
+}
+
+/// A nightcap whose point falls over and swings.
+priv fn nightcap(mut r: bm.spec.Rig, mut parts: Vec<bm.spec.Part>, front: bool) {
+    let ids: Vec<str> = []
+    for (i, w0, w1) in [(1u64, 23.0f64, 16.0f64), (2, 16.0, 10.0), (3, 10.0, 4.6)] {
+        r.bones.push(if i == 1 { bm.spec.Bone { x: 5.0, y: if front { -4.0 } else { -8.0 }, ..bone("cap_1", "head", 24.0, -52.0) } } else { bone("cap_$i", "cap_${i - 1}", 20.0, -46.0) })
+        let long: f64 = if i == 1 { 24.0 } else { 20.0 }
+        let list: Vec<bm.spec.ShapePart> = [limb(long, w0, w1, "$$hat"), filled("M${r2(long * 0.36)} ${r2(-bm.num.lerp(w0, w1, 0.36))}L${r2(long * 0.7)} ${r2(-bm.num.lerp(w0, w1, 0.7))}L${r2(long * 0.7)} ${r2(bm.num.lerp(w0, w1, 0.7))}L${r2(long * 0.36)} ${r2(bm.num.lerp(w0, w1, 0.36))}Z", "$$trimhat")]
+        if i == 3 { list.push(ball(long + 3.0, 0.0, 7.6, 7.6, "$$trimhat")); list.push(ball(long + 1.0, -2.4, 3.6, 3.0, "$$hatlight")) }
+        parts.push(part("cap_$i", "cap", shape(list)))
+        ids.push("cap_$i")
+    }
+    for (name, yaw) in FACES {
+        let cx = -5.6 * std.f64.sin(bm.num.rad(yaw))
+        parts.push(part("on_nightcap", name, shape([
+            blob([(cx - 31.0, -16.0), (cx - 28.0, -31.0), (cx - 14.0, -42.0), (cx + 8.0, -42.6), (cx + 24.0, -33.0), (cx + 30.0, -16.0), (cx, -20.0)], "$$hat"),
+            blob([(cx - 32.0, -17.0), (cx - 28.0, -23.0), (cx, -26.6), (cx + 28.0, -23.0), (cx + 31.4, -17.0), (cx + 28.0, -11.4), (cx, -15.0), (cx - 29.0, -11.4)], "$$trimhat"),
+        ])))
+    }
+    slip(mut r.slots, "brow_r", turning("on_nightcap"))
+    for i in 1..4u64 { slip(mut r.slots, "on_nightcap", slot("cap_$i", "cap_$i", "cap")) }
+    r.springs.push(bm.spec.Spring { id: "nightcap", bones: ids, stiffness: 0.3, bend: 0.4, drag: 0.12, gravity: 0.5, wind: 0.5 })
+}
+
+/// The bag of a courier, a pupil or a hiker, on the back.
+priv fn backpack(mut r: bm.spec.Rig, mut parts: Vec<bm.spec.Part>, front: bool, wide: f64) {
+    // Along the chest, and to the back of it across.
+    let at: f64 = if front { 0.0 } else { -20.0 * wide }
+    let w: f64 = if front { 27.0 * wide } else { 17.0 }
+    let d = loop_of([(-18.0, at - w * 0.8), (6.0, at - w), (34.0, at - w * 0.94), (44.0, at - w * 0.5), (45.0, at + w * 0.5), (34.0, at + w), (4.0, at + w), (-18.0, at + w * 0.9), (-22.0, at)], 0.7)
+    parts.push(part("backpack", "bag", shape([filled(d, "$$bag"), filled(loop_of([(-14.0, at - w * 0.74), (6.0, at - w * 0.86), (14.0, at - w * 0.8), (14.0, at + w * 0.2), (-14.0, at + w * 0.1)], 0.6), "$$bagshade"), stroked("M24 ${r2(at - w * 0.96)}C27 ${r2(at - w * 0.3)} 27 ${r2(at + w * 0.3)} 24 ${r2(at + w)}", "$$bagshade", 2.0)])))
+    slip(mut r.slots, "pelvis", slot("backpack", "chest", "bag"))
+    let c = "$$bagshade"
+    parts.push(part("straps", "bag", shape(if front { [stroked(line_of([(42.0, -13.0 * wide), (30.0, -16.0 * wide), (0.0, -17.0 * wide)]), c, 5.4), stroked(line_of([(42.0, 13.0 * wide), (30.0, 16.0 * wide), (0.0, 17.0 * wide)]), c, 5.4)] } else { [stroked(line_of([(44.0, -7.0 * wide), (36.0, 5.0 * wide), (18.0, 4.0 * wide), (2.0, -12.0 * wide)]), c, 5.4)] })))
+    slip(mut r.slots, "collar", slot("straps", "chest", "bag"))
+}
+
+/// A leg of wood from the knee down. Its foot is a tip that stands where the ankle and the sole would.
+priv fn peg_leg(mut parts: Vec<bm.spec.Part>, leg: f64) {
+    let long = 66.0 * leg
+    let made = [
+        ("shin_l", shape([
+            blob([(-10.0, 0.0), (-6.0, -9.6), (6.0, -11.4), (18.0, -9.4), (24.0, 0.0), (18.0, 9.8), (6.0, 11.8), (-6.0, 9.6)], "$$leather"), stroked("M4 -11C5.6 -4 5.6 4 4 11.4M15 -9.8C16.6 -4 16.6 4 15 10.2", "$$leathershade", 2.2),
+            filled("M20 -7.4L${r2(long - 6.0)} -4.6L${r2(long + 9.0)} -4.8Q${r2(long + 11.0)} 0 ${r2(long + 9.0)} 4.8L${r2(long - 6.0)} 4.6L20 7.4Z", "$$wood"),
+            stroked("M26 -2.4L${r2(long)} -1.4M30 2.8L${r2(long * 0.8)} 2", "$$woodshade", 1.2), block(long + 3.0, -5.8, 7.0, 11.6, 1.6, "$$leathershade"),
+        ])), ("foot_l", shape([])),
+    ]
+    for (slot, wood) in made {
+        for q in mut parts { if q.slot == slot && !q.also.is_empty() { q.slot = q.also[0].clone(); q.also = [] } }
+        let name: str = if slot == "foot_l" { "foot" } else { "leg" }
+        put_part(mut parts, part(slot, name, wood.clone()))
+    }
+}

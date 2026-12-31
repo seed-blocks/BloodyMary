@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **People of `cast` look different:** larger heads, fuller trunks and limbs, calmer eyes. A seed gives the same clothes and hair as before, on the new body. The starter's trunk now bends at the waist, which it did not. Keep a copy of the `bm` that made a film.
+- `cast` takes an `age`: `child`, `teen`, `adult` or `old`, with its own proportions, face, posture and pace. New are the hair `plait`, the clothes `overcoat`, `apron` and `pyjamas`, and the extras `beanie`, `nightcap`, `big_beard`, `backpack` and `peg_leg`.
+- New actions: `reach` to a place, with `busy`, `take` and `give`; `read`, `stare`, `hang` and `climb`. New things to hold: `letter`, `scissors`, `comb`.
+- Bodies have weight: the trunk, head and arms follow a start, a stop and a reach, people who wait stand each in their own way and shift from leg to leg, and a plait hangs on somebody who walks. `"weight": 0` in `roles` and `"air": 0` on a spring turn that off.
+- What somebody holds is hidden when its holder is.
+
 ## 0.1.1
 
 - `bm --help` and the readme name bloodymary.dev, which is coming soon.

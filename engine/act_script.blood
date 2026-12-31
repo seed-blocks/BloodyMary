@@ -192,7 +192,7 @@ priv fn jump(n: Pose, way: bm.spec.Air, air: f64, running: bool, fast: bool, cro
             Step { t: 0.0, at: .Up { x: -0.36, y: 0.76 }, pitch: 72.0 }, Step { t: 0.0, at: .Up { x: -0.54, y: 0.6 }, pitch: 88.0 },
         ),
         .Reach => (
-            Pose { hy: 0.985, spine: 12.0, chest: 2.0, head: -8.0, up_f: 98.0, elbow_f: 8.0, up_b: -56.0, elbow_b: 16.0, twist: 1.0, ..n },
+            Pose { hy: 0.985, spine: 22.0, chest: 4.0, head: -16.0, up_f: 112.0, elbow_f: 10.0, up_b: -72.0, elbow_b: 20.0, twist: 1.0, ..n },
             Step { t: 0.0, at: .Up { x: 0.7, y: 0.64 }, pitch: -8.0 }, Step { t: 0.0, at: .Up { x: -0.76, y: 0.52 }, pitch: 64.0 },
         ),
         .Flip => {
@@ -218,7 +218,8 @@ priv fn jump(n: Pose, way: bm.spec.Air, air: f64, running: bool, fast: bool, cro
         beats.push(Beat { t: off + air * 0.72, p: Pose { tilt: 290.0, ..over } })
     } else {
         beats.push(Beat { t: off + air * 0.35, p: over })
-        beats.push(Beat { t: off + air * 0.65, p: over })
+        // In a long leap the body folds as it falls and throws the arms and the feet ahead of it.
+        beats.push(Beat { t: off + air * 0.65, p: if way is .Reach { Pose { spine: 36.0, chest: 8.0, head: -24.0, up_f: 86.0, elbow_f: 18.0, up_b: 74.0, elbow_b: 24.0, ..over } } else { over } })
     }
     let reach = Pose { hx: -0.02, hy: 0.985, tilt: turn, spine: 8.0, chest: 0.0, head: 10.0, up_f: 74.0, elbow_f: 20.0, up_b: 52.0, elbow_b: 24.0, ..n }
     beats.push(Beat { t: down - 1.0, p: reach })
@@ -234,8 +235,9 @@ priv fn jump(n: Pose, way: bm.spec.Air, air: f64, running: bool, fast: bool, cro
         b = [Step { t: off, at: .Stay, pitch: 50.0 }]
     }
     for (list, pose, x) in [(0u64, front, 0.16f64), (1, back, -0.12)] {
+        let late = if way is .Reach { Step { t: 0.0, at: .Up { x: if list == 0 { 0.62 } else { 0.3 }, y: if list == 0 { 0.66 } else { 0.6 } }, pitch: if list == 0 { -10.0 } else { 14.0 } } } else { pose }
         let more: Vec<Step> = [
-            Step { t: off + air * 0.35, ..pose }, Step { t: off + air * 0.62, ..pose }, Step { t: down, at: .Down { x }, pitch: 12.0 },
+            Step { t: off + air * 0.35, ..pose }, Step { t: off + air * (if way is .Reach { 0.74 } else { 0.62 }), ..late }, Step { t: down, at: .Down { x }, pitch: 12.0 },
             Step { t: down + 2.0, at: .Down { x } },
         ]
         if list == 0 { a.append_move(move more) } else { b.append_move(move more) }
@@ -620,4 +622,99 @@ priv fn get_up(n: Pose, lying: bool) -> Script {
         ],
         firm: true,
     }
+}
+
+// ---- an edge ----
+
+/// The body at full length below the hands.
+priv fn hanging(n: Pose) -> Pose { Pose { hx: 0.0, hy: 0.994, tilt: 0.0, turn: 0.0, twist: 0.0, spine: -3.0, chest: -6.0, head: -10.0, up_f: 172.0, elbow_f: 6.0, wrist_f: 0.0, up_b: 166.0, elbow_b: 10.0, wrist_b: 0.0, ..n } }
+
+/// The same heading as `a`, within half a turn of `to`.
+priv fn nearest(a: f64, to: f64) -> f64 { to + bm.num.deg(bm.num.wrap_pi(bm.num.rad(a - to))) }
+
+/// Puts both hands of a pose on a place, in the pixels of the rig.
+priv fn held_by(rig: bm.model.Rig, b: Body, p: Pose, x: f64, y: f64) -> Pose {
+    let out = p
+    let (_, f) = posed(rig, b, p, .None)
+    for (m, near) in [(b.front_arm, true), (b.back_arm, false)] {
+        let long = 0.0 + rig.bones[m.upper].length + (if m.fore >= 0 { 0.0 + rig.bones[m.fore.to_u64()].length } else { 0.0 })
+        let (dx, dy) = (x + (if near { 0.0 } else { 0.1 * b.leg }) - f[m.upper].start.x, f[m.upper].start.y - y)
+        touch(rig, b, mut out, near, .Shoulder, m.side * dx / long, dy / long, -78.0)
+    }
+    // Over the head an arm is as much behind as before. It stays on the side that it came from.
+    out.up_f = nearest(out.up_f, 150.0)
+    out.up_b = nearest(out.up_b, 150.0)
+    out.wrist_f = nearest(out.wrist_f, 0.0)
+    out.wrist_b = nearest(out.wrist_b, 0.0)
+    out
+}
+
+/// A leap at an edge, the catch, and a swing below it that dies away.
+priv fn hang_on(rig: bm.model.Rig, b: Body, n: Pose, air: f64, running: bool, long: f64, slip: bool, hold: bm.pose.Vec3) -> Script {
+    let off: f64 = if running { 5.0 } else { 11.0 }
+    let down = off + air
+    let h = hanging(n)
+    let beats: Vec<Beat> = []
+    if running { beats.push(Beat { t: 2.5, p: Pose { hy: 0.87, spine: 14.0, up_f: -44.0, up_b: -44.0, ..n } }) } else {
+        beats.push(Beat { t: 7.0, p: Pose { hx: -0.1, hy: 0.62, spine: 38.0, chest: 8.0, head: -26.0, up_f: -58.0, up_b: -66.0, ..n } })
+    }
+    beats.push(Beat { t: off, p: Pose { hy: 1.04, spine: 10.0, chest: -4.0, head: -16.0, up_f: 128.0, elbow_f: 20.0, up_b: 60.0, elbow_b: 40.0, ..n } })
+    // It reaches further than it can, and the legs run on in the air.
+    beats.push(Beat { t: off + air * 0.45, p: Pose { hy: 0.985, spine: 20.0, chest: 2.0, head: -24.0, up_f: 118.0, elbow_f: 10.0, up_b: -40.0, elbow_b: 40.0, ..n } })
+    beats.push(Beat { t: down - 1.0, p: Pose { hy: 0.985, spine: 10.0, chest: -8.0, head: -26.0, up_f: 158.0, elbow_f: 8.0, up_b: 150.0, elbow_b: 10.0, ..n } })
+    // The weight comes into the arms: the body drops, swings under the edge and back.
+    beats.push(Beat { t: down + 3.0, p: held_by(rig, b, Pose { hx: 0.07, spine: -12.0, chest: -8.0, head: -4.0, ..h }, hold.x, hold.y) })
+    beats.push(Beat { t: down + 10.0, p: held_by(rig, b, Pose { hx: -0.05, spine: 9.0, chest: 2.0, head: -16.0, ..h }, hold.x, hold.y) })
+    beats.push(Beat { t: down + 18.0, p: held_by(rig, b, Pose { hx: 0.03, spine: -6.0, chest: -5.0, head: -10.0, ..h }, hold.x, hold.y) })
+    let t = down + 25.0
+    let front: Vec<Step> = [Step { t: off, at: .Stay, pitch: 50.0 }, Step { t: off + air * 0.4, at: .Up { x: 0.5, y: 0.62 }, pitch: -6.0 }, Step { t: off + air * 0.75, at: .Up { x: -0.3, y: 0.7 }, pitch: 50.0 },
+        Step { t: down + 2.0, at: .Up { x: 0.36, y: 0.88 }, pitch: 10.0 }, Step { t: down + 9.0, at: .Up { x: -0.34, y: 0.86 }, pitch: 56.0 }, Step { t: down + 17.0, at: .Up { x: 0.2, y: 0.93 }, pitch: 30.0 }]
+    let back: Vec<Step> = [Step { t: off, at: .Stay, pitch: 50.0 }, Step { t: off + air * 0.4, at: .Up { x: -0.62, y: 0.56 }, pitch: 60.0 }, Step { t: off + air * 0.75, at: .Up { x: 0.42, y: 0.66 }, pitch: 0.0 },
+        Step { t: down + 3.0, at: .Up { x: 0.16, y: 0.94 }, pitch: 20.0 }, Step { t: down + 11.0, at: .Up { x: -0.48, y: 0.78 }, pitch: 60.0 }, Step { t: down + 19.0, at: .Up { x: 0.04, y: 0.96 }, pitch: 40.0 }]
+    let still = held_by(rig, b, Pose { hx: -0.01, spine: 1.0, ..h }, hold.x, hold.y)
+    beats.push(Beat { t, p: still })
+    if slip {
+        // One hand slides off, the body turns away under the other, and the hand comes back.
+        let loose = Pose { hx: -0.05, twist: 2.0, turn: 1.0, spine: 6.0, chest: 6.0, head: 14.0, ..h }
+        let one = held_by(rig, b, loose, hold.x, hold.y)
+        beats.push(Beat { t: t + 4.0, p: Pose { up_f: 60.0, elbow_f: 30.0, wrist_f: 0.0, ..one } })
+        beats.push(Beat { t: t + 11.0, p: Pose { up_f: 12.0, elbow_f: 40.0, wrist_f: 0.0, ..one } })
+        beats.push(Beat { t: t + 17.0, p: Pose { head: -14.0, up_f: 120.0, elbow_f: 50.0, wrist_f: 0.0, ..one } })
+        beats.push(Beat { t: t + 21.0, p: still })
+        front.push(Step { t: t + 8.0, at: .Up { x: -0.3, y: 0.84 }, pitch: 60.0 })
+        front.push(Step { t: t + 20.0, at: .Up { x: 0.12, y: 0.92 }, pitch: 30.0 })
+        back.push(Step { t: t + 9.0, at: .Up { x: 0.3, y: 0.88 }, pitch: 10.0 })
+        back.push(Step { t: t + 21.0, at: .Up { x: -0.08, y: 0.95 }, pitch: 44.0 })
+        t += 21.0
+    }
+    if long - LAST > t { beats.push(Beat { t: long - LAST, p: still }) }
+    Script { beats, front, back, flight: .Some(Flight { go: if running { 0.0 } else { 9.0 }, off, down }), firm: true, straight: true, contact: down }
+}
+
+/// From hanging below an edge to standing on it, and where the root is on the way.
+priv fn climb_up(rig: bm.model.Rig, b: Body, n: Pose, x0: f64, y0: f64, x1: f64, y1: f64, edge: bm.num.Vec2, face: f64, scale: f64) -> (Script, Vec<(f64, f64, f64)>) {
+    let unit = b.leg * scale
+    // The height of the shoulders over the root, in the canvas.
+    let (_, f) = posed(rig, b, hanging(n), .None)
+    let tall = -scale * f[b.front_arm.upper].start.y
+    let near = edge.x - face * 0.3 * unit
+    let way: Vec<(f64, f64, f64)> = [(0.0, x0, y0), (5.0, x0 - face * 0.03 * unit, y0 + 0.03 * unit), (17.0, near, edge.y + tall - 0.12 * unit), (21.0, near, edge.y + tall - 0.2 * unit),
+        (30.0, edge.x - face * 0.16 * unit, edge.y + 0.78 * unit), (39.0, edge.x + face * 0.2 * unit, edge.y + 0.12 * unit), (45.0, x1, y1)]
+    let poses: Vec<(f64, Pose, bool)> = [
+        (5.0, Pose { hx: -0.02, spine: 5.0, chest: 4.0, head: -20.0, ..hanging(n) }, true), (17.0, Pose { hx: -0.08, hy: 0.97, spine: 14.0, chest: 6.0, head: -22.0, ..n }, true),
+        (21.0, Pose { hx: -0.08, hy: 0.97, spine: 20.0, chest: 10.0, head: -20.0, ..n }, true), (30.0, Pose { hx: -0.1, hy: 0.95, spine: 58.0, chest: 16.0, head: -44.0, ..n }, true),
+        (39.0, Pose { hx: -0.06, hy: 0.62, spine: 52.0, chest: 14.0, head: -34.0, ..n }, true), (45.0, Pose { hx: -0.04, hy: 0.56, spine: 40.0, chest: 10.0, head: -26.0, up_f: 30.0, elbow_f: 24.0, up_b: 44.0, elbow_b: 24.0, ..n }, false),
+        (56.0, Pose { hy: 0.96, spine: 10.0, chest: 4.0, head: -8.0, ..n }, false), (64.0, n, false),
+    ]
+    let beats: Vec<Beat> = []
+    for (t, p, holds) in poses {
+        if !holds { beats.push(Beat { t, p }); continue }
+        let at = way.find_index { w => w.0 == t } ?? 0
+        beats.push(Beat { t, p: held_by(rig, b, p, (edge.x - way[at].1) * face / scale + 0.03 * b.leg, (edge.y - way[at].2) / scale - 0.03 * b.leg) })
+    }
+    let front: Vec<Step> = [Step { t: 5.0, at: .Up { x: -0.12, y: 0.95 }, pitch: 40.0 }, Step { t: 13.0, at: .Up { x: 0.24, y: 0.72 }, pitch: 10.0 }, Step { t: 21.0, at: .Up { x: -0.06, y: 0.88 }, pitch: 40.0 },
+        Step { t: 30.0, at: .Up { x: 0.2, y: 0.42 }, pitch: 20.0 }, Step { t: 38.0, at: .Down { x: 0.02 }, pitch: 8.0 }, Step { t: 41.0, at: .Down { x: 0.02 } }]
+    let back: Vec<Step> = [Step { t: 5.0, at: .Up { x: 0.04, y: 0.97 }, pitch: 40.0 }, Step { t: 17.0, at: .Up { x: -0.14, y: 0.8 }, pitch: 60.0 }, Step { t: 25.0, at: .Up { x: 0.1, y: 0.8 }, pitch: 20.0 },
+        Step { t: 34.0, at: .Up { x: -0.4, y: 0.66 }, pitch: 60.0 }, Step { t: 46.0, at: .Down { x: 0.16 }, pitch: 6.0 }, Step { t: 49.0, at: .Down { x: 0.16 } }]
+    (Script { beats, front, back, flight: .Some(Flight { go: 0.0, off: 0.5, down: 37.0 }), firm: true, straight: true, contact: 38.0 }, way)
 }

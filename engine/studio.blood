@@ -191,6 +191,8 @@ pub fn expand(v: std.json.Value) -> Expanded {
         actors[i] = s.converse(actors[i], i, lines)
         actors[i] = somebody(mut s, actors[i], i, k, count, !place.is_null())
     }
+    for i in 0..actors.len() { s.gives(i, mut actors) }
+    for i in 0..actors.len() { s.takes(i, mut actors) }
     let words = list_of(v, "words")
     for i in 0..words.len() { set_words(mut s, words[i], "/words/$i"); s.stamp("/words/$i") }
     out = without(out, "words")
@@ -198,6 +200,11 @@ pub fn expand(v: std.json.Value) -> Expanded {
     if !chart.is_null() { set_chart(mut s, chart); s.stamp("/chart"); out = without(out, "chart") }
     let fight = field(v, "fight")
     if !fight.is_null() && s.notes.errors == 0 { set_fight(mut s, fight, mut actors); out = without(out, "fight") }
+    // Who is only there stands and breathes like the others, unless somebody else moves the body.
+    for i in 0..actors.len() {
+        let here = s.find(text_of(actors[i], "id")) is .Some(w) && !w.beast && !w.face.is_empty()
+        if here && list_of(actors[i], "actions").is_empty() && field(actors[i], "attach").is_null() && !still(actors[i]) { actors[i] = with(actors[i], "actions", json("[{'type':'idle','duration':1}]")) }
+    }
     let shots = list_of(v, "shots")
     for i in 0..shots.len() { set_shot(mut s, shots[i], i, "/shots/$i", mut actors); s.stamp("/shots/$i") }
     out = without(out, "shots")
@@ -261,6 +268,88 @@ pub fn expand(v: std.json.Value) -> Expanded {
     }
     if !s.light.is_empty() && field(v, "light").is_null() { out = with(out, "light", json(s.light)) }
     Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, left: s.left, layers: made, notes: s.notes }
+}
+
+/// Whoever gives something away reaches out with it, and the other one reaches for it at the same moment.
+priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
+    let acts = list_of(actors[index], "actions")
+    let changed = false
+    for i in 0..acts.len() {
+        let to = text_of(acts[i], "give")
+        if text_of(acts[i], "type") != "reach" || to.is_empty() { continue }
+        let at = "/actors/$index/actions/$i"
+        let who = text_of(actors[index], "id")
+        let found = actors.find_index { a => text_of(a, "id") == to }
+        let .Some(k) = found else { s.notes.err(.UnknownRef, "$at/give", "there is no actor \"$to\""); continue }
+        // What the hand holds is an actor that `holds` made.
+        let thing = s.actors.find_index { x => text_of(json(x), "id").starts_with("${who}_") && text_of(field(json(x), "attach"), "actor") == who }
+        let .Some(j) = thing else { s.notes.err(.OutOfRange, "$at/give", "\"$who\" has nothing in the hand to give", "say what with \"holds\""); continue }
+        if text_of(acts[i], "id").is_empty() { acts[i] = with(acts[i], "id", .Str("${who}_give_$i")) }
+        let name = text_of(acts[i], "id")
+        if !s.pay(3000.0 + 2.0 * written(json(s.actors[j])), at) { return }
+        let (a, b) = (s.last_place(actors[index]), s.last_place(actors[k]))
+        let size: f64 = bm.num.min(if s.find(who) is .Some(w) { w.size } else { 300.0 }, 1.2 * (if s.find(to) is .Some(w) { w.size } else { 300.0 }))
+        let foot = if s.find(to) is .Some(w) { w.y } else { s.ground }
+        // As far as the smaller arm goes, at the height of the smaller chest. The taller one does the rest.
+        let near = bm.num.min(0.26 * size, 0.5 * bm.num.abs(b - a))
+        let place = "{'x':${num(b + (if a < b { -near } else { near }))},'y':${num(foot - 0.5 * size)}}"
+        acts[i] = with(without(acts[i], "give"), "at", json(place))
+        changed = true
+        let theirs = list_of(actors[k], "actions")
+        // It comes before what the other one does after it, which stands on this name or on a later tick.
+        let slot = theirs.find_index { x => !field(x, "start").is_null() && field(x, "start").encode().contains(name) } ?? theirs.len()
+        theirs.insert(slot, json("{'type':'reach','start':'$name.contact-12','at':$place,'take':true,'hand':'f'}")) ?? ()
+        s.acts[k].insert(std.num.min(slot, s.acts[k].len()), Mark { at: at.clone() }) ?? ()
+        actors[k] = with(actors[k], "actions", list_from(theirs))
+        let mine = json(s.actors[j])
+        let double = with(with(mine, "id", .Str("${to}_got_$i")), "attach", with(field(mine, "attach"), "actor", .Str(to.clone())))
+        double = with(double, "keys", json("[{'t':0,'visible':false},{'t':'$name.contact+5','visible':true}]"))
+        let keys = list_of(mine, "keys")
+        keys.push(json("{'t':'$name.contact+5','visible':false}"))
+        s.actors[j] = with(mine, "keys", list_from(keys)).encode().replace("'", "\\u0027")
+        s.actors.push(double.encode().replace("'", "\\u0027"))
+        s.stamp(at)
+    }
+    if changed { actors[index] = with(actors[index], "actions", list_from(acts)) }
+}
+
+/// Whoever takes a thing has it in the hand from the contact on: the one that lay there goes, and its double hangs on the hand.
+priv fn Stage.takes(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
+    let acts = list_of(actors[index], "actions")
+    let changed = false
+    for i in 0..acts.len() {
+        // What another hands over has its place already.
+        if text_of(acts[i], "type") != "reach" || field(acts[i], "take").as_bool() != .Some(true) || field(field(acts[i], "at"), "actor").is_null() { continue }
+        let at = "/actors/$index/actions/$i"
+        let id = text_of(field(acts[i], "at"), "actor")
+        let who = text_of(actors[index], "id")
+        let found = actors.find_index { a => text_of(a, "id") == id && !id.is_empty() }
+        let .Some(k) = found else { s.notes.err(.UnknownRef, "$at/at", "take a thing of the scene by its name", "write \"at\": {\"actor\": the id of the thing}"); continue }
+        if text_of(acts[i], "id").is_empty() { acts[i] = with(acts[i], "id", .Str("${who}_take_$i")) }
+        let when = "'${text_of(acts[i], "id")}.contact'"
+        if !s.pay(2000.0 + 2.0 * written(actors[k]), at) { return }
+        // The middle of the thing goes into the hand.
+        let (x, y, high) = if s.find(id) is .Some(w) { (w.x, w.y, w.size) } else {
+            let first = list_of(actors[k], "keys")
+            if first.is_empty() { (0.0f64, 0.0f64, 0.0f64) } else { (num_of(first[0], "x", 0.0), num_of(first[0], "y", 0.0), 0.0f64) }
+        }
+        acts[i] = with(acts[i], "at", json("{'x':${num(x)},'y':${num(y - 0.5 * high)}}"))
+        changed = true
+        let far = text_of(acts[i], "hand") == "b"
+        let double = without(without(without(actors[k], "actions"), "play"), "contacts")
+        double = with(double, "id", .Str("${id}_held"))
+        double = with(double, "attach", json("{'actor':${quoted(who)},'point':'hand_${if far { "r" } else { "l" }}','under':'fingers_${if far { "r" } else { "l" }}','inherit_rotation':false,'inherit_scale':false}"))
+        let k0 = list_of(actors[k], "keys")
+        let first = if k0.is_empty() { json("{'t':0}") } else { with(k0[0], "t", json("0")) }
+        first = with(with(with(first, "x", json("0")), "y", .from_f64(0.5 * high)), "visible", .Bool(false))
+        double = with(double, "keys", list_from([first, json("{'t':$when,'visible':true}")]))
+        s.actors.push(double.encode().replace("'", "\\u0027"))
+        s.stamp(at)
+        k0.push(json("{'t':$when,'visible':false}"))
+        s.marks[k].push(Mark { at })
+        actors[k] = with(actors[k], "keys", list_from(k0))
+    }
+    if changed { actors[index] = with(actors[index], "actions", list_from(acts)) }
 }
 
 /// `own` items of a list of the scene, and those that were made.
@@ -374,6 +463,12 @@ priv fn at_first(k: std.json.Value, keys: Vec<std.json.Value>, name: str) -> f64
     0.0
 }
 
+/// Whether an actor is posed by hand, or asks to stay as it is.
+priv fn still(a: std.json.Value) -> bool {
+    if field(a, "settle").as_bool() is .Some(false) || field(a, "alive").as_bool() is .Some(false) || !list_of(a, "play").is_empty() { return true }
+    list_of(a, "keys").any({ k => !field(k, "bones").is_null() || !field(k, "ik").is_null() || !field(k, "pose").is_null() })
+}
+
 /// More bytes than the rig of anybody takes.
 const PERSON: f64 = 240000.0
 
@@ -406,7 +501,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
             who_is.front = front
             let extra: Vec<str> = [x.as_str() ?? "" for x in list_of(who, "extra")]
             if field(who, "extra").as_str() is .Some(x) { extra.push(x) }
-            let p = bm.preset.Person { id: name.clone(), kind: kind.clone(), seed, hair: text_of(who, "hair"), wear: text_of(who, "wear"), build: text_of(who, "build"), extra, palette, front }
+            let p = bm.preset.Person { id: name.clone(), kind: kind.clone(), seed, hair: text_of(who, "hair"), wear: text_of(who, "wear"), build: text_of(who, "build"), age: text_of(who, "age"), extra, palette, front }
             if s.notes.errors == 0 {
                 let rig = bm.preset.person_rig(p)
                 tall = bm.preset.person_height(rig)
@@ -452,7 +547,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
     }
     let holds = field(a, "holds")
     if !holds.is_null() {
-        s.holding(id, text_of(out, "layer", "stage"), holds, "/actors/$index")
+        s.holding(id, text_of(out, "layer", "stage"), holds, out, "/actors/$index")
         s.stamp("/actors/$index/holds")
         // A hand that holds something is closed round it.
         let keys = list_of(out, "keys")
