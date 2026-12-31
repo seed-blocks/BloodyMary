@@ -55,6 +55,19 @@ def wall(name, clip, tmp):
     run("cwebp", "-quiet", "-q", 55, "-m", 6, tmp / f"{name}.png", "-o", OUT / f"{name}.webp")
 
 
+def strip(name, clip, tmp):
+    """A few scenes as small stills with torn edges on one sheet: [scene, x, y] and one size for all."""
+    (w, h), (tw, th) = clip["size"], clip["each"]
+    run("dwebp", "-quiet", OUT / "torn.webp", "-o", tmp / "torn.png")
+    parts = []
+    for i, (scene, x, y) in enumerate(clip["strip"]):
+        small = tmp / f"{name}_{i}.png"
+        run(BM, "render", ROOT / scene, "-o", small, "--frame", clip["still"], "--size", f"{tw * 2}x{th * 2}")
+        parts += ["(", small, "(", tmp / "torn.png", "-alpha", "extract", "-resize", f"{tw * 2}x{th * 2}!", ")", "-alpha", "off", "-compose", "CopyOpacity", "-composite", "-resize", "50%", ")", "-compose", "over", "-geometry", f"+{x}+{y}", "-composite"]
+    run("magick", "-size", f"{w}x{h}", "xc:none", *parts, tmp / f"{name}.png")
+    run("cwebp", "-quiet", "-q", 66, "-m", 6, tmp / f"{name}.png", "-o", OUT / f"{name}.webp")
+
+
 def film(name, clip, tmp):
     scene, (w, h) = ROOT / clip["scene"], clip["size"]
     data = json.loads(scene.read_text())
@@ -102,6 +115,11 @@ if __name__ == "__main__":
                 if not sys.argv[1:] or name in sys.argv[1:]:
                     print(name, flush=True)
                     wall(name, clip, Path(folder))
+                continue
+            if "strip" in clip:
+                if not sys.argv[1:] or name in sys.argv[1:]:
+                    print(name, flush=True)
+                    strip(name, clip, Path(folder))
                 continue
             made = OUT / f"{name}.webp"
             if name in sys.argv[1:] or not sys.argv[1:] and (not made.exists() or made.stat().st_mtime < (ROOT / clip["scene"]).stat().st_mtime):

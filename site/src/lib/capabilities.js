@@ -43,7 +43,7 @@ const groups = written.map((group) => ({
     const code = h.command ?? (h.lines ?? []).map((l) => excerpt(scene, clip.scene, l)).join("\n\n");
     const labels = h.labels && scene.actors.filter((a) => a.actions).map((a) => a.actions[0].type);
     const at = (clip.still - (clip.frames?.[0] ?? 0)) / (scene.canvas.fps ?? 24);
-    return { ...h, labels, at: at.toFixed(2), text: counted(h.text), code, scene: clip.scene, width: clip.size[0], height: clip.size[1], kind: clip.alpha ? "picture" : clip.options ? "still" : "film" };
+    return { ...h, labels, at: at.toFixed(2), text: counted(h.text), code, scene: clip.scene, width: clip.size[0], height: clip.size[1], kind: clip.alpha ? "picture" : clip.options || clip.strip ? "still" : "film" };
   }),
   list: group.list.map(([id, start, text, words = true]) => {
     const fits = bm.features.filter((f) => f.name.startsWith(start));

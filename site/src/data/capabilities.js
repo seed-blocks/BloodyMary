@@ -251,10 +251,10 @@ export const groups = [
     id: "looks", name: "Paper, print, night and other looks",
     text: "The drawing stays, the material changes. One look for the whole film, or one for a single figure.",
     highlights: [
-      { id: "six-looks", clip: "looks", edge: "torn", title: "One word, six materials", text: "Flat, soft, paper, print, ink, night. Nothing else in the file is touched.",
-        ask: "Show me the same scene in every look, and let me choose.", lines: [["look"]], docs: "studio" },
-      { id: "places", clip: "places", edge: "torn", title: "A walk through seven places", text: "Street, room, forest, stage, temple, sky, meadow. She keeps her coat, her plait and her pace.",
-        ask: "The same girl with her balloon in seven places, on a cut.", lines: [["place"], ["actors/girl", ["cast", "holds"]]], docs: "studio" },
+      { id: "materials", clip: "looks", edge: "torn", title: "One word, four materials", text: "Cut paper, print, ink, night. A lamp goes round the robot, so that you see what each makes of the light.",
+        ask: "Show me my character in every look, and let the lamp go round once.", lines: [["look"], ["light"]], docs: "studio" },
+      { id: "places", clip: "places", wide: true, title: "Seven places to stand in", text: "Street, room, forest, stage, temple, sky, meadow. Here all of them are printed in one brown, and only she keeps her colours.",
+        ask: "The same girl with her balloon in seven places. Keep the places in one quiet colour.", lines: [["place"], ["effects/0/kind"]], docs: "studio" },
       { id: "hours", clip: "hours", edge: "torn", title: "Dawn, day, sunset, night", text: "The light, the sky and the colours go along. The two of them have time.",
         ask: "An old man and his dog sit in a meadow for a whole day.", lines: [["place"]], docs: "studio" },
     ],
@@ -366,6 +366,8 @@ export const groups = [
     highlights: [
       { id: "one-number", clip: "herd", title: "Could we have a little more?", text: "One horse, one number, twelve horses. A wish that comes late costs one line, not a new film.",
         ask: "The horse was good. I would like twelve.", lines: [["actors/stampede", ["repeat"]]], docs: "basics" },
+      { id: "repair", clip: "repair", title: "One letter was wrong", text: "This is what the engine really answers: the place, what is missing there, and what you may have meant. One line changes, and the dog has his ball.",
+        ask: "Run the check, repair what it names, and only then show me the film.", command: "bm check ball.json", docs: "notes" },
     ],
     list: [
       ["skill", "`bm skill", "A skill that teaches any agent how to work with it"],

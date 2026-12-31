@@ -8,21 +8,28 @@ GIRL = {"as": "girl", "seed": 6, "hair": "plait", "wear": "coat", "extra": ["sca
 
 
 def looks():
-    """Mail for the big house. Only the word after "look" changes."""
-    s = Scene(150, look="flat", place={"name": "studio", "color": PAPER})
-    s.picture("house", "site", "house_0", "back", [k(0, 985, 662, 2)])
-    s.picture("tree", "site", "tree_1", "back", [k(0, 130, 660, 1.5)])
-    s.picture("ridge", "site", "ridge_1", "back", [k(0, 600, 730, 1.2)])
-    s.actor("robot", "main", [k(0, 250)], cast={"as": "robot", "seed": 3, "palette": {"top": RED}}, size=330, holds="flower", view="side", ahead=20, actions=[{"type": "move", "to": 1500, "speed": .5}])
-    s.actor("dog", "main", [k(0, 20)], cast={"as": "corgi", "seed": 3}, size=170, ahead=20, actions=[{"type": "move", "to": 1500, "speed": .62}])
+    """One robot and a lamp that goes round it. Only the word after "look" changes, and where the lamp is."""
+    s = Scene(160, look="paper", light={"yaw": -80, "pitch": 25, "ambient": .4}, place={"name": "studio", "color": PAPER})
+    keys = [k(0, 600, 1400, face={"joy": .25}, gaze={"x": -200, "y": 500})]
+    for i in range(4):
+        keys += [k(40 * i + 1, gaze={"x": -200, "y": 500}), k(40 * i + 14, gaze={"camera": True}), k(40 * i + 27, gaze={"x": 1400, "y": 500})]
+    s.actor("robot", "main", keys, cast={"as": "robot", "seed": 3, "palette": {"top": RED}}, size=1250, view="front")
     s.save("looks")
 
 
+PLACES = {"street": "sky clouds city_0 city_1 houses ground", "room": "wall ground", "forest": "sky clouds wood_0 wood_1 wood_2 beams ground front", "stage": "drop ground beams front",
+          "temple": "sky clouds far mid trees gate ground front", "sky": "sky clouds bank_0 bank_1 front", "meadow": "sky clouds far mid trees ground front"}
+
+
 def places():
-    """A walk with a balloon. Only the place changes."""
-    s = Scene(150, layers=None, background=None, place={"name": "meadow", "time": "day", "seed": 4}, look="paper")
-    s.actor("girl", None, [k(0, 270, face={"joy": .4})], cast=GIRL, size=420, holds="balloon", view="side", ahead=20, actions=[{"type": "move", "to": 1500, "speed": .62}])
-    s.save("places")
+    """The same girl in seven places. They are printed in one brown, she keeps her colours."""
+    for name, layers in PLACES.items():
+        s = Scene(90, layers=None, place={"name": name, "time": "sunset" if name == "temple" else "day", "seed": 4}, look="paper")
+        s.data["canvas"]["background"] = {"type": "linear", "x1": 0, "y1": 0, "x2": 0, "y2": 640, "stops": [{"at": 0, "color": "#e2bf98"}, {"at": 1, "color": "#fbecd8"}]}
+        s.actor("girl", None, [k(0, 380, face={"joy": .4})], cast=GIRL, size=470, holds="balloon", view="side", ahead=20, actions=[{"type": "move", "to": 1500, "speed": .62}])
+        for layer in layers.split():
+            s.effect(f"brown_{layer}", {"type": "filter", "filter": {"type": "tint", "color": "#cfa57c", "mix": .85, "blend": "color"}}, {"x": 0, "y": 0}, f"place_{layer}")
+        s.save(f"places_{name}")
 
 
 def hours():
@@ -72,6 +79,59 @@ def meeting():
     head = lambda who, y=0: {"actor": who, "bone": "head", "y": y, "lag": 3}
     s.data["camera"] = {"shots": [{"start": 0, "to": {"zoom": 1.05}}, {"start": 38, "zoom": 3.1, "track": head("sketch", 10)}, {"start": 74, "zoom": 1.9, "track": head("sketch", 90)}, {"start": 112, "zoom": 3.1, "track": head("mary", 10)}, {"start": 146, "zoom": 1.3, "x": 600, "y": 440, "to": {"zoom": 1.2}}]}
     s.save("meeting")
+
+
+def watching(s, start, floor, x, whom="ball"):
+    """A dog whose eyes follow a ball. `whom` is what the file calls the ball."""
+    s.actor("dog", keys=[k(0, x, floor), k(start, gaze={"actor": whom}), k(start + 70, face={"joy": .8})], cast={"as": "corgi", "seed": 3}, size=205, actions=[{"type": "sit", "start": 0}])
+    s.actor("ball", prop={"as": "ball", "color": RED}, size=74, keys=[k(0, x + 640, floor - 215)], flights=[{"start": start, "to": {"x": x + 300, "y": floor - 37}, "height": 40, "duration": 26, "spin": 1, "bounces": 3}])
+
+
+def ball():
+    s = Scene(130)
+    watching(s, 26, 700, 420)
+    s.data["look"] = CALM
+    s.save("ball")
+
+
+def repair():
+    """What `bm check` really says about ball.json with one wrong letter, the repair, and the film."""
+    import os
+    import subprocess
+    ball()
+    tool = os.environ.get("BM", str(HERE.parents[1] / "out/bm"))
+    says = lambda name: [x for x in subprocess.run([tool, "check", name], cwd=HERE, capture_output=True, text=True).stdout.splitlines() if x.strip()]
+    right, wrong = HERE / "ball.json", HERE / ".try_ball.json"
+    text = right.read_text()
+    assert text.count('"gaze": {"actor": "ball"}') == 1
+    wrong.write_text(text.replace('"gaze": {"actor": "ball"}', '"gaze": {"actor": "bal"}'))
+    try:
+        found = [x.replace(".try_ball", "ball") for x in says(wrong.name)][:2]
+        found[:1] = [part.strip() for part in found[0].replace("actor: ", "actor:\n").split("\n")]
+    finally:
+        wrong.unlink()
+    s = Scene(300)
+    s.thing("card", path("M62 40L300 34L640 41L1000 35L1142 42L1138 160L1144 310L1139 436L820 430L500 437L200 431L58 438L63 270L57 130Z", INK), "back")
+    s.shadow("card", 12, 8, 10, layer="back")
+    def line(id, text, y, start, end=300, color=BONE, **more):
+        s.text(id, text, 34, keys=[k(0, 104, y, visible=False), k(start, visible=True)] + ([k(end, visible=False)] if end < 300 else []), color=color, font="sans", align="left", **more)
+    line("ask", "bm check ball.json", 98, 6, type_on={"start": 6, "each": 1.3})
+    for i, x in enumerate(found):
+        line(f"found_{i}", x.strip(), 148 + 44 * i, 40 + 4 * i, color="#e8c9a4" if "hint" in x else "#ff9d8c")
+    before, after = '"gaze": {"actor": "bal"}', '"gaze": {"actor": "ball"}'
+    line("before", before, 298, 96, 142)
+    line("after", after, 298, 142, spans=[{"match": "ball", "fill": solid("#ff9d8c")}])
+    line("again", "bm check ball.json", 354, 160, type_on={"start": 160, "each": 1})
+    line("fine", says(right.name)[0], 400, 186, color="#b9cc8c")
+    watching(s, 200, 706, 420)
+    s.data["look"] = CALM
+    for a in s.actors:
+        if a["id"] in ("dog", "ball"):
+            a["keys"][0]["opacity"] = 0
+            a["keys"] = sorted(a["keys"] + [k(190, opacity=0), k(200, opacity=1, **({"gaze": a["keys"][1]["gaze"]} if a["id"] == "dog" else {}))], key=lambda q: q["t"])
+    dog = next(a for a in s.actors if a["id"] == "dog")
+    dog["keys"] = [q for n, q in enumerate(dog["keys"]) if not (q["t"] == 200 and "opacity" not in q)]
+    s.save("repair")
 
 
 def tune():
@@ -166,4 +226,4 @@ def turn():
     s.save("turn")
 
 
-SCENES = [turn, looks, places, hours, plane, meeting, tune, cut_out, overlay, stick]
+SCENES = [turn, looks, places, repair, hours, plane, meeting, tune, cut_out, overlay, stick]
