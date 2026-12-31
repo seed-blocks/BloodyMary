@@ -1,3 +1,29 @@
-This is a Blood workspace (`workspace.blood` lists member packages).
-Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, and `blood guide list` for all topics.
-Run `blood check` and `blood test` after edits (both auto-sync disk).
+# BloodyMary
+
+A headless character animation engine in Blood. `engine/` is the pure library `bm`, `cli/` is the `bm` command, and `docs/spec/` holds the format and behaviour references.
+
+This is a Blood workspace (`workspace.blood` lists the members). Run `blood guide` for syntax, `blood guide std` for standard library signatures and `blood guide list` for all topics. After edits, run `blood check` and the tests of what you changed.
+
+## Commits
+
+Git history is the record of what changed and when.
+
+- **Atomic.** One commit makes one logical change and holds its code, tests and docs together. If the subject needs "and", split it.
+- **Working.** `blood check` and the tests of the changed code pass at every commit.
+- **Prompt.** Commit each change when it passes. Do not start the next one on top of uncommitted work.
+- **Conventional.** Write `type(scope): subject`, in the imperative, in lower case, without a full stop, 72 characters or fewer.
+  - Types: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `build`, `chore`.
+  - Scope: the module or package, such as `ik`, `check`, `raster`, `pivot` or `cli`. Leave it out when a change has no single home.
+  - Body: why, and anything a reader could not see in the diff. Mark a break in the scene format or public API with `!` and a `BREAKING CHANGE:` footer.
+- Commit only what you wrote. Do not push, and do not rewrite commits that are already on `main`, unless you are asked to.
+
+## Worktrees
+
+Use a worktree when work runs in parallel. Each one has one owner, one topic and one branch.
+
+1. **Create** it from an up-to-date `main`, beside the repository: `git worktree add -b <type>/<topic> ../BloodyMary-<topic> main`.
+2. **Finish** it: everything is committed, and its check and tests pass.
+3. **Merge** it from the main checkout, one branch at a time: `git merge --no-ff <branch> -m "<type>(<scope>): merge <topic>"`. Then run `blood check` and the merged tests on `main`. Fix a failure before the next merge.
+4. **Clean up** at once: confirm that `git branch --merged main` lists the branch and that `git status --short --ignored` in the worktree shows nothing to keep. Then run `git worktree remove <path>`, `git branch -d <branch>` and `git worktree prune`.
+
+Never use `--force` or `-D` to get past a refusal: it means that work is not merged. Before you report a task as done, `git worktree list` shows only the main checkout, or your report says which worktrees remain and why.
