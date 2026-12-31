@@ -36,7 +36,7 @@ fn figure(kind: u64) -> bm.spec.Rig {
 }
 
 fn stage(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> bm.spec.Scene fails { std.json.Bad } {
-    let text = "{\"canvas\":{\"width\":640,\"height\":360,\"fps\":$fps},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[$keys],\"actions\":[$actions]}]}"
+    let text = "{\"canvas\":{\"width\":640,\"height\":360,\"fps\":$fps},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[$keys],\"settle\":false,\"actions\":[$actions]}]}"
     let s = bm.spec.parse(text)?
     s.rigs.push(rig)
     s
@@ -181,6 +181,60 @@ test "a walk straightens the knee it stands on and never leaves the ground, a ru
     }
 }
 
+const ALL: [str; 22] = [
+    "{\"type\":\"move\",\"to\":400}", "{\"type\":\"move\",\"to\":700,\"style\":\"run\"}", "{\"type\":\"dash\",\"to\":500}",
+    "{\"type\":\"jump\"}", "{\"type\":\"jump\",\"to_x\":300,\"to_y\":260,\"air\":\"flip\"}", "{\"type\":\"jump\",\"to_x\":350,\"air\":\"reach\"}",
+    "{\"type\":\"idle\"}", "{\"type\":\"land\"}", "{\"type\":\"crouch\"}", "{\"type\":\"draw\"}", "{\"type\":\"sheathe\"}", "{\"type\":\"slash\"}",
+    "{\"type\":\"slash\",\"direction\":\"up\",\"heavy\":true}", "{\"type\":\"thrust\"}", "{\"type\":\"block\"}", "{\"type\":\"punch\"}",
+    "{\"type\":\"kick\"}", "{\"type\":\"slam\"}", "{\"type\":\"hit\",\"from\":\"back\"}", "{\"type\":\"hit\",\"force\":2}", "{\"type\":\"fall\"}",
+    "{\"type\":\"get_up\"}",
+]
+
+/// The first tick of the second of two actions, from a mark that the first alone leaves out.
+fn length(kind: u64, action: str) -> u64 fails { std.json.Bad } {
+    let .Some(p) = play(kind, action, START, 4000, 24)? else { return 0 }
+    p.model.actors[0].channels.fold(0.0) { m, c => bm.num.max(m, 0.0 + c.keys[c.keys.len() - 1].t) }.to_u64()
+}
+
+/// How far a joint is at the third of three ticks from where even motion would have it.
+fn jerk(a: Vec<bm.eval.Actor>, j: u64) -> f64 {
+    let (x, y, z) = (tip(a[0], j), tip(a[1], j), tip(a[2], j))
+    bm.num.hypot(x.x - 2.0 * y.x + z.x, x.y - 2.0 * y.y + z.y)
+}
+
+@timeout(ms: 280000)
+test "sampled: one action flows into the next, wherever it is cut" {
+    let long: Vec<u64> = []
+    for a in ALL { long.push(length(0, a)?) }
+    verify.property(seed: 42, trials: 1500) { mut t =>
+        let i = t.pick(22)
+        let a = ALL[i]
+        let b = ALL[t.pick(22)]
+        // Usually at the end, sometimes in the middle.
+        let whole = t.pick(3) > 0
+        // Breaking off a blow in full swing is rougher.
+        let most: f64 = if whole { 25.0 } else { 40.0 }
+        let cut = if whole { long[i] } else { 1 + t.pick(bm.num.max(1.0, long[i].to_f64()).to_u64()) }
+        let next = b.replace("{\"type\"", "{\"start\":$cut,\"type\"")
+        let .Some(p) = (play(0, "$a,$next", START, 4000, 24) catch { e => fail_with(e) }) else { return false }
+        let .Some(q) = (play(0, a, START, 4000, 24) catch { e => fail_with(e) }) else { return false }
+        let now = bm.num.max(1.0, cut.to_f64())
+        let frames: Vec<bm.eval.Actor> = [shown(p, now - 1.0 + k.to_f64()) for k in 0..3u64]
+        let alone: Vec<bm.eval.Actor> = [shown(q, now - 1.0 + k.to_f64()) for k in 0..3u64]
+        // A figure that turns round is mirrored at once.
+        if frames[0].world.a != frames[2].world.a { return true }
+        let worst: f64 = 0.0
+        let name: u64 = 0
+        for j in 0..frames[0].bones.len() {
+            // What the change adds to the first action's own, less what stopping takes.
+            let d = jerk(frames, j) - jerk(alone, j) - 0.6 * tip(frames[0], j).dist(tip(frames[1], j))
+            if d > worst { worst = d; name = j }
+        }
+        if worst >= most { let _ = dbg("$a $next bone ${p.model.rigs[0].bone_names[name]} $worst") }
+        worst < most
+    }
+}
+
 fn found(text: str, rig: bm.spec.Rig) -> str fails { std.json.Bad } { errors(bm.check.compile(stage(rig.clone(), text, START, 60, 24)?, bm.check.Assets.none())) }
 
 const MOVE: str = "{\"type\":\"move\",\"to\":400}"
@@ -246,4 +300,49 @@ test "a walk that turns into a run keeps its pace, and named ground carries the 
     let l = legs(q, 0)
     let end = shown(q, 299.0)
     assert end.world.f == 260.0 && bm.num.abs(sole(end, l, 0)[0].y - 260.0) < 0.6
+}
+
+@timeout(ms: 280000)
+test "no style of any figure at any natural speed gives the critique a finding" {
+    let found: u64 = 0
+    for kind in 0..3u64 {
+        for style in ["walk", "run", "sneak", "march", "sprint"] {
+            for speed in [0.7f64, 1.0, 1.4] {
+                let far = [1500.0f64, 2400.0, 800.0][kind]
+                let text = "{\"type\":\"move\",\"to\":$far,\"style\":\"$style\",\"speed\":$speed}"
+                let s = stage(figure(kind), text, "{\"t\":0,\"x\":200,\"y\":420}", 4000, 24)?
+                s.canvas.width = 2700
+                s.canvas.height = [600i64, 700, 420][kind]
+                s.actors[0].settle = true
+                let whole = bm.check.compile(s, bm.check.Assets.none())
+                let .Some(m) = whole.model else { assert false; return }
+                let p = bm.eval.prepare(m.clone())
+                let end: u64 = 1
+                while shown(p, end.to_f64()).world.e < far { end += 1 }
+                for f in bm.critique.watch(p, 0, end + 48).findings {
+                    let _ = dbg("$kind $style $speed: ${f.code.text()} ${f.message}")
+                    found += 1
+                }
+            }
+        }
+    }
+    assert found == 0
+}
+
+test "after its last action a figure breathes where it is, unless it may not settle" {
+    let still = stage(figure(0), "{\"type\":\"crouch\"}", START, 200, 24)?
+    let alive = stage(figure(0), "{\"type\":\"crouch\"}", START, 200, 24)?
+    alive.actors[0].settle = true
+    let moved: Vec<f64> = []
+    for s in [still, alive] {
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = c.model else { assert false; return }
+        let p = bm.eval.prepare(m.clone())
+        let (hand, shin) = (bone(p, "hand_l"), bone(p, "shin_l"))
+        let (a, b) = (shown(p, 80.0), shown(p, 110.0))
+        // It stays down, with its feet where they are.
+        assert a.bones[bone(p, "hip")].tip.y > -90.0 && tip(a, shin).dist(tip(b, shin)) < 0.001
+        moved.push(tip(a, hand).dist(tip(b, hand)))
+    }
+    assert moved[0] == 0.0 && moved[1] > 0.5
 }
