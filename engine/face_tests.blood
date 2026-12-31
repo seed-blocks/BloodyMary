@@ -177,3 +177,29 @@ test "a face with keys does not hide the moments of an action" {
     let .Some(scene) = move got.scene else { assert got.notes[0].message == ""; return }
     assert (scene.beats.lookup("lands") ?? 0) > 10
 }
+
+test "no freeze catches a blink, whatever it is for" {
+    for at in 14..34i64 {
+        let s = bm.spec.parse("{\"canvas\":{\"width\":800,\"height\":600},\"duration\":120,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":400,\"y\":560,\"gaze\":{\"x\":700,\"y\":300}},{\"t\":20,\"gaze\":{\"x\":60,\"y\":300}}],\"actions\":[{\"type\":\"freeze\",\"start\":$at,\"duration\":40}]}]}")?
+        s.rigs.push(bm.preset.humanoid_rig())
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = move c.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        if lid(p, at.to_f64() + 20.0) >= 0.05 { let _ = dbg("$at ${lid(p, at.to_f64() + 20.0)}"); assert false }
+    }
+}
+
+test "a clip can tell the eyes where to look, until the actor's own key does" {
+    let s = bm.spec.parse("{\"canvas\":{\"width\":800,\"height\":600},\"duration\":120,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":400,\"y\":560},{\"t\":80,\"gaze\":{\"x\":60,\"y\":300}}],\"play\":[{\"clip\":\"watch\",\"start\":10,\"mode\":\"loop\"}]}]}")?
+    let rig = bm.preset.humanoid_rig()
+    rig.clips.push(std.json.decode<bm.spec.Clip>("{\"id\":\"watch\",\"duration\":30,\"keys\":[{\"t\":0,\"gaze\":{\"x\":740,\"y\":200}}]}")?)
+    s.rigs.push(move rig)
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    for t in [30.0f64, 41.0, 60.0, 79.0] { assert miss(p, 0, t, 740.0, 200.0) < 2.0 }
+    for t in [100.0f64, 118.0] { assert miss(p, 0, t, 60.0, 300.0) < 2.0 }
+    // Going round again is no new look, so nobody blinks for it.
+    let quiet = play("{\"t\":0,\"x\":400,\"y\":560}")?
+    for t in 36..46u64 { assert lid(p, t.to_f64()) <= lid(quiet, t.to_f64()) + 0.001 }
+}

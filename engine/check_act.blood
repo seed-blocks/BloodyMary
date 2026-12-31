@@ -286,6 +286,10 @@ priv fn act(
     let placed: Vec<bm.act.Root> = [bm.act.Root.of(a, a.channels, rigs[a.rig.to_u64()]) for a in actors]
     let order: Vec<u64> = []
     for last in [false, true] { for i in 0..actors.len() { if !s.actors[i].actions.is_empty() && bm.act.aims(s.actors[i].actions) == last { order.push(i) } } }
+    let riders = bm.act.Riders {
+        sizes: scope.sizes.clone(), fps: std.num.min(std.num.max(s.canvas.fps, 1), 240).to_u32(), duration: bm.num.clamp(s.duration.to_f64(), 1.0, MAX_TICKS),
+        drafts: [.None for _ in actors], done: Vec.filled(actors.len(), false),
+    }
     // One count for all of them, since this is work as well.
     let spent: f64 = 0.0
     for i in order {
@@ -302,6 +306,7 @@ priv fn act(
         for x in quiet.items { if x.level is .Error && x.code is .OutOfRange { n.err(x.code, x.path.clone(), x.message.clone(), x.hint.clone()); much = true } }
         if much { return [] }
         placed[i] = bm.act.Root.of(actors[i], laid, rigs[actors[i].rig.to_u64()])
+        if actors.any({ a => a.attach is .Some(j) && j.actor.to_u64() == i }) { riders.drafts[i] = .Some(laid) }
     }
     for i in order {
         if rigs[actors[i].rig.to_u64()].beast.is_some() {
@@ -309,12 +314,14 @@ priv fn act(
             if known(s.actors[i].actions).len() < s.actors[i].actions.len() { continue }
             let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, s.actors[i].settle, mut planned, "/actors/$i/actions")
             lay(mut actors[i].channels, w.channels)
+            riders.written(actors, i)
             actors[i].freezes = w.freezes
             placed[i] = bm.act.Root.of(actors[i], actors[i].channels, rigs[actors[i].rig.to_u64()])
             for x in w.moments { if bm.act.id_of(s.actors[i].actions[x.action]) is .Some(id) { marks.push((i, "$id.${x.phase}", x.at)) } }
             blows(mut hurt, i, s.actors[i].actions, w.moments)
             continue
         }
+        riders.find(s.actors[i].actions, actors, rigs, scope.actors.index, mut placed, mut planned)
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], known(s.actors[i].actions), s.actors[i].settle, mut planned, placed, scope.actors.index, bm.act.seed_of(i), "/actors/$i/actions")
         // It has said so itself.
         if n.errors > 0 && planned > bm.act.MAX_SCENE { return [] }
@@ -324,6 +331,7 @@ priv fn act(
             return []
         }
         lay(mut actors[i].channels, w.channels)
+        riders.written(actors, i)
         actors[i].freezes = w.freezes
         actors[i].sneaks = w.sneaks
         placed[i] = bm.act.Root.of(actors[i], actors[i].channels, rigs[actors[i].rig.to_u64()])

@@ -1189,6 +1189,86 @@ priv fn moody(m: [f64; 8], speed: f64, lean: f64, energy: f64) -> (f64, f64, f64
     (v, bm.num.clamp(l, -60.0, 60.0), bm.num.clamp(e, 0.0, 2.0))
 }
 
+/// Where the things that hang on others are, worked out when somebody aims at one.
+pub struct Riders {
+    sizes: Vec<bm.num.Vec2>
+    fps: u32
+    duration: f64
+    /// The channels that an owner is going to have, while those of the scene are not written yet.
+    drafts: Vec<Option<Vec<bm.model.Channel>>>
+    done: Vec<bool>
+}
+
+/// The most places that the way of one thing is known by.
+const RIDE: f64 = 1000.0
+
+/// Gives `placed` the way of every hanging thing that `list` aims at. `work` grows by the poses it takes.
+pub fn Riders.find(
+    mut r: Riders, list: Vec<bm.spec.Action>, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, index: Map<str, u32>, mut placed: Vec<Root>,
+    mut work: f64,
+) {
+    for a in list {
+        let .Some(w) = aim_of(a) else { continue }
+        let .Some(id) = w.actor else { continue }
+        let .Some(k) = index.lookup(id) else { continue }
+        let i = k.to_u64()
+        if actors[i].attach.is_none() || r.done[i] || work > MAX_SCENE { continue }
+        r.done[i] = true
+        placed[i] = r.way(actors, rigs, i, mut work)
+    }
+}
+
+/// An actor has its channels now. What hangs on it may go another way than was thought.
+pub fn Riders.written(mut r: Riders, actors: Vec<bm.model.Actor>, owner: u64) {
+    r.drafts[owner] = .None
+    for i in 0..actors.len() {
+        let k = i
+        while actors[k].attach is .Some(j) {
+            k = j.actor.to_u64()
+            if k == owner { r.done[i] = false; break }
+        }
+    }
+}
+
+/// The way of actor `i` on the canvas: posed with those it hangs on, and with nobody else.
+priv fn Riders.way(r: Riders, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, i: u64, mut work: f64) -> Root {
+    let line: Vec<u64> = [i]
+    while actors[line[line.len() - 1]].attach is .Some(j) { line.push(j.actor.to_u64()) }
+    line.reverse()
+    let (cast, looks): (Vec<bm.model.Actor>, Vec<bm.model.Rig>) = ([], [])
+    for n in 0..line.len() {
+        let a = actors[line[n]]
+        let all = r.drafts[line[n]].clone() ?? a.channels.clone()
+        // Paths belong to the scene, which is not complete yet.
+        all.retain({ c => !(c.prop is .Path | .PathAt | .PathOrient) })
+        let hang: Option<bm.model.Attach> = .None
+        if a.attach is .Some(j) { hang = .Some(bm.model.Attach { actor: (n - 1).to_u32(), under: -1, ..j }) }
+        cast.push(bm.model.Actor {
+            id: "", rig: n.to_u32(), layer: 0, skins: a.skins, palette: a.palette.clone(), attach: hang, channels: all, plays: a.plays.clone(), contacts: [],
+        })
+        looks.push(bm.model.Rig { springs: [], ..rigs[a.rig.to_u64()].clone() })
+    }
+    let p = bm.eval.prepare(bm.model.Model {
+        width: 1, height: 1, fps: r.fps, duration: 1, background: .None, rigs: looks, layers: [], paths: [], actors: cast,
+        images: [bm.model.Image { id: "", width: s.x.to_u32(), height: s.y.to_u32(), pixels: [], file: [] } for s in r.sizes],
+        order: [n.to_u32() for n in 0..line.len()], camera: bm.model.Camera { channels: [], follows: [], motions: [] }, effects: [],
+    })
+    let last = bm.num.min(r.duration, MAX_TICKS)
+    let step = bm.num.max(1.0, (last / RIDE).ceil())
+    let (xs, ys): (Vec<bm.model.ChannelKey>, Vec<bm.model.ChannelKey>) = ([], [])
+    let t: f64 = 0.0
+    while t <= last {
+        let at = bm.eval.head_of(p, line.len() - 1, t)
+        xs.push(key_at(t, at.x, .Linear))
+        ys.push(key_at(t, at.y, .Linear))
+        t += step
+        work += 1.0
+    }
+    Root {
+        x: .Some(bm.model.Channel { prop: .X, target: 0, keys: xs }), y: .Some(bm.model.Channel { prop: .Y, target: 0, keys: ys }), parent: .None, high: 0.0,
+    }
+}
+
 /// The place on the canvas that an aim names, at tick `t`.
 priv fn target_of(s: Stage, w: bm.spec.Aim, t: f64) -> Target {
     let .Some(id) = w.actor.clone() else { return Target { x: w.x ?? 0.0, y: w.y ?? 0.0, actor: -1 } }
@@ -1256,6 +1336,28 @@ priv fn unknown_pose(mut n: bm.check.Notes, name: str, at: str) {
     n.err(.UnknownRef, "$at/name", "the library has no pose \"$name\"", "it has ${std.text.join([s.clone() for s in STANCES], ", ")}")
 }
 
+/// Whether the actor's own keys have said something of a property since a gesture began. They have the last word then.
+priv fn stated(a: bm.model.Actor, prop: bm.model.Prop, target: u32, from: f64, t: f64) -> bool {
+    for c in a.channels {
+        if c.prop != prop || c.target != target { continue }
+        let n = bm.channel.upto(c.keys, t)
+        return n > 0 && c.keys[n - 1].t >= from
+    }
+    false
+}
+
+/// How a property that is given back at `t` goes on to the actor's next own key.
+priv fn onward(a: bm.model.Actor, prop: bm.model.Prop, target: u32, t: f64) -> bm.spec.Ease {
+    for c in a.channels {
+        if c.prop != prop || c.target != target { continue }
+        let n = bm.channel.upto(c.keys, t)
+        if n == 0 || n == c.keys.len() { return .Hold }
+        // Half of a curve is no curve of its kind, so the rest of the way is even.
+        return if c.keys[n - 1].ease is .Hold { .Hold } else { .Linear }
+    }
+    .Hold
+}
+
 /// Writes what the shows set besides angles.
 priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.model.Rig, mut out: Vec<bm.model.Channel>) {
     let keys: Vec<(bm.model.Prop, u32, bm.model.ChannelKey)> = []
@@ -1265,14 +1367,15 @@ priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.mod
             let slot = if f.part == LIPS { mouth } else { rig.hands[f.part] }
             if slot < 0 { continue }
             let t = place(p, f.t)
-            let own = below(a, rig, .SlotName, slot.to_u32(), t, bm.model.NAME_AUTO.to_f64()) ?? bm.model.NAME_AUTO.to_f64()
-            let v: f64 = own
+            let auto = bm.model.NAME_AUTO.to_f64()
+            let v: f64 = if f.part == LIPS { auto } else { below(a, rig, .SlotName, slot.to_u32(), t, auto) ?? auto }
             if !f.name.is_empty() {
                 let .Some(name) = rig.names.find_index({ x => x == f.name }) else { continue }
                 if bm.eval.lookup(rig, a.skins, slot.to_u32(), name.to_u32()) < 0 { continue }
                 v = name.to_f64()
             }
-            keys.push((.SlotName, slot.to_u32(), key_at(t, v, .Hold)))
+            if f.part != LIPS && stated(a, .SlotName, slot.to_u32(), p.start, t) { continue }
+            keys.push((if f.part == LIPS { .Babble } else { .SlotName }, slot.to_u32(), key_at(t, v, .Hold)))
         }
         let first: [bool; 9] = [true; 9]
         let yaws = false
@@ -1286,10 +1389,11 @@ priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.mod
                         // It grows from what was felt before, and goes back there after the end.
                         first[i.to_u64()] = false
                         let from = bm.num.max(p.start, t - 7.0 * p.pace)
-                        if from < t { keys.push((.Feeling, i, key_at(from, below(a, rig, .Feeling, i, from, 0.0) ?? 0.0, .InOut))) }
+                        if from < t && !stated(a, .Feeling, i, p.start, from) { keys.push((.Feeling, i, key_at(from, below(a, rig, .Feeling, i, from, 0.0) ?? 0.0, .InOut))) }
                         let end = bm.num.max(t + 1.0, p.end)
-                        keys.push((.Feeling, i, key_at(end, below(a, rig, .Feeling, i, end, 0.0) ?? 0.0, .Hold)))
+                        if !stated(a, .Feeling, i, p.start, end) { keys.push((.Feeling, i, key_at(end, below(a, rig, .Feeling, i, end, 0.0) ?? 0.0, onward(a, .Feeling, i, end)))) }
                     }
+                    if stated(a, .Feeling, i, p.start, t) { continue }
                     keys.push((.Feeling, i, key_at(t, bm.num.max(v, own * (if v > 0.0 { 1.0 } else { 0.0 })), .InOut)))
                 }
                 .Yaw { v } => {
@@ -1297,27 +1401,29 @@ priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.mod
                     let rest: f64 = rig.bones[f.bone.to_u64()].yaw
                     if !yaws {
                         yaws = true
-                        keys.push((.BoneYaw, f.bone, key_at(p.start, below(a, rig, .BoneYaw, f.bone, p.start, rest) ?? rest, .InOut)))
+                        if !stated(a, .BoneYaw, f.bone, p.start, p.start) { keys.push((.BoneYaw, f.bone, key_at(p.start, below(a, rig, .BoneYaw, f.bone, p.start, rest) ?? rest, .InOut))) }
                     }
-                    keys.push((.BoneYaw, f.bone, key_at(t, (below(a, rig, .BoneYaw, f.bone, t, rest) ?? rest) + bm.num.rad(v), .InOut)))
+                    if stated(a, .BoneYaw, f.bone, p.start, t) { continue }
+                    keys.push((.BoneYaw, f.bone, key_at(t, (below(a, rig, .BoneYaw, f.bone, t, rest) ?? rest) + bm.num.rad(v), if v == 0.0 { onward(a, .BoneYaw, f.bone, t) } else { .InOut })))
                 }
                 .Over { on } => {
                     if when > 1.0e5 { continue }
                     for (slot, up) in arm_slots(rig, b) {
+                        if stated(a, .SlotZ, slot, p.start, t) { continue }
                         let rest: f64 = rig.slots[slot.to_u64()].z
                         let own = below(a, rig, .SlotZ, slot, t, rest) ?? rest
                         keys.push((.SlotZ, slot, key_at(t, own + (if on { up } else { 0.0 }), .Hold)))
                     }
                 }
                 .Look { x, y, head } => {
-                    if rig.face.is_none() { continue }
+                    if rig.face.is_none() || stated(a, .Gaze, 0, p.start, t) { continue }
                     let kind = if p.look >= 0 { bm.model.GAZE_ACTOR } else { bm.model.GAZE_PLACE }
                     for (prop, v) in [(bm.model.Prop.Gaze, kind), (.GazeX, if p.look >= 0 { p.look.to_f64() } else { x }), (.GazeY, y), (.GazeHead, head)] {
                         keys.push((prop, 0, key_at(t, v, .Hold)))
                     }
                 }
                 .LookOut => {
-                    if rig.face.is_none() { continue }
+                    if rig.face.is_none() || stated(a, .Gaze, 0, p.start, t) { continue }
                     for prop in [bm.model.Prop.Gaze, .GazeX, .GazeY, .GazeHead] { keys.push((prop, 0, key_at(t, below(a, rig, prop, 0, t, 0.0) ?? 0.0, .Hold))) }
                 }
             }
