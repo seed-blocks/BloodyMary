@@ -1,0 +1,161 @@
+/// Sound in memory, and WAV files in and out.
+namespace bm.wav
+
+/// Samples of a mix or a sound, one list for each ear.
+pub struct Stereo { l: Vec<f32>, r: Vec<f32> }
+
+pub fn Stereo.new(n: u64) -> Stereo { Stereo { l: Vec.filled(n, 0.0f32), r: Vec.filled(n, 0.0f32) } }
+pub fn Stereo.len(s: Stereo) -> u64 { s.l.len() }
+
+/// A file as read. `right` is empty when it has one channel.
+pub struct Wav { rate: u32, left: Vec<f32>, right: Vec<f32> }
+
+pub fn Wav.seconds(w: Wav) -> f64 { w.left.len().to_f64() / w.rate.to_f64() }
+
+/// Why bytes are no sound that can be read.
+@derive(std.Show, std.Eq)
+pub struct Bad { message: str, offset: u64 }
+
+pub const MIN_RATE: u32 = 1000
+pub const MAX_RATE: u32 = 384000
+/// Half an hour at 48 kHz.
+pub const MAX_FRAMES: u64 = 86400000
+
+priv fn u16_at(b: [u8], i: u64) -> u32 { b[i].to_u32() | (b[i + 1].to_u32() << 8) }
+priv fn u32_at(b: [u8], i: u64) -> u32 { u16_at(b, i) | (u16_at(b, i + 2) << 16) }
+
+priv fn tag_is(b: [u8], i: u64, tag: str) -> bool {
+    for k in 0..4u64 { if b[i + k] != tag.byte(k) { return false } }
+    true
+}
+
+/// Whether the bytes begin as a WAV file does.
+pub fn is_wav(b: [u8]) -> bool { b.len() >= 12 && tag_is(b, 0, "RIFF") && tag_is(b, 8, "WAVE") }
+
+@derive(Copy)
+priv struct Format { float: bool, bits: u32, channels: u64, rate: u32 }
+
+/// One sample. What is no number, or far too loud, is made harmless.
+priv fn sample(b: [u8], i: u64, f: Format) -> f64 {
+    let x: f64 = if f.float {
+        if f.bits == 32 { std.f32.from_bits(u32_at(b, i)).to_f64() }
+        else { std.f64.from_bits(u32_at(b, i).to_u64() | (u32_at(b, i + 4).to_u64() << 32)) }
+    } else {
+        match f.bits {
+            8 => (b[i].to_f64() - 128.0) / 128.0,
+            16 => (u16_at(b, i) << 16).to_i32().to_f64() / 2147483648.0,
+            24 => ((u16_at(b, i) << 8) | (b[i + 2].to_u32() << 24)).to_i32().to_f64() / 2147483648.0,
+            _ => u32_at(b, i).to_i32().to_f64() / 2147483648.0,
+        }
+    }
+    if bm.num.finite(x) { bm.num.clamp(x, -8.0, 8.0) } else { 0.0 }
+}
+
+/// Reads PCM of 8, 16, 24 and 32 bits and floats of 32 and 64, at any rate. Of more than two channels
+/// the third goes to both ears and the rest is left out.
+pub fn read(b: [u8]) -> Wav fails { Bad } {
+    if !is_wav(b) { fail Bad { message: "it does not begin as a WAV file", offset: 0 } }
+    let format: Option<Format> = .None
+    let i: u64 = 12
+    while i + 8 <= b.len() {
+        let body = i + 8
+        // A program that writes to a pipe cannot know the length, so it can be far too large.
+        let size = std.num.min(u32_at(b, i + 4).to_u64(), b.len() - body)
+        if tag_is(b, i, "fmt ") {
+            if size < 16 { fail Bad { message: "the format is cut short", offset: i } }
+            let kind = u16_at(b, body)
+            if kind == 65534 && size >= 26 { kind = u16_at(b, body + 24) }
+            let f = Format {
+                float: kind == 3, bits: u16_at(b, body + 14), channels: u16_at(b, body + 2).to_u64(), rate: u32_at(b, body + 4),
+            }
+            let known = if f.float { f.bits == 32 || f.bits == 64 } else { kind == 1 && (f.bits == 8 || f.bits == 16 || f.bits == 24 || f.bits == 32) }
+            if !known { fail Bad { message: "format $kind with ${f.bits} bits is not plain PCM or float", offset: body } }
+            if f.channels < 1 || f.channels > 64 { fail Bad { message: "it has ${f.channels} channels", offset: body + 2 } }
+            if f.rate < MIN_RATE || f.rate > MAX_RATE { fail Bad { message: "its rate is ${f.rate}", offset: body + 4 } }
+            format = .Some(f)
+        } else if tag_is(b, i, "data") {
+            let .Some(f) = format else { fail Bad { message: "the samples come before their format", offset: i } }
+            let width = f.bits.to_u64() / 8
+            let step = width * f.channels
+            let n = size / step
+            if n > MAX_FRAMES { fail Bad { message: "it is longer than ${MAX_FRAMES} samples", offset: i } }
+            let left: Vec<f32> = Vec.with_capacity(n)
+            let right: Vec<f32> = []
+            if f.channels > 1 { right.reserve(n) }
+            for k in 0..n {
+                let at = body + k * step
+                let mid = if f.channels > 2 { 0.7071 * sample(b, at + 2 * width, f) } else { 0.0 }
+                left.push((sample(b, at, f) + mid).to_f32())
+                if f.channels > 1 { right.push((sample(b, at + width, f) + mid).to_f32()) }
+            }
+            return Wav { rate: f.rate, left, right }
+        }
+        i = body + size + size % 2
+    }
+    fail Bad { message: "it holds no samples", offset: b.len() }
+}
+
+priv fn put32(mut out: Vec<u8>, v: u64) { for k in 0..4u64 { out.push((v >> (k * 8) & 255).to_u8()) } }
+
+/// Samples `from` up to `to` as a stereo file of 24-bit PCM. What is past full scale is cut to it.
+pub fn write(s: Stereo, rate: u32, from: u64, to: u64) -> Vec<u8> {
+    let size = (to - from) * 6
+    let out: Vec<u8> = Vec.with_capacity(size + 44)
+    out.push_bytes(b"RIFF")
+    put32(mut out, size + 36)
+    out.push_bytes(b"WAVEfmt \x10\x00\x00\x00\x01\x00\x02\x00")
+    put32(mut out, rate.to_u64())
+    put32(mut out, rate.to_u64() * 6)
+    out.push_bytes(b"\x06\x00\x18\x00data")
+    put32(mut out, size)
+    for i in from..to {
+        for x in [s.l[i], s.r[i]] {
+            let v = bm.num.clamp((x.to_f64() * 8388608.0).round(), -8388608.0, 8388607.0).to_i32()
+            out.push((v & 255).to_u8())
+            out.push((v >> 8 & 255).to_u8())
+            out.push((v >> 16 & 255).to_u8())
+        }
+    }
+    out
+}
+
+// ---- rates ----
+
+/// Zero crossings of the filter on each side, and the steps between two of them.
+const WINGS: u64 = 16
+const STEPS: u64 = 256
+
+/// The same sound at another rate, through a windowed sinc. Nothing changes when the rates are equal.
+pub fn resample(x: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
+    if from == to || x.is_empty() { return x.clone() }
+    // Half of the filter, whose cut-off follows the lower of the two rates.
+    let wing: Vec<f64> = []
+    for i in 0..=WINGS * STEPS + 1 {
+        let t = i.to_f64() / STEPS.to_f64()
+        let w = bm.num.unit(1.0 - t / WINGS.to_f64())
+        let window = 0.5 - 0.5 * std.f64.cos(bm.num.PI * w)
+        wing.push(if i == 0 { 1.0 } else { std.f64.sin(bm.num.PI * t) / (bm.num.PI * t) * window })
+    }
+    let ratio = from.to_f64() / to.to_f64()
+    let cut = bm.num.min(1.0, 1.0 / ratio)
+    let reach = WINGS.to_f64() / cut
+    let n = (x.len() * to.to_u64() + from.to_u64() - 1) / from.to_u64()
+    let out: Vec<f32> = Vec.with_capacity(n)
+    let last = x.len().to_f64() - 1.0
+    for i in 0..n {
+        let at = i.to_f64() * ratio
+        let lo = bm.num.max((at - reach).ceil(), 0.0)
+        let hi = bm.num.min((at + reach).floor(), last)
+        let sum: f64 = 0.0
+        if lo <= hi {
+            for k in lo.to_u64()..=hi.to_u64() {
+                let d = bm.num.abs(at - k.to_f64()) * cut * STEPS.to_f64()
+                let j = d.to_u64()
+                let a = wing[j]
+                sum += x[k].to_f64() * (a + (wing[j + 1] - a) * (d - j.to_f64()))
+            }
+        }
+        out.push((sum * cut).to_f32())
+    }
+    out
+}
