@@ -14,6 +14,13 @@ priv fn Stage.framing(s: Stage, w: Who, kind: str) -> (f64, f64, f64) {
     (bm.num.clamp(bm.num.min(s.height, s.width * 0.9) / (share * size), 1.0, 12.0), side * dx * size, dy * size)
 }
 
+/// Notes somebody whom the recipes do not know.
+priv fn Stage.missing(mut s: Stage, id: str, at: str) {
+    let ids = bm.check.Names.new()
+    for w in s.cast { let _ = ids.intern(w.id) }
+    s.notes.err(.UnknownRef, at.clone(), "there is no actor \"$id\" with a cast or a size", ids.near(id))
+}
+
 priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str {
     // A whole animal is seen, and its head goes up and down.
     if w.face.is_empty() { return "{'actor':${quoted(w.id)},'x':0,'y':${num(-0.52 * w.size)}$more}" }
@@ -111,11 +118,7 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
     if on.is_empty() && !both.is_empty() { on = both[0].clone() }
     let needs = kind != "wide" && kind != "rush" && kind != "slow"
     let who = s.find(on)
-    if who.is_none() && (needs || !on.is_empty()) {
-        let ids = bm.check.Names.new()
-        for w in s.cast { let _ = ids.intern(w.id) }
-        s.notes.err(.UnknownRef, "$at/on", if on.is_empty() { "this shot is of somebody" } else { "there is no actor \"$on\" with a cast or a size" }, ids.near(on))
-    }
+    if who.is_none() && !on.is_empty() { s.missing(on, "$at/on") } else if who.is_none() && needs { s.notes.err(.UnknownRef, "$at/on", "this shot is of somebody", "say who with \"on\"") }
     if s.notes.errors > 0 { return }
     let w = who ?? Who { id: "", rig: "", x: s.width / 2.0, y: s.ground, size: s.height * 0.6, left: false, beast: false, face: "", eyes: (0.0, 0.0), palette: Map.new() }
     let long = s.ticks(30.0)
@@ -170,7 +173,9 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
         "over_shoulder" => {
             // The one that is looked at stands off the middle, and the other fills the near edge.
             let (z, dx, dy) = s.framing(w, "medium")
-            let over = s.find(text_of(shot, "over"))
+            let behind = text_of(shot, "over")
+            let over = s.find(behind)
+            if !behind.is_empty() && over.is_none() { s.missing(behind, "$at/over"); return }
             let side: f64 = if over is .Some(o) { if o.x > w.x { 1.0 } else { -1.0 } } else if w.left { -1.0 } else { 1.0 }
             let gap = if over is .Some(o) { bm.num.abs(o.x - w.x) } else { s.width * 0.3 }
             let zoom = num_of(shot, "zoom", bm.num.min(z, s.width / (bm.num.max(gap, 1.0) * 1.12)))
@@ -235,7 +240,13 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
             s.actors[s.actors.len() - 1] = s.actors[s.actors.len() - 1].replace("'visible':true,'slots':{'c':{}},'bones':{}}", "'visible':true,'x':${num(if way < 0.0 { 0.0 } else { -2.0 * ww })}}").replace("'visible':false}]}", "'visible':false,'x':${num(if way < 0.0 { -2.0 * ww } else { 0.0 })}}]}")
         }
         "smear" => s.effects.push("{'id':'shot_$id','layer':'stage','start':${later(start, 0)},'duration':$long,'target':{'actor':${quoted(w.id)}},'kind':{'type':'echo','copies':5,'every':1,'opacity':${num(bm.num.min(0.9, 0.42 * k))}}}"),
-        "slow" => hold_blow(json("\"${text_of(shot, "of")}.\""), 0, "", mut actors, bm.num.clamp(num_of(shot, "by", 2.0), 1.0, 6.0)),
+        "slow" => {
+            let of = text_of(shot, "of")
+            let ids = bm.check.Names.new()
+            for a in actors { for x in list_of(a, "actions") { let _ = ids.intern(text_of(x, "id")) } }
+            if of.is_empty() || !ids.index.contains(of) { s.notes.err(.UnknownRef, "$at/of", "there is no action \"$of\" to play slowly", ids.near(of)); return }
+            hold_blow(json("\"${text_of(shot, "of")}.\""), 0, "", mut actors, num_of(shot, "by", 2.0))
+        }
         "debris" => {
             let material = text_of(shot, "material", "stone")
             s.pieces(id, material, "{'actor':${quoted(w.id)},'bone':'$chest'}", start, k, s.ground)
