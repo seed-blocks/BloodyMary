@@ -9,11 +9,12 @@ bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
 bm critique scene.json                 # what is wrong with the motion, and which key to change
+bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
 bm render scene.json -o out.mp4
 ```
 
-Work in that order: **check, pose, critique, sheet, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
+Work in that order: **check, pose, critique, critique --full, look at the strips, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
 
@@ -528,7 +529,7 @@ All steps are done or none. The file is written only when the result passes the 
 | `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
 | `empty_scene` | a warning: there is nothing to see |
 
-Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
+Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
 
 ## Notes from `bm critique`
 
@@ -551,7 +552,7 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 | `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
 
-`--strict` exits with 1 when there is a fault, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
+`--strict` exits with 1 when there is a fault or low coverage, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
 
 `--json` adds `metrics` for each character. Lengths are in leg lengths, so rigs compare, and a number that the scene does not show is null.
 
@@ -564,6 +565,61 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 | `hip_rise` | how far the hip goes up and down within a step |
 | `lean` | mean degrees from hip to head off the vertical, positive to the right |
 | `in_frame` | share of its visible ticks that the actor is on screen |
+
+### What was not judged
+
+A report without faults is worth as much as was looked at, so every report ends with its `coverage`: for each check the ticks it judged of those it was due for, and each stretch that it passed over, with the reason. Plain `critique` says there that it did not look or listen. When most of what a moving actor does was not judged, the report says `low coverage`, and `--strict` fails. Reasons that the scene gives itself, such as a sneaking walk, are listed but do not count against it.
+
+In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`, `actor`, `from`, `to`, `why`), `more` (how many are not listed) and `weak` (the actors).
+
+### Looking and listening: `--full`
+
+`bm critique scene.json --full` draws every frame small, draws texts and figures again with and without them, and listens to the finished mix. It needs no other program. Findings have the same form, with a `place` in canvas pixels where there is one.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks | remove the key that the hint names, or hold it for 4 ticks |
+| `blank`, `still` | only the background shows; not one pixel changes for 2 s | bring something in, keep something alive, or cut the time |
+| `threads` | drops of a liquid that lie apart hang together for a moment | lower `smoothing` or raise `threshold` |
+| `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something | move it, or raise its layer or `z` |
+| `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
+| `text_brief` | shorter than 0.25 s and a second for each 25 characters | hold it, or use fewer words |
+| `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
+| `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside | export the file again; add a short fade |
+| `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |
+| `masked` | words less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
+| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall or mouth | move it by the ticks in the hint, or bind it to a beat |
+| `unheard` | a blow, an explosion or most footfalls without any sound | set `auto`, or add a sound there |
+
+`--strips DIR` writes up to 6 pictures of 12 consecutive frames, cut around the worst findings and the fastest moments. The report names each one with its ticks. **Look at them**: they show what a still for every second misses. The MCP tool `critique` takes `"full": true` and answers with the same JSON and the pictures themselves. For programs, `bm.critique.watch`, `bm.look` and `bm.listen` are the same judges as functions.
+
+**It measures defects, not taste.** It does not know whether a pose is strong, a joke lands or the music fits. No fault means that nothing broke, not that it is good.
+
+How often it is right was measured with faults planted in scenes that were not used to set the limits, twenty for each strength:
+
+| Check | weak | clear | gross | false alarms |
+|---|---|---|---|---|
+| `flicker` | 16/20 | 20/20 | 20/20 | 0/20 |
+| `flash` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `blank` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `still` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `threads` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `text_cut` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `text_covered` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `text_small` | 12/20 | 20/20 | 20/20 | 0/20 |
+| `text_contrast` | 20/20 | 20/20 | 20/20 | 0/20 |
+| `text_brief` | 5/20 | 20/20 | 20/20 | 0/20 |
+| `merged` | 2/20 | 20/20 | 20/20 | 0/20 |
+| `clipped` | 20/20 | 20/20 | 20/20 | 0/80 |
+| `dropout` | 0/20 | 20/20 | 20/20 | 0/80 |
+| `click` | 20/20 | 20/20 | 20/20 | 0/80 |
+| `loudness` | 0/20 | 20/20 | 20/20 | 0/80 |
+| `silence` | 0/20 | 20/20 | 20/20 | 0/80 |
+| `masked` | 20/20 | 20/20 | 20/20 | 0/80 |
+| `off_sync` | 5/20 | 20/20 | 20/20 | 0/80 |
+| `unheard` | 20/20 | 20/20 | 20/20 | 0/80 |
+
+These scenes come from the authors of the checks and are simple, so expect less in a crowded film. The rest is not caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker of sparks and bolts; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
 
 ## Rendering
 
