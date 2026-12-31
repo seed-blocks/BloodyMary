@@ -273,32 +273,36 @@ priv struct AddReport {
     items: Vec<Stored>
 }
 
-/// A scene that shows whether a pack can be used. A motion is performed by the built-in person.
+/// `base`, or a longer name when the list has that.
+priv fn free_name(taken: Vec<str>, base: str) -> str {
+    let out = base.clone()
+    while taken.contains(out) { out.push("_") }
+    out
+}
+
+/// A scene that shows whether a pack can be used. A motion is performed by the built-in person, who
+/// comes after the rigs and layers of the pack.
 priv fn trial(pack: std.json.Value, files: Map<str, Vec<u8>>) -> Vec<bm.check.Note> {
-    let person = bm.preset.humanoid_rig()
-    if person.roles.is_none() {
-        person.roles = .Some(bm.spec.Roles {
-            hip: "hip", spine: "spine", chest: "chest", neck: .Some("neck"), head: "head", hand_f: "hand_l", hand_b: "hand_r",
-            foot_f: "foot_l", foot_b: "foot_r",
-        })
-    }
-    person.clips = []
-    let motions = ids(pack, "motions")
-    let plays = [bm.spec.Play { clip: m.clone() } for m in motions]
-    let taken = ids(pack, "rigs").contains("humanoid")
-    let mine = members(pack, "layers").is_empty()
-    let actors: Vec<bm.spec.Actor> = [bm.spec.Actor { id: "trial", rig: "humanoid", layer: "trial", play: plays }]
     let text = "{\"canvas\":{\"width\":16,\"height\":16},\"duration\":1"
+    let motions = ids(pack, "motions")
     if pack is .Object { keys, values } {
         for i in 0..keys.len() {
-            if keys[i] == "about" || (keys[i] == "rigs" && !motions.is_empty() && !taken) { continue }
+            if keys[i] == "about" || (!motions.is_empty() && (keys[i] == "rigs" || keys[i] == "layers")) { continue }
             text.push(",${std.json.encode(keys[i])}:${values[i].encode()}")
         }
     }
-    if !motions.is_empty() && !taken && mine {
+    if !motions.is_empty() {
+        let person = bm.preset.humanoid_rig()
+        person.id = free_name(ids(pack, "rigs"), "trial")
+        person.clips = []
+        let layer = bm.spec.Layer { id: free_name(ids(pack, "layers"), "trial") }
+        let plays = [bm.spec.Play { clip: m.clone() } for m in motions]
+        let actor = bm.spec.Actor { id: "trial", rig: person.id.clone(), layer: layer.id.clone(), play: plays }
         let rigs = [r.encode() for r in members(pack, "rigs")]
+        let layers = [r.encode() for r in members(pack, "layers")]
         rigs.push(std.json.encode(person))
-        text.push(",\"layers\":[{\"id\":\"trial\"}],\"rigs\":[${std.text.join(rigs, ",")}],\"actors\":${std.json.encode(actors)}")
+        layers.push(std.json.encode(layer))
+        text.push(",\"rigs\":[${std.text.join(rigs, ",")}],\"layers\":[${std.text.join(layers, ",")}],\"actors\":[${std.json.encode(actor)}]")
     }
     text.push("}")
     let n = bm.check.Notes { items: [], errors: 0 }
