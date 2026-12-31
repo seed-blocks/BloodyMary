@@ -356,8 +356,14 @@ pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding
             "z" => "`z` changes there for a moment: key it once, or give the two actors clearly different values",
             _ => "`${e.what}` changes there for a moment: remove the key, or hold it for 4 ticks or more",
         }
+        // A sign that blinks by its own keys, again and again, is a sign that blinks. A strobe is not.
+        let often: u64 = 0
+        for q in f.events { if q.who == e.who && q.what == e.what { often += q.times } }
+        let strobe = e.times >= 4 && (e.b - e.a) <= e.times * 2 + 1
+        let meant = e.who >= 0 && often >= 3 && !strobe && !whole
+        if meant { hint = "it does so $often times, so it seems to be meant; if not, remove the keys of `${e.what}`" }
         out.push(bm.critique.Finding {
-            level: if whole || e.share >= 0.004 { .Fault } else { .Warning }, code: if whole { .Flash } else { .Flicker }, actor: name, part: "",
+            level: if meant { .Note } else if whole || e.share >= 0.004 { .Fault } else { .Warning }, code: if whole { .Flash } else { .Flicker }, actor: name, part: "",
             from: f.from + e.a, to: f.from + e.b, value: short(100.0 * e.share), limit: if whole { 50.0 } else { 0.1 },
             message: "${short(100.0 * e.share)}% of the picture changes and is back after ${std.num.min(held, 3)} tick${if held == 1 { "" } else { "s" }}$times",
             hint, place: .Some(bm.critique.Place { x: short(e.x0.to_f64() * k), y: short(e.y0.to_f64() * k), width: short((e.x1 - e.x0).to_f64() * k), height: short((e.y1 - e.y0).to_f64() * k) }),
@@ -382,61 +388,50 @@ pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding
         for q in f.blank { if q.from <= r.from && q.to >= r.to { bare = true } }
         if bare { continue }
         out.push(bm.critique.Finding {
-            level: .Warning, code: .Still, actor: "", part: "", from: f.from + r.from, to: f.from + r.to, value: short(long), limit: 2.0,
-            message: "not one pixel changes for ${short(long)} s, so the film seems to have stopped",
-            hint: "keep something alive: a slow camera move, a clip that breathes, or a shorter hold",
+            level: .Note, code: .Still, actor: "", part: "", from: f.from + r.from, to: f.from + r.to, value: short(long), limit: 2.0,
+            message: "not one pixel changes for ${short(long)} s, so it is a held picture",
+            hint: "right for a card that is read; otherwise keep something alive with a slow camera move or a clip that breathes",
         })
     }
 }
 
 // ---- threads in liquids ----
 
-/// One body of a liquid.
-@derive(Copy)
-priv struct Blob { x0: f64, y0: f64, x1: f64, y1: f64, area: f64 }
+/// The outline of one body of a liquid, as points a few pixels apart.
+priv struct Blob { at: Vec<bm.num.Vec2>, area: f64 }
 
-priv fn Blob.x(b: Blob) -> f64 { (b.x0 + b.x1) / 2.0 }
-priv fn Blob.y(b: Blob) -> f64 { (b.y0 + b.y1) / 2.0 }
-priv fn Blob.size(b: Blob) -> f64 { bm.num.max(b.x1 - b.x0, b.y1 - b.y0) }
-
-priv fn close_blob(at: Vec<bm.num.Vec2>, mut out: Vec<Blob>) {
-    if at.len() < 3 { return }
-    let box = bm.camera.Box.empty()
-    let area: f64 = 0.0
-    for i in 0..at.len() {
-        let (u, v) = (at[i], at[(i + 1) % at.len()])
-        box = box.add(u.x, u.y, 0.0)
-        area += (u.x * v.y - v.x * u.y) / 2.0
+priv fn area_of(at: Vec<bm.num.Vec2>, from: u64, count: u64) -> f64 {
+    let sum: f64 = 0.0
+    let n = at.len()
+    for i in 0..count {
+        let (u, v) = (at[(from + i) % n], at[(from + (i + 1) % count) % n])
+        sum += (u.x * v.y - v.x * u.y) / 2.0
     }
-    out.push(Blob { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1, area })
+    sum
 }
 
 /// The bodies that a liquid shows at `t`, without the holes in them.
-priv fn blobs(p: bm.eval.Prepared, effect: u64, t: f64) -> Vec<Blob> {
+priv fn blobs(p: bm.eval.Prepared, effect: u64, t: f64, grain: f64) -> Vec<Blob> {
     let items: Vec<bm.draw.Item> = []
     bm.fx.draw(p, t, effect, svg.tf_identity(), mut items)
     let out: Vec<Blob> = []
     for it in items {
         let .Fill { path, tf, .. } = it else { continue }
-        let at: Vec<bm.num.Vec2> = []
-        for c in path.cmds {
-            let to: Option<(f64, f64)> = match c {
-                .Move { x, y } => {
-                    close_blob(at, mut out)
-                    at.clear()
-                    .Some((x, y))
-                }
-                .Line { x, y } => .Some((x, y)),
-                .Quad { x, y, .. } => .Some((x, y)),
-                .Cubic { x, y, .. } => .Some((x, y)),
-                .Close => .None,
+        for c in bm.outline.contours(path, 0.25) {
+            let at: Vec<bm.num.Vec2> = []
+            for q in c.points {
+                let to = tf.apply(q.x, q.y)
+                let v = bm.num.vec2(to.x, to.y)
+                if at.is_empty() { at.push(v); continue }
+                let u = at[at.len() - 1]
+                let far = u.dist(v)
+                if far < grain * 0.6 { continue }
+                // Long straight pieces get points in between.
+                let steps = std.num.min((far / grain).ceil().to_u64(), 64)
+                for k in 1..steps + 1 { at.push(u.lerp(v, k.to_f64() / steps.to_f64())) }
             }
-            if to is .Some((x, y)) {
-                let q = tf.apply(x, y)
-                at.push(bm.num.vec2(q.x, q.y))
-            }
+            if at.len() >= 8 && at.len() <= 4000 { let area = area_of(at, 0, at.len()); out.push(Blob { at, area }) }
         }
-        close_blob(at, mut out)
         // The first fill is the body. What follows is light on it.
         break
     }
@@ -444,35 +439,66 @@ priv fn blobs(p: bm.eval.Prepared, effect: u64, t: f64) -> Vec<Blob> {
     let most: f64 = 0.0
     for b in out { if bm.num.abs(b.area) > bm.num.abs(most) { most = b.area } }
     out.retain { b => b.area * most > 0.0 }
-    for b in mut out { b.area = bm.num.abs(b.area) }
     out
 }
 
-/// Whether `one` is two bodies of `before` that hang together, and are two again in `after`, at the same places
-/// and of the same size. Those that only meet or break up move or change.
-priv fn threaded(one: Blob, before: Vec<Blob>, after: Vec<Blob>) -> bool {
-    let inside: Vec<Blob> = []
-    for q in before { if q.x() >= one.x0 && q.x() <= one.x1 && q.y() >= one.y0 && q.y() <= one.y1 { inside.push(q) } }
-    for i in 0..inside.len() {
-        for j in i + 1..inside.len() {
-            let (u, v) = (inside[i], inside[j])
-            let gap = bm.num.hypot(
-                bm.num.max(0.0, bm.num.max(u.x0 - v.x1, v.x0 - u.x1)), bm.num.max(0.0, bm.num.max(u.y0 - v.y1, v.y0 - u.y1)),
-            )
-            if gap < 1.0 || gap < 0.15 * bm.num.min(u.size(), v.size()) || one.area > 1.4 * (u.area + v.area) { continue }
-            if stays(u, after) && stays(v, after) { return true }
+/// A place where a body is as thin as a thread between two thick parts, and how thin.
+@derive(Copy)
+priv struct Neck { x: f64, y: f64, wide: f64, long: f64 }
+
+/// The thinnest long neck of a body. Two drops that touch are joined by a waist, which is thin at one point only.
+priv fn neck_of(b: Blob, grain: f64) -> Option<Neck> {
+    // As many points as can be compared with each other.
+    let skip = std.num.max(b.at.len() / 220, 1)
+    let at: Vec<bm.num.Vec2> = [b.at[i * skip] for i in 0..b.at.len() / skip]
+    let n = at.len()
+    let best: Option<Neck> = .None
+    let score: f64 = 1.0
+    if n < 12 { return .None }
+    // Twice the area swept up to each point, so that any stretch is told by a subtraction.
+    let swept: Vec<f64> = [0.0]
+    for i in 0..n { let (u, v) = (at[i], at[(i + 1) % n]); swept.push(swept[i] + u.x * v.y - v.x * u.y) }
+    let whole = swept[n]
+    for i in 0..n {
+        for j in i + 4..n {
+            if n - (j - i) < 4 { continue }
+            let wide = at[i].dist(at[j])
+            // Quick to tell: most pairs are far apart.
+            if wide > 12.0 * grain * skip.to_f64() { continue }
+            let close = at[j].x * at[i].y - at[i].x * at[j].y
+            let one = bm.num.abs(swept[j] - swept[i] + close) / 2.0
+            let two = bm.num.abs(whole - (swept[j] - swept[i]) - close) / 2.0
+            let size = bm.num.sqrt0(bm.num.min(one, two))
+            if size < 3.0 * grain || wide > 0.3 * size || wide / size >= score { continue }
+            // How far it stays thin, both ways along the two banks.
+            let limit = bm.num.max(1.8 * wide, 0.12 * size)
+            let long: f64 = 0.0
+            for way in [1u64, 0] {
+                let q: u64 = 1
+                while q * 2 < std.num.min(j - i, n - (j - i)) {
+                    let (u, v) = if way == 1 { ((i + q) % n, (j + n - q) % n) } else { ((i + n - q) % n, (j + q) % n) }
+                    if at[u].dist(at[v]) > limit { break }
+                    q += 1
+                }
+                let (u, v) = if way == 1 { ((i + q - 1) % n, (j + n - q + 1) % n) } else { ((i + n - q + 1) % n, (j + q - 1) % n) }
+                let (mx, my) = ((at[i].x + at[j].x) / 2.0, (at[i].y + at[j].y) / 2.0)
+                long += bm.num.hypot((at[u].x + at[v].x) / 2.0 - mx, (at[u].y + at[v].y) / 2.0 - my)
+            }
+            if long < bm.num.max(0.5 * size, 3.0 * wide) || long > 96.0 * grain { continue }
+            score = wide / size
+            best = .Some(Neck { x: (at[i].x + at[j].x) / 2.0, y: (at[i].y + at[j].y) / 2.0, wide, long })
         }
     }
-    false
+    best
 }
 
-priv fn stays(b: Blob, list: Vec<Blob>) -> bool {
-    list.any({ q => bm.num.hypot(q.x() - b.x(), q.y() - b.y()) < 0.6 * b.size() && q.area > 0.6 * b.area && q.area < 1.6 * b.area })
-}
-
-/// Liquids whose drops are joined by a thread for one to three ticks.
+/// Liquids whose bodies hang together by a thread for a few ticks. What stays thin for longer was drawn so.
 pub fn threads(p: bm.eval.Prepared, from: u64, to: u64, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
     let m = p.model
+    // The outline is followed in steps of a thousandth of the picture.
+    let grain = bm.num.max(m.width.to_f64(), m.height.to_f64()) / 480.0
+    let most = std.num.max(m.fps.to_u64() / 2, 6)
+    let f = bm.eval.Frame.new()
     for e in 0..m.effects.len() {
         let fx = m.effects[e]
         if fx.liquid.is_none() { continue }
@@ -480,26 +506,53 @@ pub fn threads(p: bm.eval.Prepared, from: u64, to: u64, mut out: Vec<bm.critique
         let b = std.num.min(to, (fx.start + fx.duration).to_u64())
         if b <= a { continue }
         cover.count(code(.Threads), b - a, b - a)
-        let last: Vec<Vec<Blob>> = []
-        let found: Option<(u64, u64, Blob)> = .None
-        for t in a..b {
-            last.push(blobs(p, e, t.to_f64()))
-            if last.len() > 5 { let _ = std.Vec.try_remove(mut last, 0) }
-            let z = last.len() - 1
-            for k in 1..4u64 {
-                if z < k + 1 { break }
-                for q in last[z - 1] {
-                    if !threaded(q, last[z - k - 1], last[z]) { continue }
-                    found = .Some(if found is .Some((x, _, r)) { (x, t, r) } else { (t - k, t, q) })
+        // Threads that are there now: since when, where, and how often seen.
+        let open: Vec<(u64, u64, Neck)> = []
+        let done: Vec<(u64, u64, Neck)> = []
+        for t in a..=b {
+            let now: Vec<Neck> = []
+            if t < b {
+                let found: Vec<Neck> = []
+                for q in blobs(p, e, t.to_f64(), grain) { if neck_of(q, grain) is .Some(x) { found.push(x) } }
+                if !found.is_empty() {
+                    // What the frame cuts off, nobody sees.
+                    bm.eval.frame(p, t.to_f64(), mut f)
+                    let view = bm.eval.layer_transform(p, f, fx.layer)
+                    for x in found {
+                        let c = view.apply(x.x, x.y)
+                        if c.x > 0.0 && c.y > 0.0 && c.x < m.width.to_f64() && c.y < m.height.to_f64() { now.push(x) }
+                    }
                 }
             }
+            for x in now {
+                let known = false
+                for o in mut open {
+                    if o.1 + 2 < t || bm.num.hypot(o.2.x - x.x, o.2.y - x.y) > 40.0 * grain { continue }
+                    o.1 = t
+                    known = true
+                    if x.wide > 0.0 { o.2.x = x.x; o.2.y = x.y; o.2.long = bm.num.max(o.2.long, x.long); o.2.wide = bm.num.min(o.2.wide, x.wide) }
+                    break
+                }
+                if !known && open.len() < 200 { open.push((t, t, x)) }
+            }
+            let keep: Vec<(u64, u64, Neck)> = []
+            for o in open { if o.1 + 2 < t || t == b { done.push(o) } else { keep.push(o) } }
+            open = keep
         }
-        if found is .Some((x, y, q)) {
+        let (count, first): (u64, Option<(u64, u64, Neck)>) = (0, .None)
+        for o in done {
+            // One that is there when the watch begins or ends may be older or younger than it looks.
+            if o.1 - o.0 >= most || o.0 == a { continue }
+            count += 1
+            if first is .None || first is .Some(q) && o.2.long / o.2.wide > q.2.long / q.2.wide { first = .Some(o) }
+        }
+        if first is .Some((x, y, q)) {
+            let reach = bm.num.max(q.long * 1.5, 10.0 * grain)
             out.push(bm.critique.Finding {
-                level: .Fault, code: .Threads, actor: "", part: fx.id.clone(), from: x, to: y, value: (y - x).to_f64(), limit: 0.0,
-                message: "drops of the liquid `${fx.id}` that lie apart hang together by a thread for a moment",
+                level: .Fault, code: .Threads, actor: "", part: fx.id.clone(), from: x, to: y + 1, value: short(q.wide), limit: short(q.long),
+                message: "parts of the liquid `${fx.id}` hang together by a thread ${short(q.wide)} px wide and ${short(q.long)} px long for ${y + 1 - x} tick${if y == x { "" } else { "s" }}${if count > 1 { ", and $count times in all" } else { "" }}",
                 hint: "lower its `smoothing`, raise its `threshold`, or let the drops leave faster",
-                place: .Some(bm.critique.Place { x: short(q.x0), y: short(q.y0), width: short(q.x1 - q.x0), height: short(q.y1 - q.y0) }),
+                place: .Some(bm.critique.Place { x: short(q.x - reach), y: short(q.y - reach), width: short(2.0 * reach), height: short(2.0 * reach) }),
             })
         }
     }

@@ -293,3 +293,28 @@ test "dust in one corner does not hide a flicker in another" {
         }
     }
 }
+
+/// A lamp on a plain wall with `keys` of its own.
+fn lamp(seed: u64, keys: str) -> bm.critique.Report needs { std.tasks.Tasks } fails { bm.beats.Malformed, bmcli.Failure } {
+    let d = Dice.new(seed)
+    let (w, x) = (d.next(90.0, 200.0), d.next(150.0, 480.0))
+    let first = "{\"t\":0,\"x\":$x,\"y\":${d.next(100.0, 260.0)},\"ease\":\"hold\"}"
+    report(compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#202a44\"}},\"duration\":150,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0h${w}v${w * 0.5}h${-w}Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffcc66\"}}]}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$first$keys]}]}", [])?)?
+}
+
+@timeout(ms: 60000)
+test "a lamp that blinks again and again and a picture that is held are notes, and one lost frame is a finding" {
+    provide { std.tasks.PoolTasks } {
+        for seed in 0..4u64 {
+            let every = 16 + seed * 3
+            let blinks = ""
+            for i in 1..6u64 { blinks.push(",{\"t\":${i * every},\"opacity\":0.2,\"ease\":\"hold\"},{\"t\":${i * every + 2},\"opacity\":1,\"ease\":\"hold\"}") }
+            for keys in [blinks, ""] {
+                let r = lamp(seed, keys)?
+                assert r.findings.len() > 0 && r.findings.all({ f => f.level is .Note })
+            }
+            let lost = lamp(seed, ",{\"t\":${50 + seed * 7},\"visible\":false},{\"t\":${51 + seed * 7},\"visible\":true}")?
+            assert lost.findings.any({ f => f.code is .Flicker && f.level is .Fault })
+        }
+    }
+}
