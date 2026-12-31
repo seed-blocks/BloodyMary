@@ -1,0 +1,289 @@
+/// The display list as an SVG file. Fills, strokes, gradients, clips and plain groups stay vector.
+/// A group that needs a mesh, brush, filter or blend becomes one embedded picture.
+namespace bm.svgout
+
+priv struct Writer { defs: std.bytes.Bytes, body: std.bytes.Bytes, next: u64 }
+
+/// A number with up to four decimals.
+priv fn num(mut o: std.bytes.Bytes, x: f64) {
+    let v = (bm.num.abs(x) * 10000.0).round()
+    if x < 0.0 && v > 0.0 { o.push_str("-") }
+    let whole = (v / 10000.0).floor()
+    o.push_u64(whole.to_u64())
+    let rest = (v - whole * 10000.0).to_u64()
+    if rest == 0 { return }
+    o.push_str(".")
+    let unit: u64 = 1000
+    while rest > 0 {
+        o.push_u64(rest / unit)
+        rest = rest % unit
+        unit = std.num.max(unit / 10, 1)
+    }
+}
+
+priv fn numbers(mut o: std.bytes.Bytes, list: Vec<f64>) {
+    for i in 0..list.len() {
+        if i > 0 { o.push_str(" ") }
+        num(mut o, list[i])
+    }
+}
+
+priv fn attr(mut o: std.bytes.Bytes, name: str, x: f64) {
+    o.push_str(" $name=\"")
+    num(mut o, x)
+    o.push_str("\"")
+}
+
+priv fn matrix(mut o: std.bytes.Bytes, name: str, t: svg.Transform) {
+    if t.a == 1.0 && t.b == 0.0 && t.c == 0.0 && t.d == 1.0 && t.e == 0.0 && t.f == 0.0 { return }
+    o.push_str(" $name=\"matrix(")
+    // The linear part needs more digits than a position does, so it goes out in full.
+    o.push_str("${t.a} ${t.b} ${t.c} ${t.d} ")
+    numbers(mut o, [t.e, t.f])
+    o.push_str(")\"")
+}
+
+priv fn data(mut o: std.bytes.Bytes, path: svg.PathBuf) {
+    o.push_str(" d=\"")
+    for c in path.cmds {
+        match c {
+            .Move { x, y } => { o.push_str("M"); numbers(mut o, [x, y]) }
+            .Line { x, y } => { o.push_str("L"); numbers(mut o, [x, y]) }
+            .Quad { cx, cy, x, y } => { o.push_str("Q"); numbers(mut o, [cx, cy, x, y]) }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => { o.push_str("C"); numbers(mut o, [c1x, c1y, c2x, c2y, x, y]) }
+            .Close => o.push_str("Z"),
+        }
+    }
+    o.push_str("\"")
+}
+
+priv fn color(mut o: std.bytes.Bytes, name: str, opacity: str, rgba: u32) {
+    o.push_str(" $name=\"${bm.fx.color_text(rgba)[..7]}\"")
+    if rgba & 255 != 255 { attr(mut o, opacity, (rgba & 255).to_f64() / 255.0) }
+}
+
+priv fn stops(mut o: std.bytes.Bytes, list: Vec<bm.draw.Stop>) {
+    for s in list {
+        o.push_str("<stop")
+        attr(mut o, "offset", s.at)
+        color(mut o, "stop-color", "stop-opacity", s.rgba)
+        o.push_str("/>")
+    }
+}
+
+priv fn Writer.paint(mut w: Writer, name: str, p: bm.draw.Paint) {
+    match p {
+        .Solid { rgba } => { color(mut w.body, name, "$name-opacity", rgba); return }
+        .Linear { x1, y1, x2, y2, stops: s } => {
+            w.defs.push_str("<linearGradient id=\"d${w.next}\" gradientUnits=\"userSpaceOnUse\"")
+            attr(mut w.defs, "x1", x1)
+            attr(mut w.defs, "y1", y1)
+            attr(mut w.defs, "x2", x2)
+            attr(mut w.defs, "y2", y2)
+            w.defs.push_str(">")
+            stops(mut w.defs, s)
+            w.defs.push_str("</linearGradient>")
+        }
+        .Radial { cx, cy, r, stops: s } => {
+            w.defs.push_str("<radialGradient id=\"d${w.next}\" gradientUnits=\"userSpaceOnUse\"")
+            attr(mut w.defs, "cx", cx)
+            attr(mut w.defs, "cy", cy)
+            attr(mut w.defs, "r", r)
+            w.defs.push_str(">")
+            stops(mut w.defs, s)
+            w.defs.push_str("</radialGradient>")
+        }
+    }
+    w.body.push_str(" $name=\"url(#d${w.next})\"")
+    w.next += 1
+}
+
+priv fn embed(mut o: std.bytes.Bytes, w: u32, h: u32, move pixels: Vec<u8>) {
+    let png = image.png_encode(image.Image { w, h, pixels }) ?? []
+    o.push_str("<image width=\"$w\" height=\"$h\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,")
+    o.push_str(std.enc.base64_str(png, .Standard))
+    o.push_str("\"")
+}
+
+/// Whether SVG has the item as it stands.
+priv fn vector(i: bm.draw.Item) -> bool {
+    match i {
+        .Fill { blend, .. } | .Stroke { blend, .. } => blend is .Normal,
+        .Image { blend, tone, .. } => blend is .Normal && tone.slot & 255 == 0 && tone.actor & 255 == 0,
+        .Push { group } => group.blend is .Normal && group.filters.is_empty(),
+        .Pop => true,
+        .Mesh { .. } | .Dabs { .. } => false,
+    }
+}
+
+/// The index after the item at `i`, or after the end of the group it opens.
+priv fn past(items: Vec<bm.draw.Item>, i: u64) -> u64 {
+    let depth: u64 = 0
+    let k = i
+    while k < items.len() {
+        if items[k] is .Push { .. } { depth += 1 } else if items[k] is .Pop { depth = std.num.max(depth, 1) - 1 }
+        k += 1
+        if depth == 0 { break }
+    }
+    k
+}
+
+/// Whether some item reads what is under it, which a picture on its own cannot do.
+priv fn blends(items: Vec<bm.draw.Item>, from: u64, to: u64) -> bool {
+    match items[from] {
+        .Fill { blend, .. } | .Stroke { blend, .. } | .Image { blend, .. } | .Mesh { blend, .. } => !(blend is .Normal),
+        .Dabs { brush, .. } => !(brush.blend is .Normal),
+        .Push { group } => !(group.blend is .Normal),
+        .Pop => false,
+    }
+}
+
+/// Writes a frame. Sizes are canvas pixels.
+pub fn write(p: bm.eval.Prepared, items: Vec<bm.draw.Item>) -> Vec<u8> fails { svg.Error } {
+    let (w, h) = (p.model.width, p.model.height)
+    let out = Writer { defs: std.bytes.Bytes.new(), body: std.bytes.Bytes.new(), next: 0 }
+    let open: u64 = 0
+    // A blend mode reads everything drawn before it, so from there back one picture holds it all.
+    let i: u64 = 0
+    let flat: u64 = 0
+    while i < items.len() {
+        let end = past(items, i)
+        for k in i..end { if blends(items, k, k + 1) && depth_at(items, i, k) == 0 { flat = end } }
+        i = end
+    }
+    let renderer: Option<bm.raster.Renderer> = .None
+    i = 0
+    if flat > 0 {
+        picture(p, items, 0, flat, mut renderer, mut out)?
+        i = flat
+    }
+    while i < items.len() {
+        if !vector(items[i]) {
+            let end = past(items, i)
+            picture(p, items, i, end, mut renderer, mut out)?
+            i = end
+            continue
+        }
+        // A plain group stays vector only when what is directly in it does not blend.
+        if items[i] is .Push { .. } {
+            let end = past(items, i)
+            let mixes = false
+            for k in i + 1..end { mixes = mixes || (blends(items, k, k + 1) && depth_at(items, i, k) == 1) }
+            if mixes {
+                picture(p, items, i, end, mut renderer, mut out)?
+                i = end
+                continue
+            }
+        }
+        element(p, items[i], mut out)
+        if items[i] is .Push { .. } { open += 1 } else if items[i] is .Pop { open -= 1 }
+        i += 1
+    }
+    for _ in 0..open { out.body.push_str("</g>") }
+    let file = std.bytes.Bytes.new()
+    file.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$w\" height=\"$h\" viewBox=\"0 0 $w $h\">")
+    if !out.defs.is_empty() {
+        file.push_str("<defs>")
+        file.push_bytes(out.defs.view_of())
+        file.push_str("</defs>")
+    }
+    file.push_bytes(out.body.view_of())
+    file.push_str("</svg>\n")
+    file.into_vec()
+}
+
+/// How many groups opened at or after `from` are open around item `at`.
+priv fn depth_at(items: Vec<bm.draw.Item>, from: u64, at: u64) -> u64 {
+    let depth: u64 = 0
+    for k in from..at {
+        if items[k] is .Push { .. } { depth += 1 } else if items[k] is .Pop { depth = std.num.max(depth, 1) - 1 }
+    }
+    depth
+}
+
+priv fn picture(
+    p: bm.eval.Prepared, items: Vec<bm.draw.Item>, from: u64, to: u64, mut renderer: Option<bm.raster.Renderer>,
+    mut out: Writer,
+) fails { svg.Error } {
+    let part: Vec<bm.draw.Item> = []
+    for k in from..to { part.push(items[k].clone()) }
+    let r = renderer.take() ?? bm.raster.Renderer.new(p, p.model.width, p.model.height)?
+    let pixels: Vec<u8> = []
+    r.render(p, part, mut pixels)
+    renderer = .Some(move r)
+    embed(mut out.body, p.model.width, p.model.height, move pixels)
+    out.body.push_str("/>")
+}
+
+priv fn element(p: bm.eval.Prepared, item: bm.draw.Item, mut out: Writer) {
+    match item {
+        .Fill { path, tf, rule, paint, .. } => {
+            out.body.push_str("<path")
+            data(mut out.body, path)
+            matrix(mut out.body, "transform", tf)
+            if rule is .EvenOdd { out.body.push_str(" fill-rule=\"evenodd\"") }
+            out.paint("fill", paint)
+            out.body.push_str("/>")
+        }
+        .Stroke { path, tf, style, paint, .. } => {
+            out.body.push_str("<path")
+            data(mut out.body, path)
+            matrix(mut out.body, "transform", tf)
+            out.body.push_str(" fill=\"none\"")
+            attr(mut out.body, "stroke-width", style.width)
+            match style.cap {
+                .Butt => {}
+                .Round => out.body.push_str(" stroke-linecap=\"round\""),
+                .Square => out.body.push_str(" stroke-linecap=\"square\""),
+            }
+            match style.join {
+                .Miter => {}
+                .Round => out.body.push_str(" stroke-linejoin=\"round\""),
+                .Bevel => out.body.push_str(" stroke-linejoin=\"bevel\""),
+            }
+            out.paint("stroke", paint)
+            out.body.push_str("/>")
+        }
+        .Image { image: id, x, y, w, h, tf, nearest, tone, .. } => {
+            let img = p.model.images[id.to_u64()]
+            let crop: Vec<u8> = Vec.with_capacity(w.to_u64() * h.to_u64() * 4)
+            for row in y.to_u64()..(y + h).to_u64() {
+                let at = (row * img.width.to_u64() + x.to_u64()) * 4
+                crop.push_bytes(img.pixels.view_of()[at..at + w.to_u64() * 4])
+            }
+            straighten(mut crop)
+            embed(mut out.body, w, h, move crop)
+            matrix(mut out.body, "transform", tf)
+            if tone.opacity < 1.0 { attr(mut out.body, "opacity", tone.opacity) }
+            if nearest { out.body.push_str(" style=\"image-rendering:pixelated\"") }
+            out.body.push_str("/>")
+        }
+        .Push { group } => {
+            out.body.push_str("<g")
+            if group.opacity < 1.0 { attr(mut out.body, "opacity", group.opacity) }
+            if group.clip is .Some(c) {
+                out.defs.push_str("<clipPath id=\"d${out.next}\"><path")
+                data(mut out.defs, c.path)
+                matrix(mut out.defs, "transform", c.tf)
+                out.defs.push_str("/></clipPath>")
+                out.body.push_str(" clip-path=\"url(#d${out.next})\"")
+                out.next += 1
+            }
+            out.body.push_str(">")
+        }
+        .Pop => out.body.push_str("</g>"),
+        .Mesh { .. } | .Dabs { .. } => {}
+    }
+}
+
+/// Premultiplied pixels back to straight ones, in place.
+pub fn straighten(mut px: Vec<u8>) {
+    let i: u64 = 0
+    while i + 3 < px.len() {
+        let a = px[i + 3].to_u32()
+        if a > 0 && a < 255 {
+            for c in 0..3u64 { px[i + c] = std.num.min(255u32, (px[i + c].to_u32() * 255 + a / 2) / a).to_u8() }
+        }
+        i += 4
+    }
+}
