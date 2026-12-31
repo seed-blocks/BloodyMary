@@ -20,33 +20,39 @@ priv fn hangs_on(m: bm.model.Model, actor: u64, holder: u64) -> bool {
     true
 }
 
-/// Draws the copies of one effect, the oldest first. `inside` is as for `draw_actor`.
+/// Draws the copies of one effect, the oldest first, and lists the effect in `seen` when a copy shows
+/// something. `inside` is as for `draw_actor`.
 priv fn echo(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
+    mut seen: Vec<Drawn>,
 ) {
     let m = p.model
     let e = m.effects[index]
     let .Some(k) = e.echo else { return }
+    let share = bm.fx.share(e, frame.tick)
+    if share <= 0.0 || k.opacity <= 0.0 { return }
     let actor = e.target.actor.to_u32()
     let past = bm.eval.Frame { tick: 0.0, view: frame.view, calm: frame.calm, actors: [], echo: true }
     let members: Vec<u32> = []
+    let shown = false
     for back in 0..k.copies {
         let n = (k.copies - back).to_f64()
         let tick = frame.tick - n * k.every
-        // The trail grows from the start of the effect, so it never shows what was before a cut.
-        if tick < e.start { continue }
+        // The trail grows from the start of the effect after its delay, so it never shows what was before a cut.
+        if tick < e.start + e.delay { continue }
         past.tick = tick
         bm.eval.family(p, actor, tick, mut past.actors, mut members)
         let cast: Vec<u32> = [i for i in members if past.actors[i.to_u64()].visible && !(i != actor && tucked(p, past, i.to_u64()))]
         if cast.is_empty() { continue }
-        let seen = past.actors
+        let poses = past.actors
         cast.sort_by { a, b =>
-            let (x, y) = (seen[a.to_u64()].z, seen[b.to_u64()].z)
+            let (x, y) = (poses[a.to_u64()].z, poses[b.to_u64()].z)
             let (l, o) = (m.actors[a.to_u64()].layer, m.actors[b.to_u64()].layer)
             if l != o { l.cmp(o) } else if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
         }
         let group = plain_group()
         group.opacity = if k.fade { k.opacity * (1.0 - (n - 1.0) / k.copies.to_f64()) } else { 0.0 + k.opacity }
+        group.opacity *= share
         if k.tint & 255 != 0 {
             let mix = bm.num.Unit.check((k.tint & 255).to_f64() / 255.0) ?? 1.0
             group.filters.push(bm.model.Filter { look: .Tint { color: k.tint | 255, mix, blend: .Normal } })
@@ -56,5 +62,7 @@ priv fn echo(
         let slots: Vec<Drawn> = []
         for c in cast { draw_tucked(p, past, c.to_u64(), inside, screen, mut out, mut slots) }
         out.push(.Pop)
+        shown = shown || !slots.is_empty()
     }
+    if shown { seen.push(Drawn { layer: e.layer, effect: index.to_i32() }) }
 }
