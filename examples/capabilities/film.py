@@ -4,7 +4,7 @@
     python3 film.py dog cat      these, in any case
 
 A clip takes `frames` of its `scene`, or shows the scene once for each `change` of a few fields, one stretch after the other.
-Every clip gets a still. One with `sound` keeps it, and one with `alpha` becomes a transparent picture that moves.
+Every clip gets a still. One with `options` of `bm render` is only that. One with `sound` keeps it, and one with `alpha` becomes a transparent picture that moves.
 """
 import json
 import os
@@ -48,11 +48,13 @@ def film(name, clip, tmp):
     still = tmp / f"{name}.png"
     try:
         source = next(p for p, a, b in parts if a <= clip["still"] < b)
-        run(BM, "render", source, "-o", still, "--frame", clip["still"], "--size", f"{w}x{h}")
+        run(BM, "render", source, "-o", still, "--frame", clip["still"], "--size", f"{w}x{h}", *clip.get("options", []))
         run("cwebp", "-quiet", "-q", 62, "-m", 6, still, "-o", OUT / f"{name}.webp")
+        if "options" in clip:
+            return  # what it shows is one picture
         if clip.get("alpha"):
             run(BM, "render", scene, "-o", tmp / f"{name}_%04d.png", "--size", f"{w}x{h}")
-            run("img2webp", "-loop", 0, "-lossy", "-q", 55, "-m", 6, "-d", round(2000 / fps), *sorted(tmp.glob(f"{name}_*.png"))[::2], "-o", OUT / f"{name}_moves.webp")
+            run("img2webp", "-loop", 0, "-lossy", "-q", 55, "-m", 4, "-d", round(2000 / fps), *sorted(tmp.glob(f"{name}_*.png"))[::2], "-o", OUT / f"{name}_moves.webp")
             return
         for i, (p, a, b) in enumerate(parts):
             run(BM, "render", p, "-o", tmp / f"{name}_{i}.mp4", "--frames", f"{a}:{b}", "--size", f"{w}x{h}", "--quality", 8, *([] if clip.get("sound") else ["--mute"]))

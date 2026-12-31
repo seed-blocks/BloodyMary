@@ -106,4 +106,13 @@ def fly():
     s.save("fly")
 
 
-SCENES = [company, moods, flower, ink, dog, cat, fly]
+def arc():
+    """A jump to look at in one picture."""
+    s = Scene(60)
+    s.mary()
+    s.thing("floor", path("M60 0C420 -6 820 6 1140 0", stroke=INK, width=4), "back", [k(0, 0, 706)])
+    s.actor("mary", keys=[k(0, 170, 702, .62, pose="@ready")], rig="mary", actions=[{"type": "jump", "start": 6, "to_x": 960, "height": 230}])
+    s.save("arc")
+
+
+SCENES = [arc, company, moods, flower, ink, dog, cat, fly]
