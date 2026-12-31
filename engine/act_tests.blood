@@ -1051,3 +1051,53 @@ test "an action that another one takes over at its first tick is named" {
     assert left_out("{\"type\":\"move\",\"to\":600,\"start\":0},{\"type\":\"punch\",\"start\":0}")?.is_empty()
     assert left_out("{\"type\":\"crouch\",\"start\":0,\"duration\":40},{\"type\":\"punch\"},{\"type\":\"block\",\"start\":41}")?.is_empty()
 }
+
+/// The most that each knee bends under the body from the first tick it carries until the body is over the foot, and
+/// the least that it bends around then, over the steps between a start and a stop.
+fn loads(p: bm.eval.Prepared, to: u64) -> [(f64, f64); 2] {
+    let l = legs(p, 0)
+    let out: [(f64, f64); 2] = [(0.0, 0.0), (0.0, 0.0)]
+    for side in 0..2u64 {
+        let (last, most, least, seen, whole) = (bm.num.vec2(0.0, 0.0), 0.0f64, 360.0f64, false, false)
+        for t in 20..to {
+            let a = shown(p, t.to_f64())
+            let ankle = tip(a, l.shin[side])
+            let still = ankle.dist(last) < 1.0
+            last = ankle
+            if still {
+                let (up, down) = (a.bones[l.thigh[side]], a.bones[l.shin[side]])
+                let bend = bm.num.deg(bm.num.abs(bm.num.wrap_pi(down.m.heading() - up.m.heading())))
+                let joint = a.world.apply(up.start.x, up.start.y)
+                if joint.x < ankle.x - 6.0 { whole = true }
+                if joint.x < ankle.x + 4.0 { most = bm.num.max(most, bend) }
+                if bm.num.abs(joint.x - ankle.x) < 20.0 { least = bm.num.min(least, bend); seen = true }
+            } else {
+                if seen && whole { out[side] = (bm.num.max(out[side].0, most), bm.num.max(out[side].1, least)) }
+                whole = false
+                most = 0.0
+                least = 360.0
+                seen = false
+            }
+        }
+    }
+    out
+}
+
+test "both legs of a walk carry the body nearly straight, also when one is longer" {
+    let odd = undrawn(figure(0))
+    for b in mut odd.bones { if b.id == "thigh_l" { b.length += 6.0 } }
+    for (rig, name) in [(undrawn(figure(0)), "starter"), (odd, "one longer leg")] {
+        for speed in [0.7f64, 1.0, 1.4] {
+            let s = stage(rig.clone(), "{\"type\":\"move\",\"to\":1100,\"speed\":$speed}", START, 300, 24)?
+            let c = bm.check.compile(s, bm.check.Assets.none())
+            let .Some(m) = c.model else { assert false; return }
+            let p = bm.eval.prepare(m.clone())
+            for (load, mid) in loads(p, (90.0 / speed).to_u64()) {
+                // No step at all would be no bend at all.
+                let good = load > 5.0 && load < 25.0 && mid < 12.0
+                if !good { let _ = dbg("$name $speed: $load under load, $mid over the foot") }
+                assert good
+            }
+        }
+    }
+}
