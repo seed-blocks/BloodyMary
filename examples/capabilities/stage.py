@@ -91,4 +91,6 @@ class Scene:
 
     def save(self, name):
         data = {a: b for a, b in self.data.items() if b != []}
-        (HERE / f"{name}.json").write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+        # One line for each rig and picture, so that what is particular to the scene can be read
+        rows = [f'"{key}": ' + ("[\n  " + ",\n  ".join(json.dumps(v, ensure_ascii=False) for v in value) + "]" if isinstance(value, list) else json.dumps(value, ensure_ascii=False)) for key, value in data.items()]
+        (HERE / f"{name}.json").write_text("{" + ",\n ".join(rows) + "}\n")

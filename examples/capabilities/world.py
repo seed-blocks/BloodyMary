@@ -140,4 +140,30 @@ def stick():
     s.save("stick")
 
 
-SCENES = [looks, places, hours, plane, meeting, tune, cut_out, overlay, stick]
+def turn():
+    """Five flat drawings go in, and a figure that turns round comes out. Rig and pictures are those of examples/turn.json."""
+    pack = json.loads((EXAMPLES / "turn.json").read_text())
+    s = Scene(150)
+    s.data["assets"] = [{**a, "path": "../" + a["path"]} for a in pack["assets"]]
+    s.rigs += pack["rigs"]
+    views = [v["at"] for v in pack["rigs"][0]["turnaround"]["views"]]
+    s.ground(850, 706, 420)
+    first, step = 12, 126 / 360  # one round, and a drawing wakes up whenever the figure passes its side
+    for i, at in enumerate(views):
+        x, y = (120, 305, 490, 212, 398)[i], 352 if i < 3 else 672
+        s.ground(x, y + 2, 150)
+        keys = [k(0, x, y, .36, turn=at, opacity=1 if i == 0 else .4)]
+        for angle in sorted({at, 360 - at}):
+            t = round(first + angle * step)
+            if t > first:
+                keys.append(k(t - 9, opacity=.4))
+            keys.append(k(t, opacity=1))
+            if t + 9 < 150:
+                keys.append(k(t + 9, opacity=.4))
+        keys = [{**a, "t": max(1, a["t"])} if n else a for n, a in enumerate(keys)]
+        s.actor(f"drawing_{at}", keys=keys, rig="mary")
+    s.actor("mary", keys=[k(0, 850, 702, .74, turn=0)] + [k(round(first + a * step), turn=a) for a in (0, 90, 180, 270, 360)], rig="mary")
+    s.save("turn")
+
+
+SCENES = [turn, looks, places, hours, plane, meeting, tune, cut_out, overlay, stick]
