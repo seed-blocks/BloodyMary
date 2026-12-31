@@ -159,12 +159,19 @@ priv fn args<T: std.Json>(call: mcp.Tool.Call) -> T fails { bmcli.Failure } {
 /// The library folder that every tool looks in first, wherever the scene is.
 priv fn shelf() -> Option<str> { .Some(".bm/lib") }
 
-/// The environment for the tools: a library that it names outside the root is not looked in.
+/// The environment for the tools: a library that it names outside the root is not looked in, and is
+/// named instead, so that a missing item is not taken for a misspelt one.
 priv fn walled(root: str) -> std.sys.EnvPatch needs { std.sys.Fs, std.sys.Env } {
     let p = std.sys.EnvPatch.new()
-    if bmcli.library.home() is .Some(d) && bmcli.rooted.inside(root, d).is_none() { p = p.unset("HOME") }
-    if std.sys.Env.var_non_empty("BM_LIB") is .Some(d) && bmcli.rooted.inside(root, d).is_none() { p = p.unset("BM_LIB") }
-    p
+    let away: Vec<str> = []
+    for (name, dir) in [("BM_LIB", std.sys.Env.var_non_empty("BM_LIB")), ("HOME", bmcli.library.home())] {
+        let .Some(d) = dir else { continue }
+        if bmcli.rooted.inside(root, d).is_some() { continue }
+        p = p.unset(name)
+        if std.sys.Fs.exists(d) ?? false { away.push(d.clone()) }
+    }
+    if away.is_empty() { return p.unset(bmcli.library.OUTSIDE) }
+    p.set(bmcli.library.OUTSIDE, std.text.join(away, ":")) catch { std.Malformed { .. } => std.sys.EnvPatch.new().unset_all(["BM_LIB", "HOME"]) }
 }
 
 /// Runs one tool. Whatever it says goes to standard output, and a picture is the answer.
