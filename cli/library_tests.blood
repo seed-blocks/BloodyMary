@@ -356,3 +356,63 @@ test "a sound comes from the library as a picture does, and only a sound that ca
         assert (try add("/work/bell.json", .None)).is_err()
     }
 }
+
+test "a file that many assets name is read once, also from a pack and through a link, and a bundle has it for each" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bm-once")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.write("$root/p.png", picture(77))?
+        std.sys.Fs.symlink("p.png", "$root/q.png")?
+        std.sys.Fs.write("$root/cat.json", std.bytes.of_str(rig("cat", "p.png")))?
+        let list = std.text.join(["{\"id\":\"a$i\",\"type\":\"image\",\"path\":\"${["p.png", "./p.png", "q.png"][i % 3]}\"}" for i in 0..60u64], ",")
+        std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"assets\":[$list],${using("\"./cat.json\"", "cat")[1..]}"))?
+        let o = bmcli.library.open("$root/s.json", .None)?
+        assert o.files.files.len() == 1 && o.files.same.len() == 60
+        let .Some(m) = move bmcli.command.checked(o).model else { assert false; return }
+        assert m.images.len() == 1
+        bmcli.shelf.bundle(bmcli.Bundle { scene: "$root/s.json", out: "$root/whole.json", json: false, lib: .None })?
+        std.sys.Fs.remove("$root/p.png")?
+        assert bmcli.command.checked(bmcli.library.open("$root/whole.json", .None)?).model.is_some()
+    }
+}
+
+test "files and sounds past the budget are refused before they are read, and an endless one is not read" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bm-room")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("a.wav")?
+        std.sys.Fs.write(path, bm.wav.write(bm.wav.Stereo.new(48000), 48000, 0, 48000))?
+        let at = bm.pack.File { path: path.clone(), root: "" }
+        let r = bmcli.library.Reader { most: 288000 }
+        assert r.raw("a", at, "sound") is .Large { .. }
+        let s = bmcli.library.Reader { budget: bm.check.Budget { samples: 95999 } }
+        if move s.raw("a", at, "sound") is .Bytes { bytes } { assert s.sound(path, move bytes) is .Large { .. } } else { assert false }
+        assert s.raw("b", at, "sound") is .Same { .. }
+        if move s.raw("z", bm.pack.File { path: "/dev/zero", root: "" }, "") is .Bytes { bytes } { assert bytes.is_empty() } else { assert false }
+        // What is no WAV is converted for as long as there is room, and a little more.
+        let .Some(program) = std.sys.which("ffmpeg", .BinaryOnly) else { return }
+        let cmd = std.sys.command(program)
+        for a in ["-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "600", dir.join("long.flac")?] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.run_bytes(cmd, 4096)?
+        let long = dir.join("long.flac")?
+        let wav = bmcli.sound.as_wav(long, std.sys.Fs.read(long)?, 960000)
+        assert bm.wav.extent(wav)?.1 < 13.0 && bm.wav.extent(wav)?.0 > 960000
+    }
+}
+
+test "every asset of a file that is too large says so at its place" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bm-large")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        // A sparse file, which takes no room on the disk.
+        let fd = std.sys.Fs.open("$root/big.wav", .Truncate)?
+        let grown = try std.sys.Fs.truncate(fd, 1073741825)
+        std.sys.Fs.close(move fd)?
+        assert grown is .Ok(_)
+        std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":2,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"a\",\"type\":\"audio\",\"path\":\"big.wav\"},{\"id\":\"b\",\"type\":\"audio\",\"path\":\"big.wav\"}]}"))?
+        let c = bmcli.command.checked(bmcli.library.open("$root/s.json", .None)?)
+        assert [(x.code, x.path.clone()) for x in c.notes if x.level is .Error] == [(.OutOfRange, "/assets/0/path"), (.OutOfRange, "/assets/1/path")]
+    }
+}

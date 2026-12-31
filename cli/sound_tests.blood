@@ -57,7 +57,7 @@ test "a playlist in place of a sound opens no other file" {
         for text in ["ffconcat version 1.0\nfile secret.wav\n", "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsecret.wav\n#EXT-X-ENDLIST\n"] {
             let list = dir.join("song.mp3")?
             std.sys.Fs.write(list, std.bytes.of_str(text))?
-            assert bmcli.sound.as_wav(list, std.bytes.of_str(text)) == std.bytes.of_str(text)
+            assert bmcli.sound.as_wav(list, std.bytes.of_str(text), 960000) == std.bytes.of_str(text)
         }
     }
 }
@@ -75,7 +75,7 @@ test "a sound that is no WAV is read below the folder that a server keeps to" {
         if ffmpeg is .Some(program) { let _ = run(program, ["-loglevel", "error", "-i", "$root/a.wav", "-c:a", "flac", "$root/a.flac"])? }
         else { std.sys.Fs.write("$root/a.flac", std.bytes.of_str("fLaC"))? }
         provide { bmcli.rooted.Rooted(root) } {
-            let made = bmcli.sound.as_wav("a.flac", std.sys.Fs.read("a.flac")?)
+            let made = bmcli.sound.as_wav("a.flac", std.sys.Fs.read("a.flac")?, 960000)
             assert bm.wav.is_wav(made) == ffmpeg.is_some()
         }
     }
@@ -129,5 +129,16 @@ test "a video peaks a decibel under full scale after its sound is encoded" {
                 assert top <= -1.0 && top > -4.0
             }
         }
+    }
+}
+
+test "a part of a mix is told of as that part" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/s.json", std.bytes.of_str("{\"canvas\":{\"width\":32,\"height\":32,\"fps\":25},\"duration\":100,\"audio\":{\"room\":0,\"sounds\":[{\"start\":60,\"type\":\"hit\"}]}}"))?
+        bmcli.render.render(bmcli.Render { frames: .Some("0:40"), ..render("/s.json", "/a.wav") })?
+        let quiet = std.sys.Stdio.Capture.stdout_text()?
+        assert quiet.contains("silent") && !quiet.contains("hit")
+        bmcli.render.render(bmcli.Render { frames: .Some("50:100"), ..render("/s.json", "/a.wav") })?
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("tick 60.0: hit")
     }
 }

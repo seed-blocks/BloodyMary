@@ -19,7 +19,7 @@ pub fn steps(list: Vec<bm.draw.Item>) -> f64 {
 }
 
 /// The most canvases that a list has open at once. Both sides of a matte are open until it is laid on.
-fn open(list: Vec<bm.draw.Item>) -> u64 {
+pub fn open(list: Vec<bm.draw.Item>) -> u64 {
     let (now, most) = (0u64, 0u64)
     let sides: Vec<u64> = []
     for i in list {
@@ -243,5 +243,24 @@ test "sampled: what copies and liquids add never shrinks when a scene gets more 
         let less = [list[i].clone() for i in 0..list.len() if i != gone]
         let (a, b) = (added(show(list, matte)) ?? -1.0, added(show(less, matte)) ?? -1.0)
         b >= 0.0 && b <= a
+    }
+}
+
+/// Many actors that share a matte, which holds a child with a long path and echoes.
+test "echoes inside a matte count for each that the matte cuts" {
+    let d = "M0 0"
+    for i in 0..1000u64 { d = "${d}H${i % 9}" }
+    let slot = "\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\""
+    let fill = "\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}"
+    let rigs = "{\"id\":\"long\",$slot,\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",$fill}]}}]},{\"id\":\"box\",$slot,\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0H9V9H0Z\",$fill}]}}]}"
+    for (many, copies) in [(2u64, 3u64), (100, 12)] {
+        let list: Vec<str> = ["{\"id\":\"m\",\"rig\":\"box\",\"layer\":\"l\"}", "{\"id\":\"c\",\"rig\":\"long\",\"layer\":\"l\",\"attach\":{\"actor\":\"m\",\"under\":\"s\"}}"]
+        for i in 0..many { list.push("{\"id\":\"a$i\",\"rig\":\"box\",\"layer\":\"l\",\"matte\":{\"by\":\"m\"}}") }
+        let trails = ["{\"id\":\"e$i\",\"start\":0,\"duration\":50,\"layer\":\"l\",\"target\":{\"actor\":\"c\"},\"kind\":{\"type\":\"echo\",\"copies\":$copies,\"every\":1}}" for i in 0..20u64]
+        let s = "{\"canvas\":{\"width\":40,\"height\":40},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rigs],\"actors\":[${std.text.join(list, ",")}],\"effects\":[${std.text.join(trails, ",")}]}"
+        if many == 100 { assert refused(s)? != ""; continue }
+        let p = bm.stage_tests.ready(s)?
+        let drawn = steps(bm.stage_tests.items(p, 20.0))
+        assert drawn > 120000.0 && drawn <= bm.cost.frame(p.model).steps
     }
 }

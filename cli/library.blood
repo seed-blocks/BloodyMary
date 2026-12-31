@@ -307,22 +307,75 @@ priv fn link(
     }
 }
 
-/// The bytes of an asset, empty when it cannot be read. `.None` when a link takes it out of its folder.
-pub fn asset(f: bm.pack.File) -> Option<Vec<u8>> needs { std.sys.Fs } {
+/// The most bytes that the files of one scene have together: an hour of stereo with 24 bits is a little less.
+pub const ALL_BYTES: u64 = 1073741824
+
+/// Reads the assets of one scene, each file once, and no more than fits in memory together.
+pub struct Reader {
+    bytes: u64 = 0
+    samples: u64 = 0
+    most: u64 = ALL_BYTES
+    budget: bm.check.Budget = bm.check.Budget {}
+    /// The asset that each file was read for.
+    names: Map<str, str> = Map.new()
+}
+
+pub enum Got {
+    /// Empty when the file cannot be read.
+    Bytes { bytes: Vec<u8> }
+    /// The file was read for this asset already.
+    Same { id: str }
+    /// A link takes it out of its folder.
+    Outside
+    Large { why: str, hint: str }
+}
+
+priv fn Reader.large(r: Reader) -> Got {
+    .Large { why: "with this one, the files of the scene have more than ${r.most} bytes together", hint: "use smaller files, or fewer" }
+}
+
+/// The file of asset `id` as it is. `kind` keeps a sound apart from a picture in the same file.
+pub fn Reader.raw(mut r: Reader, id: str, f: bm.pack.File, kind: str) -> Got needs { std.sys.Fs } {
+    let inline = f.path.starts_with("data:")
+    let real = f.path.clone()
+    if !inline && !f.path.starts_with("lib:") {
+        if f.root.is_empty() { real = std.sys.Fs.resolve(f.path) ?? f.path.clone() } else {
+            match reach(f.root, f.path) ?? Reach.Missing {
+                .Path { path } => { real = path }
+                .Missing => return .Bytes { bytes: [] },
+                .Outside => return .Outside,
+            }
+        }
+    }
+    if !inline {
+        let key = "$kind $real"
+        if r.names.lookup(key) is .Some(first) { return .Same { id: first } }
+        r.names.insert(key, id.clone())
+    }
+    let bytes: Vec<u8> = []
     if f.path.starts_with("lib:") {
-        let .Some(text) = bm.fonts.file(f.path[4..]) else { return .Some([]) }
-        return .Some(std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [])
+        if bm.fonts.file(f.path[4..]) is .Some(text) { bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard) ?? [] }
+    } else if inline {
+        let at = f.path.find(";base64,") catch { std.NotFound { .. } => return .Bytes { bytes: [] } }
+        if r.bytes + (f.path.len() - at) / 4 * 3 > r.most + 16 { return r.large() }
+        bytes = std.enc.base64_decode_vec(std.bytes.of_str(f.path)[at + 8..], .Standard) ?? []
+    } else {
+        let .Ok(s) = try std.sys.Fs.stat(real) else { return .Bytes { bytes: [] } }
+        if r.bytes + s.len > r.most { return r.large() }
+        if move (try std.sys.Fs.read_regular_bounded(real, r.most - r.bytes)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
     }
-    if f.path.starts_with("data:") {
-        let at = f.path.find(";base64,") catch { std.NotFound { .. } => return .Some([]) }
-        return .Some(std.enc.base64_decode_vec(std.bytes.of_str(f.path)[at + 8..], .Standard) ?? [])
-    }
-    if f.root.is_empty() { return .Some(std.sys.Fs.read(f.path) ?? []) }
-    match reach(f.root, f.path) ?? Reach.Missing {
-        .Path { path } => .Some(std.sys.Fs.read(path) ?? []),
-        .Missing => .Some([]),
-        .Outside => .None,
-    }
+    r.bytes += bytes.len()
+    .Bytes { bytes }
+}
+
+/// A sound that `raw` has read, as WAV.
+pub fn Reader.sound(mut r: Reader, path: str, move bytes: Vec<u8>) -> Got needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let left = r.budget.samples - r.samples
+    let wav = bmcli.sound.as_wav(path, move bytes, left)
+    let own: u64 = if (try bm.wav.extent(wav.view_of())) is .Ok((n, _)) { n } else { 0 }
+    if own > left { return .Large { why: "with this one, the sounds of the scene hold more than ${r.budget.samples} samples together", hint: bm.check.SOUND_HINT.clone() } }
+    r.samples += own
+    .Bytes { bytes: wav }
 }
 
 /// A scene, ready for the check, and where its parts came from.
@@ -422,24 +475,45 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
     let .Some(scene) = o.scene else { return o }
     let list = scene.assets.clone()
     let folder = folder_of(path)
+    let r = Reader {}
+    // What was said of a file holds for every asset that names it.
+    let refused: Map<str, (bm.check.Code, str, str)> = Map.new()
     for i in 0..list.len() {
         let a = list[i]
         // What the scene names itself can be anywhere.
         let own = bm.pack.File { path: if a.path.starts_with("data:") || a.path.starts_with("lib:") { a.path.clone() } else { std.path.join(folder, a.path) }, root: "" }
         let from: Option<bm.pack.File> = if o.merged is .Some(m) { m.files.lookup(a.id) } else { .None }
         let source = from ?? own
-        let .Some(got) = asset(source) else {
-            let x = bm.check.Note {
-                level: .Error, code: .BadAsset, path: "/assets/$i/path", message: "a link takes \"${a.path}\" out of the folder of its pack",
-                hint: "put the file itself there",
+        let sound = a.kind is .Audio
+        let got = r.raw(a.id, source, if sound { "sound" } else { "" })
+        let size: u64 = if got is .Bytes { bytes } { bytes.len() } else { 0 }
+        if sound && size > 0 { got = match move got { .Bytes { bytes } => r.sound(source.path, move bytes), other => other } }
+        let ready: Vec<u8> = []
+        let (code, message, hint) = (bm.check.Code.BadAsset, "", "")
+        match move got {
+            .Bytes { bytes } => { ready = bytes }
+            .Same { id } => {
+                let .Some((c, m, h)) = refused.lookup(id) else {
+                    if id != a.id { o.files.same.insert(a.id.clone(), id) }
+                    continue
+                }
+                code = c
+                message = m
+                hint = h
             }
+            .Outside => { message = "a link takes \"${a.path}\" out of the folder of its pack"; hint = "put the file itself there" }
+            .Large { why, hint: way } => { code = .OutOfRange; message = why; hint = way }
+        }
+        if !message.is_empty() {
+            refused.insert(a.id.clone(), (code, message.clone(), hint.clone()))
+            let x = bm.check.Note { level: .Error, code, path: "/assets/$i/path", message, hint }
             o.trace(mut x)
             o.notes.push(x)
             continue
         }
-        if got.is_empty() { continue }
-        if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += got.len() }
-        o.files.files.insert(a.id.clone(), if a.kind is .Audio { bmcli.sound.as_wav(source.path, move got) } else { got })
+        if ready.is_empty() { continue }
+        if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += size }
+        o.files.files.insert(a.id.clone(), ready)
     }
     o
 }
