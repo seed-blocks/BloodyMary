@@ -300,18 +300,6 @@ test "damage is refused by name" {
     assert (try bm.sticknodes.read_figure(many)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
 }
 
-test "connectors to missing nodes and in circles are refused" {
-    let f = bm.sticknodes.Figure { nodes: [node(0, -1, 0.0, 0.0), node(1, 0, 9.0, 0.0), node(2, 1, 9.0, 0.0)] }
-    f.connections = [bm.sticknodes.Connection { source: 1, target: 2 }, bm.sticknodes.Connection { source: 0, target: 2 }]
-    assert bm.sticknodes.read_figure(bm.sticknodes.write_figure(f))?.figure == f
-    f.connections[1] = bm.sticknodes.Connection { source: 2, target: 1 }
-    let round = bm.sticknodes.write_figure(f)
-    assert (try bm.sticknodes.read_figure(round)) is .Err(bm.codec.CodecError { code: .Cycle, .. })
-    f.connections = [bm.sticknodes.Connection { source: 1, target: 8 }]
-    let lost = bm.sticknodes.write_figure(f)
-    assert (try bm.sticknodes.read_figure(lost)) is .Err(bm.codec.CodecError { code: .BadReference, .. })
-}
-
 // ---- scenes ----
 
 fn compiles(i: bm.codec.Imported) -> bool {
@@ -663,6 +651,24 @@ test "numbers a scene cannot hold are noted" {
     for k in 0..9 {
         let i = bm.sticknodes.decode(bm.sticknodes.write_project(strange(k)), "p.stknds")?
         assert compiles(i) && i.notes.len() == (if k == 0 { 0u64 } else { 1 })
+    }
+}
+
+fn link(source: i32, target: i32) -> bm.sticknodes.Connection { bm.sticknodes.Connection { source, target } }
+
+test "odd connectors are noted and the rest is imported" {
+    let f = arm()
+    for (pairs, missing, circle) in [
+        ([link(1, 2), link(0, 2)].to_vec(), false, false), ([link(1, 2), link(2, 1)].to_vec(), false, true),
+        ([link(1, 8)].to_vec(), true, false), ([link(8, 1), link(2, 2)].to_vec(), true, true),
+    ] {
+        f.connections = pairs.clone()
+        let d = bm.sticknodes.write_figure(f)
+        assert bm.sticknodes.read_figure(d)?.figure.connections == pairs
+        let i = bm.sticknodes.decode(d, "a.nodes")?
+        assert compiles(i) && i.scene.rigs[0].bones.len() == 2 && noted(i, "not kept")
+        assert noted(i, "points at no node") == missing && noted(i, "runs in a circle") == circle
+        for n in i.notes { assert n.code is .Dropped && n.path == "/rigs/0" }
     }
 }
 

@@ -271,11 +271,45 @@ priv fn art(n: Node, f: Fit, mut lost: Losses, at: str) -> bm.spec.Attachment {
     .Shape { parts: [bm.spec.ShapePart { d, fill: .Some(.Solid { color }) }] }
 }
 
+/// Notes connectors that make no sense by node ID. The spec does not say that their numbers are IDs, and we
+/// keep no connectors, so this is no reason to refuse a file.
+priv fn note_connections(f: Figure, mut lost: Losses, at: str) {
+    let index: Map<i32, u32> = Map.new()
+    for i in 0..f.nodes.len() { index.insert(f.nodes[i].id, i.to_u32()) }
+    let next: Vec<Vec<u32>> = Vec.filled(f.nodes.len(), [])
+    let into: Vec<u32> = Vec.filled(f.nodes.len(), 0)
+    for k in f.connections {
+        match (index.lookup(k.source), index.lookup(k.target)) {
+            (.Some(a), .Some(b)) => {
+                next[a.to_u64()].push(b)
+                into[b.to_u64()] += 1
+            }
+            _ => lost.drop(at, "a connector points at no node")
+        }
+    }
+    // Take away nodes that nothing leads to. What cannot be taken away is on a cycle or behind one.
+    let free: Vec<u32> = [i.to_u32() for i in 0..into.len() if into[i] == 0]
+    let gone: u64 = 0
+    while !free.is_empty() {
+        let i = free[free.len() - 1].to_u64()
+        free.truncate(free.len() - 1)
+        gone += 1
+        for b in next[i] {
+            into[b.to_u64()] -= 1
+            if into[b.to_u64()] == 0 { free.push(b) }
+        }
+    }
+    if gone < f.nodes.len() { lost.drop(at, "a connector runs in a circle") }
+}
+
 priv fn figure_rig(f: Figure, fits: Vec<Fit>, id: str, at: str, mut lost: Losses) -> (bm.spec.Rig, Plan) {
     // The root is the actor, not a bone.
     let keep = std.num.min(f.nodes.len(), bm.check.MAX_BONES + 1)
     if keep < f.nodes.len() { lost.drop(at, "a rig holds ${bm.check.MAX_BONES} bones, so the nodes after them are left out") }
-    if !f.connections.is_empty() { lost.drop(at, "connector pairs are not kept") }
+    if !f.connections.is_empty() {
+        lost.drop(at, "connector pairs are not kept")
+        note_connections(f, mut lost, at)
+    }
     let plan = Plan { rig: id.clone(), keep, index: Map.new(), entries: [], fits: fits.clone(), rest: Look {} }
     let rig = bm.spec.Rig { id: id.clone() }
     for i in 0..keep {
