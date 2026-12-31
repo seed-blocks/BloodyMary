@@ -623,6 +623,9 @@ priv fn Stage.open(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
     s.prune(t)
 }
 
+/// Whether a knee is on the ground: the foot behind it lies on its instep.
+priv fn Stage.kneels(s: Stage) -> bool { bm.num.max(s.now.front.pitch, s.now.back.pitch) > 45.0 && s.now.pose[1] < 0.75 }
+
 priv fn Stage.lying(s: Stage) -> bool { bm.num.abs(bm.num.wrap_pi(bm.num.rad(s.now.pose[TILT]))) > 0.5 }
 
 /// Counts `ticks` of acting before they are worked out. `own` is what this actor has used so far and
@@ -802,7 +805,10 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
             if ticks > 6000.0 { n.err(.OutOfRange, at.clone(), "this jump is ${ticks.round()} ticks in the air", "jump less high"); return t }
             run.launch = v_up * unit
             run.pull = pull * unit
-            run.script = jump(still, air, ticks, going, bm.num.abs(v) > 0.09 * s.reach() * 30.0 / s.fps, s.face * (s.now.front.x - s.now.back.x) < 0.0)
+            // Feet in mid-stride stay where they are. After a turn or on a knee they do unless they are too far apart to push
+            // off from.
+            let gap = s.face * (s.now.front.x - s.now.back.x) / unit
+            run.script = jump(still, air, ticks, going, bm.num.abs(v) > 0.09 * s.reach() * 30.0 / s.fps, gap < 0.0 && (gap > -0.4 || (s.face == was && !s.kneels())))
             run.x1 = to_x ?? (s.now.x + (if going { v * run.pace * (ticks + 4.0) } else { 0.0 }))
         }
         .Land { .. } => { run.script = land(still) }
@@ -868,7 +874,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         }
     }
     // A dash, a leap or a blow has no time to bring a leg along that kneels, so the body comes up on the other one first.
-    if run.claims[LEG_F] && run.kind is .Played && !s.lying() && !(a is .GetUp { .. }) && bm.num.max(s.now.front.pitch, s.now.back.pitch) > 45.0 && s.now.pose[1] < 0.75 && run.script.wind > 0.0 {
+    if run.claims[LEG_F] && run.kind is .Played && !s.lying() && !(a is .GetUp { .. }) && s.kneels() && run.script.wind > 0.0 {
         run.script = off_the_knee_first(run.script, Pose.of(s.now.pose))
     }
     if c.duration is .Some(d) { run.pace = d.to_f64() / run.script.end() }
