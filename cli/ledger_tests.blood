@@ -1,0 +1,144 @@
+/// Every order in which two `bm voice`, the service, crashes and the user can act on one line.
+namespace bmcli.ledger_tests
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+enum At { Out, Read { plan: bmcli.ledger.Plan }, Asked, Judged { verdict: bmcli.ledger.Verdict }, Placed }
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+struct World {
+    a: At
+    b: At
+    entry: bmcli.ledger.Entry
+    /// A whole recording under its working name, and under its own.
+    left: bool
+    placed: bool
+    charges: u8
+    words: u8
+    lost: bool
+    /// The bill is not settled, as the lock file says.
+    owes: bool
+    /// A request was made while it was not.
+    greedy: bool
+}
+
+/// How a request can end. `whole` is a file that can be used, and `left` is any file at all.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+struct End { answer: bmcli.ledger.Answer, charged: bool }
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+enum Event {
+    Enter { second: bool, word: bool }
+    /// Writes the reservation, or puts a recording in place, or stops, as the plan says.
+    Act { second: bool }
+    Answer { second: bool, end: End }
+    Place { second: bool }
+    Write { second: bool }
+    Crash { second: bool }
+    /// The process dies while the service works on, which then ends in its own way.
+    Orphan { second: bool, end: End }
+    /// Somebody deletes the recording.
+    Lose
+    Settle
+}
+
+struct Voice { locks: bool, reserves: bool, trusts: bool }
+
+fn ends() -> Vec<End> {
+    let out: Vec<End> = []
+    for code in [Option<u8>.None, .Some(0), .Some(1), .Some(5), .Some(6), .Some(7), .Some(9)] {
+        for safe in [Option<bool>.None, .Some(false), .Some(true)] { for owes in [false, true] {
+            for (left, whole) in [(false, false), (true, false), (true, true)] { for charged in [false, true] {
+                let answer = bmcli.ledger.Answer { code, safe, owes, left, whole }
+                // What the service promises: a refusal and `retry_safe: true` come before anything is made or charged.
+                let promised = code == .Some(7) || safe == .Some(true)
+                if promised && (charged || (left && !whole)) && !(code == .Some(0)) { continue }
+                out.push(End { answer, charged })
+            } }
+        } }
+    }
+    out
+}
+
+fn World.at(s: World, second: bool) -> At { if second { s.b } else { s.a } }
+fn World.go(s: World, second: bool, to: At) -> World { if second { World { b: to, ..s } } else { World { a: to, ..s } } }
+
+fn ended(s: World, e: End) -> World {
+    World { charges: s.charges + (if e.charged { 1 } else { 0 }), left: e.answer.whole, ..s }
+}
+
+impl verify.Model<World, Event> for Voice {
+    fn init(_m: Voice, mut out: Vec<World>) {
+        out.push(World { a: .Out, b: .Out, entry: .Free, left: false, placed: false, charges: 0, words: 0, lost: false, owes: false, greedy: false })
+    }
+    fn actions(_m: Voice, s: World, mut out: Vec<Event>) {
+        for second in [false, true] {
+            match s.at(second) {
+                .Out => for word in [false, true] { out.push(.Enter { second, word }) },
+                .Asked => for end in ends() { out.push(.Answer { second, end }); out.push(.Orphan { second, end }) },
+                .Read { .. } => { out.push(.Act { second }); out.push(.Crash { second }) }
+                .Judged { .. } => { out.push(.Place { second }); out.push(.Write { second }); out.push(.Crash { second }) }
+                .Placed => { out.push(.Write { second }); out.push(.Crash { second }) }
+            }
+        }
+        out.push(.Lose)
+        out.push(.Settle)
+    }
+    fn step(m: Voice, s: World, e: Event) -> Option<World> {
+        match e {
+            .Enter { second, word } => {
+                // The lock is taken before anything is read, so only one of the two is ever past this.
+                if m.locks && !(s.at(!second) is .Out) { return .None }
+                if word && s.words >= 1 { return .None }
+                let plan = bmcli.ledger.plan(s.entry, s.placed, s.left, word)
+                let next = World { words: s.words + (if word { 1 } else { 0 }), ..s }
+                .Some(next.go(second, .Read { plan }))
+            }
+            .Act { second } => {
+                let .Read { plan } = s.at(second) else { return .None }
+                match plan {
+                    .Keep => .Some(World { entry: .Made, ..s }.go(second, .Out)),
+                    .Adopt => .Some(World { placed: true, left: false, ..s }.go(second, .Placed)),
+                    .Stop => .Some(s.go(second, .Out)),
+                    .Export => {
+                        if s.owes { return .Some(s.go(second, .Out)) }
+                        .Some(World { entry: if m.reserves { .Asked } else { s.entry }, greedy: s.greedy || s.owes, ..s }.go(second, .Asked))
+                    }
+                }
+            }
+            .Answer { second, end } => {
+                if !(s.at(second) is .Asked) { return .None }
+                // The mutant believes that what failed was not charged.
+                let doubt = bmcli.ledger.judge(end.answer)
+                let verdict = if m.trusts && doubt is .Hold { bmcli.ledger.Verdict.Clear } else { doubt }
+                .Some(World { owes: s.owes || end.answer.owes, ..ended(s, end) }.go(second, .Judged { verdict }))
+            }
+            .Orphan { second, end } => if s.at(second) is .Asked { .Some(ended(s, end).go(second, .Out)) } else { .None },
+            .Place { second } => if s.at(second) is .Judged { verdict: .Keep } { .Some(World { placed: true, left: false, ..s }.go(second, .Placed)) } else { .None },
+            .Write { second } => match s.at(second) {
+                .Placed => .Some(World { entry: .Made, ..s }.go(second, .Out)),
+                .Judged { verdict: .Clear } => .Some(World { entry: .Free, ..s }.go(second, .Out)),
+                .Judged { verdict: .Hold } => .Some(s.go(second, .Out)),
+                _ => .None,
+            },
+            .Crash { second } => if s.at(second) is .Out | .Asked { .None } else { .Some(s.go(second, .Out)) },
+            // A recording that is in place, but not in the books yet, is not deleted by hand.
+            .Lose => if s.placed && !s.lost && s.entry is .Made && s.a is .Out && s.b is .Out { .Some(World { placed: false, lost: true, ..s }) } else { .None },
+            .Settle => if s.owes { .Some(World { owes: false, ..s }) } else { .None },
+        }
+    }
+    fn check(_m: Voice, s: World, mut broken: Vec<verify.FailureId>) {
+        if s.charges > s.words + 1 { broken.push(verify.FailureId.invariant("charged twice", .Custom("more exports than the user asked for"))) }
+        if s.greedy { broken.push(verify.FailureId.invariant("greedy", .Custom("a request while a bill is open"))) }
+    }
+}
+
+test "proof: no order of events pays for a line twice without the user's word" {
+    let _ = verify.spec<Voice, World, Event>(Voice { locks: true, reserves: true, trusts: false }).explore(.{ name: "voice ledger" })
+}
+
+test "mutants: without the lock, the reservation or the doubt a line is paid for twice" {
+    for m in move [Voice { locks: false, reserves: true, trusts: false }, Voice { locks: true, reserves: false, trusts: false }, Voice { locks: true, reserves: true, trusts: true }].to_vec() {
+        let v = verify.spec<Voice, World, Event>(m).try_explore(.{ name: "voice ledger" }).verdict
+        verify.breaks("paid twice", v, .{}).assert_caught()
+    }
+}

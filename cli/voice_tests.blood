@@ -13,7 +13,7 @@ const FAKE: str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$1 $2" >> "$here/log"
 case "$1 $2" in
-  "status --format") test -f "$here/up" || exit 2 ;;
+  "status --format") test -f "$here/up" || exit 2; cat "$here/status" 2>/dev/null; true ;;
   "service start") touch "$here/up" ;;
   "service stop") rm -f "$here/up" ;;
   "tts generate")
@@ -22,7 +22,7 @@ case "$1 $2" in
       shift
     done
     if [ "$text" = refuse ]; then cat "$here/why" >&2; exit $(cat "$here/code"); fi
-    cp "$here/take.wav" "$out" ;;
+    cp "$(dirname "$out")/lock.json" "$here/seen"; perl -MFcntl=:flock -e 'for (glob("$ARGV[0]/.voice*")) { open(F, "+<", $_) or next; print flock(F, LOCK_EX | LOCK_NB) ? "free\n" : "busy\n" }' "$(dirname "$out")" >> "$here/tried"; cp "$here/take.wav" "$out"; cat "$here/said" 2>/dev/null; exit $(cat "$here/end" 2>/dev/null || echo 0) ;;
   *) exit 64 ;;
 esac
 "#
@@ -35,7 +35,7 @@ fn asked(log: str, what: str) -> u64 {
     n
 }
 
-fn ask(scene: str, dry_run: bool) -> bmcli.Voice { bmcli.Voice { scene: .Some(scene.clone()), list: false, dry_run, json: false } }
+fn ask(scene: str, dry_run: bool) -> bmcli.Voice { bmcli.Voice { scene: .Some(scene.clone()), list: false, dry_run, again: .None, settled: false, json: false } }
 
 test "each line is spoken once, the service is left as it was found, and rendering never asks" {
     provide { std.sys.Host } {
@@ -73,32 +73,125 @@ test "each line is spoken once, the service is left as it was found, and renderi
     }
 }
 
-test "a refusal says what to do, keeps what was made, and is not repeated when it may cost twice" {
+fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write("$dir/$name", std.bytes.of_str(text))? }
+
+/// A folder with a scene of two lines, a service that runs, and a take that can be heard. The answer is its path.
+fn stage(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    put(dir, "s.json", LINES)?
+    put(dir, "vois", FAKE)?
+    put(dir, "log", "")?
+    put(dir, "up", "")?
+    let _ = run("/bin/chmod", ["+x", "$dir/vois"])?
+    let s = bm.wav.Stereo.new(2400)
+    for i in 0..2400u64 { s.l[i] = (0.3 * std.f64.sin(i.to_f64() * 0.2)).to_f32() }
+    std.sys.Fs.write("$dir/take.wav", bm.wav.write(s, 24000, 0, 2400))?
+}
+
+/// The error of one run, and how often lines were asked for up to then.
+fn attempt(dir: str, move again: Option<str>, settled: bool = false) -> (str, u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    let got = try bmcli.voice.voice(bmcli.Voice { again, settled, ..ask("$dir/s.json", false) })
+    let error = match move got { .Ok(_) => "", .Err(e) => e.error }
+    (error, asked(std.sys.Fs.read_text("$dir/log") ?? "", "tts generate"))
+}
+
+fn fake(dir: str) -> std.sys.EnvPatch fails { std.Malformed } { std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", "$dir/vois")? }
+
+test "an answer that proves nothing holds the line until the user says so" {
     provide { std.sys.Host } {
-        let dir = std.r#test.TempDir.with_prefix("bm-refuse")?
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let (scene, fake, log) = (dir.join("s.json")?, dir.join("vois")?, dir.join("log")?)
-        std.sys.Fs.write(scene, std.bytes.of_str(LINES.replace("Two.", "refuse")))?
-        std.sys.Fs.write(fake, std.bytes.of_str(FAKE))?
-        std.sys.Fs.write(log, [])?
-        std.sys.Fs.write(dir.join("up")?, [])?
-        let _ = run("/bin/chmod", ["+x", fake.clone()])?
-        std.sys.Fs.write(dir.join("take.wav")?, bm.wav.write(bm.wav.Stereo.new(24000), 24000, 0, 24000))?
-        std.sys.Fs.write(dir.join("code")?, std.bytes.of_str("7"))?
-        std.sys.Fs.write(dir.join("why")?, std.bytes.of_str("{\"error\":{\"code\":-32005,\"message\":\"no\"}}"))?
-        provide { std.sys.Env.Overlay(std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", fake)?) } {
-            let r = try bmcli.voice.voice(ask(scene, false))
-            let .Err(e) = r else { assert false; return }
-            assert e.exit == bmcli.VOICE && e.message.contains("paid licence")
-            std.sys.Fs.write(dir.join("code")?, std.bytes.of_str("6"))?
-            std.sys.Fs.write(dir.join("why")?, std.bytes.of_str("{\"error\":{\"data\":{\"retry_safe\":false}}}"))?
-            for _ in 0..2u64 {
-                let again = try bmcli.voice.voice(ask(scene, false))
-                let .Err(h) = again else { assert false; return }
-                assert h.error == "held"
+        // A timeout, a success without a file that can be read, an unknown failure, and one that wrote half a file.
+        for (code, take) in [("9", ""), ("0", "not a sound"), ("1", ""), ("6", "RIFFxxxxWAVE")] {
+            let t = std.r#test.TempDir.with_prefix("bm-doubt")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let dir = t.path().clone()
+            stage(dir)?
+            let good = std.sys.Fs.read("$dir/take.wav")?
+            put(dir, "end", code)?
+            put(dir, "take.wav", take)?
+            provide { std.sys.Env.Overlay(fake(dir)?) } {
+                assert attempt(dir, .None).1 == 1
+                // The reservation was on the disk when the service was asked.
+                assert std.sys.Fs.read_text("$dir/seen")?.contains("\"held\": \"asked\"")
+                assert attempt(dir, .None) == ("held", 1)
+                put(dir, "end", "0")?
+                std.sys.Fs.write("$dir/take.wav", good)?
+                assert attempt(dir, .Some("a")) == ("", 3)
+                assert attempt(dir, .None) == ("", 3)
             }
-            // The first line once, and the refused one twice: the third time nobody was asked.
-            assert asked(std.sys.Fs.read_text(log)?, "tts generate") == 3
+        }
+    }
+}
+
+test "a refusal before anything is made leaves the line free" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-refuse")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        put(dir, "s.json", LINES.replace("Two.", "refuse"))?
+        put(dir, "code", "7")?
+        put(dir, "why", "{\"error\":{\"code\":-32005,\"message\":\"no\"}}")?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            let got = try bmcli.voice.voice(ask("$dir/s.json", false))
+            let .Err(e) = got else { assert false; return }
+            assert e.exit == bmcli.VOICE && e.message.contains("paid licence") && !e.message.contains("--again")
+            assert attempt(dir, .None) == ("vois", 3)
+        }
+    }
+}
+
+test "an open bill keeps the recording and stops before the next line until it is settled" {
+    provide { std.sys.Host } {
+        for said in ["{\"data\":{\"credit_accounting_pending\":true,\"retry_safe\":false}}", "{\"next_action\":\"contact_support\"}"] {
+            let t = std.r#test.TempDir.with_prefix("bm-bill")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let dir = t.path().clone()
+            stage(dir)?
+            put(dir, "said", said)?
+            provide { std.sys.Env.Overlay(fake(dir)?) } {
+                assert attempt(dir, .None) == ("unsettled", 1)
+                let have: u64 = 0
+                for e in std.sys.Fs.list("$dir/.bm/voice")? { if e.name.ends_with(".wav") { have += 1 } }
+                assert have == 1
+                put(dir, "said", "")?
+                // A status that says nothing about it settles nothing.
+                assert attempt(dir, .None) == ("unsettled", 1)
+                put(dir, "status", "{\"credit_reconciliation_required\":true}")?
+                assert attempt(dir, .None, true) == ("unsettled", 1)
+                put(dir, "status", "{\"credit_reconciliation_required\":false}")?
+                assert attempt(dir, .None) == ("", 2)
+            }
+        }
+    }
+}
+
+test "a recording that was left under its working name is used, and one that is gone is not paid for again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-left")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            assert attempt(dir, .None) == ("", 2)
+            let key = bm.voice.wants(std.json.Value.parse(LINES)?)[0].key.clone()
+            let path = "$dir/.bm/voice/$key.wav"
+            std.sys.Fs.rename(path, "$path.part.wav")?
+            assert attempt(dir, .None) == ("", 2) && std.sys.Fs.exists(path)?
+            std.sys.Fs.remove(path)?
+            assert attempt(dir, .None) == ("held", 2)
+        }
+    }
+}
+
+test "a run holds the recordings for itself while the service is asked" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-own")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            assert attempt(dir, .None) == ("", 2)
+            // The service tried to take the lock itself, as another run would, and could not.
+            assert std.sys.Fs.read_text("$dir/tried")? == "busy\nbusy\n"
         }
     }
 }
