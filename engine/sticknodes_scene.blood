@@ -51,6 +51,15 @@ priv fn Losses.drop(mut l: Losses, path: str, message: str) {
     l.notes.push(dropped(path, message))
 }
 
+/// `x` held between two limits of a scene, with a note when it was not.
+priv fn Losses.hold(mut l: Losses, x: f64, lo: f64, hi: f64) -> f64 {
+    let y = bm.num.clamp(x, lo, hi)
+    if y != x { l.drop("/actors", "numbers beyond the limits of a scene are held at them") }
+    y
+}
+
+priv fn Losses.coord(mut l: Losses, x: f64) -> f64 { l.hold(x, -1000000.0, 1000000.0) }
+
 pub fn dropped(path: str, message: str) -> bm.check.Note {
     bm.check.Note { level: .Warning, code: .Dropped, path: path.clone(), message: message.clone(), hint: "" }
 }
@@ -169,7 +178,9 @@ priv struct Plan {
     rest: Look
 }
 
-priv fn reach(p: Pose) -> f64 { bm.num.clamp(if p.use_scale { p.length * p.scale } else { p.length }, 0.0, 100000.0) }
+/// The length a pose asks for, in range or not.
+priv fn stated(p: Pose) -> f64 { if p.use_scale { p.length * p.scale } else { p.length } }
+priv fn reach(p: Pose) -> f64 { bm.num.clamp(stated(p), 0.0, 100000.0) }
 priv fn thick(p: Pose) -> f64 { bm.num.clamp(p.thickness.to_f64(), 0.0, 100000.0) }
 priv fn shade(p: Pose, body: u32) -> u32 { if p.use_color { p.color } else { body } }
 priv fn filled(p: Pose, body: u32) -> u32 { if p.use_fill { p.fill } else { shade(p, body) } }
@@ -480,32 +491,31 @@ priv fn pivot(x: f64, size: f64) -> f64 { if x >= -1.0 && x <= 1.0 { x * size } 
 
 /// How instance `i`, written at `s`, looks.
 priv fn look(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, s: Spot, i: Instance, spins: bool, mut lost: Losses) -> Look {
-    let out = Look { opacity: bm.num.unit(i.style.opacity) * s.dim, z: coord(s.z.to_f64()) }
+    let out = Look { opacity: lost.hold(i.style.opacity, 0.0, 1.0) * s.dim, z: coord(s.z.to_f64()) }
     for k in 0..STYLE_FILTERS.len() {
         if (i.style.filters >> k.to_u32()) & 1 == 1 { lost.drop("/actors", "the ${STYLE_FILTERS[k]} style is left out") }
     }
     if t.in_clip {
         // A clip's items count from the clip.
-        out.x = coord(i.x)
-        out.y = coord(0.0 - i.y)
+        out.x = lost.coord(i.x)
+        out.y = lost.coord(0.0 - i.y)
     } else if t.parent < 0 {
-        out.x = coord(i.x)
-        out.y = coord(HEIGHT - i.y)
+        out.x = lost.coord(i.x)
+        out.y = lost.coord(HEIGHT - i.y)
     }
     if i.kind == 0 {
         let plan = plans[i.asset.to_u64()]
-        out.scale = bm.num.clamp(i.scale, 0.0, 1000.0)
-        if i.scale < 0.0 { lost.drop("/actors", "figures with a scale below 0 are not drawn") }
+        out.scale = lost.hold(i.scale, 0.0, 1000.0)
         if spins && !i.poses.is_empty() { out.rotation = turned(i.poses[0].angle) }
         for k in 0..plan.keep {
-            out.bones.push(BoneLook { angle: turned(i.poses[k].angle), length: reach(i.poses[k]) })
+            out.bones.push(BoneLook { angle: turned(i.poses[k].angle), length: lost.hold(stated(i.poses[k]), 0.0, 100000.0) })
         }
         for e in plan.entries {
             let q = i.poses[e.node.to_u64()]
             if e.fill >= 0 { out.slots.push(SlotLook { width: 1.0, color: filled(q, i.color) }); continue }
             let n = p.figures[i.asset.to_u64()].nodes[e.node.to_u64()]
             let f = plan.fits[e.node.to_u64()]
-            let w = bm.num.unit(bm.num.div_or(thick(q), f.width, 1.0))
+            let w = bm.num.unit(bm.num.div_or(lost.hold(q.thickness.to_f64(), 0.0, 100000.0), f.width, 1.0))
             // Drawn shapes have no keyed width.
             if w != 1.0 && !(n.kind is 0 | 1 | 2 | 4) && n.kind <= 7 {
                 lost.drop("/actors", "shapes keep one thickness")
@@ -519,7 +529,7 @@ priv fn look(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, s: S
     out.flip_x = i.flip_x
     out.flip_y = i.flip_y
     if i.kind == 1 {
-        out.scale = bm.num.clamp(i.scale, 0.0, 1000.0)
+        out.scale = lost.hold(i.scale, 0.0, 1000.0)
         out.bones.push(BoneLook {})
         return out
     }
@@ -527,7 +537,7 @@ priv fn look(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, s: S
     let (sx, sy) = (bm.num.abs(i.scale_x), bm.num.abs(i.scale_y))
     if i.scale_x < 0.0 { out.flip_x = !out.flip_x }
     if i.scale_y < 0.0 { out.flip_y = !out.flip_y }
-    out.scale = bm.num.min(sy, 1000.0)
+    out.scale = lost.hold(sy, 0.0, 1000.0)
     let aspect = bm.num.div_or(sx, sy, 1.0)
     if aspect > MAX_ASPECT {
         lost.drop("/actors", "sprites more than $MAX_ASPECT times as wide as high are narrowed")
@@ -540,8 +550,8 @@ priv fn look(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, s: S
         let pic = p.sprites[m.to_u64()]
         let (w, h) = (pic.width.to_f64(), pic.height.to_f64())
         if i.kind == 3 { out.member = m }
-        bone.x = coord(0.0 - pivot(i.pivot_x, w) * aspect)
-        bone.y = coord(pivot(i.pivot_y, h) - h)
+        bone.x = lost.coord(0.0 - pivot(i.pivot_x, w) * aspect)
+        bone.y = lost.coord(pivot(i.pivot_y, h) - h)
     }
     out.bones.push(bone)
     out
@@ -564,6 +574,7 @@ priv struct Times { start: Vec<i64>, hold: Vec<i64>, tween: Vec<bool>, end: i64 
 priv fn times(p: Project, fps: i64, mut lost: Losses) -> Times {
     let out = Times { start: [], hold: [], tween: [], end: 0 }
     let tweens = std.num.clamp(p.tweens.to_i64(), 0, 10000)
+    if tweens != p.tweens.to_i64() { lost.drop("/duration", "a tween takes 0 to 10000 ticks, not ${p.tweens}") }
     let limit = bm.check.MAX_TICKS.to_i64()
     for i in 0..p.frames.len() {
         let f = p.frames[i]
@@ -683,17 +694,18 @@ priv fn keys(
     out
 }
 
-priv fn camera(p: Project, w: Times) -> Option<bm.spec.Camera> {
+priv fn camera(p: Project, w: Times, mut lost: Losses) -> Option<bm.spec.Camera> {
     let same = true
     for i in 0..w.start.len() { if p.frames[i].view != (View {}) { same = false } }
     if same { return .None }
     let out: Vec<bm.spec.CameraKey> = []
     for i in 0..w.start.len() {
         let v = p.frames[i].view
-        let zoom = if v.zoom > 0.0 { bm.num.clamp(v.zoom, 0.01, 1000.0) } else { 1.0 }
+        let zoom = if v.zoom > 0.0 { lost.hold(v.zoom, 0.01, 1000.0) } else { 1.0 }
+        if !(v.zoom > 0.0) { lost.drop("/camera", "a camera without a zoom above 0 is read as unzoomed") }
         let k = bm.spec.CameraKey {
             t: w.start[i], ease: if w.tween[i] && w.hold[i] == 1 { .Linear } else { .Hold },
-            x: .Some(coord(v.x + WIDTH / 2.0 / zoom)), y: .Some(coord(HEIGHT - v.y - HEIGHT / 2.0 / zoom)),
+            x: .Some(lost.coord(v.x + WIDTH / 2.0 / zoom)), y: .Some(lost.coord(HEIGHT - v.y - HEIGHT / 2.0 / zoom)),
             zoom: .Some(zoom), angle: .Some(turned(v.angle)),
         }
         out.push(k.clone())
@@ -721,7 +733,7 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
 
     let scene = bm.spec.Scene {
         canvas: bm.spec.Canvas { width: WIDTH.to_i64(), height: HEIGHT.to_i64(), fps }, duration: w.end,
-        layers: [bm.spec.Layer { id: "main" }], camera: camera(p, w),
+        layers: [bm.spec.Layer { id: "main" }], camera: camera(p, w, mut lost),
     }
     if !p.frames.is_empty() {
         let c = p.frames[0].color
