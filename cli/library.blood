@@ -309,6 +309,8 @@ priv fn link(
 
 /// The most bytes that the files of one scene have together: an hour of stereo with 24 bits is a little less.
 pub const ALL_BYTES: u64 = 1073741824
+/// How many times `most` can be read from files: copies are kept once, but each has to be read to be known for one.
+const READS: u64 = 2
 
 /// The name of a content in the library, and what tells two contents apart.
 pub fn hash(bytes: [u8]) -> str {
@@ -321,6 +323,8 @@ pub fn hash(bytes: [u8]) -> str {
 /// Reads the assets of one scene, each content once, and no more than fits in memory together.
 pub struct Reader {
     bytes: u64 = 0
+    /// Bytes read from files, with those that turned out to be copies.
+    read: u64 = 0
     samples: u64 = 0
     most: u64 = ALL_BYTES
     budget: bm.check.Budget = bm.check.Budget {}
@@ -370,7 +374,11 @@ pub fn Reader.raw(mut r: Reader, id: str, f: bm.pack.File, kind: str) -> Got nee
     } else {
         let .Ok(s) = try std.sys.Fs.stat(real) else { return .Bytes { bytes: [] } }
         if s.len > r.most { return r.large() }
-        if move (try std.sys.Fs.read_regular_bounded(real, r.most)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
+        if s.len > r.most * READS - r.read {
+            return .Large { why: "with this one, over ${r.most * READS} bytes would be read from files, copies counted", hint: "name one file for all that show or play the same" }
+        }
+        r.read += s.len
+        if move (try std.sys.Fs.read_regular_bounded(real, s.len)) is .Ok(b) { bytes = std.bytes.Bytes.into_vec(move b) }
     }
     if bytes.is_empty() { return .Bytes { bytes } }
     // What a copy holds is there already, in a file or in the scene itself.

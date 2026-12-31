@@ -494,3 +494,21 @@ test "data that several assets hold counts once, whatever it is called" {
         assert r.raw("q", bm.pack.File { path: inline(picture(5), "image/x"), root: "" }, "") is .Same { .. }
     }
 }
+
+test "copies of one file are charged for what is read, before it is read" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bm-copies")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        for i in 0..10u64 { std.sys.Fs.write("$root/$i.png", Vec.filled(1000, 7u8))? }
+        let r = bmcli.library.Reader { most: 2000 }
+        let kinds: Vec<str> = []
+        for i in 0..10u64 {
+            kinds.push(match r.raw("a$i", bm.pack.File { path: "$root/$i.png", root: "" }, "") { .Bytes { .. } => "read", .Same { .. } => "same", .Large { .. } => "large", .Outside => "outside" })
+        }
+        // Twice what may be kept can be read, and no more, although only one of them is kept.
+        assert kinds == ["read", "same", "same", "same", "large", "large", "large", "large", "large", "large"]
+        // A name of a file that was read costs nothing.
+        assert r.raw("b", bm.pack.File { path: "$root/2.png", root: "" }, "") is .Same { .. }
+    }
+}
