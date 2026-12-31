@@ -9,7 +9,7 @@
 #   site/make.sh pictures    draws the clips and stills of the documentation whose scene has changed
 #   site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json SECOND   also takes in the film in both shapes, its captions from the lines of SCENE, and its stills at SECOND
 #
-# `BM` names the binary. The moving picture of the first screen comes from examples/site/hero.sh.
+# `BM` names the binary. The moving pictures of the start page come from examples/site/acts/build.sh.
 set -eu
 root="$(cd "$(dirname "$0")/.." && pwd)"
 path() { case "$1" in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac; }

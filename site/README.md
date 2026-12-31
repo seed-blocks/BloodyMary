@@ -6,7 +6,7 @@ The page is static and made with [Astro](https://astro.build). It loads nothing 
 site/make.sh                                        # builds everything into out/site
 site/make.sh pictures                                # draws the clips of the documentation whose scene has changed
 site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new film; its captions are the lines of SCENE, its still is second 81
-examples/site/hero.sh                               # draws the first screen and the paper again
+examples/site/acts/build.sh first                   # draws an act of the start page again; without a name all, with `sheet` the paper
 ```
 
 It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
@@ -15,6 +15,8 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 |---|---|
 | `src/pages`, `src/sections`, `src/styles`, `src/scripts` | the page |
 | `src/data/site.js` | names, links and facts of the page |
+| `src/scripts/strip.js`, `acts.js` | the scroll plays the acts: frames out of `public/acts`, decoded ahead, onto a canvas |
+| `src/data/acts.json` | how many frames an act has, when which words stand there, real lines of its scene. `build.sh` writes it |
 | `src/data/measured.json` | numbers from the README of the engine. `make.py` writes it |
 | `docs.py`, `src/docs`, `src/content` | the documentation at `/docs/`, with [Starlight](https://starlight.astro.build). Its text is `skills/bloodymary/references`: change it there. `docs.py` writes the pages, their Markdown and `index.json`, and stops the build when something in them does not hold |
 | `public/docs/media` | clips and stills for it, drawn by `bm`; `made.json` knows from which scenes |

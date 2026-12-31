@@ -328,7 +328,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 |---|---|---|
 | rigs and assets from the library or a file | `"use": ["lib:humanoid", {"from": "examples/studio/robot.json", "as": "my_"}]` | rigs |
 | your own rig, and an actor that uses it | `"rigs": [{"id": "pole", "bones": [{"id": "b", "length": 90, "angle": -90}], "slots": [{"id": "s", "bone": "b", "shape": {"type": "capsule", "width": 12, "color": "#264653"}}]}], "actors": [{"id": "pole", "rig": "pole", "layer": "main", "keys": [{"t": 0, "x": 300, "y": 400}]}]` | rigs |
-| attach one actor to another, so that it moves along | `"actors": [{"id": "ana", "cast": "woman", "layer": "main", "keys": [{"t": 0, "x": 300, "y": 600}]}, {"id": "cup", "prop": "cup", "layer": "main", "size": 40, "attach": {"actor": "ana", "bone": "head"}, "keys": [{"t": 0, "x": 0, "y": 0}]}]` | characters |
+| attach one actor to another, so that it moves along | `"actors": [{"id": "ana", "cast": "woman", "layer": "main", "keys": [{"t": 0, "x": 300, "y": 600}]}, {"id": "cup", "prop": "cup", "layer": "main", "attach": {"actor": "ana", "bone": "head"}, "keys": [{"t": 0, "x": 0, "y": 0}]}]` | characters |
 | a motion path that keys can follow | `"paths": [{"id": "arc", "d": "M200 400 C400 100 800 100 1000 400"}]` | basics |
 | an effect at a place or on an actor, for a limited time | `"effects": [{"id": "puff", "layer": "main", "start": 0, "duration": 40, "target": {"x": 640, "y": 400}, "kind": {"type": "smoke"}}]` | effects |
 | pictures, fonts and sounds: `image`, `font`, `audio`; fonts that need no file: `lib:round`, `lib:serif`, `lib:sans`, `lib:poster` | `"assets": [{"id": "title", "type": "font", "path": "lib:round"}]` | basics |

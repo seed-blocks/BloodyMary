@@ -160,18 +160,18 @@ def measured(readme):
 
 def policy(folder):
     """The content security policy: this site only, and of what stands inside the pages only what stands there now.
-    The documentation has its own, because its search and its copy button fetch files of the site."""
+    The documentation has its own, so that neither line grows too long with the hashes of the other."""
     pages = {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*.html"))}
     for name, page in pages.items():
         found = re.search(r"<[^>]+ (style|on\w+)=[^>]*>", page)
         assert not found, f"{name}: a style or a handler inside a tag needs unsafe-inline: {found[0][:120]}"
     headers = folder / "_headers"
     text = headers.read_text()
-    for word, mine, more in (("{policy}", [p for n, p in pages.items() if not n.startswith("docs/")], ""), ("{docs}", [p for n, p in pages.items() if n.startswith("docs/")], "; connect-src 'self'")):
+    for word, mine in (("{policy}", [p for n, p in pages.items() if not n.startswith("docs/")]), ("{docs}", [p for n, p in pages.items() if n.startswith("docs/")])):
         hashes = lambda found: "".join(f" 'sha256-{h}'" for h in sorted({base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() for s in found if s}))
         styles = hashes(s for p in mine for s in re.findall(r"<style[^>]*>(.*?)</style>", p, re.S))
         scripts = hashes(s for p in mine for kind, s in re.findall(r"<script([^>]*)>(.*?)</script>", p, re.S) if "ld+json" not in kind)
-        rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src 'self'{styles}; script-src 'self'{scripts}{more}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; connect-src 'self'; style-src 'self'{styles}; script-src 'self'{scripts}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         assert text.count(word) == 1
         text = text.replace(word, rule)
     long = [l[:60] for l in text.split("\n") if len(l) > 2000]
