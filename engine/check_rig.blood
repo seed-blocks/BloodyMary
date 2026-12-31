@@ -562,6 +562,7 @@ priv fn compile_rig(
             let view = bm.model.View { lo: n.angle(v.lo, there, "from"), hi: n.angle(v.hi, there, "to"), name }
             rig.slots[i].views.push(view)
         }
+        turns(mut n, s, rn, mut rig, i, here)
     }
     for i in 0..r.expressions.len() {
         let e = r.expressions[i]
@@ -585,6 +586,8 @@ priv fn compile_rig(
     if cuts > 32 { n.err(.OutOfRange, "$at/skins", "a rig can have 32 clips, not $cuts") }
     rig.iks = iks(mut n, r, mut rn, rig.bones, at)
     if r.roles is .Some(x) { rig.roles = roles(mut n, x, rn, "$at/roles") }
+    if r.face is .Some(x) { rig.face = face(mut n, r, x, rn, rig, "$at/face") }
+    if r.hands is .Some(x) { rig.hands = hands(mut n, x, rn, "$at/hands") }
     for i in 0..r.locks.len() {
         let l = r.locks[i]
         let here = "$at/locks/$i"
@@ -635,15 +638,18 @@ priv fn skins(mut n: Notes, r: bm.spec.Rig, scope: Scope, mut rn: RigNames, mut 
             if p.name.is_empty() || p.name.starts_with("@") {
                 n.err(.DuplicateId, "$here/name", "\"${p.name}\" cannot name an attachment")
             }
-            let .Some(slot) = n.find(rn.slots, p.slot, "slot", here, "slot") else { continue }
             let name = rn.attachments.intern(p.name)
-            if table.contains(part_key(slot, name)) {
-                n.err(.DuplicateId, "$here/name", "slot \"${p.slot}\" already has \"${p.name}\" in this skin")
+            for q in 0..p.also.len() + 1 {
+                let (id, field) = if q == 0 { (p.slot.clone(), "slot") } else { (p.also[q - 1].clone(), "also/${q - 1}") }
+                let .Some(slot) = n.find(rn.slots, id, "slot", here, field) else { continue }
+                if table.contains(part_key(slot, name)) {
+                    n.err(.DuplicateId, "$here/name", "slot \"$id\" already has \"${p.name}\" in this skin")
+                }
+                let bone = rig.slots[slot.to_u64()].bone
+                let shape = attachment(mut n, scope, rn, slot, bone, p.shape, "$here/shape")
+                table.insert(part_key(slot, name), rig.parts.len().to_u32())
+                rig.parts.push(bm.model.Part { slot, name, follow: p.follow_stretch, attachment: move shape })
             }
-            let bone = rig.slots[slot.to_u64()].bone
-            let shape = attachment(mut n, scope, rn, slot, bone, p.shape, "$here/shape")
-            table.insert(part_key(slot, name), rig.parts.len().to_u32())
-            rig.parts.push(bm.model.Part { slot, name, follow: p.follow_stretch, attachment: move shape })
         }
         rig.skins.push(bm.model.Skin { parts: move table })
     }

@@ -28,6 +28,18 @@ priv fn roles(mut n: Notes, r: bm.spec.Roles, rn: RigNames, at: str) -> Option<b
 
 const ROLES_HINT: str = "give the rig \"roles\": {\"hip\", \"spine\", \"chest\", \"head\": bones, \"hand_f\", \"hand_b\", \"foot_f\", \"foot_b\": ik chains}"
 
+priv fn aim(mut n: Notes, a: bm.spec.Aim, scope: Scope, at: str) {
+    if a.actor is .Some(id) {
+        let _ = n.find(scope.actors, id, "actor", at, "actor")
+        if a.x.is_some() || a.y.is_some() { n.err(.OutOfRange, at.clone(), "aim at an actor or at x and y, not both") }
+        return
+    }
+    if a.x is .Some(x) && a.y is .Some(y) {
+        let _ = n.coord(x, at, "x")
+        let _ = n.coord(y, at, "y")
+    } else { n.err(.OutOfRange, at.clone(), "an aim is {\"actor\"} or {\"x\", \"y\"}") }
+}
+
 /// Checks the values of one actor's actions.
 priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
     let last: i64 = 0
@@ -64,7 +76,11 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
                 if height is .Some(h) { let _ = n.len(h, here, "height") }
             }
             .Hit { force, .. } => { let _ = n.range(force, 0.0, 2.0, here, "force") }
+            .Count { n: most, .. } => { let _ = n.range(most.to_f64(), 1.0, 5.0, here, "n") }
             _ => {}
+        }
+        if bm.act.aim_of(a.actions[i]) is .Some(w) {
+            aim(mut n, w, scope, if a.actions[i] is .Throw { .. } { "$here/to" } else if a.actions[i] is .Lean { .. } { "$here/on" } else { "$here/at" })
         }
     }
 }
@@ -107,11 +123,36 @@ priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.mod
         }
     }
     if n.errors > 0 { return }
-    for i in 0..actors.len() {
-        if s.actors[i].actions.is_empty() { continue }
-        let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, "/actors/$i/actions")
-        lay(mut actors[i].channels, w.channels)
-        actors[i].freezes = w.freezes
-        actors[i].sneaks = w.sneaks
+    // Whom a gesture points at may still be acting out a move of its own, so those go a second time.
+    let own: Vec<Vec<bm.model.Channel>> = [a.channels.clone() for a in actors]
+    let placed: Vec<bm.act.Root> = [bm.act.Root.of(a, rigs[a.rig.to_u64()]) for a in actors]
+    for again in [false, true] {
+        for i in 0..actors.len() {
+            let list = s.actors[i].actions
+            if list.is_empty() || (again && !bm.act.aims(list)) { continue }
+            let clean = own[i].clone()
+            actors[i].channels = clean
+            let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], list, s.actors[i].settle, placed, scope.actors.index, i.to_u32() * 977 + 11, "/actors/$i/actions")
+            lay(mut actors[i].channels, w.channels)
+            actors[i].freezes = w.freezes
+            actors[i].sneaks = w.sneaks
+        }
+        if n.errors > 0 { return }
+        if !again { for i in 0..actors.len() { placed[i] = bm.act.Root.of(actors[i], rigs[actors[i].rig.to_u64()]) } }
     }
+}
+
+/// Where a mood bends the back or the knees on purpose, so that nobody calls it a fault.
+priv fn bent_by_mood(a: bm.model.Actor) -> Vec<bm.model.Span> {
+    let out: Vec<bm.model.Span> = []
+    for c in a.channels {
+        // Tired, sad, angry, scared and sneaky.
+        if !(c.prop is .Mood) || !(c.target is 1 | 2 | 4 | 5 | 6) { continue }
+        for i in 0..c.keys.len() {
+            let last = i + 1 == c.keys.len()
+            let most: f64 = if last { c.keys[i].v } else { bm.num.max(c.keys[i].v, c.keys[i + 1].v) }
+            if most > 0.3 { out.push(bm.model.Span { start: c.keys[i].t, end: if last { 1.0e6 } else { 0.0 + c.keys[i + 1].t } }) }
+        }
+    }
+    out
 }

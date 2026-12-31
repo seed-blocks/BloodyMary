@@ -34,7 +34,8 @@ priv struct Hold { x: f64, y: f64, turn: f64 }
 
 /// What walks through the ticks in `prepare`: the springs of each actor, and their tracks so far.
 /// `on` is false for a look at a single tick, which reads the finished tracks.
-priv struct Walk { on: bool, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>> }
+/// A `bare` look is at the pose alone, without gaze, contacts, springs and face.
+priv struct Walk { on: bool, bare: bool = false, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>> }
 
 priv fn Walk.none() -> Walk { Walk { on: false, chains: [], tracks: [] } }
 
@@ -92,6 +93,8 @@ pub struct Actor {
     iks: Vec<Ik>
     /// Slot indexes from back to front.
     order: Vec<u32>
+    /// The slots that are moved or shaped beyond what their bones do.
+    marks: Vec<bm.face.Mark> = []
     /// In canvas space, before the camera.
     bounds: bm.camera.Box
 }
@@ -114,7 +117,7 @@ pub fn Frame.new() -> Frame {
 
 // ---- prepare ----
 
-priv fn part_box(a: bm.model.Attachment) -> bm.camera.Box {
+pub fn part_box(a: bm.model.Attachment) -> bm.camera.Box {
     let out = bm.camera.Box.empty()
     match a {
         .Shape { tf, parts } => {
@@ -331,6 +334,8 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         }
         // The space belongs to the position, so it comes whole with the first one, however faint its clip.
         .IkSpace => { if w >= 0.5 || s.iks[i].first { s.iks[i].local = v >= 0.5 } }
+        // These are read where the face is made.
+        .Feeling | .Mood | .Gaze | .GazeX | .GazeY | .GazeHead | .Alive => {}
         .CameraX | .CameraY | .CameraSpan | .CameraAngle => {}
     }
 }
@@ -507,8 +512,15 @@ priv fn evaluate(
     }
 
     let frames: Vec<bm.pose.Frame> = Vec.with_capacity(rig.bones.len())
+    let fps = p.model.fps.to_f64()
+    let mind = bm.face.mind(a, rig, index, t, fps)
+    if mind is .Some(m) { bm.face.bear(rig, m, t, fps, mut s.bones) }
     bm.pose.forward(rig, data.held, s.bones, world, mut frames)
-    if !p.holds.is_empty() && !a.contacts.is_empty() { pin(p, index, tick, world, basis, done, mut s.iks) }
+    if !w.bare && mind.is_some() && bm.face.gazes(a) {
+        bm.face.follow(p, a, rig, t, tick, world, frames, mut s.bones)
+        bm.pose.forward(rig, data.held, s.bones, world, mut frames)
+    }
+    if !w.bare && !p.holds.is_empty() && !a.contacts.is_empty() { pin(p, index, tick, world, basis, done, mut s.iks) }
     let back = world.invert()
     for k in data.iks {
         let i = k.to_u64()
@@ -532,7 +544,7 @@ priv fn evaluate(
         bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
     }
     bm.pose.connect(rig, data.held, s.bones, world, mut frames)
-    if !rig.springs.is_empty() { swing(p, index, tick, world, basis, s.visible >= 0.5, mut s.bones, mut frames, mut w) }
+    if !w.bare && !rig.springs.is_empty() { swing(p, index, tick, world, basis, s.visible >= 0.5, mut s.bones, mut frames, mut w) }
     for i in 0..s.iks.len() {
         let g = s.iks[i]
         if !(g.pull() > 0.0) { continue }
@@ -544,6 +556,7 @@ priv fn evaluate(
     }
 
     let skins = s.skins.to_u32()
+    let marks: Vec<bm.face.Mark> = []
     for i in 0..rig.slots.len() {
         let expression: Option<view bm.model.Expression> = if face >= 0 {
             rig.expressions.get_view(face.to_u64())
@@ -552,13 +565,24 @@ priv fn evaluate(
         let (name, faced) = choose(s.names[i].to_u32(), rig.slots[i], i.to_u32(), expression, yaw)
         s.slots[i].part = lookup(rig, skins, i.to_u32(), name)
         s.slots[i].faced = faced
+        if !rig.slots[i].turns.is_empty() && name == rig.slots[i].name {
+            let (from, to, k) = bm.face.between(rig.slots[i], yaw)
+            let part = lookup(rig, skins, i.to_u32(), from)
+            let next = lookup(rig, skins, i.to_u32(), to)
+            s.slots[i].part = part
+            s.slots[i].faced = true
+            let tf = if bm.num.wrap_pi(yaw) < 0.0 { svg.tf_scale(-1.0, 1.0) } else { svg.tf_identity() }
+            let mix: Vec<bm.face.Share> = if k > 0.0 && part >= 0 && next >= 0 { [bm.face.Share { base: part.to_u32(), to: next.to_u32(), w: k }] } else { [] }
+            marks.push(bm.face.Mark { slot: i.to_u32(), tf, mix })
+        }
     }
+    if mind is .Some(m) && !w.bare { bm.face.express(p, a, rig, data.boxes, m, skins, t, tick, world, frames, s.slots, mut marks) }
     let order: Vec<u32> = [i.to_u32() for i in 0..rig.slots.len()]
     let slots = s.slots
     order.sort_by { x, y => before(rig, slots, frames, x.to_u64(), y.to_u64()) }
     let out = Actor {
         visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
-        expression: face, bones: frames, slots, iks: s.iks, order, bounds: bm.camera.Box.empty(),
+        expression: face, bones: frames, slots, iks: s.iks, order, marks, bounds: bm.camera.Box.empty(),
     }
     out.bounds = bounds(rig, data, out, p.model.images)
     out
@@ -810,7 +834,7 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.
             .Shape { .. } | .Sprite { .. } | .Brush { .. } => {
                 let b = data.boxes[n]
                 if !b.valid { continue }
-                let tf = svg.tf_mul(a.world, part_plane(rig, f, i, n, a.slots[i].faced))
+                let tf = svg.tf_mul(a.world, a.marked(i, part_plane(rig, f, i, n, a.slots[i].faced)))
                 for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
                     let q = tf.apply(x, y)
                     out = out.add(q.x, q.y, 0.0)
@@ -874,6 +898,41 @@ priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.
         }
     }
     out
+}
+
+/// The mark on a slot, by its index in `marks`.
+pub fn Actor.mark(a: Actor, slot: u64) -> Option<u64> { a.marks.find_index { m => m.slot.to_u64() == slot } }
+
+/// The plane of a slot with its mark on it.
+pub fn Actor.marked(a: Actor, slot: u64, plane: svg.Transform) -> svg.Transform {
+    match a.mark(slot) {
+        .Some(k) => svg.tf_mul(plane, a.marks[k].tf),
+        .None => plane,
+    }
+}
+
+/// The middle of an actor's head at `t` on the canvas, before it looks at anything itself.
+pub fn head_of(p: Prepared, actor: u64, t: f64) -> bm.num.Vec2 {
+    let line: Vec<u64> = [actor]
+    while p.model.actors[line[line.len() - 1]].attach is .Some(j) { line.push(j.actor.to_u64()) }
+    let done: Vec<Actor> = [blank() for _ in p.model.actors]
+    let scratch = bm.pose.Scratch.new()
+    let bare = Walk { bare: true, ..Walk.none() }
+    line.reverse()
+    for i in line {
+        let a = evaluate(p, i, t, done, mut scratch, mut bare)
+        done[i] = move a
+    }
+    let rig = p.model.rigs[p.model.actors[actor].rig.to_u64()]
+    let a = done[actor]
+    if rig.face is .Some(f) { return bm.face.centre(rig, f, a.bones, a.world) }
+    if rig.roles is .Some(r) {
+        let f = a.bones[r.head.to_u64()]
+        let (s, e) = (bm.pose.project(rig, f.start), bm.pose.project(rig, f.tip))
+        let c = a.world.apply((s.x + e.x) / 2.0, (s.y + e.y) / 2.0)
+        return bm.num.vec2(c.x, c.y)
+    }
+    if a.bounds.valid { bm.num.vec2((a.bounds.x0 + a.bounds.x1) / 2.0, (a.bounds.y0 + a.bounds.y1) / 2.0) } else { bm.num.vec2(a.world.e, a.world.f) }
 }
 
 /// The drawing plane of part `n` on slot `i`, stretched with its bone when it follows.
