@@ -102,14 +102,60 @@ priv fn soft(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, count: u
     out
 }
 
-/// The starts of the last few gaze keys at `t`, the oldest first. A gaze that is cut short is left from where it was.
-priv fn looks(a: bm.model.Actor, t: f64) -> Vec<f64> {
+/// The starts of the last few looks at `t`, the oldest first. A gaze that is cut short is left from where it was.
+priv fn looks(a: bm.model.Actor, rig: bm.model.Rig, t: f64) -> Vec<f64> {
+    let own: Vec<f64> = []
     for c in a.channels {
         if !(c.prop is .Gaze) { continue }
         let n = bm.channel.upto(c.keys, t)
-        return [0.0 + c.keys[k].t for k in (if n > 4 { n - 4 } else { 0 })..n]
+        own = [0.0 + c.keys[k].t for k in (if n > 4 { n - 4 } else { 0 })..n]
     }
-    []
+    let all: Vec<f64> = []
+    for p in a.plays {
+        let clip = rig.clips[p.clip.to_u64()]
+        for c in clip.channels { if c.prop is .Gaze { turns_of(p, clip.duration, c, t, mut all) } }
+    }
+    if all.is_empty() { return own }
+    all.append_copy(own)
+    all.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    // A clip that goes round, or one behind another, often looks where the eyes are already.
+    let out: Vec<f64> = []
+    for x in all {
+        if !out.is_empty() {
+            let was = out[out.len() - 1]
+            if x == was || same_look(a, rig, was, x) { continue }
+        }
+        out.push(x)
+    }
+    if out.len() > 4 { [out[k] for k in out.len() - 4..out.len()] } else { out }
+}
+
+/// When a clip that plays has last changed the gaze, and when it begins and ends to count.
+priv fn turns_of(p: bm.model.Play, duration: f64, c: bm.model.Channel, t: f64, mut out: Vec<f64>) {
+    let start: f64 = p.start
+    let end: f64 = p.end
+    // A stepped value of a clip counts from half its weight on.
+    for x in [start, start + 0.5 * p.fade_in, start + p.fade_in, end - p.fade_out, end - 0.5 * p.fade_out, end] { if x >= start && x <= t { out.push(x) } }
+    if !(p.speed > 0.0) || t < start { return }
+    let raw = (bm.num.min(t, end) - start) * p.speed
+    let round = if p.mode is .Loop { (raw / duration).floor() } else { 0.0 }
+    if p.mode is .Once && start + duration / p.speed <= t { out.push(start + duration / p.speed) }
+    let left: u64 = 4
+    while round >= 0.0 && left > 0 {
+        let k = c.keys.len()
+        while k > 0 && left > 0 {
+            k -= 1
+            let at = round * duration + c.keys[k].t
+            if c.keys[k].t < duration && at <= raw { out.push(start + at / p.speed); left -= 1 }
+        }
+        if c.keys[0].t >= duration { return }
+        round -= 1.0
+    }
+}
+
+priv fn same_look(a: bm.model.Actor, rig: bm.model.Rig, x: f64, y: f64) -> bool {
+    for prop in [bm.model.Prop.Gaze, .GazeX, .GazeY, .GazeHead] { if reads(a, rig, prop, x) != reads(a, rig, prop, y) { return false } }
+    true
 }
 
 /// 0 open to 1 closed, `e` ticks after a blink starts, at `k` ticks for each at 24 a second.
@@ -134,7 +180,7 @@ priv fn blink_at(i: f64, seed: u32, fps: f64) -> f64 {
 }
 
 /// How far the lids are shut by blinking at `t`.
-priv fn blinking(a: bm.model.Actor, seed: u32, t: f64, fps: f64) -> f64 {
+priv fn blinking(a: bm.model.Actor, rig: bm.model.Rig, seed: u32, t: f64, fps: f64) -> f64 {
     let k = fps / 24.0
     let out: f64 = 0.0
     let window = (t / (3.1 * fps)).floor()
@@ -145,7 +191,7 @@ priv fn blinking(a: bm.model.Actor, seed: u32, t: f64, fps: f64) -> f64 {
         if bm.brush.rand(i.to_u32(), 2, seed) < 0.18 { out = bm.num.max(out, wink(a, at + 9.0 * k, t, k)) }
     }
     // The eyes blink as they leap to something new, and faster.
-    let turns = looks(a, t)
+    let turns = looks(a, rig, t)
     if turns.len() > 1 { let from = turns[turns.len() - 1]; out = bm.num.max(out, 0.9 * wink(a, from - 0.5 * k, t, 0.75 * k)) }
     out
 }
@@ -187,7 +233,7 @@ pub fn mind(a: bm.model.Actor, rig: bm.model.Rig, index: u64, t: f64, fps: f64) 
         let seed = 101 + index.to_u32() * 37
         // Wide or fixed eyes stay open.
         let stare = bm.num.unit(1.4 * bm.num.max(m.eyes[FEAR], m.eyes[SURPRISE]))
-        m.blink = blinking(a, seed, t, fps) * (1.0 - 0.6 * stare)
+        m.blink = blinking(a, rig, seed, t, fps) * (1.0 - 0.6 * stare)
         m.dart = darts(seed, t, fps)
     }
     if has(a, rig, .Feeling) {
@@ -267,21 +313,19 @@ pub fn bear(rig: bm.model.Rig, m: Mind, t: f64, fps: f64, mut bones: Vec<bm.pose
 
 // ---- the gaze ----
 
-priv fn reads(a: bm.model.Actor, prop: bm.model.Prop, t: f64) -> f64 {
-    for c in a.channels { if c.prop == prop { return bm.channel.sample(c, t) ?? 0.0 } }
-    0.0
-}
+/// What holds from tick `t` on. A tick worked out from the pace of a clip may be a hair early.
+priv fn reads(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, t: f64) -> f64 { bm.act.below(a, rig, prop, 0, t + 0.000001, 0.0) ?? 0.0 }
 
 /// Whether the actor ever looks at something.
-pub fn gazes(a: bm.model.Actor) -> bool { a.channels.any { c => c.prop is .Gaze } }
+pub fn gazes(a: bm.model.Actor, rig: bm.model.Rig) -> bool { has(a, rig, .Gaze) }
 
 /// The goal of the gaze key that starts at `from`, for the tick `now` of the scene.
-priv fn goal(p: bm.eval.Prepared, a: bm.model.Actor, from: f64, now: f64) -> Look {
-    let kind = reads(a, .Gaze, from)
-    let head = if kind == bm.model.GAZE_NONE { 0.0 } else { reads(a, .GazeHead, from) }
+priv fn goal(p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, from: f64, now: f64) -> Look {
+    let kind = reads(a, rig, .Gaze, from)
+    let head = if kind == bm.model.GAZE_NONE { 0.0 } else { reads(a, rig, .GazeHead, from) }
     if kind == bm.model.GAZE_CAMERA { return Look { to: .None, camera: true, head } }
-    if kind == bm.model.GAZE_PLACE { return Look { to: .Some(bm.num.vec2(reads(a, .GazeX, from), reads(a, .GazeY, from))), camera: false, head } }
-    if kind == bm.model.GAZE_ACTOR { return Look { to: .Some(bm.eval.head_of(p, reads(a, .GazeX, from).to_u64(), now)), camera: false, head } }
+    if kind == bm.model.GAZE_PLACE { return Look { to: .Some(bm.num.vec2(reads(a, rig, .GazeX, from), reads(a, rig, .GazeY, from))), camera: false, head } }
+    if kind == bm.model.GAZE_ACTOR { return Look { to: .Some(bm.eval.head_of(p, reads(a, rig, .GazeX, from).to_u64(), now)), camera: false, head } }
     Look { to: .None, camera: false, head: 0.0 }
 }
 
@@ -307,7 +351,7 @@ pub fn follow(
 ) {
     let .Some(f) = rig.face else { return }
     let .Some(r) = rig.roles else { return }
-    let turns = looks(a, t)
+    let turns = looks(a, rig, t)
     if turns.is_empty() { return }
     let .Some(back) = world.invert() else { return }
     let k = p.model.fps.to_f64() / 24.0
@@ -315,7 +359,7 @@ pub fn follow(
     let own = bones[f.bone.to_u64()].yaw
     let (yaw, nod, bow) = (0.0f64, 0.0f64, 0.0f64)
     for from in turns {
-        let l = goal(p, a, from, now)
+        let l = goal(p, a, rig, from, now)
         let (y, n) = turned(l, eye, back, own)
         // Someone who looks from the first tick on has looked there all along.
         let e = if from <= 0.0 { 1000.0 } else { (t - from) / k }
@@ -524,8 +568,8 @@ priv fn eyes(
     let idle = bm.num.vec2(m.dart.x * room.x, (m.dart.y + droop) * room.y)
     let plane = svg.tf_mul(world, bone.plane(rig, false))
     let out = idle
-    for from in looks(a, t) {
-        let there = toward(goal(p, a, from, now), plane, c, room, m.dart, idle)
+    for from in looks(a, rig, t) {
+        let there = toward(goal(p, a, rig, from, now), plane, c, room, m.dart, idle)
         let w = if from <= 0.0 { 1.0 } else { bm.num.smooth((t - from) * 24.0 / p.model.fps.to_f64() / 2.5) }
         out = out.lerp(there, w)
     }
