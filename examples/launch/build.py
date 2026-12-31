@@ -18,7 +18,7 @@ WALK = 452                 # the bad take
 KNEE, FOOT = 520, 562      # what the critique says about it
 GOOD = 604                 # the same framing, the good take
 SIDE = 648                 # both at the same step
-OLD = 720
+OLD = 712
 CHASE = 768
 DUCK = 846                 # the blow of the shadow goes over her
 BLOW = 858
@@ -44,7 +44,7 @@ LINES = [  # id, tick, words, whose mouth
     ("bm2", 306, "B M.", "mary_page"),
     ("bm3", 350, "B M!", "mary_page"),
     ("better", SIDE + 14, "Better.", "mary_good"),
-    ("grudge", OLD + 4, "Old takes hold grudges.", None),
+    ("grudge", OLD - 3, "Old takes hold grudges.", None),
     ("long", FACE + 6, "Long first day.", "mary_ride"),
     ("file", SOLID + 48, "One text file.", "mary_top"),
     ("badwalk", SOLID + 112, "One bad walk.", "mary_top"),
@@ -215,7 +215,7 @@ def film():
     gx = lambda t: 1480 + 10.3 * (t - GOOD + 30) - 20  # where she is while she walks
     shot(SIDE, zoom=1.5, track={"actor": "mary_good", "x": -210, "y": -255, "lag": 0})
     say("better", "Better.", 190, OLD - 1, PAPER, 110, 250)
-    stop = SIDE + 56
+    stop = SIDE + 48
     mary("old", SIDE, OLD + 32, [
         {"t": SIDE, "x": gx(SIDE) - 330, "y": Y, "scale": S, "ease": "linear", "face": {"focus": 0, "anger": 0}}, {"t": stop, "x": gx(stop) - 330, "ease": "out"}, {"t": stop + 10, "x": gx(stop) - 290},
         {"t": OLD + 6, "gaze": {"x": 4000, "y": 500}, "face": {"anger": 0}}, {"t": OLD + 18, "face": {"anger": 0.8}}], rig="old",
@@ -266,12 +266,12 @@ def film():
     v = 50.2
     at = lambda t: 7716 + v * (t - RIDE)  # where the croup of the horse is
     actors.append(show({"id": "horse", "rig": "pale", "layer": "stage", "keys": [{"t": RIDE - 60, "x": 5550, "y": Y, "scale": 2.1, "opacity": 0}, {"t": RIDE - 18, "opacity": 0}, {"t": RIDE - 14, "opacity": 1}],
-                        "actions": [{"type": "move", "start": RIDE - 60, "to": 65000, "style": "gallop", "speed": 0.8}, {"type": "jump", "start": LEAP, "to_x": 20300, "height": 430, "duration": 76}]}, RIDE - 60, SOLID))
+                        "actions": [{"type": "move", "start": RIDE - 60, "to": 65000, "style": "gallop", "speed": 0.8}, {"type": "jump", "start": LEAP + 1, "to_x": 20300, "height": 430, "duration": 76}]}, RIDE - 60, SOLID))
     actors.append(show({"id": "moonball", "rig": "moonball", "layer": "stage", "keys": [
-        {"t": HORSE + 6, "x": at(HORSE + 6), "ease": "linear"}, {"t": HORSE + 6, "y": -250, "ease": "bounce"}, {"t": HORSE + 30, "y": 568}, {"t": RIDE - 8, "x": at(RIDE - 8)},
+        {"t": HORSE + 6, "x": at(HORSE + 6), "ease": "linear"}, {"t": HORSE + 6, "y": -250, "ease": "bounce"}, {"t": HORSE + 24, "y": 568}, {"t": RIDE - 8, "x": at(RIDE - 8)},
         {"t": RIDE - 32, "ease": "inout", "slots": {"ball": {"morph": {"to": "horse"}}}}, {"t": RIDE - 18, "slots": {"ball": {"morph": {"at": 1}}}, "opacity": 1}, {"t": RIDE - 10, "opacity": 0}]}, HORSE + 6, RIDE - 8))
     code("horse", '"to": "horse"', RIDE - 32, RIDE - 1)
-    sound(HORSE + 7, "chime", volume=0.7)
+    sound(HORSE + 15, "chime", volume=0.7)
     sound(RIDE - 32, "magic", length=26, volume=0.8)
     mary("mary_ride", RIDE, SOLID, [
         {"t": RIDE, "x": 0, "y": 225, "scale": S, "face": {"fear": 0.8, "joy": 0, "smirk": 0}, "gaze": {}, "bones": {"spine": {"angle": -66}, "chest": {"angle": 6}, "thigh_l": {"angle": 32}, "shin_l": {"angle": 84}},
