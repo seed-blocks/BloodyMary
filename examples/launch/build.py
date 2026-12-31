@@ -363,7 +363,7 @@ def film():
         "voice": {"provider": "vois", "voice": "premium/ada", "engine": "fast", "language": "English"},
         "lines": [{"id": id, "text": words, "start": t, **({"actor": who} if who else {})} for id, t, words, who in LINES],
         "beats": {"night": IRIS, "flight": CHASE, "ink": rise, "ride": RIDE, "aside": FACE, "over_the_moon": CUT, "claim": SOLID + 40, "blank": PAGE},
-        "audio": {"volume": 0.77, "auto": True, "auto_volume": 0.8, "room": 0.4,
+        "audio": {"auto": True, "auto_volume": 0.8, "room": 0.4,
                   "tracks": [{"id": "stroll_bad", "asset": "stroll", "start": WALK, "duration": KNEE - WALK, "volume": 0.5, "fade_out": 2},
                              {"id": "stroll_good", "asset": "stroll", "start": GOOD, "duration": OLD - GOOD, "volume": 0.4, "fade_out": 4, "duck": {"under": "lines", "amount": 0.75}}],
                   "music": {"mood": "heroic", "key": "D minor", "tempo": 150, "start": CHASE, "duration": PAGE - CHASE + 10, "volume": 0.75, "fade_out": 14},
