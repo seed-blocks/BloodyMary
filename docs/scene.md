@@ -574,7 +574,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 
 ## Sound
 
-`audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with no sample over -1 dBFS. `examples/sound.json` shows all of it.
+`audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with true peaks of -2 dBTP, so that the encoded sound of a video stays under -1 dBTP. `audio.volume` turns the finished mix down, peaks and all; over 1 it presses the mix harder against that ceiling, which then goes down to -3. `examples/sound.json` shows all of it.
 
 ```json
 "assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
