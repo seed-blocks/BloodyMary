@@ -627,7 +627,8 @@ fn Stage.enter(mut s: Stage, first: Pose, next: Pose, t: f64, again: bool) {
     }
 }
 
-pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze> }
+/// `moments` are the starts and ends of actions.
+pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze>, moments: Vec<bm.act.Moment> }
 
 /// Whether an action can go on top of a trip, since it only takes the head and the tail.
 fn on_top(a: bm.spec.Action) -> bool { a is .Look { .. } | .Bark { .. } | .Howl { .. } | .Sniff { .. } }
@@ -637,7 +638,7 @@ pub fn write(
     mut n: bm.check.Notes, scene: bm.spec.Scene, actors: Vec<bm.model.Actor>, index: u64, rigs: Vec<bm.model.Rig>,
     names: Map<str, u32>, settle: bool, mut planned: f64, at: str,
 ) -> Written {
-    let out = Written { channels: [], freezes: [] }
+    let out = Written { channels: [], freezes: [], moments: [] }
     let a = actors[index]
     let rig = rigs[a.rig.to_u64()]
     let list = scene.actors[index].actions
@@ -656,11 +657,9 @@ pub fn write(
         }
     }
     let last = bm.num.min(scene.duration.to_f64(), MAX_TICKS)
-    planned += last
-    if planned > bm.act.MAX_SCENE {
-        n.err(.OutOfRange, at.clone(), "the actions of the scene take more than ${bm.act.MAX_SCENE} ticks together", "act with fewer actors, or in a shorter scene")
-        return out
-    }
+    // One that settles moves to the end of the scene. The others are counted action by action.
+    let (own, others) = (0.0f64, planned)
+    if settle && !bm.act.charge(mut own, others, last, mut n, at) { return out }
     let (t, ends, begun) = (0.0f64, 0.0f64, false)
     let i: u64 = 0
     while i < list.len() {
@@ -698,6 +697,7 @@ pub fn write(
             // It gets up, sits down or lands by itself.
             let run = s.begin([before], [0], t, NEVER, rig, actors, rigs, names)
             let end = t + run.length(t)
+            if !settle && !bm.act.charge(mut own, others, run.length(t), mut n, "$at/$i") { return out }
             let (p0, p1) = (s.pose_of(run, t), s.pose_of(run, t + 1.0))
             s.enter(p0, p1, t, begun)
             while t < end && t <= last {
@@ -728,6 +728,15 @@ pub fn write(
             return out
         }
         ends = t + run.length(t)
+        if !settle && !bm.act.charge(mut own, others, run.length(t), mut n, "$at/$i") { return out }
+        let from = t
+        for k in 0..moves.len() {
+            // Trips that go on from one another share a run, and one begins where the last ends.
+            let to = if run is .Trip(p) && k + 1 < moves.len() && k < p.legs.len() { bm.num.min(ends, from + p.legs[k].ramp + p.legs[k].cruise) } else { ends }
+            out.moments.push(bm.act.Moment { action: moves[k], phase: "start", at: from.round() })
+            out.moments.push(bm.act.Moment { action: moves[k], phase: "end", at: to.round() })
+            from = to
+        }
         if list[i] is .Move { .. } {
             // Those on top are known from the start of the trip. One that comes after its end is an action of its own.
             let k = i + 1
@@ -736,6 +745,8 @@ pub fn write(
                 if on_top(list[k]) && d.start is .Some(v) {
                     if v.to_f64() >= ends { break }
                     let o = s.score(list[k], v.to_f64(), rig, actors, rigs, names)
+                    out.moments.push(bm.act.Moment { action: k, phase: "start", at: o.start.round() })
+                    out.moments.push(bm.act.Moment { action: k, phase: "end", at: o.end.round() })
                     s.overs.push(o)
                 }
                 k += 1
@@ -753,6 +764,7 @@ pub fn write(
         s.leave(run, t)
         i = j
     }
+    planned += own
     if begun && settle {
         // An animal that has nothing to do still breathes.
         let h = s.waits(t)
