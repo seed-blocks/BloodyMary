@@ -46,7 +46,7 @@ priv struct Hold { x: f64, y: f64, turn: f64 }
 /// `on` is false for a look at a single tick, which reads the finished tracks.
 /// A `bare` look is at the pose alone, without gaze, contacts, springs and face.
 /// With `aim` it only finds the `turn` that the gaze wants.
-priv struct Walk { on: bool, bare: bool = false, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>>, aim: bool = false, turn: bm.face.Turn = bm.face.Turn {} }
+priv struct Walk { on: bool, bare: bool = false, tracking: bool = false, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>>, aim: bool = false, turn: bm.face.Turn = bm.face.Turn {} }
 
 priv fn Walk.none() -> Walk { Walk { on: false, chains: [], tracks: [] } }
 
@@ -304,24 +304,32 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     p
 }
 
+/// The cost check and the camera use the same set, including shared parents and contact targets once.
+pub fn tracked(m: bm.model.Model, k: bm.model.Track) -> Vec<bool> {
+    let marks = Vec.filled(m.actors.len(), false)
+    mark(m, k.target.actor.to_u64(), mut marks)
+    if k.other >= 0 { mark(m, k.other.to_u64(), mut marks) }
+    marks
+}
+
 /// Walks the actor of one shot, from its cut to the next one and no further either way.
 priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) {
     let .Some(k) = s.track else { return ([], []) }
     let gaps: Vec<bm.num.Vec2> = []
     let places: Vec<bm.num.Vec2> = []
+    let marks = tracked(p.model, k)
     let a = k.target.actor.to_u64()
     let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
     let l = p.model.layers[root_layer(p.model, a.to_u32()).to_u64()]
     let (w, h) = (p.model.width.to_f64() / 2.0, p.model.height.to_f64() / 2.0)
     for i in 0..bm.num.max(1.0, bm.num.min(s.end, p.model.duration.to_f64()) - s.start).to_u64() {
-        one(p, a, s.start + i.to_f64(), mut scratch)
+        some(p, s.start + i.to_f64(), marks, mut scratch, true)
         let q = place_of(rig, scratch[a], k.target.bone, k.target.slot, k.target.name)
         let (x, y) = (q.e, q.f)
         if k.other >= 0 {
             // The other one counts by where it stands, at the height of the first.
             let b = k.other.to_u64()
             let from = scratch[a].world.e
-            one(p, b, s.start + i.to_f64(), mut scratch)
             let gap = scratch[b].world.e - from
             x = from + gap / 2.0
             gaps.push(bm.num.vec2(bm.num.abs(gap), 0.0))
@@ -843,6 +851,8 @@ priv fn evaluate(
     }
     bm.pose.connect(rig, data.held, s.bones, world, mut frames)
     if !w.bare && !rig.springs.is_empty() { swing(p, index, tick, world, basis, s.visible >= 0.5, mut s.bones, mut frames, mut w) }
+    // Sockets and contacts need the skin and final pose, not any artwork or deformed mesh.
+    if w.tracking { return Actor { world, basis, scale, skins: s.skins.to_u32(), bones: frames, ..blank() } }
     for i in 0..s.iks.len() {
         let g = s.iks[i]
         if !(g.pull() > 0.0) { continue }
@@ -1494,9 +1504,10 @@ pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
     some(p, t, Vec.filled(p.model.actors.len(), true), mut out)
 }
 
-priv fn some(p: Prepared, t: f64, marks: Vec<bool>, mut out: Vec<Actor>) {
+priv fn some(p: Prepared, t: f64, marks: Vec<bool>, mut out: Vec<Actor>, tracking: bool = false) {
     let scratch = bm.pose.Scratch.new()
     let look = Walk.none()
+    look.tracking = tracking
     if out.len() != p.model.actors.len() {
         out.clear()
         for _ in p.model.actors { out.push(blank()) }
