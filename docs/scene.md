@@ -113,6 +113,10 @@ A slot can turn its `shape` into any other of its shapes, or a text at rest into
 
 `delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot.
 
+### Mattes
+
+`"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own.
+
 ### Moving text
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.

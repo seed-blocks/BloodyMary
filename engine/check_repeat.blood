@@ -28,6 +28,45 @@ pub fn Notes.copies(mut n: Notes, r: Option<bm.spec.Repeat>, at: str) -> Vec<bm.
     bm.repeat.copies(k)
 }
 
+/// The thing that `m` names, out of `names`, for thing `own` of the same kind.
+pub fn Notes.matte(mut n: Notes, m: Option<bm.spec.Matte>, names: Names, own: u64, what: str, at: str) -> Option<bm.model.Matte> {
+    let .Some(k) = m else { return .None }
+    let .Some(by) = n.find(names, k.by, what, "$at/matte", "by") else { return .None }
+    if by.to_u64() == own {
+        n.err(.Cycle, "$at/matte/by", "a $what cannot be its own matte")
+        return .None
+    }
+    .Some(bm.model.Matte { by, mode: k.mode })
+}
+
+pub fn Notes.chain(mut n: Notes, move at: str) {
+    n.err(.Cycle, at, "a matte cannot have a matte of its own", "put the two masks into one thing, or mask the layer around it")
+}
+
+priv fn actor_mattes(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, order: Vec<u32>,
+) {
+    for i in 0..actors.len() {
+        actors[i].matte = n.matte(s.actors[i].matte, scope.actors, i, "actor", "/actors/$i")
+        if actors[i].matte is .Some(m) { actors[m.by.to_u64()].hidden = true }
+    }
+    // What is tucked into a matte is drawn with it, and must not lead back to it.
+    let part = [a.hidden for a in actors]
+    for o in order {
+        let i = o.to_u64()
+        if actors[i].attach is .Some(j) && j.under >= 0 && part[j.actor.to_u64()] { part[i] = true }
+        if part[i] && actors[i].matte.is_some() { n.chain("/actors/$i/matte") }
+    }
+}
+
+priv fn layer_mattes(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut layers: Vec<bm.model.Layer>) {
+    for i in 0..layers.len() {
+        layers[i].matte = n.matte(s.layers[i].matte, scope.layers, i, "layer", "/layers/$i")
+        if layers[i].matte is .Some(m) { layers[m.by.to_u64()].hidden = true }
+    }
+    for i in 0..layers.len() { if layers[i].hidden && layers[i].matte.is_some() { n.chain("/layers/$i/matte") } }
+}
+
 /// About how many path commands a part takes to draw.
 priv fn weight(a: bm.model.Attachment) -> f64 {
     match a {
@@ -59,8 +98,15 @@ priv fn poses(list: Vec<bm.model.Copy>) -> f64 {
     sum
 }
 
+priv fn Notes.crowd(mut n: Notes, move at: str, steps: f64) {
+    n.err(.OutOfRange, at, "with its copies the scene takes about ${(steps / 1000000.0).ceil()} million drawing steps a frame",
+        "use fewer copies, simpler shapes, or a delay that whole rows share")
+}
+
 /// Refuses copies that together take too long to draw. A scene without copies is not looked at.
-priv fn check_crowds(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>) {
+priv fn check_crowds(
+    mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>, layers: Vec<bm.model.Layer>,
+) {
     let any = false
     for a in actors { any = any || !a.repeat.is_empty() }
     for r in rigs { for s in r.slots { any = any || !s.repeat.is_empty() } }
@@ -73,6 +119,9 @@ priv fn check_crowds(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>,
         for i in 0..r.slots.len() {
             let list = r.slots[i].repeat
             sum += most[i] * bm.num.max(1.0, list.len().to_f64()) + poses(list) * r.bones.len().to_f64() * 4.0
+            if r.slots[i].matte is .Some(m) {
+                sum += most[m.by.to_u64()] * bm.num.max(1.0, r.slots[m.by.to_u64()].repeat.len().to_f64())
+            }
         }
         sizes.push(sum)
     }
@@ -87,10 +136,16 @@ priv fn check_crowds(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>,
         whole[k] = whole[k] * bm.num.max(1.0, list.len().to_f64()) + poses(list) * rigs[actors[k].rig.to_u64()].bones.len().to_f64() * 4.0
         if actors[k].attach is .Some(j) && j.under >= 0 { whole[j.actor.to_u64()] += whole[k] }
         total += whole[k]
-        if total > MAX_CROWD {
-            n.err(.OutOfRange, "/actors/$k", "with its copies the scene takes about ${(total / 1000000.0).ceil()} million drawing steps a frame",
-                "use fewer copies, simpler shapes, or a delay that whole rows share")
-            return
-        }
+        if total > MAX_CROWD { n.crowd("/actors/$k", total); return }
+    }
+    // A matte is drawn once more for each thing that it cuts.
+    for i in 0..actors.len() {
+        if actors[i].matte is .Some(m) { total += whole[m.by.to_u64()] }
+        if total > MAX_CROWD { n.crowd("/actors/$i/matte", total); return }
+    }
+    for i in 0..layers.len() {
+        let .Some(m) = layers[i].matte else { continue }
+        for k in 0..actors.len() { if actors[k].layer == m.by { total += whole[k] } }
+        if total > MAX_CROWD { n.crowd("/layers/$i/matte", total); return }
     }
 }
