@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- `bm --help` and the readme name bloodymary.dev, which is coming soon.
+
 ## 0.1.0
 
 The first release. Before 1.0, a scene may look different after an update: keep a copy of the `bm` that made a film.

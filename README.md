@@ -1,6 +1,6 @@
 # BloodyMary
 
-**Not for humans.** If you are one, you are in the wrong place: there is no window, no timeline and no button. Tell your agent: [bloodymary.dev](https://bloodymary.dev).
+**Not for humans.** If you are one, you are in the wrong place: there is no window, no timeline and no button. Tell your agent. It will find the guide in `docs/scene.md` and, coming soon, at `bloodymary.dev`.
 
 `bm` is an animation engine for AI agents. One JSON file goes in. A film comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
 
