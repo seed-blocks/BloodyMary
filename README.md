@@ -17,10 +17,12 @@ An agent can write its own canvas code, and we measured what happens when it doe
 
 | | `bm` with its skill | the agent's own code |
 |---|---|---|
-| Minutes, requests 1 to 6 | 5.1 | 7.1 |
-| Written by the agent | 25 KB | 35 KB |
+| Minutes | **5.1** | 7.1 |
+| Written by the agent | **25 KB** | 35 KB |
 | Cost | US$1.21 | US$1.25 |
-| Judged best, 28 votes | 7 | 20 |
+| Judged best, 28 votes | 7 | **20** |
+
+Minutes, size and cost are means over requests 1 to 6, with the second version of the skill. The votes cover all nine requests and both versions: 2 of the 7 went to the first and 5 to the second. The missing vote went to `bm` with its guide but without its skill.
 
 So on 31 December 2026 plain code still made the better looking film more often, above all for characters, animals and fights. `bm` was quicker, and most of all when a character came back in a second film (3.8 minutes against 5.4).
 

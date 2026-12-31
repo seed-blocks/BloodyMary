@@ -2,9 +2,12 @@
 # Makes the launch film. Run it from anywhere; `BM` names the binary and `OUT` the film.
 # Lines without a recording are spoken first, which needs Vois Studio. The film needs ffmpeg.
 set -eu
-cd "$(dirname "$0")"
-BM="${BM:-../../out/bm}"
-OUT="${OUT:-../../out/launch.mp4}"
+here="$(cd "$(dirname "$0")" && pwd)"
+BM="${BM:-$here/../../out/bm}"
+OUT="${OUT:-$here/../../out/launch.mp4}"
+case "$BM" in /*) ;; */*) BM="$PWD/$BM" ;; esac
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
+cd "$here"
 mkdir -p ../../out/launch
 
 python3 -B build.py

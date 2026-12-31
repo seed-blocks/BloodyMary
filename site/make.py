@@ -1,5 +1,7 @@
-"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and checks the table of the page."""
+"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the table of the page and the security policy."""
 
+import base64
+import hashlib
 import html
 import json
 import pathlib
@@ -76,13 +78,39 @@ Fix what `check` and `critique` name, look at the frames (`bm render scene.json 
     names = ["", "skill/SKILL.md"] + [f"skill/references/{p.name}" for p in sorted((ROOT / "skills/bloodymary/references").glob("*.md"))] + ["docs/scene.md"]
     (SITE / "llms-full.txt").write_text("\n\n".join((f"<!-- {n} -->\n\n" if n else "") + p.strip() for n, p in zip(names, parts)) + "\n")
 
-    # The table is written by hand in the page: it must say what the README says.
-    plain = lambda s: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", s))).strip()
-    page = [[plain(c) for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)] for row in re.findall(r"<tr>(.*?)</tr>", (SITE / "index.html").read_text(), re.S)]
-    rows = [[c.strip().replace("`", "") for c in line.strip("|").split("|")] for line in between(readme, "|---|---|---|\n", "\n\n").splitlines()]
-    missing = [r for r in rows if r not in page]
-    if missing:
-        sys.exit(f"site/index.html: its table differs from README.md, which has {missing}")
+    table(readme)
+    policy()
+
+
+def table(readme):
+    """The table of the page and its caption, from README.md. A bold number there is the better one."""
+    head, rows = between(readme, "blind judges.\n", "\n\nSo on ").split("\n|---|---|---|\n")
+    rows, notes = rows.split("\n\n", 1)
+    cells = lambda line: [c.strip() for c in line.strip().strip("|").split("|")]
+    text = lambda s: re.sub(r"`(.+?)`", r"<code>\1</code>", html.escape(s, quote=False).replace("'", "’"))
+    number = lambda c: f'<td class="won">{text(c[2:-2])}</td>' if c.startswith("**") else f"<td>{text(c)}</td>"
+    body = "\n".join(f'      <tr><th scope="row">{text(name)}</th>{"".join(map(number, numbers))}</tr>' for name, *numbers in map(cells, rows.splitlines()))
+    columns = "".join(f'<th scope="col">{text(c)}</th>' for c in cells(head.strip())[1:])
+    page = SITE / "index.html"
+    before, rest = page.read_text().split("    <caption>", 1)
+    after = rest.split("  </table>", 1)[1]
+    page.write_text(f"""{before}    <caption>Nine requests, the same model, blind judges, 31 December 2026. {text(notes)}</caption>
+    <thead>
+      <tr><td></td>{columns}</tr>
+    </thead>
+    <tbody>
+{body}
+    </tbody>
+  </table>{after}""")
+
+
+def policy():
+    """The content security policy in _headers: this site only, and of what stands inside the pages only what stands there now."""
+    pages = [(SITE / p).read_text() for p in ("index.html", "404.html")]
+    hashes = lambda tag: " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for p in pages for s in re.findall(rf"<{tag}>(.*?)</{tag}>", p, re.S))
+    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src {hashes('style')}; script-src {hashes('script')}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    headers = SITE / "_headers"
+    headers.write_text(re.sub(r"(?m)^  Content-Security-Policy: .*$", lambda _: f"  Content-Security-Policy: {rule}", headers.read_text()))
 
 
 def captions(path):

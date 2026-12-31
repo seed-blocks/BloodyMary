@@ -6,7 +6,7 @@
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint lists or guesses it. An action is `sit.start`, not `sit` |
 | `missing_attachment` | put the name into the skin `default` |
-| `out_of_range` | a number outside its limits, fields that do not fit, or an action that would start before the one ahead of it |
+| `out_of_range` | a number outside its limits, fields that do not fit, more pictures or sound together than a scene can hold (use smaller files), or an action that would start before the one ahead of it |
 | `key_order`, `duplicate_key` | sort keys by `t`, once for each property at a tick. With beats, the order counts after they are worked out |
 | `bad_path` | SVG path data, with the byte offset |
 | `bad_asset`, `unsupported_font` | a path (counted from the scene file) or an OpenType font with CFF outlines: take a `.ttf` |
