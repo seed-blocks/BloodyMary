@@ -375,6 +375,7 @@ An effect of the kind `liquid` lets drops, bodies and a surface run into each ot
 - **`bones`** wraps every bone of the target actor in liquid that thick, and **`slots`** makes the shapes or the text of its slots liquid.
 - **`surface`** fills what is below `y`, between `left` and `right` and down to `depth`. It rises to `to`, and adds up its `waves` and `splashes`.
 - `smoothing` is how far things reach for each other, `threshold` makes the whole swell (below 1) or draw back, and `rim` lights the edge that looks toward its `angle`.
+- `time_scale`, `delay`, `step` and `prefill` act on the whole liquid. The `t` of a splash stays a tick of the scene, and only what follows it runs faster or slower. `prefill` gives the drops and the waves their run-up, while the level still starts at `y`.
 
 Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
 

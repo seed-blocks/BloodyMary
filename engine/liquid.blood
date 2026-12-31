@@ -110,12 +110,17 @@ priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
 
 // ---- the surface ----
 
-/// How far over its level the surface stands at `x`, at tick `t`.
-pub fn height(s: bm.model.Surface, x: f64, t: f64) -> f64 {
+/// A moment of a surface, in the time of its effect: what its waves have run, how long it has been
+/// rising, and the age of each splash.
+pub struct Moment { t: f64, age: f64, splashes: Vec<f64> }
+
+/// How far over its level the surface stands at `x`.
+pub fn height(s: bm.model.Surface, x: f64, now: Moment) -> f64 {
     let sum: f64 = 0.0
-    for w in s.waves { sum += w.height * std.f64.sin((x - t * w.speed) / w.length * bm.num.TAU + w.phase) }
-    for k in s.splashes {
-        let age = t - k.t
+    for w in s.waves { sum += w.height * std.f64.sin((x - now.t * w.speed) / w.length * bm.num.TAU + w.phase) }
+    for i in 0..s.splashes.len() {
+        let k = s.splashes[i]
+        let age = now.splashes[i]
         if age <= 0.0 { continue }
         let d = bm.num.abs(x - k.x)
         let begun = 1.0 - std.f64.exp(-age / 1.5)
@@ -139,16 +144,16 @@ pub fn level(s: bm.model.Surface, age: f64) -> f64 {
     s.y + (s.to - s.y) * bm.ease.progress(s.ease, s.curve, age / s.duration)
 }
 
-priv fn Grid.surface(mut g: Grid, s: bm.model.Surface, t: f64, age: f64, reach: f64) {
-    let base = level(s, age)
+priv fn Grid.surface(mut g: Grid, s: bm.model.Surface, now: Moment, reach: f64) {
+    let base = level(s, now.age)
     let bottom = s.y + s.depth
     for i in 0..g.nx {
         let x = g.x + i.to_f64() * g.cell
         let side = bm.num.max(s.left - x, x - s.right)
         if side >= reach { continue }
-        let top = base - height(s, x, t)
+        let top = base - height(s, x, now)
         // Across a steep place the edge is nearer than straight below.
-        let slope = (height(s, x + 1.0, t) - height(s, x - 1.0, t)) / 2.0
+        let slope = (height(s, x + 1.0, now) - height(s, x - 1.0, now)) / 2.0
         let k = 1.0 / bm.num.sqrt0(1.0 + slope * slope)
         for j in 0..g.ny {
             let y = g.y + j.to_f64() * g.cell
@@ -232,10 +237,10 @@ priv fn smooth(p: Vec<bm.num.Vec2>, mut out: svg.PathBuf) {
     out.close()
 }
 
-/// The outline of a liquid at tick `t`, `age` ticks after it began, in the space of its target. `seen`
+/// The outline of a liquid at a moment, in the space of its target. `seen`
 /// is the part of that space that the picture shows, and `zoom` the size of its pixels.
 pub fn outline(
-    l: bm.model.Liquid, drops: Vec<Drop>, bodies: Vec<Body>, surface: bool, t: f64, age: f64, seen: bm.camera.Box, zoom: f64,
+    l: bm.model.Liquid, drops: Vec<Drop>, bodies: Vec<Body>, surface: bool, now: Moment, seen: bm.camera.Box, zoom: f64,
 ) -> svg.PathBuf {
     let out = svg.path_buf_new(256)
     let blend = blend_of(l.smoothing)
@@ -261,7 +266,7 @@ pub fn outline(
         if d.r < cell * 1.5 { svg.build_ellipse_path(mut out, d.x, d.y, d.r, d.r) } else { g.drop(d, l.smoothing) }
     }
     for b in bodies { g.body(b, blend) }
-    if surface && l.surface is .Some(s) { g.surface(s, t, age, blend) }
+    if surface && l.surface is .Some(s) { g.surface(s, now, blend) }
     // The rim stays dry, so that every line closes.
     for i in 0..nx { g.f[i] = 0.0; g.f[(ny - 1) * nx + i] = 0.0 }
     for j in 0..ny { g.f[j * nx] = 0.0; g.f[j * nx + nx - 1] = 0.0 }

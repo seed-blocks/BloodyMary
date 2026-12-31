@@ -82,8 +82,13 @@ priv fn on_bones(
 /// The effect time at a tick.
 priv fn clock(e: bm.model.Effect, t: f64) -> f64 {
     let held = if e.step > 1.0 { e.start + ((t - e.start) / e.step).floor() * e.step } else { t }
-    if e.plain() { return held }
-    e.start + (held - e.start - e.delay) * e.pace + e.ahead
+    time_of(e, held)
+}
+
+/// The same without the steps.
+priv fn time_of(e: bm.model.Effect, t: f64) -> f64 {
+    if e.plain() { return t }
+    e.start + (t - e.start - e.delay) * e.pace + e.ahead
 }
 
 /// The tick at an effect time.
@@ -553,19 +558,21 @@ pub fn alive(e: bm.model.Emitter) -> f64 { crowd(e, if e.rate > 0.0 { e.rate * e
 /// Everything of a liquid counts from its target, so its paint goes where the target goes.
 priv fn liquid(
     p: bm.eval.Prepared, mut past: Past, fx: bm.model.Effect, l: bm.model.Liquid, drops: Vec<bm.liquid.Drop>, t: f64,
-    tf: svg.Transform, mut out: Vec<bm.draw.Item>,
+    u: f64, tf: svg.Transform, mut out: Vec<bm.draw.Item>,
 ) {
     let running = t >= fx.start + fx.delay && t < fx.start + fx.duration
-    let o = locate(p, mut past, fx.layer, fx.target, t)
+    // What it hangs on is seen in the steps of the effect too.
+    let then = tick_at(fx, u)
+    let o = locate(p, mut past, fx.layer, fx.target, then)
     let place = svg.tf_mul(tf, svg.tf_translate(o.x, o.y))
     let .Some(back) = place.invert() else { return }
     let bodies: Vec<bm.liquid.Body> = []
     if running && fx.target.actor >= 0 {
         let actor = fx.target.actor.to_u64()
-        let i = past.at(p, actor, t)
+        let i = past.at(p, actor, then)
         // The actor may be on a layer that sees the camera in another way.
         let from = bm.eval.root_layer(p.model, actor.to_u32())
-        let way = bm.eval.between(p, from, fx.layer, t) ?? svg.tf_identity()
+        let way = bm.eval.between(p, from, fx.layer, then) ?? svg.tf_identity()
         bodies = wet_bodies(p, past.actors[i][actor], actor, l, svg.tf_mul(svg.tf_translate(-o.x, -o.y), way))
     }
     let seen = bm.camera.Box.empty()
@@ -573,8 +580,11 @@ priv fn liquid(
         let q = back.apply(x, y)
         seen = seen.add(q.x, q.y, 0.0)
     }
+    // A splash falls in at its tick, whatever the pace, and is as old as the effect has run since.
+    let falls: Vec<f64> = if l.surface is .Some(s) { [u - time_of(fx, k.t) for k in s.splashes] } else { [] }
+    let now = bm.liquid.Moment { t: u, age: u - fx.start - fx.ahead, splashes: falls }
     let near = [bm.liquid.Drop { x: d.x - o.x, y: d.y - o.y, r: d.r } for d in drops]
-    let body = bm.liquid.outline(l, near, bodies, running, t, t - fx.start - fx.delay, seen, bm.num.max(bm.draw.scale_of(tf), 0.000001))
+    let body = bm.liquid.outline(l, near, bodies, running, now, seen, bm.num.max(bm.draw.scale_of(tf), 0.000001))
     bm.liquid.paint(l, move body, place, mut out)
 }
 
@@ -643,7 +653,7 @@ pub fn draw(p: bm.eval.Prepared, t: f64, index: u64, tf: svg.Transform, mut out:
         let faint = bm.draw.plain_group()
         faint.opacity = k
         if k < 1.0 { out.push(.Push(move faint)) }
-        liquid(p, mut past, fx, l, drops, t, tf, mut out)
+        liquid(p, mut past, fx, l, drops, t, u, tf, mut out)
         if k < 1.0 { out.push(.Pop) }
         return
     }
