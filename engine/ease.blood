@@ -21,7 +21,42 @@ pub fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
     cubic(u, y1, y2)
 }
 
-/// Progress from 0 to 1 at `t`. `auto` and `pivot` need neighbours, so here they are their plain shape.
+const BACK: f64 = 1.70158
+
+/// What is left at `x` of a decay by `e^-rate`, moved so that it is 1 at 0 and exactly 0 at 1.
+priv fn decay(x: f64, rate: f64) -> f64 {
+    let end = std.f64.exp(-rate)
+    (std.f64.exp(-rate * x) - end) / (1.0 - end)
+}
+
+priv fn bounce(x: f64) -> f64 {
+    let k = 7.5625
+    // The middle of each hop, and how high its valley is.
+    let (m, low): (f64, f64) = if x < 1.0 / 2.75 { (0.0, 0.0) } else if x < 2.0 / 2.75 { (1.5, 0.75) }
+        else if x < 2.5 / 2.75 { (2.25, 0.9375) } else { (2.625, 0.984375) }
+    let u = x - m / 2.75
+    k * u * u + low
+}
+
+/// The shapes that land with a character of their own, for `x` strictly between 0 and 1.
+priv fn landing(e: bm.spec.Ease, x: f64) -> f64 {
+    match e {
+        .Back | .BackIn | .BackInOut => {
+            let u = x - 1.0
+            1.0 + (BACK + 1.0) * u * u * u + BACK * u * u
+        }
+        .Elastic | .ElasticIn | .ElasticInOut => 1.0 + decay(x, 6.931471805599453) * std.f64.sin((x * 10.0 - 0.75) * bm.num.TAU / 3.0),
+        .Bounce | .BounceIn | .BounceInOut => bounce(x),
+        // A real damped spring, half as damped as one that never swings.
+        .Spring | .SpringIn | .SpringInOut => {
+            let w = 10.392304845413264
+            1.0 - decay(x, 6.0) * (std.f64.cos(w * x) + 0.5773502691896258 * std.f64.sin(w * x))
+        }
+        _ => 1.0 - decay(x, 6.931471805599453),
+    }
+}
+
+/// Progress from 0 to 1 at `t`. The ends are exact, but `back`, `elastic` and `spring` pass them on the way. `auto` and `pivot` need neighbours, so here they are their plain shape.
 pub fn progress(e: bm.spec.Ease, curve: bm.model.Curve, t: f64) -> f64 {
     let x = bm.num.unit(t)
     match e {
@@ -32,6 +67,13 @@ pub fn progress(e: bm.spec.Ease, curve: bm.model.Curve, t: f64) -> f64 {
         .InOut => bezier(0.42, 0.0, 0.58, 1.0, x),
         .Auto => bm.num.smooth(x),
         .Bezier => bezier(curve.x1, curve.y1, curve.x2, curve.y2, x),
+        .Back | .Elastic | .Bounce | .Spring | .Expo => if x <= 0.0 || x >= 1.0 { x } else { landing(e, x) },
+        .BackIn | .ElasticIn | .BounceIn | .SpringIn | .ExpoIn =>
+            if x <= 0.0 || x >= 1.0 { x } else { 1.0 - landing(e, 1.0 - x) },
+        .BackInOut | .ElasticInOut | .BounceInOut | .SpringInOut | .ExpoInOut =>
+            if x <= 0.0 || x >= 1.0 || x == 0.5 { x }
+            else if x < 0.5 { (1.0 - landing(e, 1.0 - 2.0 * x)) / 2.0 }
+            else { (1.0 + landing(e, 2.0 * x - 1.0)) / 2.0 },
     }
 }
 

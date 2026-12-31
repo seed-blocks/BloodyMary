@@ -1,0 +1,138 @@
+namespace bm.liquid_tests
+
+fn wet(kind: str, more: str = "") -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-20 -20H20V20H-20Z\"}]}}]", ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40}]", ",\"effects\":[{\"id\":\"e\",\"duration\":50,\"layer\":\"l\",\"target\":{\"actor\":\"a\"$more},\"kind\":{\"type\":\"liquid\",\"fill\":${bm.stage_tests.solid("#0000ff")}$kind}}]")
+}
+
+fn pool(smoothing: f64, threshold: f64) -> bm.model.Liquid {
+    bm.model.Liquid {
+        bones: 0.0, slots: [], surface: .None, fill: .Solid { color: bm.model.Color { rgba: 255 } }, smoothing, threshold, rim: .None,
+    }
+}
+
+/// How many pieces drops of radius 20 at these places on a line make.
+fn pieces(at: Vec<f64>, smoothing: f64) -> u64 {
+    let drops = [bm.liquid.Drop { x, y: 0.0, r: 20.0 } for x in at]
+    let seen = bm.camera.Box { valid: true, x0: -500.0, y0: -100.0, x1: 500.0, y1: 100.0 }
+    let path = bm.liquid.outline(pool(smoothing, 1.0), drops, [], false, bm.liquid.Moment { t: 0.0, age: 0.0, splashes: [] }, seen, 1.0).path
+    bm.outline.contours(path, 0.1).len()
+}
+
+fn covered(px: Vec<u8>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..px.len() / 4 { sum += px[i * 4 + 3].to_f64() / 255.0 }
+    sum
+}
+
+test "drops keep their size alone, and join when they come near" {
+    let drop = ",\"emitters\":[{\"burst\":1,\"life\":[40,40],\"speed\":[0,0],\"size\":[40,40]}]"
+    for k in ["0.1", "0.5", "1"] {
+        let area = covered(bm.stage_tests.shot(wet("$drop,\"smoothing\":$k"), 5.0)?)
+        assert area > 1230.0 && area < 1270.0
+    }
+    assert pieces([-60.0, 60.0], 0.5) == 2
+    assert pieces([-22.0, 22.0], 0.5) == 1
+    assert pieces([-22.0, 22.0], 0.05) == 2
+}
+
+test "a slot of liquid has the form of its shape, and a bone is as thick as it says" {
+    let area = covered(bm.stage_tests.shot(wet(",\"slots\":[\"s\"]"), 5.0)?)
+    assert area > 1580.0 && area < 1610.0
+    // A bone of 20 with a radius of 10 on each side and at both ends.
+    let bone = covered(bm.stage_tests.shot(wet(",\"bones\":10"), 5.0)?)
+    assert bone > 700.0 && bone < 725.0
+}
+
+test "a surface rises to its level, and nothing splashes before its time" {
+    let s = ",\"surface\":{\"y\":40,\"to\":10,\"duration\":20,\"splashes\":[{\"t\":30,\"x\":0,\"strength\":20,\"length\":60}]}"
+    let p = bm.stage_tests.ready(wet(s))?
+    let full = [covered(bm.stage_tests.pixels(p, t)?) for t in [0.0f64, 20.0, 30.0]]
+    assert full[0] < 1.0
+    // 30 rows of 120 pixels are below y = 50.
+    assert bm.num.abs(full[1] - 3600.0) < 20.0 && full[2] == full[1]
+    assert bm.stage_tests.pixels(p, 33.0)? != bm.stage_tests.pixels(p, 30.0)?
+    assert covered(bm.stage_tests.pixels(p, 50.0)?) == 0.0
+}
+
+test "a liquid of nothing is refused, and so are more drops than can be drawn" {
+    for (kind, at) in [("", ""), (",\"slots\":[\"x\"]", "/slots/0"), (",\"emitters\":[{\"rate\":50,\"life\":[90,90]}]", "/emitters")] {
+        let c = bm.stage_tests.compiled(wet(kind))?
+        assert c.model is .None && c.notes[0].path == "/effects/0/kind$at"
+    }
+}
+
+test "a liquid keeps the holes of an even-odd shape" {
+    let s = wet(",\"slots\":[\"s\"],\"smoothing\":0.05").replace("M-20 -20H20V20H-20Z\"", "M-20 -20H20V20H-20Z M-10 -10H10V10H-10Z\",\"rule\":\"evenodd\"")
+    let px = bm.stage_tests.shot(s, 5.0)?
+    assert px[(40 * 120 + 60) * 4 + 3] == 0 && px[(40 * 120 + 45) * 4 + 3] == 255
+    let area = covered(px)
+    assert area > 1160.0 && area < 1240.0
+}
+
+/// A sea of its own time: `more` is what the effect says about it.
+fn sea(more: str) -> bm.eval.Prepared fails { std.json.Bad, bm.stage_tests.Refused } {
+    let s = ",\"surface\":{\"y\":30,\"to\":0,\"duration\":20,\"waves\":[{\"height\":6,\"length\":70,\"speed\":2}],\"splashes\":[{\"t\":30,\"x\":0,\"strength\":15,\"length\":60}]}"
+    bm.stage_tests.ready(wet(s).replace("\"duration\":50,", "\"duration\":90,$more"))?
+}
+
+test "a surface runs at the pace of its effect and in its steps, and a splash keeps its tick" {
+    let (plain, fast) = (sea("")?, sea("\"time_scale\":2,")?)
+    for t in [3.0f64, 8.0, 14.0] { assert bm.stage_tests.pixels(fast, t)? == bm.stage_tests.pixels(plain, 2.0 * t)? }
+    // The splash falls in at tick 30 for both, and then the fast one is over in half the time.
+    let still = sea("\"time_scale\":2,\"strength\":1,")?
+    assert bm.stage_tests.pixels(still, 33.0)? == bm.stage_tests.pixels(fast, 33.0)?
+    let calm = bm.stage_tests.ready(wet(",\"surface\":{\"y\":0,\"splashes\":[{\"t\":30,\"x\":0,\"strength\":15,\"length\":60}]}").replace("\"duration\":50,", "\"duration\":90,\"time_scale\":2,"))?
+    let slow = bm.stage_tests.ready(wet(",\"surface\":{\"y\":0,\"splashes\":[{\"t\":30,\"x\":0,\"strength\":15,\"length\":60}]}").replace("\"duration\":50,", "\"duration\":90,"))?
+    assert bm.stage_tests.pixels(calm, 30.0)? == bm.stage_tests.pixels(slow, 30.0)?
+    assert bm.stage_tests.pixels(calm, 33.0)? == bm.stage_tests.pixels(slow, 36.0)?
+    let twos = sea("\"step\":2,")?
+    assert bm.stage_tests.pixels(twos, 9.0)? == bm.stage_tests.pixels(plain, 8.0)?
+    assert bm.stage_tests.pixels(twos, 10.0)? == bm.stage_tests.pixels(plain, 10.0)?
+}
+
+test "a liquid waits for its delay, and fades as one" {
+    let (plain, late) = (sea("")?, sea("\"delay\":12,")?)
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(late, 11.0)?) == 0
+    for t in [0.0f64, 7.0, 15.0] { assert bm.stage_tests.pixels(late, 12.0 + t)? == bm.stage_tests.pixels(plain, t)? }
+    // Half faded in, the light on the edge and the fill under it are both at half.
+    let lit = bm.stage_tests.ready(wet(",\"slots\":[\"s\"],\"rim\":{\"width\":8}").replace("\"duration\":50,", "\"duration\":50,\"fade_in\":10,\"fade_out\":10,"))?
+    for (t, most) in [(0.0f64, 0u8), (5.0, 128), (20.0, 255), (45.0, 128)] {
+        let top: u8 = 0
+        let px = bm.stage_tests.pixels(lit, t)?
+        for i in 0..px.len() / 4 { if px[i * 4 + 3] > top { top = px[i * 4 + 3] } }
+        assert top == most
+    }
+}
+
+test "a prefilled liquid has its drops at once, and its surface where it starts" {
+    let s = ",\"emitters\":[{\"rate\":1,\"life\":[10,10],\"speed\":[2,2],\"size\":[8,8]}],\"surface\":{\"y\":35,\"to\":0,\"duration\":20}"
+    let p = bm.stage_tests.ready(wet(s).replace("\"duration\":50,", "\"duration\":50,\"prefill\":true,"))?
+    let q = bm.stage_tests.ready(wet(s))?
+    let (full, bare) = (bm.stage_tests.pixels(p, 0.0)?, bm.stage_tests.pixels(q, 0.0)?)
+    assert covered(full) > covered(bare) + 150.0
+    // The sea is still at y = 75, so row 78 is as full in both and the corner of row 70 is empty.
+    assert full[(78 * 120 + 2) * 4 + 3] == 255 && full[(70 * 120 + 2) * 4 + 3] == 0
+}
+
+test "drops part before their neck is a thread, and a fast drop is long and as large" {
+    let seen = bm.camera.Box { valid: true, x0: -100.0, y0: -60.0, x1: 100.0, y1: 60.0 }
+    let now = bm.liquid.Moment { t: 0.0, age: 0.0, splashes: [] }
+    // As two drops of radius 20 draw apart, the narrowest neck before they part.
+    let least: f64 = 1000.0
+    for i in 0..120u64 {
+        let far = 20.0 + i.to_f64() / 10.0
+        let path = bm.liquid.outline(pool(0.4, 1.0), [bm.liquid.Drop { x: -far, y: 0.0, r: 20.0 }, bm.liquid.Drop { x: far, y: 0.0, r: 20.0 }], [], false, now, seen, 1.0).path
+        let list = bm.outline.contours(path, 0.05)
+        if list.len() != 1 { assert far < 22.5; break }
+        for p in list[0].points { if bm.num.abs(p.x) < 1.0 && far < 21.5 { least = bm.num.min(least, 2.0 * bm.num.abs(p.y)) } }
+    }
+    assert least > 8.0 && least < 1000.0
+    let d = bm.liquid.drop(0.0, 0.0, 10.0, 0.0, 20.0)
+    let path = bm.liquid.outline(pool(0.4, 1.0), [d], [], false, now, seen, 1.0).path
+    let b = svg.path_bbox(path)
+    assert b.max_y - b.min_y > 2.0 * (b.max_x - b.min_x) - 4.0
+    let area: f64 = 0.0
+    let c = bm.outline.contours(path, 0.05)[0].points
+    for i in 0..c.len() - 1 { area += (c[i].x * c[i + 1].y - c[i + 1].x * c[i].y) / 2.0 }
+    assert bm.num.abs(bm.num.abs(area) - 314.0) < 40.0
+}

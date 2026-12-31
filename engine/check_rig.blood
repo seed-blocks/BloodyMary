@@ -295,26 +295,6 @@ priv fn brush(mut n: Notes, b: bm.spec.Brush, at: str) -> bm.model.Brush {
     }
 }
 
-priv fn text_shape(
-    mut n: Notes, scope: Scope, at: str, asset: str, content: str, size: f64, align: bm.spec.Align,
-) -> svg.PathBuf {
-    let _ = n.range(size, 0.1, 10000.0, at, "size")
-    let .Some(f) = n.find(scope.fonts, asset, "font", at, "asset") else { return svg.path_buf_new(0) }
-    let px = bm.num.clamp(size, 0.1, 10000.0)
-    bm.textlayout.layout(scope.font_bytes[f.to_u64()], content, px, align) catch {
-        bm.textlayout.Error.UnsupportedFont => {
-            n.err(.UnsupportedFont, "$at/asset", "\"$asset\" has no TrueType outlines", "use a .ttf font")
-            svg.path_buf_new(0)
-        }
-        bm.textlayout.Error.BadFont => {
-            if !scope.font_bytes[f.to_u64()].is_empty() {
-                n.err(.BadAsset, "$at/asset", "\"$asset\" is not a readable font", "use a .ttf font")
-            }
-            svg.path_buf_new(0)
-        }
-    }
-}
-
 priv fn local(mut n: Notes, x: f64, y: f64, rotation: f64, sx: f64, sy: f64, at: str) -> svg.Transform {
     let tx = n.coord(x, at, "x")
     let ty = n.coord(y, at, "y")
@@ -341,13 +321,19 @@ priv fn attachment(
             for i in 0..parts.len() {
                 let p = parts[i]
                 let here = "$at/parts/$i"
+                let line = window(mut n, p, here)
                 out.push(bm.model.ShapePart {
                     path: n.path(p.d, here, "d"),
                     fill: n.maybe_paint(p.fill, rn.palette, here, "fill"),
                     stroke: n.maybe_paint(p.stroke, rn.palette, here, "stroke"),
                     width: n.len(p.stroke_width, here, "stroke_width"),
-                    cap: cap_of(p.cap), join: join_of(p.join), rule: rule_of(p.rule),
+                    cap: cap_of(p.cap), join: join_of(p.join), rule: rule_of(p.rule), window: line, each: p.trim is .Some(t) && t.each,
+                    dash: dash(mut n, p, here),
                 })
+                let last = out.len() - 1
+                if !out[last].dash.is_empty() && dash_count(out[last]) > bm.outline.MAX_DASHES / 2.0 {
+                    n.err(.OutOfRange, "$here/dash", "the line falls into more than ${bm.outline.MAX_DASHES / 2.0} dashes", "use longer ones")
+                }
             }
             bm.model.Attachment.Shape { tf, parts: out }
         }
@@ -386,15 +372,17 @@ priv fn attachment(
             }
             bm.model.Attachment.Polygon { bones: out, fill: n.paint(fill, rn.palette, "$at/fill"), rule: rule_of(rule) }
         }
-        .Text { asset, text, size, align, x, y, rotation, fill, stroke, stroke_width } => {
+        .Text {
+            asset, text: words, size, align, x, y, rotation, fill, stroke, stroke_width, tracking, leading, width, spans,
+            animate, count, type_on,
+        } => {
             let tf = local(mut n, x, y, rotation, 1.0, 1.0, at)
-            let part = bm.model.ShapePart {
-                path: text_shape(mut n, scope, at, asset, text, size, align),
-                fill: .Some(n.paint(fill, rn.palette, "$at/fill")),
-                stroke: n.maybe_paint(stroke, rn.palette, at, "stroke"),
-                width: n.len(stroke_width, at, "stroke_width"), cap: .Round, join: .Round, rule: .NonZero,
+            let t = TextSpec {
+                asset: asset.clone(), text: words.clone(), size, align, fill: n.paint(fill, rn.palette, "$at/fill"),
+                stroke: n.maybe_paint(stroke, rn.palette, at, "stroke"), stroke_width: n.len(stroke_width, at, "stroke_width"),
+                tracking, leading, width,
             }
-            bm.model.Attachment.Shape { tf, parts: [move part] }
+            text(mut n, scope, rn.palette, tf, move t, spans, animate, count, type_on, at)
         }
         .Brush { strokes } => {
             let out: Vec<bm.model.BrushStroke> = []
@@ -427,6 +415,13 @@ priv fn attachment(
             }
             bm.model.Attachment.Brush { strokes: out }
         }
+        .Solid { form, x, y, z, fill, front, side, back, picture, edge, smooth, shine } => {
+            let coat = Coat {
+                fill: n.paint(fill, rn.palette, "$at/fill"), front: front.clone(), side: side.clone(), back: back.clone(),
+                picture: picture.clone(), edge: edge.clone(), shine,
+            }
+            solid(mut n, scope, rn.palette, form, x, y, z, smooth, coat, at)
+        }
         .Clip { d, until } => {
             let end = n.find(rn.slots, until, "slot", at, "until") ?? slot
             if end < slot { n.err(.OutOfRange, "$at/until", "slot \"$until\" is before the clip") }
@@ -436,6 +431,37 @@ priv fn attachment(
             x: n.coord(x, at, "x"), y: n.coord(y, at, "y"), rotation: n.angle(rotation, at, "rotation"),
         },
     }
+}
+
+priv fn window(mut n: Notes, p: bm.spec.ShapePart, at: str) -> bm.outline.Window {
+    let t = p.trim ?? bm.spec.Trim {}
+    if p.stroke is .None && (p.trim.is_some() || !p.dash.is_empty()) {
+        n.warn(.OutOfRange, at.clone(), "trim and dash are for strokes, and this part has none", "give it a stroke")
+    }
+    bm.outline.Window {
+        from: n.unit(t.from, at, "trim/from"), to: n.unit(t.to, at, "trim/to"), offset: n.coord(t.offset, at, "trim/offset"),
+        dash: n.coord(p.dash_offset, at, "dash_offset"),
+    }
+}
+
+priv fn dash(mut n: Notes, p: bm.spec.ShapePart, at: str) -> Vec<bm.num.Len> {
+    let out: Vec<bm.num.Len> = []
+    if p.dash.is_empty() { return out }
+    let sum: f64 = 0.0
+    for i in 0..p.dash.len() {
+        let d = n.len(p.dash[i], "$at/dash", "$i")
+        sum += d
+        out.push(d)
+    }
+    if p.dash.len() % 2 == 1 || p.dash.len() > 16 { n.err(.OutOfRange, "$at/dash", "write a gap for each dash, and 8 of both at most", "as in [12, 8]") }
+    if !(sum > 0.0) { n.err(.OutOfRange, "$at/dash", "the dashes and gaps have no length") }
+    out
+}
+
+priv fn dash_count(p: bm.model.ShapePart) -> f64 {
+    let run: f64 = 0.0
+    for c in bm.outline.contours(p.path, 1.0) { run += c.length() }
+    bm.outline.dashes(run, p.dash)
 }
 
 priv fn cap_of(c: bm.spec.Cap) -> svg.LineCap {
@@ -546,8 +572,15 @@ priv fn compile_rig(
             bone: n.find(rn.bones, s.bone, "bone", here, "bone") ?? 0, name: 0, z: n.coord(s.z, here, "z"),
             opacity: n.unit(s.opacity, here, "opacity"),
             tint: if s.tint is .Some(t) { n.rgba(t, here, "tint") } else { 0xffffff00 },
-            blend: s.blend, views: [],
+            blend: s.blend, views: [], facing: s.facing, repeat: n.copies(s.repeat, "$here/repeat"),
         })
+    }
+    for i in 0..r.slots.len() {
+        rig.slots[i].matte = n.matte(r.slots[i].matte, rn.slots, i, "slot", "$at/slots/$i")
+        if rig.slots[i].matte is .Some(m) { rig.slots[m.by.to_u64()].hidden = true }
+    }
+    for i in 0..rig.slots.len() {
+        if rig.slots[i].matte is .Some(_) && rig.slots[i].hidden { n.chain("$at/slots/$i/matte") }
     }
     if rig.bones.is_empty() { return (rig, rn) }
     skins(mut n, r, scope, mut rn, mut rig, at)
@@ -562,7 +595,7 @@ priv fn compile_rig(
             let view = bm.model.View { lo: n.angle(v.lo, there, "from"), hi: n.angle(v.hi, there, "to"), name }
             rig.slots[i].views.push(view)
         }
-        turns(mut n, s, rn, mut rig, i, here)
+        turn_forms(mut n, s, rn, mut rig, i, here)
     }
     for i in 0..r.expressions.len() {
         let e = r.expressions[i]
@@ -585,7 +618,12 @@ priv fn compile_rig(
     for p in rig.parts { if p.attachment is .Clip { .. } { cuts += 1 } }
     if cuts > 32 { n.err(.OutOfRange, "$at/skins", "a rig can have 32 clips, not $cuts") }
     rig.iks = iks(mut n, r, mut rn, rig.bones, at)
-    if r.roles is .Some(x) { rig.roles = roles(mut n, x, rn, "$at/roles") }
+    if r.roles is .Some(x) {
+        if is_beast(x) {
+            let found = beast(mut n, x, rn, rig, "$at/roles")
+            rig.beast = found
+        } else { rig.roles = roles(mut n, x, rn, "$at/roles") }
+    }
     if r.face is .Some(x) { rig.face = face(mut n, r, x, rn, rig, "$at/face") }
     if r.hands is .Some(x) { rig.hands = hands(mut n, x, rn, "$at/hands") }
     for i in 0..r.locks.len() {
@@ -648,7 +686,7 @@ priv fn skins(mut n: Notes, r: bm.spec.Rig, scope: Scope, mut rn: RigNames, mut 
                 let bone = rig.slots[slot.to_u64()].bone
                 let shape = attachment(mut n, scope, rn, slot, bone, p.shape, "$here/shape")
                 table.insert(part_key(slot, name), rig.parts.len().to_u32())
-                rig.parts.push(bm.model.Part { slot, name, follow: p.follow_stretch, attachment: move shape })
+                rig.parts.push(bm.model.Part { slot, name, follow: p.follow_stretch, attachment: move shape, letters: letters_of(p.shape) })
             }
         }
         rig.skins.push(bm.model.Skin { parts: move table })

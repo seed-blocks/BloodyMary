@@ -1,0 +1,66 @@
+namespace bm.outline_tests
+
+const LOOP: str = "M-40 -20L40 -20C50 -10 50 10 40 20L-40 20Z M-20 0A8 8 0 1 0 -4 0"
+
+fn stroked(d: str, part: str, slot: str) -> str {
+    let shape = "{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",\"stroke\":${bm.stage_tests.solid("#ff0000")},\"stroke_width\":4$part}]}"
+    let keys = ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40,\"slots\":{\"s\":{\"trim\":{\"to\":0}}}},{\"t\":50,\"slots\":{\"s\":{\"trim\":{\"to\":1}}}}]"
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$shape}]", if slot == "" { ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40}]" } else { keys })
+}
+
+fn run(p: svg.PathBuf) -> f64 {
+    let sum: f64 = 0.0
+    for c in bm.outline.contours(p, 0.01) { sum += c.length() }
+    sum
+}
+
+test "a line drawn from nothing to 1 ends as the whole line" {
+    let whole = bm.stage_tests.shot(stroked(LOOP, "", ""), 0.0)?
+    for part in ["", ",\"trim\":{\"each\":true}"] {
+        let p = bm.stage_tests.ready(stroked(LOOP, part, "drawn"))?
+        assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 0.0)?) == 0
+        let half = bm.stage_tests.inked(bm.stage_tests.pixels(p, 25.0)?)
+        assert half > 100 && half < bm.stage_tests.inked(whole) * 3 / 4
+        assert bm.stage_tests.pixels(p, 50.0)? == whole
+    }
+}
+
+test "sampled: a window shows its share of the line, wherever it is moved" {
+    let path = bm.path.parse(std.bytes.of_str(LOOP).view_of()).ok() ?? svg.path_buf_new(0)
+    let whole = run(path)
+    verify.property(seed: 41, trials: 300) { mut t =>
+        let from = t.pick(101).to_f64() / 100.0
+        let to = t.pick(101).to_f64() / 100.0
+        let offset = t.pick(4001).to_f64() / 1000.0 - 2.0
+        let w = bm.outline.Window { from, to, offset }
+        let want = bm.num.max(0.0, to - from) * whole
+        bm.num.abs(run(bm.outline.visible(path, w, false, [], 0.01)) - want) < 0.05 &&
+            bm.num.abs(run(bm.outline.visible(path, w, true, [], 0.01)) - want) < 0.05
+    }
+}
+
+test "a window over the end of a ring is one line, without a gap" {
+    let path = bm.path.parse(std.bytes.of_str("M0 0H10V10H0Z").view_of()).ok() ?? svg.path_buf_new(0)
+    let got = bm.outline.contours(bm.outline.visible(path, bm.outline.Window { to: 0.5, offset: 0.75 }, false, [], 0.01), 0.01)
+    assert got.len() == 1 && !got[0].closed
+    assert got[0].points[0] == bm.num.vec2(0.0, 10.0) && got[0].points[got[0].points.len() - 1] == bm.num.vec2(10.0, 0.0)
+}
+
+/// Where the dashes of a line of 100 begin.
+fn starts(w: bm.outline.Window) -> Vec<f64> {
+    let path = bm.path.parse(std.bytes.of_str("M0 0H100").view_of()).ok() ?? svg.path_buf_new(0)
+    [(c.points[0].x * 1000.0).round() / 1000.0 for c in bm.outline.contours(bm.outline.visible(path, w, false, [bm.num.Len(6.0), bm.num.Len(4.0)], 0.01), 0.01)]
+}
+
+test "dashes stay where they are while their line grows, and run when they are told to" {
+    assert starts(bm.outline.Window {}) == [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0]
+    assert starts(bm.outline.Window { from: 0.25, to: 0.5 }) == [25.0, 30.0, 40.0]
+    assert starts(bm.outline.Window { to: 0.3, dash: 3.0 }) == [0.0, 7.0, 17.0, 27.0]
+}
+
+test "dashes that cannot be drawn are refused" {
+    for dash in ["[5]", "[0,0]", "[0.001,0.001]"] {
+        let c = bm.stage_tests.compiled(stroked("M0 0H100", ",\"dash\":$dash", ""))?
+        assert c.model is .None && c.notes[0].path == "/rigs/0/slots/0/shape/parts/0/dash"
+    }
+}

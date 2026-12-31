@@ -1,0 +1,120 @@
+/// What the feet and limbs of a scene do that can be heard. It sees feet as the critique does.
+namespace bm.critique
+
+/// A foot meets the ground. `speed` is that of the body in leg lengths a second, and `fall` counts the ticks
+/// that the actor was in the air before.
+@derive(Copy)
+pub struct Landing { actor: u32, tick: u64, place: bm.num.Vec2, speed: f64, fall: u64 }
+
+/// A limb, or what a hand holds, cuts through the air. `speed` is in leg lengths a second.
+@derive(Copy)
+pub struct Swing { actor: u32, tick: u64, place: bm.num.Vec2, speed: f64, long: u64 }
+
+/// Watches every actor while a scene is walked through once.
+pub struct Watch { tracks: Vec<Track>, views: Vec<bm.camera.View> }
+
+pub fn Watch.new(p: bm.eval.Prepared) -> Watch {
+    let m = p.model
+    let tracks: Vec<Track> = []
+    let pose: Vec<bm.eval.Actor> = []
+    for i in 0..m.actors.len() {
+        let r = m.actors[i].rig.to_u64()
+        let b = body(m.rigs[r], p.rigs[r].rest)
+        if b.legs.is_empty() && m.rigs[r].bones.len() > 4 {
+            bm.eval.one(p, i, 0.0, mut pose)
+            let posed = body(m.rigs[r], pose[i].bones)
+            if !posed.legs.is_empty() || (posed.character && !b.character) { b = posed }
+        }
+        tracks.push(Track { body: b, ticks: [], tips: [], feet: [], stays: [], supports: [], turns: [], past: [], parts: [] })
+    }
+    Watch { tracks, views: [] }
+}
+
+pub fn Watch.see(mut w: Watch, p: bm.eval.Prepared, f: bm.eval.Frame) {
+    w.views.push(f.calm)
+    for i in 0..w.tracks.len() { record(p, f, i, mut w.tracks[i]) }
+}
+
+/// Every landing of every foot on the ground, by actor.
+pub fn Watch.landings(w: Watch, p: bm.eval.Prepared) -> Vec<Landing> {
+    let m = p.model
+    let fps = m.fps.to_f64()
+    let out: Vec<Landing> = []
+    let cut = cuts(m, w.views)
+    for i in 0..w.tracks.len() {
+        let k = w.tracks[i]
+        if k.body.legs.is_empty() || !k.body.character || m.actors[i].attach.is_some() { continue }
+        let list = takes(k, cut)
+        let still = stands(k, list, fps)
+        for (a, b) in list {
+            if b - a < 3 { continue }
+            let g = gait(k, still, a, b, fps)
+            let last: Option<u64> = .None
+            for (at, leg, _) in g.steps {
+                // Two feet that come down as one are one landing.
+                if last is .Some(j) && at < j + 3 { continue }
+                last = .Some(at)
+                let (fall, j) = (0u64, at)
+                while j > 0 {
+                    j -= 1
+                    let up = true
+                    for l in 0..g.legs { if g.down[j * g.legs + l] || g.height[j * g.legs + l] < 0.1 * g.size { up = false } }
+                    if up { fall += 1 } else if fall > 0 || at - j > 3 { break }
+                }
+                // A foot is seen to stand one tick after it came down.
+                out.push(Landing { actor: i.to_u32(), tick: a + at - 1, place: lower_end(k.feet[(a + at) * g.legs + leg]), speed: bm.num.abs(g.speed[at]), fall })
+            }
+        }
+    }
+    out
+}
+
+priv fn lower_end(f: Foot) -> bm.num.Vec2 { if f.toe.y > f.ankle.y { f.toe } else { f.ankle } }
+
+/// The fastest moment of each quick swing. A jump from one tick to the next is no swing.
+pub fn Watch.swings(w: Watch, p: bm.eval.Prepared, least: f64) -> Vec<Swing> {
+    let m = p.model
+    let fps = m.fps.to_f64()
+    let out: Vec<Swing> = []
+    let cut = cuts(m, w.views)
+    for i in 0..w.tracks.len() {
+        // Something that is held swings with its holder.
+        let owner = i
+        while m.actors[owner].attach is .Some(a) { owner = a.actor.to_u64() }
+        let k = w.tracks[i]
+        let o = w.tracks[owner]
+        if !o.body.character || !(o.body.leg > 0.0) { continue }
+        let n = k.ticks.len()
+        let bones = m.rigs[m.actors[i].rig.to_u64()].bones.len()
+        if n < 4 || bones == 0 { continue }
+        let speed: Vec<(f64, u64)> = [(0.0, 0)]
+        for t in 1..n {
+            let best: (f64, u64) = (0.0, 0)
+            if k.ticks[t].visible && k.ticks[t - 1].visible && !cut[t] {
+                let leg = bm.num.max(o.body.leg * o.ticks[t].scale, 0.000001)
+                for b in 0..bones {
+                    let (q, r) = (k.tips[t * bones + b], k.tips[(t - 1) * bones + b])
+                    let (h, g) = (o.ticks[t].hip, o.ticks[t - 1].hip)
+                    let v = bm.num.hypot((q.x - h.x) - (r.x - g.x), (q.y - h.y) - (r.y - g.y)) * fps / leg
+                    if v > best.0 { best = (v, b) }
+                }
+            }
+            speed.push(best)
+        }
+        let room = (fps * 0.25).ceil().to_u64()
+        for t in 1..n - 1 {
+            let (v, b) = speed[t]
+            if v < least || v > 80.0 || bm.num.max(speed[t - 1].0, speed[t + 1].0) < 0.3 * v { continue }
+            let top = true
+            for j in (if t > room { t - room } else { 0 })..std.num.min(t + room + 1, n) {
+                if speed[j].0 > v || (speed[j].0 == v && j < t) { top = false }
+            }
+            if !top { continue }
+            let (from, to) = (t, t)
+            while from > 0 && speed[from].0 > 0.4 * v { from -= 1 }
+            while to + 1 < n && speed[to].0 > 0.4 * v { to += 1 }
+            out.push(Swing { actor: owner.to_u32(), tick: t, place: k.tips[t * bones + b], speed: v, long: to - from })
+        }
+    }
+    out
+}

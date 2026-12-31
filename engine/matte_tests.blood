@@ -1,0 +1,132 @@
+namespace bm.matte_tests
+
+const ROUND: str = "M-25 3A25 22 0 1 0 25 3A25 22 0 1 0 -25 3Z"
+
+fn blob(d: str, fill: str) -> str { "{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",\"fill\":$fill}]}" }
+fn plain(c: str) -> str { bm.stage_tests.solid(c) }
+
+const FADE: str = "{\"type\":\"linear\",\"x1\":-30,\"y1\":0,\"x2\":30,\"y2\":0,\"stops\":[{\"at\":0,\"color\":\"#ff0000\"},{\"at\":1,\"color\":\"#0000ff\"}]}"
+const FIELD: str = "M-40 -30H40V30H-40Z"
+const AT: str = ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40}]"
+
+/// Two slots, the first of which is a round one and the matte of the second.
+fn slots(fill: str, mode: str) -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"m\",\"bone\":\"b\",\"shape\":${blob(ROUND, fill)}},{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(FIELD, FADE)},\"matte\":{\"by\":\"m\",\"mode\":\"$mode\"}}]", AT)
+}
+
+/// The scene of `slots`, with the two as the only actors of two layers.
+fn actors(layer: str, actor: str) -> str {
+    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":9,\"layers\":[{\"id\":\"one\"},{\"id\":\"two\"$layer}],\"rigs\":[{\"id\":\"m\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(ROUND, plain("#ffffff"))}}]},{\"id\":\"s\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(FIELD, FADE)}}]}],\"actors\":[{\"id\":\"m\",\"rig\":\"m\",\"layer\":\"one\"$AT},{\"id\":\"s\",\"rig\":\"s\",\"layer\":\"two\"$AT$actor}]}"
+}
+
+test "a matte cuts as a clip of the same shape does" {
+    let clip = bm.stage_tests.stage("\"slots\":[{\"id\":\"m\",\"bone\":\"b\",\"shape\":{\"type\":\"clip\",\"d\":\"$ROUND\",\"until\":\"s\"}},{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob(FIELD, FADE)}}]", AT)
+    let want = bm.stage_tests.shot(clip, 0.0)?
+    assert bm.stage_tests.inked(want) > 1000
+    assert bm.stage_tests.apart(bm.stage_tests.shot(slots(plain("#123456"), "alpha"), 0.0)?, want) <= 2
+    assert bm.stage_tests.apart(bm.stage_tests.shot(slots(plain("#ffffff"), "luma"), 0.0)?, want) <= 2
+    assert bm.stage_tests.apart(bm.stage_tests.shot(actors("", ",\"matte\":{\"by\":\"m\"}"), 0.0)?, want) <= 2
+    assert bm.stage_tests.apart(bm.stage_tests.shot(actors(",\"matte\":{\"by\":\"one\"}", ""), 0.0)?, want) <= 2
+}
+
+test "an inverted matte leaves what the matte takes, and a dark one lets nothing through" {
+    let whole = bm.stage_tests.shot(slots(plain("#ffffff00"), "invert"), 0.0)?
+    let hole = bm.stage_tests.shot(slots(plain("#ffffff"), "invert"), 0.0)?
+    let disc = bm.stage_tests.shot(slots(plain("#ffffff"), "alpha"), 0.0)?
+    assert bm.stage_tests.inked(whole) == 80 * 60
+    for i in 0..whole.len() / 4 {
+        let sum = hole[i * 4 + 3].to_i64() + disc[i * 4 + 3].to_i64() - whole[i * 4 + 3].to_i64()
+        assert sum >= -1 && sum <= 1
+    }
+    assert bm.stage_tests.inked(bm.stage_tests.shot(slots(plain("#000000"), "luma"), 0.0)?) == 0
+}
+
+test "a file keeps a matte as a mask, and draws it as a picture only when it is inverted" {
+    for (mode, vector) in [("alpha", true), ("luma", true), ("invert", false)] {
+        let p = bm.stage_tests.ready(slots(plain("#ffffff"), mode))?
+        let file = std.text.from_utf8(bm.svgout.write(p, bm.stage_tests.items(p, 0.0), 120, 80)?)?
+        assert file.contains("<mask ") == vector && file.contains("<image ") != vector
+    }
+}
+
+test "a matte of a matte is refused, and so is one that would draw itself" {
+    let chain = bm.stage_tests.stage("\"slots\":[{\"id\":\"a\",\"bone\":\"b\",\"matte\":{\"by\":\"c\"}},{\"id\":\"b\",\"bone\":\"b\",\"matte\":{\"by\":\"a\"}},{\"id\":\"c\",\"bone\":\"b\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"a\",\"name\":\"a\",\"shape\":${blob(ROUND, FADE)}},{\"slot\":\"b\",\"name\":\"b\",\"shape\":${blob(ROUND, FADE)}},{\"slot\":\"c\",\"name\":\"c\",\"shape\":${blob(ROUND, FADE)}}]}]", AT)
+    let c = bm.stage_tests.compiled(chain)?
+    assert c.model is .None && c.notes[0].code == .Cycle && c.notes[0].path == "/rigs/0/slots/0/matte"
+    let d = bm.stage_tests.compiled(actors("", ",\"matte\":{\"by\":\"m\"},\"attach\":{\"actor\":\"m\",\"under\":\"s\"}"))?
+    assert d.model is .None && d.notes[0].code == .Cycle && d.notes[0].path == "/actors/1/matte"
+}
+
+test "a matte and copies hold in the drawing order and in echoes" {
+    let rest = ",\"effects\":[{\"id\":\"e\",\"duration\":50,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\",\"copies\":1,\"every\":10,\"opacity\":1,\"fade\":false}}]"
+    let rig = "\"slots\":[{\"id\":\"m\",\"bone\":\"b\",\"shape\":${blob("M0 0H8V8H0Z", plain("#ffffff"))}},{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob("M0 0H20V8H0Z", plain("#ff0000"))},\"matte\":{\"by\":\"m\"}}]"
+    let s = bm.stage_tests.stage(rig, ",\"repeat\":{\"count\":2,\"y\":20},\"keys\":[{\"t\":0,\"x\":10,\"y\":10},{\"t\":20,\"x\":60}]", rest)
+    let p = bm.stage_tests.ready(s)?
+    // Two copies and two of their echoes, each cut to 8 by 8.
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 20.0)?) == 4 * 64
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 20.0, mut f)
+    let order = bm.draw.order(p, f)
+    assert [d.effect for d in order] == [0i32, -1]
+    assert order[1].actor == 0 && order[1].slot == 1
+}
+
+test "moving text and solids grow with a rig that is resized" {
+    let text = "{\"type\":\"text\",\"asset\":\"f\",\"text\":\"a\",\"size\":10,\"animate\":{},\"fill\":${plain("#ff0000")}}"
+    let box = "{\"type\":\"solid\",\"form\":{\"type\":\"box\",\"width\":4,\"height\":7,\"depth\":2},\"fill\":${plain("#ff0000")}}"
+    for shape in [text, box] {
+        let rig = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$shape}]"
+        let one = bm.stage_tests.inked(bm.stage_tests.shot(bm.stage_tests.stage(rig, AT), 0.0)?)
+        let two = bm.stage_tests.inked(bm.stage_tests.shot(bm.stage_tests.stage("$rig,\"scale\":4", AT), 0.0)?)
+        assert two >= 12 * one && two <= 20 * one && one >= 28
+    }
+}
+
+test "a matte layer that is not visible covers nothing" {
+    for (mode, area) in [("alpha", 0u64), ("luma", 0), ("invert", 80 * 60)] {
+        let s = actors(",\"matte\":{\"by\":\"one\",\"mode\":\"$mode\"}", "").replace("{\"id\":\"one\"}", "{\"id\":\"one\",\"visible\":false}")
+        assert bm.stage_tests.inked(bm.stage_tests.shot(s, 0.0)?) == area
+    }
+}
+
+/// A square of 20 whose actor "s" is at 10, 10, cut by a square of 8 of actor "m" that stands at the same
+/// corner. `more` ends the actor "s", and `layers` its layer.
+fn square(layer: str, more: str, rest: str) -> str {
+    let rig = "\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\""
+    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":40,\"layers\":[{\"id\":\"one\"},{\"id\":\"two\"$layer}],\"rigs\":[{\"id\":\"m\",$rig:${blob("M0 0H8V8H0Z", plain("#ffffff"))}}]},{\"id\":\"s\",$rig:${blob("M0 0H20V20H0Z", plain("#ff0000"))}}]}],\"actors\":[{\"id\":\"m\",\"rig\":\"m\",\"layer\":\"one\",\"keys\":[{\"t\":0,\"x\":10,\"y\":10},{\"t\":20,\"x\":50}]},{\"id\":\"s\",\"rig\":\"s\",\"layer\":\"two\",\"keys\":[{\"t\":0,\"x\":10,\"y\":10},{\"t\":20,\"x\":50}]$more}]$rest}"
+}
+
+const TRAIL: str = ",\"effects\":[{\"id\":\"e\",\"duration\":40,\"layer\":\"two\",\"target\":{\"actor\":\"s\"},\"kind\":{\"type\":\"echo\",\"copies\":1,\"every\":10,\"opacity\":1,\"fade\":false}}]"
+
+test "the matte of an actor is where it was in an echo, and that of a layer is where it is" {
+    let own = bm.stage_tests.shot(square("", ",\"matte\":{\"by\":\"m\"}", TRAIL), 20.0)?
+    // One window at 50 for the actor and one at 30 for its echo.
+    assert bm.stage_tests.inked(own) == 2 * 64
+    for x in [32u64, 52] { assert own[(12 * 120 + x) * 4 + 3] == 255 }
+    // The layer is cut as a whole, and the echo at 30 to 50 is not where its matte is now.
+    let whole = bm.stage_tests.shot(square(",\"matte\":{\"by\":\"one\"}", "", TRAIL), 20.0)?
+    assert bm.stage_tests.inked(whole) == 64 && whole[(12 * 120 + 52) * 4 + 3] == 255
+}
+
+test "a matte is around all copies of an actor, and of a layer around all it holds" {
+    let copies = ",\"repeat\":{\"count\":3,\"x\":-4}"
+    for s in [square("", ",\"matte\":{\"by\":\"m\"}$copies", ""), square(",\"matte\":{\"by\":\"one\"}", copies, "")] {
+        let px = bm.stage_tests.shot(s, 20.0)?
+        assert bm.stage_tests.inked(px) == 64 && px[(12 * 120 + 52) * 4 + 3] == 255
+    }
+    // A matte with copies of its own opens a window for each.
+    let many = square("", ",\"matte\":{\"by\":\"m\"}", "").replace("{\"id\":\"m\",\"rig\":\"m\",", "{\"id\":\"m\",\"rig\":\"m\",\"repeat\":{\"count\":2,\"x\":10,\"y\":10},")
+    assert bm.stage_tests.inked(bm.stage_tests.shot(many, 20.0)?) == 2 * 64
+}
+
+test "copies of a slot move apart with a rig that is resized, and copies of an actor do not" {
+    let rig = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob("M0 0H4V4H0Z", plain("#ff0000"))},\"repeat\":{\"count\":2,\"x\":10}}]"
+    let small = bm.stage_tests.shot(bm.stage_tests.stage(rig, ",\"keys\":[{\"t\":0,\"x\":10,\"y\":10}]"), 0.0)?
+    let large = bm.stage_tests.shot(bm.stage_tests.stage("$rig,\"scale\":2", ",\"keys\":[{\"t\":0,\"x\":10,\"y\":10}]"), 0.0)?
+    let row = 12u64 * 120
+    assert bm.stage_tests.inked(small) == 32 && small[(row + 21) * 4 + 3] == 255
+    assert bm.stage_tests.inked(large) == 128 && large[(row + 21) * 4 + 3] == 0 && large[(row + 31) * 4 + 3] == 255
+    let apart = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":${blob("M0 0H4V4H0Z", plain("#ff0000"))}}],\"scale\":2"
+    let actors = bm.stage_tests.shot(bm.stage_tests.stage(apart, ",\"keys\":[{\"t\":0,\"x\":10,\"y\":10}],\"repeat\":{\"count\":2,\"x\":10}"), 0.0)?
+    assert actors[(row + 21) * 4 + 3] == 255
+}

@@ -1,0 +1,104 @@
+namespace bm.repeat_tests
+
+const DOT: str = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0H4V4H0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#ff0000\"}}]}"
+/// The dot goes up by 20 in 10 ticks.
+const RISE: str = ",\"keys\":[{\"t\":0,\"x\":10,\"y\":60},{\"t\":10,\"y\":40}]"
+
+fn slot(more: str, actor: str) -> str {
+    bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$DOT$more}]", "$RISE$actor")
+}
+
+/// The top left corner of every dot, row by row.
+fn dots(px: Vec<u8>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for y in 0..80u64 {
+        for x in 0..120u64 {
+            if px[(y * 120 + x) * 4 + 3] == 0 { continue }
+            if (x > 0 && px[(y * 120 + x - 1) * 4 + 3] > 0) || (y > 0 && px[((y - 1) * 120 + x) * 4 + 3] > 0) { continue }
+            out.push((x, y))
+        }
+    }
+    out
+}
+
+test "copies of an actor stand in a grid, and each trails the one before it" {
+    let p = bm.stage_tests.ready(slot("", ",\"repeat\":{\"count\":3,\"x\":10,\"delay\":5,\"rows\":{\"count\":2,\"y\":8}}"))?
+    assert dots(bm.stage_tests.pixels(p, 0.0)?) == [(10u64, 60u64), (20, 60), (30, 60), (10, 68), (20, 68), (30, 68)]
+    assert dots(bm.stage_tests.pixels(p, 10.0)?) == [(10u64, 40u64), (10, 48), (20, 50), (20, 58), (30, 60), (30, 68)]
+    assert dots(bm.stage_tests.pixels(p, 20.0)?).len() == 6
+}
+
+test "copies of a slot stand on the actor as it is now" {
+    let p = bm.stage_tests.ready(slot(",\"repeat\":{\"count\":3,\"x\":10,\"delay\":5}", ""))?
+    assert dots(bm.stage_tests.pixels(p, 10.0)?) == [(10u64, 40u64), (20, 40), (30, 40)]
+}
+
+test "a wave from the middle reaches both ends together" {
+    let r = bm.spec.Repeat { count: 5, x: 10.0, delay: 2.0, order: .Center, center: true }
+    let list = bm.repeat.copies(r)
+    assert [c.delay for c in list] == [4.0, 2.0, 0.0, 2.0, 4.0]
+    assert [c.tf.e for c in list] == [-20.0, -10.0, 0.0, 10.0, 20.0]
+    let back = bm.repeat.copies(bm.spec.Repeat { order: .Backward, ..r })
+    assert [c.delay for c in back] == [8.0, 6.0, 4.0, 2.0, 0.0]
+}
+
+test "a ring of copies closes" {
+    let list = bm.repeat.copies(bm.spec.Repeat { count: 4, radius: 10.0, rotation: 90.0 })
+    let at = [((c.tf.e * 1000.0).round() / 1000.0 + 0.0, (c.tf.f * 1000.0).round() / 1000.0 + 0.0) for c in list]
+    assert at == [(10.0, 0.0), (0.0, 10.0), (-10.0, 0.0), (0.0, -10.0)]
+}
+
+test "one copy is the thing itself" {
+    let alone = bm.stage_tests.shot(slot("", ""), 7.0)?
+    assert bm.stage_tests.shot(slot(",\"repeat\":{\"count\":1}", ",\"repeat\":{\"count\":1}"), 7.0)? == alone
+}
+
+test "copies that would never be done are refused" {
+    let c = bm.stage_tests.compiled(slot("", ",\"repeat\":{\"count\":4000,\"rows\":{\"count\":4000}}"))?
+    assert c.model is .None && c.notes[0].path == "/actors/0/repeat/rows/count"
+    let d = bm.stage_tests.compiled(slot(",\"repeat\":{\"count\":4000}", ",\"repeat\":{\"count\":4000}"))?
+    assert d.model is .None && d.notes[0].path == "/actors/0"
+}
+
+test "a frame that leaves an actor out leaves its copies out" {
+    let p = bm.stage_tests.ready(slot("", ",\"repeat\":{\"count\":3,\"x\":10,\"delay\":5}"))?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 10.0, mut f)
+    let out: Vec<bm.draw.Item> = []
+    bm.draw.cast(p, f, mut out)
+    assert !out.is_empty()
+    f.only = [false]
+    bm.draw.cast(p, f, mut out)
+    assert out.is_empty()
+}
+
+test "copies of a tucked child go along with each copy of its parent" {
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":3}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$DOT}]}"
+    let s = "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":100,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rig],\"actors\":[{\"id\":\"p\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":10,\"y\":10}],\"repeat\":{\"count\":2,\"x\":50}},{\"id\":\"c\",\"rig\":\"r\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\",\"under\":\"s\"},\"keys\":[{\"t\":0,\"x\":10}],\"repeat\":{\"count\":2,\"y\":20}}]}"
+    assert dots(bm.stage_tests.shot(s, 0.0)?) == [(10u64, 10u64), (20, 10), (60, 10), (70, 10), (20, 30), (70, 30)]
+}
+
+/// What `reach` answers for the only actor at a tick, in whole pixels.
+fn reach(s: str, t: f64) -> Vec<f64> fails { std.json.Bad, bm.stage_tests.Refused } {
+    let p = bm.stage_tests.ready(s)?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let b = bm.eval.reach(p, f.actors[0], 0, t)
+    [b.x0.round(), b.y0.round(), b.x1.round(), b.y1.round()]
+}
+
+test "the bounds of an actor hold all of its copies, where each of them is" {
+    let far = "\"repeat\":{\"count\":2,\"x\":50}"
+    assert reach(slot(",$far", ""), 0.0)? == [10.0, 60.0, 64.0, 64.0]
+    assert reach(slot("", ",$far"), 0.0)? == [10.0, 60.0, 64.0, 64.0]
+    assert reach(slot(",$far", ",\"repeat\":{\"count\":2,\"y\":-30}"), 0.0)? == [10.0, 30.0, 64.0, 64.0]
+    // The first copy has arrived at 40, and the second still stands at 60.
+    assert reach(slot("", ",\"repeat\":{\"count\":2,\"x\":50,\"delay\":10}"), 10.0)? == [10.0, 40.0, 64.0, 64.0]
+    // The camera keeps the middle of what it follows in the middle.
+    let follow = ",\"camera\":{\"follow\":[{\"targets\":[{\"actor\":\"a\"}],\"duration\":100,\"lag\":0,\"fade_in\":0,\"fade_out\":0}]}"
+    let s = bm.stage_tests.stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$DOT}]", "$RISE,$far", follow)
+    let p = bm.stage_tests.ready(s)?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 50.0, mut f)
+    assert bm.num.abs(f.calm.x - 37.0) < 0.5
+}

@@ -4,7 +4,7 @@ namespace bm.check
 priv fn roles(mut n: Notes, r: bm.spec.Roles, rn: RigNames, at: str) -> Option<bm.model.Roles> {
     let bones: Vec<u32> = []
     for (id, field) in [(r.hip.clone(), "hip"), (r.spine.clone(), "spine"), (r.chest.clone(), "chest"), (r.head.clone(), "head")] {
-        bones.push(n.find(rn.bones, id, "bone", at, field) ?? 0)
+        bones.push(n.role(rn.bones, id, "bone", at, field, ROLES_HINT))
     }
     let neck: i32 = -1
     if r.neck is .Some(id) { neck = (n.find(rn.bones, id, "bone", at, "neck") ?? 0).to_i32() }
@@ -12,7 +12,7 @@ priv fn roles(mut n: Notes, r: bm.spec.Roles, rn: RigNames, at: str) -> Option<b
     if r.weapon is .Some(id) { weapon = (n.find(rn.bones, id, "bone", at, "weapon") ?? 0).to_i32() }
     let limbs: Vec<u32> = []
     for (id, field) in [(r.hand_f.clone(), "hand_f"), (r.hand_b.clone(), "hand_b"), (r.foot_f.clone(), "foot_f"), (r.foot_b.clone(), "foot_b")] {
-        let k = n.find(rn.iks, id, "ik chain", at, field) ?? 0
+        let k = n.role(rn.iks, id, "ik chain", at, field, ROLES_HINT)
         if limbs.contains(k) && n.errors == 0 {
             n.err(.OutOfRange, "$at/$field", "ik chain \"$id\" already has another role")
         }
@@ -79,6 +79,15 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
                 if to_y is .Some(y) { let _ = n.coord(y, here, "to_y") }
                 if height is .Some(h) { let _ = n.len(h, here, "height") }
             }
+            .Pounce { to_x, height, .. } => {
+                if to_x is .Some(x) { let _ = n.coord(x, here, "to_x") }
+                if height is .Some(h) { let _ = n.len(h, here, "height") }
+            }
+            .Fly { to, height, .. } => {
+                let _ = n.coord(to, here, "to")
+                let _ = n.len(height, here, "height")
+            }
+            .Bark { times, .. } | .Peck { times, .. } => { let _ = n.range(times.to_f64(), 1.0, 50.0, here, "times") }
             .Hit { force, .. } => { let _ = n.range(force, 0.0, 2.0, here, "force") }
             .Count { n: most, .. } => { let _ = n.range(most.to_f64(), 1.0, 5.0, here, "n") }
             _ => {}
@@ -199,7 +208,12 @@ priv fn act(
         let at = "/actors/$i/actions"
         actions(mut n, a, scope, at)
         if scope.rigs.index.lookup(a.rig) is .Some(g) {
-            if rigs[g.to_u64()].roles.is_none() {
+            let rig = rigs[g.to_u64()]
+            for k in 0..a.actions.len() {
+                let build: Option<bm.model.Build> = if rig.beast is .Some(b) { .Some(b.build) } else { .None }
+                if bm.beast.refuses(a.actions[k], build) is .Some((what, hint)) { n.err(.OutOfRange, "$at/$k", what, hint) }
+            }
+            if rig.roles.is_none() && rig.beast.is_none() {
                 n.err(.UnknownRef, at, "rig \"${a.rig}\" has no roles, so an action cannot tell its limbs apart", ROLES_HINT.clone())
             }
         }
@@ -221,6 +235,13 @@ priv fn act(
         placed[i] = bm.act.Root.of(actors[i], laid, rigs[actors[i].rig.to_u64()])
     }
     for i in order {
+        if rigs[actors[i].rig.to_u64()].beast.is_some() {
+            let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, s.actors[i].settle, mut planned, "/actors/$i/actions")
+            lay(mut actors[i].channels, w.channels)
+            actors[i].freezes = w.freezes
+            for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
+            continue
+        }
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, placed, scope.actors.index, i.to_u32() * 977 + 11, "/actors/$i/actions")
         if w.breath is .Some(r) { repeat(mut w.channels, actors[i].channels, r, s.duration.to_f64(), mut planned) }
         if planned > bm.act.MAX_SCENE {
@@ -233,6 +254,9 @@ priv fn act(
         placed[i] = bm.act.Root.of(actors[i], actors[i].channels, rigs[actors[i].rig.to_u64()])
         for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
         for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
+        for x in s.actors[i].actions {
+            if x is .Hit { start: .Some(t), force, .. } && bm.num.Coord.check(t.to_f64()) is .Some(at) { actors[i].struck.push((at, bm.num.Gain.check(force) ?? 1.0)) }
+        }
     }
     if n.errors > 0 { return [] }
     hold(mut actors, scope, stops)
@@ -255,7 +279,7 @@ pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
     let out = bm.beats.Moments { list: [], clocks: [], sound: true }
     for r in s.rigs {
         t.rigs.push(bm.spec.Rig {
-            id: r.id.clone(), bones: r.bones.clone(), ik: r.ik.clone(), poses: r.poses.clone(), roles: r.roles.clone(),
+            id: r.id.clone(), bones: r.bones.clone(), ik: r.ik.clone(), poses: r.poses.clone(), roles: r.roles.clone(), scale: r.scale,
             skins: [bm.spec.Skin { id: "default" }],
             clips: [bm.spec.Clip { id: c.id.clone(), duration: c.duration, keys: [bare(k) for k in c.keys] } for c in r.clips],
         })
@@ -275,10 +299,12 @@ pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
     let c = compile(t, Assets.none())
     let .Some(m) = c.model else { return bm.beats.Moments { sound: false, ..out } }
     for a in m.actors { out.clocks.push(a.freezes.clone()) }
-    for a in s.actors {
-        for x in a.actions {
+    for i in 0..s.actors.len() {
+        for x in s.actors[i].actions {
             let .Some(id) = bm.act.id_of(x) else { continue }
-            for phase in bm.act.phases(x) {
+            // Of an animal only the start and the end of an action are known.
+            let phases: Vec<str> = if m.rigs[m.actors[i].rig.to_u64()].beast.is_some() { ["start", "end"] } else { bm.act.phases(x) }
+            for phase in phases {
                 let name = "$id.$phase"
                 let tick: Option<i64> = .None
                 for k in m.moments { if k.name == name { tick = .Some(k.tick) } }

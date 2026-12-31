@@ -1,0 +1,107 @@
+/// Mouths that move with words and recordings.
+namespace bm.speech_tests
+
+/// The starter with a chin that drops as it speaks.
+fn talker() -> bm.spec.Scene {
+    let s = bm.preset.humanoid()
+    s.rigs[0].bones.push(bm.spec.Bone { id: "jaw", parent: .Some("face") })
+    s.rigs[0].speech = .Some(bm.spec.Speech { jaw: .Some("jaw"), open: bm.spec.BonePose { y: .Some(3.5) } })
+    s
+}
+
+fn hero(say: str, more: str = "") -> bm.check.Compiled fails { std.json.Bad } {
+    let s = talker()
+    s.duration = 96
+    s.actors[0].say = std.json.decode<Vec<bm.spec.Say>>(say)?
+    let a = std.json.decode<bm.spec.Audio>(if more.is_empty() { "{}" } else { more })?
+    s.audio = .Some(a)
+    s.assets = [bm.spec.Asset { id: "voice", kind: .Audio, path: "voice.wav" }]
+    let files = bm.check.Assets.none()
+    files.files.insert("voice", bursts())
+    bm.check.compile(s, files)
+}
+
+/// Two seconds with sound from 0.5 to 1 and from 1.5 to 2.
+fn bursts() -> Vec<u8> {
+    let s = bm.wav.Stereo.new(96000)
+    for i in 0..96000u64 { if i / 24000 % 2 == 1 { s.l[i] = (0.5 * std.f64.sin(i.to_f64() * 0.13)).to_f32(); s.r[i] = s.l[i] } }
+    bm.wav.write(s, 48000, 0, 96000)
+}
+
+/// What the mouth shows, and how far down the jaw is, at each tick.
+fn faces(move c: bm.check.Compiled, ticks: u64) -> Vec<(str, f64)> {
+    let .Some(m) = move c.model else { return [] }
+    let p = bm.eval.prepare(move m)
+    let rig = p.model.rigs[0]
+    let mouth = rig.slot_names.find_index({ s => s == "mouth" }) ?? 0
+    let jaw = rig.bone_names.find_index({ s => s == "jaw" }) ?? 0
+    let face = rig.bone_names.find_index({ s => s == "face" }) ?? 0
+    let out: Vec<(str, f64)> = []
+    let f = bm.eval.Frame.new()
+    for t in 0..ticks {
+        bm.eval.frame(p, t.to_f64(), mut f)
+        let a = f.actors[0]
+        let part = a.slots[mouth].part
+        out.push((if part < 0 { "" } else { rig.names[rig.parts[part.to_u64()].name.to_u64()] }.clone(), bm.num.hypot(a.bones[jaw].start.x - a.bones[face].start.x, a.bones[jaw].start.y - a.bones[face].start.y)))
+    }
+    out
+}
+
+/// The shapes one after another, without repeats.
+fn runs(list: [(str, f64)]) -> str {
+    let out = ""
+    let last = ""
+    for x in list { if x.0 != last { out.push("${x.0} "); last = x.0.clone() } }
+    out
+}
+
+test "the mouth shuts and opens on each syllable, and then the face has it back" {
+    let f = faces(hero("[{\"start\":4,\"text\":\"Mama, papa!\"}]")?, 60)
+    assert runs(f[4..40]).starts_with("m a m a m a m a m ")
+    let (shut, open) = (f[0].1, bm.num.max(f[7].1, f[8].1))
+    assert open > shut + 1.5
+    assert f[57].0 == "rest"
+}
+
+test "a duration stretches the words, and each vowel has its shape" {
+    let short = faces(hero("[{\"start\":0,\"text\":\"foe bee\",\"duration\":12}]")?, 96)
+    let long = faces(hero("[{\"start\":0,\"text\":\"foe bee\",\"duration\":48}]")?, 96)
+    assert runs(short[0..12]) == "f o m e " && runs(long[0..48]) == "f o m e "
+    assert short[12].0 != "e" && long[44].0 == "e"
+}
+
+test "a recording opens the mouth where it is loud and shuts it where it is silent" {
+    let audio = "{\"tracks\":[{\"id\":\"v\",\"asset\":\"voice\",\"start\":10}]}"
+    for say in ["[{\"track\":\"v\"}]", "[{\"track\":\"v\",\"text\":\"Oh, what a lovely day this is\"}]"] {
+        let f = faces(hero(say, audio)?, 60)
+        for t in [11u64, 15, 20, 36, 44] { assert f[t].0 == "m" && bm.num.abs(f[t].1 - f[0].1) < 0.0001 }
+        // Lips can close within a word, but not for long.
+        for from in [22u64, 46] { assert [x.1 for x in f[from..from + 12] if x.0 != "m"].len() >= 8 }
+    }
+}
+
+test "a rig without a mouth is told so" {
+    let s = bm.preset.stick()
+    s.actors[0].say = [bm.spec.Say { text: .Some("hello") }]
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert c.model is .None && c.notes[0].code == .MissingAttachment && c.notes[0].path == "/actors/0/say"
+}
+
+fn drop_at(scale: f64) -> f64 {
+    let s = talker()
+    s.rigs[0].scale = .Some(scale)
+    s.actors[0].say = [bm.spec.Say { text: .Some("ah"), duration: .Some(8) }]
+    let f = faces(bm.check.compile(s, bm.check.Assets.none()), 20)
+    f[4].1 - f[19].1
+}
+
+test "the jaw of a larger rig opens by more" {
+    let own = drop_at(1.0)
+    assert own > 1.0 && bm.num.abs(drop_at(2.0) - 2.0 * own) < 0.001
+}
+
+test "a mouth that speaks is not told to hold its shapes" {
+    let .Some(m) = move (hero("[{\"start\":10,\"text\":\"Papa said maybe my mama may move. Bye bye baby!\"}]")?).model else { assert false; return }
+    let r = bm.critique.watch(bm.eval.prepare(move m), 0, 96)
+    assert r.findings.find_index({ f => f.part == "mouth" }) is .None
+}

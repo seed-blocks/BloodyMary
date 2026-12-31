@@ -1,0 +1,523 @@
+/// Music made from nothing: a key, a tempo and a mood become chords, a bass, a tune and drums whose bars
+/// start on the named beats of the scene.
+namespace bm.music
+
+/// One note in seconds. `note` is a MIDI number.
+@derive(Copy)
+pub struct Note {
+    at: f64, long: f64, note: f64, instrument: bm.spec.Instrument, drum: bm.model.Drum = .Kick, velocity: f64 = 0.7,
+    pan: f64 = 0.0, bright: f64 = 0.5
+}
+
+/// What a mood sounds like when the scene leaves it open.
+priv struct Style {
+    tempo: f64
+    key: str
+    /// Quarter notes in a bar.
+    meter: u64
+    /// Steps of the scale that the chords stand on, one for each bar.
+    chords: [i32; 8]
+    layers: Vec<bm.spec.Instrument>
+    bright: f64
+}
+
+priv fn style(m: bm.spec.Mood) -> Style {
+    match m {
+        .Calm => Style { tempo: 72.0, key: "C major", meter: 4, chords: [0, 2, 3, 3, 5, 2, 3, 4], layers: [.Pad, .Pluck, .Bass, .Bell], bright: 0.6 },
+        .Tense => Style { tempo: 104.0, key: "D phrygian", meter: 4, chords: [0, 0, 1, 0, 0, 5, 1, 1], layers: [.Pad, .Bass, .Pluck, .Drum], bright: 0.65 },
+        .Heroic => Style { tempo: 112.0, key: "D major", meter: 4, chords: [0, 4, 5, 3, 0, 4, 3, 4], layers: [.Pad, .Bass, .Lead, .Pluck, .Drum], bright: 0.85 },
+        .Dark => Style { tempo: 62.0, key: "C minor", meter: 4, chords: [0, 5, 3, 0, 0, 5, 1, 4], layers: [.Pad, .Bass, .Bell, .Drum], bright: 0.45 },
+        .Playful => Style { tempo: 126.0, key: "F major", meter: 4, chords: [0, 5, 1, 4, 0, 3, 1, 4], layers: [.Pluck, .Bass, .Bell, .Drum], bright: 0.8 },
+        .Tender => Style { tempo: 76.0, key: "G major", meter: 3, chords: [0, 4, 5, 3, 0, 5, 3, 4], layers: [.Pad, .Pluck, .Bell, .Bass], bright: 0.6 },
+    }
+}
+
+pub fn default_key(m: bm.spec.Mood) -> str { style(m).key }
+pub fn default_tempo(m: bm.spec.Mood) -> f64 { style(m).tempo }
+pub fn default_layers(m: bm.spec.Mood) -> Vec<bm.spec.Instrument> { style(m).layers }
+
+// ---- names ----
+
+/// Semitones above C of a letter with its signs, and the rest of the text.
+priv fn tonic(s: str) -> Option<(i32, str)> {
+    if s.is_empty() { return .None }
+    let n: i32 = match s.byte(0) { 'C' | 'c' => 0, 'D' | 'd' => 2, 'E' | 'e' => 4, 'F' | 'f' => 5, 'G' | 'g' => 7, 'A' | 'a' => 9, 'B' | 'b' => 11, _ => return .None }
+    let i: u64 = 1
+    while i < s.len() && i < 3 && (s.byte(i) == '#' || s.byte(i) == 'b') { n += if s.byte(i) == '#' { 1 } else { -1 }; i += 1 }
+    .Some((n, s[i..].clone()))
+}
+
+/// `D minor` as the semitones of D above C and those of the scale.
+pub fn scale(key: str) -> Option<(u32, [u32; 7])> {
+    let .Some((n, rest)) = tonic(key.trim()) else { return .None }
+    let steps: [u32; 7] = match std.text.ascii_lower_str(rest.trim()) {
+        "major" | "" => [0, 2, 4, 5, 7, 9, 11],
+        "minor" => [0, 2, 3, 5, 7, 8, 10],
+        "dorian" => [0, 2, 3, 5, 7, 9, 10],
+        "phrygian" => [0, 1, 3, 5, 7, 8, 10],
+        "lydian" => [0, 2, 4, 6, 7, 9, 11],
+        "mixolydian" => [0, 2, 4, 5, 7, 9, 10],
+        _ => return .None,
+    }
+    .Some((((n + 12) % 12).to_u32(), steps))
+}
+
+/// `C4` as 60, or `.None` for what is no note from C0 to B9.
+pub fn note_of(s: str) -> Option<f64> {
+    let .Some((n, rest)) = tonic(s.trim()) else { return .None }
+    if rest.len() != 1 || rest.byte(0) < '0' || rest.byte(0) > '9' { return .None }
+    .Some(((rest.byte(0) - '0').to_i32() * 12 + 12 + n).to_f64())
+}
+
+// ---- the grid ----
+
+/// When each quarter note comes, in seconds, and which of them start bars.
+priv struct Grid { beats: Vec<f64>, bars: Vec<u64>, hits: Vec<bool>, end: f64 }
+
+/// Quarter notes from `start` to `end`. Between two hits the tempo bends so that whole quarters fit, and a hit
+/// that would bend it by more than an eighth is let go.
+priv fn grid(start: f64, end: f64, hits: Vec<f64>, quarter: f64, meter: u64) -> Grid {
+    let marks: Vec<f64> = [start]
+    for h in hits { if h >= marks[marks.len() - 1] + 3.9 * quarter && h <= end - 0.5 * quarter { marks.push(h) } }
+    let g = Grid { beats: [], bars: [], hits: [], end }
+    for i in 0..marks.len() {
+        let last = i + 1 == marks.len()
+        let to = if last { end } else { marks[i + 1] }
+        let n = bm.num.max(((to - marks[i]) / quarter).round(), 1.0).to_u64()
+        let step = if last { quarter } else { (to - marks[i]) / n.to_f64() }
+        let count = if last { ((to - marks[i]) / quarter - 0.001).ceil().to_u64() } else { n }
+        for k in 0..count {
+            // One quarter alone before a hit belongs to the bar before it.
+            if k % meter == 0 && (k == 0 || last || n - k > 1) {
+                g.bars.push(g.beats.len())
+                g.hits.push(k == 0 && i > 0)
+            }
+            g.beats.push(marks[i] + k.to_f64() * step)
+        }
+    }
+    g.beats.push(bm.num.max(end, g.beats[g.beats.len() - 1] + 0.01))
+    g
+}
+
+/// The second at `x` quarters into bar `b`, or `.None` past its end.
+priv fn Grid.at(g: Grid, b: u64, x: f64) -> Option<f64> {
+    let i = g.bars[b] + x.to_u64()
+    let stop = if b + 1 < g.bars.len() { g.bars[b + 1] } else { g.beats.len() - 1 }
+    if i >= stop { return .None }
+    .Some(bm.num.lerp(g.beats[i], g.beats[i + 1], x - x.floor()))
+}
+
+// ---- the score ----
+
+priv struct Score { m: bm.model.Music, g: Grid, notes: Vec<Note>, chance: bm.synth.Noise, bright: f64 }
+
+/// A step of the scale without its octaves.
+priv fn seventh(step: i32) -> i32 { ((step % 7) + 7) % 7 }
+
+/// The MIDI number of a step of the scale. Step 7 is an octave over step 0.
+priv fn Score.step(s: Score, step: i32, octave: i32) -> f64 {
+    let k = seventh(step)
+    let up = (step - k) / 7
+    (12 * (octave + 1 + up)).to_f64() + s.m.root.to_f64() + s.m.scale[k.to_u64()].to_f64()
+}
+
+/// A note `long` quarters from `x` quarters into bar `b`, with a little of a player's unevenness.
+priv fn Score.play(mut s: Score, b: u64, x: f64, long: f64, n: Note) {
+    let .Some(at) = s.g.at(b, x) else { return }
+    let whole = s.g.at(b, x.floor() + 0.999) ?? at
+    let begin = s.g.at(b, x.floor()) ?? at
+    let quarter = bm.num.max((whole - begin) / 0.999, 0.02)
+    let late = if x == 0.0 { 0.0 } else { bm.num.abs(s.chance.next()) * 0.006 }
+    let velocity = bm.num.unit(n.velocity * (1.0 + 0.08 * s.chance.next()))
+    s.notes.push(Note { at: at + late, long: long * quarter, velocity, bright: s.bright, ..n })
+}
+
+/// The chord tones of one bar, near the ones before, so that voices move by small steps.
+priv fn voicing(s: Score, chord: i32, before: Vec<f64>, sevenths: bool) -> Vec<f64> {
+    let steps: Vec<i32> = [0, 2, 4]
+    if sevenths { steps.push(6) }
+    let out: Vec<f64> = []
+    for i in 0..steps.len() {
+        let want = if i < before.len() { before[i] } else { [57.0f64, 62.0, 65.0, 69.0][i] }
+        let best = s.step(chord + steps[i], 3)
+        // Any chord tone can take the voice, but each is taken once.
+        for k in steps {
+            for o in 2..6i32 {
+                let q = s.step(chord + k, o)
+                if q < 50.0 || q > 74.0 || out.contains(q) { continue }
+                let free = true
+                for r in out { if std.f64.rem_euclid(r - q, 12.0) == 0.0 { free = false } }
+                if free && (bm.num.abs(q - want) < bm.num.abs(best - want) || out.contains(best)) { best = q }
+            }
+        }
+        out.push(best)
+    }
+    out
+}
+
+/// A tune of two bars: where each note starts, how long it is and the steps to it from the one before.
+priv fn motif(mut n: bm.synth.Noise, meter: u64, busy: f64) -> Vec<(u64, f64, f64, i32)> {
+    let out: Vec<(u64, f64, f64, i32)> = []
+    let cells: Vec<Vec<f64>> = if meter == 3 { [[2.0, 1.0], [1.0, 1.0, 1.0], [1.5, 0.5, 1.0], [3.0]] }
+        else { [[1.5, 0.5, 1.0, 1.0], [2.0, 1.0, 1.0], [1.0, 0.5, 0.5, 2.0], [1.5, 0.5, 2.0], [3.0, 1.0]] }
+    let at: i32 = 0
+    for bar in 0..2u64 {
+        // The first bar moves and the second comes to rest.
+        let pick = (n.range(0.0, 0.999) * (if busy > 0.5 { 3.0 } else { cells.len().to_f64() })).to_u64()
+        let cell: Vec<f64> = if bar == 0 { cells[pick].clone() } else if meter == 4 { [2.0, 2.0] } else { [3.0] }
+        let x: f64 = 0.0
+        for long in cell {
+            let by: i32 = if out.is_empty() { 0 } else if at > 3 { -1 } else if at < -2 { 1 } else {
+                let u = n.next()
+                if u > 0.75 { 2 } else if u > 0.1 { 1 } else if u > -0.7 { -1 } else { -2 }
+            }
+            at += by
+            out.push((bar, x, long, by))
+            x += long
+        }
+    }
+    out
+}
+
+/// The notes of the whole score, by their starts.
+pub fn compose(m: bm.model.Music, fps: f64) -> Vec<Note> {
+    let (start, end) = (m.start / fps, m.end / fps)
+    let out: Vec<Note> = []
+    for n in m.notes {
+        out.push(Note { at: n.t / fps, long: n.length / fps, note: n.note, instrument: n.instrument, drum: n.drum, velocity: n.velocity })
+    }
+    if m.layers.is_empty() || !(end > start + 0.05) { return out }
+    let look = style(m.mood)
+    let hits: Vec<f64> = [h / fps for h in m.hits]
+    let quarter = 60.0 / bm.num.clamp(m.tempo, 30.0, 300.0)
+    let s = Score { m: m.clone(), g: grid(start, end, hits, quarter, look.meter), notes: [], chance: bm.synth.Noise.new(m.seed, 101), bright: look.bright }
+    let tunes = [motif(mut s.chance, look.meter, 0.8), motif(mut s.chance, look.meter, 0.3)]
+    let (chord_at, before) = (0u64, Vec.new<f64>())
+    let bars = s.g.bars.len()
+    let meter = look.meter.to_f64()
+    let since: u64 = 0
+    for b in 0..bars {
+        let hit = s.g.hits[b]
+        if hit { chord_at = 0; since = 0 }
+        let last = b + 1 == bars || (b + 2 == bars && s.g.at(b + 1, 2.0) is .None)
+        // A hit and the end are both an arrival at home.
+        let chord = if last { 0i32 } else { look.chords[chord_at % 8] }
+        let voices = voicing(s, chord, before, m.mood is .Calm | .Tender)
+        let intro = b == 0 && bars > 4
+        for layer in m.layers {
+            match layer {
+                .Pad => for i in 0..voices.len() {
+                    s.play(b, 0.0, meter * (if last { 2.0 } else { 1.04 }), Note { at: 0.0, long: 0.0, note: voices[i], instrument: .Pad, velocity: if hit { 0.75 } else { 0.55 }, pan: -0.45 + 0.3 * i.to_f64() })
+                },
+                .Bass => bass(mut s, b, chord, meter, last),
+                .Pluck => if !last { pluck(mut s, b, chord, voices, meter, since) } else {
+                    for i in 0..voices.len() { s.play(b, i.to_f64() * 0.12, 3.0, Note { at: 0.0, long: 0.0, note: voices[i], instrument: .Pluck, velocity: 0.6, pan: -0.3 + 0.2 * i.to_f64() }) }
+                },
+                .Bell => if hit || last || (since % 2 == 0 && !intro) {
+                    let top = voices[voices.len() - 1] + 12.0
+                    s.play(b, if hit || last { 0.0 } else { 1.0 }, 4.0, Note { at: 0.0, long: 0.0, note: top, instrument: .Bell, velocity: if hit { 0.8 } else { 0.4 }, pan: 0.35 })
+                    if !hit && !last { s.play(b, 2.5, 4.0, Note { at: 0.0, long: 0.0, note: voices[1] + 12.0, instrument: .Bell, velocity: 0.28, pan: -0.3 }) }
+                },
+                .Lead => if !intro { tune(mut s, b, chord, tunes, since, last) },
+                .Drum => drums(mut s, b, meter, hit, last, b + 1 < bars && s.g.hits[b + 1], since),
+            }
+        }
+        before = voices
+        chord_at += 1
+        since += 1
+    }
+    out.append_move(move s.notes)
+    out.sort_by { a, b => if a.at < b.at { .Less } else if a.at > b.at { .Greater } else { .Equal } }
+    out
+}
+
+priv fn bass(mut s: Score, b: u64, chord: i32, meter: f64, last: bool) {
+    // The lowest string lies from E1 to D#2.
+    let root = s.step(chord, 1)
+    while root >= 40.0 { root -= 12.0 }
+    while root < 28.0 { root += 12.0 }
+    // The scale says how far they are, so a chord on its odd step stays in it.
+    let fifth = root + s.step(chord + 4, 1) - s.step(chord, 1)
+    let above = root + s.step(chord + 1, 1) - s.step(chord, 1)
+    let n = Note { at: 0.0, long: 0.0, note: root, instrument: .Bass, velocity: 0.7 }
+    if last { s.play(b, 0.0, meter * 1.5, n); return }
+    match s.m.mood {
+        .Tense => for i in 0..8u64 {
+            s.play(b, i.to_f64() / 2.0, 0.34, Note { note: if i == 7 { above } else { root }, velocity: if i % 4 == 0 { 0.8 } else { 0.5 }, ..n })
+        },
+        .Heroic => for (x, long, up, v) in [(0.0f64, 0.9f64, 0.0f64, 0.85f64), (1.5, 0.45, 0.0, 0.6), (2.0, 0.9, 0.0, 0.75), (3.0, 0.45, fifth - root, 0.6), (3.5, 0.45, 12.0, 0.6)] {
+            s.play(b, x, long, Note { note: root + up, velocity: v, ..n })
+        },
+        .Playful => {
+            for (x, q) in [(0.0f64, root), (1.0, fifth), (2.0, root), (3.0, fifth)] { s.play(b, x, 0.4, Note { note: q, ..n }) }
+        }
+        _ => {
+            s.play(b, 0.0, meter * 0.96, Note { velocity: 0.6, ..n })
+            if meter > 3.5 && s.chance.next() > 0.0 { s.play(b, 3.0, 0.9, Note { note: fifth, velocity: 0.4, ..n }) }
+        }
+    }
+}
+
+priv fn pluck(mut s: Score, b: u64, chord: i32, voices: Vec<f64>, meter: f64, since: u64) {
+    let n = Note { at: 0.0, long: 1.0, note: 60.0, instrument: .Pluck, velocity: 0.5 }
+    match s.m.mood {
+        // Short chords between the beats.
+        .Playful => {
+            for x in [0.5f64, 1.5, 2.5, 3.5] {
+                for i in 0..2u64 { s.play(b, x, 0.3, Note { note: voices[(i + x.to_u64()) % voices.len()] + 12.0, velocity: 0.45, pan: if i == 0 { -0.3 } else { 0.3 }, ..n }) }
+            }
+            for (x, k) in [(0.0f64, 0i32), (1.0, 2), (1.75, 4), (2.0, 5), (3.0, 4)] {
+                if s.chance.next() > -0.6 { s.play(b, x, 0.5, Note { note: s.step(chord + k, 5), velocity: 0.62, pan: 0.1, ..n }) }
+            }
+        }
+        // One note that does not let go.
+        .Tense => for i in 0..8u64 {
+            s.play(b, i.to_f64() / 2.0, 0.4, Note { note: s.step(if i % 8 == 6 { chord + 1 } else { chord }, 4), velocity: if i % 4 == 0 { 0.55 } else { 0.32 }, pan: if i % 2 == 0 { -0.35 } else { 0.35 }, ..n })
+        },
+        _ => {
+            // Up through the chord and part of the way down again.
+            let order: [i32; 8] = if since % 2 == 0 { [0, 4, 7, 9, 11, 9, 7, 4] } else { [0, 4, 7, 11, 9, 7, 9, 7] }
+            let count = (meter * 2.0).to_u64()
+            for i in 0..count {
+                if i > 0 && s.m.mood is .Calm | .Dark && s.chance.next() < -0.55 { continue }
+                s.play(b, i.to_f64() / 2.0, 1.5, Note { note: s.step(chord + order[i], 3), velocity: if i == 0 { 0.6 } else { 0.42 }, pan: -0.4 + 0.1 * i.to_f64(), ..n })
+            }
+        }
+    }
+}
+
+/// The tune says a thing, says it again higher, answers, and returns.
+priv fn tune(mut s: Score, b: u64, chord: i32, tunes: [Vec<(u64, f64, f64, i32)>; 2], since: u64, last: bool) {
+    let phrase = since / 2 % 4
+    let which: u64 = if phrase == 2 { 1 } else { 0 }
+    let n = Note { at: 0.0, long: 0.0, note: 0.0, instrument: .Lead, velocity: 0.62, pan: 0.12 }
+    if last { s.play(b, 0.0, 3.0, Note { note: s.step(7, 4), ..n }); return }
+    let at: i32 = match phrase { 0 => 7, 1 => 9, 2 => 11, _ => 7 }
+    for (bar, x, long, by) in tunes[which] {
+        at += by
+        if bar != since % 2 { continue }
+        let step = at
+        // A long or strong note is one of the chord's.
+        if x == 0.0 || long >= 1.5 {
+            for d in [0i32, -1, 1, -2, 2] {
+                let r = seventh(at + d - chord)
+                if r == 0 || r == 2 || r == 4 { step = at + d; break }
+            }
+        }
+        s.play(b, x, long * 0.94, Note { note: s.step(step, 4), velocity: if x == 0.0 { 0.72 } else { 0.58 }, ..n })
+    }
+}
+
+priv fn drums(mut s: Score, b: u64, meter: f64, hit: bool, last: bool, before_hit: bool, since: u64) {
+    let n = Note { at: 0.0, long: 1.0, note: 36.0, instrument: .Drum }
+    if hit || (last && !(s.m.mood is .Calm | .Tender)) {
+        s.play(b, 0.0, 4.0, Note { drum: .Crash, velocity: 0.55, ..n })
+        s.play(b, 0.0, 1.0, Note { drum: .Kick, velocity: 1.0, ..n })
+        if last { return }
+    }
+    let beats: Vec<(f64, bm.model.Drum, f64)> = match s.m.mood {
+        .Heroic => [(0.0, .Kick, 0.9), (1.0, .Tom, 0.45), (1.5, .Kick, 0.55), (2.0, .Kick, 0.75), (2.5, .Tom, 0.35), (3.0, .Snare, 0.6), (3.5, .Tom, 0.45), (3.75, .Tom, 0.4)],
+        .Tense => [(0.0, .Kick, 0.8), (0.5, .Tom, 0.22), (1.0, .Tom, 0.3), (1.5, .Kick, 0.5), (2.0, .Tom, 0.3), (2.5, .Tom, 0.22), (3.0, .Kick, 0.6), (3.5, .Tom, 0.3), (0.0, .Hat, 0.2), (1.0, .Hat, 0.14), (2.0, .Hat, 0.2), (3.0, .Hat, 0.14)],
+        .Playful => [(0.0, .Kick, 0.6), (0.5, .Hat, 0.3), (1.0, .Snare, 0.35), (1.5, .Hat, 0.3), (2.0, .Kick, 0.55), (2.5, .Hat, 0.3), (2.75, .Hat, 0.16), (3.0, .Snare, 0.38), (3.5, .Hat, 0.32)],
+        .Dark => if since % 2 == 0 { [(0.0, .Kick, 0.8), (0.75, .Kick, 0.4)] } else { [(3.0, .Tom, 0.3), (3.5, .Tom, 0.4)] },
+        _ => [(0.0, .Kick, 0.35), (1.0, .Hat, 0.14), (2.0, .Hat, 0.14)],
+    }
+    for (x, drum, velocity) in beats {
+        if x >= meter || (before_hit && x >= 2.0) { continue }
+        s.play(b, x, 1.0, Note { drum, velocity, pan: match drum { .Tom => if x * 2.0 % 2.0 < 1.0 { -0.3 } else { 0.3 }, .Hat => 0.25, _ => 0.0 }, ..n })
+    }
+    // A run into the hit.
+    if before_hit {
+        for i in 0..8u64 { s.play(b, 2.0 + i.to_f64() / 4.0, 0.5, Note { drum: if i % 2 == 0 { .Tom } else { .Snare }, velocity: 0.25 + 0.08 * i.to_f64(), pan: if i % 2 == 0 { -0.3 } else { 0.3 }, ..n }) }
+    }
+}
+
+// ---- the instruments ----
+
+/// How much of each goes to the hall.
+pub fn hall(k: bm.spec.Instrument) -> f64 {
+    match k { .Pluck => 0.45, .Pad => 0.6, .Bass => 0.12, .Bell => 0.8, .Lead => 0.5, .Drum => 0.28 }
+}
+
+pub fn sound(n: Note, seed: u32) -> bm.wav.Stereo {
+    let hz = bm.synth.pitch(n.note)
+    let v = n.velocity
+    let edge = std.f64.exp2((n.bright - 0.5) * 2.6) * (0.6 + 0.6 * v)
+    match n.instrument {
+        .Pluck => string(hz, bm.num.min(bm.num.max(n.long * 1.5, 0.35), 3.0), 0.5 * v, edge, seed),
+        .Pad => strings(hz, n.long, 0.15 * v, edge, bm.num.min(0.5, n.long * 0.3), 0.7, seed),
+        .Lead => reed(hz, n.long, 0.27 * v, edge, seed),
+        .Bass => low(hz, n.long, 0.5 * v, edge),
+        .Bell => {
+            let s = bm.wav.Stereo.new(bm.synth.samples(bm.num.clamp(n.long, 1.0, 3.5)))
+            bm.foley.chime(mut s, 0.0, hz, 0.3 * v, 0.7, edge)
+            fade(mut s, 0.3)
+            s
+        }
+        .Drum => drum(n.drum, n.note, v, seed),
+    }
+}
+
+priv fn fade(mut s: bm.wav.Stereo, seconds: f64) {
+    let n = s.len()
+    let tail = std.num.min(bm.synth.samples(seconds), n)
+    for i in 0..tail {
+        let g = (i.to_f64() / tail.to_f64()).to_f32()
+        s.l[n - 1 - i] *= g
+        s.r[n - 1 - i] *= g
+    }
+}
+
+/// A plucked string: noise in a loop that loses its edge each time round.
+priv fn string(hz: f64, long: f64, gain: f64, edge: f64, seed: u32) -> bm.wav.Stereo {
+    let n = bm.synth.samples(long)
+    let s = bm.wav.Stereo.new(n)
+    let noise = bm.synth.Noise.new(seed, 211)
+    // The mean of two neighbours delays by a half, and an all-pass filter by the rest.
+    let whole = bm.synth.SR / bm.num.clamp(hz, 25.0, 5000.0) - 0.5
+    let size = (whole - 0.2).floor()
+    let rest = whole - size
+    let c = (1.0 - rest) / (1.0 + rest)
+    let period = size.to_u64()
+    let line: Vec<f64> = []
+    let soft = bm.synth.Svf.new(bm.num.min(hz * 9.0 * edge, 9000.0), 0.6)
+    let mean: f64 = 0.0
+    for _ in 0..period { let x = soft.run(noise.next(), .Low); line.push(x); mean += x / period.to_f64() }
+    for x in mut line { x -= mean }
+    // High strings lose their tone sooner, so all take the same few seconds.
+    let keep = std.f64.exp(-2.6 / (bm.num.max(long, 1.4) * hz))
+    let body = bm.synth.Svf.new(210.0, 1.1)
+    let (last, x1, y1, k) = (0.0f64, 0.0f64, 0.0f64, 0u64)
+    for i in 0..n {
+        let x = line[k]
+        let half = 0.5 * (x + last) * keep
+        last = x
+        let y = c * (half - y1) + x1
+        x1 = half
+        y1 = y
+        line[k] = y
+        k += 1
+        if k == period { k = 0 }
+        // The wood answers the string.
+        let out = (x + 0.5 * body.run(x, .Band)) * gain * 1.7
+        s.l[i] = out.to_f32()
+        s.r[i] = out.to_f32()
+    }
+    fade(mut s, bm.num.min(0.12, long * 0.3))
+    s
+}
+
+/// A section of strings: three saws a little apart, behind a soft filter.
+priv fn strings(hz: f64, long: f64, gain: f64, edge: f64, rise: f64, fall: f64, seed: u32) -> bm.wav.Stereo {
+    let n = bm.synth.samples(long + fall)
+    let s = bm.wav.Stereo.new(n)
+    let noise = bm.synth.Noise.new(seed, 223)
+    let (fl, fr) = (bm.synth.Svf.new(600.0, 0.6), bm.synth.Svf.new(600.0, 0.6))
+    let u: [f64; 3] = [noise.range(0.0, 1.0), noise.range(0.0, 1.0), noise.range(0.0, 1.0)]
+    let sway = bm.synth.Drift.new(noise, 3.1)
+    let step: [f64; 3] = [hz * 0.9962 / bm.synth.SR, hz / bm.synth.SR, hz * 1.0041 / bm.synth.SR]
+    let (g, bend) = (0.0f64, 1.0f64)
+    for i in 0..n {
+        let w = sway.next()
+        if i % 32 == 0 {
+            let t = i.to_f64() / bm.synth.SR
+            let up = bm.num.smooth(t / bm.num.max(rise, 0.01))
+            let down = bm.num.unit((long + fall - t) / fall)
+            g = gain * up * down * down * (0.92 + 0.08 * w)
+            bend = 1.0 + 0.0012 * w
+            let f = (700.0 + hz * 3.6) * edge * (0.75 + 0.5 * up * down)
+            fl.tune(f, 0.6)
+            fr.tune(f * 1.05, 0.6)
+        }
+        let x: [f64; 3] = [0.0, 0.0, 0.0]
+        for k in 0..3u64 {
+            let q = u[k] + step[k] * bend
+            if q >= 1.0 { q -= 1.0 }
+            u[k] = q
+            x[k] = bm.foley.saw(q, step[k])
+        }
+        s.l[i] = (fl.run(x[0] + 0.6 * x[1], .Low) * g).to_f32()
+        s.r[i] = (fr.run(x[2] + 0.6 * x[1], .Low) * g).to_f32()
+    }
+    s
+}
+
+/// A voice between a horn and a violin, that starts to sing after a moment.
+priv fn reed(hz: f64, long: f64, gain: f64, edge: f64, seed: u32) -> bm.wav.Stereo {
+    let fall = 0.16
+    let n = bm.synth.samples(long + fall)
+    let s = bm.wav.Stereo.new(n)
+    let breath = bm.synth.Noise.new(seed, 227)
+    let (f, air) = (bm.synth.Svf.new(1000.0, 0.8), bm.synth.Svf.new(hz * 2.0, 1.2))
+    let (u, v, beat) = (0.0f64, 0.37f64, 0.0f64)
+    let (g, step) = (0.0f64, hz / bm.synth.SR)
+    for i in 0..n {
+        if i % 32 == 0 {
+            let t = i.to_f64() / bm.synth.SR
+            let up = bm.num.smooth(t / 0.055)
+            let down = bm.num.unit((long + fall - t) / fall)
+            beat += 5.3 * 32.0 / bm.synth.SR
+            if beat >= 1.0 { beat -= 1.0 }
+            let sing = bm.synth.sine(beat) * bm.num.smooth((t - 0.22) / 0.4)
+            step = hz * (1.0 + 0.0045 * sing) / bm.synth.SR
+            g = gain * up * down * (1.0 + 0.08 * sing)
+            f.tune((700.0 + hz * 3.0) * edge * (0.6 + 0.5 * up + 0.4 * std.f64.exp(-t * 7.0)), 0.8)
+        }
+        u += step
+        if u >= 1.0 { u -= 1.0 }
+        v += step * 1.0023
+        if v >= 1.0 { v -= 1.0 }
+        let x = f.run(bm.foley.saw(u, step) + 0.7 * bm.foley.saw(v, step), .Low) + 0.05 * air.run(breath.next(), .Band)
+        s.l[i] = (x * g).to_f32()
+        s.r[i] = (x * g).to_f32()
+    }
+    s
+}
+
+priv fn low(hz: f64, long: f64, gain: f64, edge: f64) -> bm.wav.Stereo {
+    let fall = 0.09
+    let n = bm.synth.samples(long + fall)
+    let s = bm.wav.Stereo.new(n)
+    let f = bm.synth.Svf.new(500.0, 0.9)
+    let (u, step, g) = (0.0f64, hz / bm.synth.SR, 0.0f64)
+    for i in 0..n {
+        if i % 32 == 0 {
+            let t = i.to_f64() / bm.synth.SR
+            g = gain * bm.num.smooth(t / 0.008) * bm.num.unit((long + fall - t) / fall) * (0.55 + 0.45 * std.f64.exp(-t * 1.6))
+            f.tune((190.0 + 900.0 * std.f64.exp(-t * 6.0)) * edge, 0.9)
+        }
+        u += step
+        if u >= 1.0 { u -= 1.0 }
+        let x = ((0.75 * bm.synth.sine(u) + 0.6 * f.run(bm.foley.saw(u, step), .Low)) * g).to_f32()
+        s.l[i] = x
+        s.r[i] = x
+    }
+    s
+}
+
+priv fn drum(k: bm.model.Drum, note: f64, v: f64, seed: u32) -> bm.wav.Stereo {
+    let s = bm.wav.Stereo.new(bm.synth.samples(match k { .Kick => 1.1, .Snare => 0.45, .Hat => 0.16, .Tom => 0.7, .Crash => 3.0 }))
+    // A written note tunes a drum from its own pitch at C2.
+    let p = std.f64.exp2((note - 36.0) / 12.0)
+    match k {
+        .Kick => {
+            bm.synth.tone(mut s, .{ from: 138.0 * p, to: 52.0 * p, glide: 0.032, gain: 0.95 * v, env: .{ rise: 0.001, fall: 0.2 }, drive: 1.0 })
+            bm.synth.hiss(mut s, .{ seed, gain: 0.2 * v * v, from: 1500.0, to: 400.0, q: 0.6, env: .{ rise: 0.0005, fall: 0.02 }, width: 0.2 })
+        }
+        .Tom => {
+            bm.synth.tone(mut s, .{ from: 190.0 * p, to: 92.0 * p, glide: 0.03, gain: 0.7 * v, env: .{ rise: 0.001, fall: 0.11 }, drive: 0.8 })
+            bm.synth.hiss(mut s, .{ seed, gain: 0.18 * v, from: 1100.0, to: 500.0, q: 0.7, env: .{ rise: 0.0005, fall: 0.018 }, width: 0.3 })
+        }
+        .Snare => {
+            bm.synth.tone(mut s, .{ from: 300.0 * p, to: 185.0 * p, glide: 0.012, gain: 0.4 * v, env: .{ rise: 0.0005, fall: 0.035 } })
+            bm.synth.hiss(mut s, .{ seed, gain: 0.34 * v, from: 4200.0, to: 2600.0, q: 0.45, env: .{ rise: 0.0005, fall: 0.055 }, width: 0.5 })
+        }
+        .Hat => bm.synth.hiss(mut s, .{ seed, gain: 0.55 * v, from: 8200.0, to: 9000.0, pass: .High, q: 0.8, env: .{ rise: 0.0004, fall: 0.018 }, width: 0.5 }),
+        .Crash => {
+            bm.synth.hiss(mut s, .{ seed, gain: 0.34 * v, from: 5200.0, to: 3600.0, pass: .High, q: 0.6, env: .{ rise: 0.002, fall: 0.38 }, width: 0.9 })
+            bm.synth.ring(mut s, 0.0, [bm.synth.Mode { hz: 1730.0, gain: 0.03, fall: 0.3 }, bm.synth.Mode { hz: 2510.0, gain: 0.025, fall: 0.25 }, bm.synth.Mode { hz: 3890.0, gain: 0.02, fall: 0.2 }], v, 0.002)
+        }
+    }
+    fade(mut s, 0.03)
+    s
+}

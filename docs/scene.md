@@ -4,6 +4,7 @@ A scene is one JSON file. `bm` checks it, tells you where everything is, and ren
 
 ```sh
 bm new humanoid -o scene.json          # a character with a face, hands and springs; --look mint, noir or rose for others
+bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: animals that act by `actions`
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
@@ -165,10 +166,87 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `span` | an image with two of its pixels pinned to the bone's ends |
 | `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
-| `text` | text from a TrueType font asset |
+| `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
+| `solid` | a body in space: box, extruded path or text, cylinder, sphere, turned profile or mesh |
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
+
+`examples/motion_graphics.json` shows everything from here to the liquids, one after the other.
+
+### Lines that draw themselves
+
+A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
+
+```json
+{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+```
+
+Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
+
+### Shapes that turn into others
+
+A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
+
+```json
+{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+```
+
+`to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
+
+### Solids
+
+A `solid` stands around the start of its bone and turns with the bone's `yaw`, `pitch` and `angle`. Give the rig a `perspective` to see it in depth.
+
+```json
+{"type": "solid", "form": {"type": "prism", "text": "SOLID", "asset": "display", "size": 300, "depth": 90},
+ "fill": {"type": "solid", "color": "#c2410c"}, "front": {"type": "solid", "color": "#ffd166"}, "shine": 0.3}
+```
+
+- **`form`** is `box` (`width, height, depth`), `prism` (a path `d` or a `text` with its font, and a `depth`), `cylinder` (`radius, height`), `sphere` (`radius`), `lathe` (a `profile` of `[distance from the axis, y]`) or `mesh` (`vertices` and `faces`, whose corners run clockwise as seen from outside). Round forms stand upright on the y axis and take `sides`.
+- `fill` paints every face; `front`, `side` and `back` can differ. `picture` lays an image over the front of a box or prism, for phones and cards. `edge` draws the edges.
+- One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up.
+- `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
+
+### Many copies of one thing
+
+`repeat` on an actor or a slot draws it `count` times, without more actors. Each copy is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
+
+```json
+{"id": "dots", "rig": "dot", "layer": "main", "repeat": {
+  "count": 24, "x": 60, "rows": {"count": 12, "y": 60, "delay": 1.5},
+  "center": true, "delay": 1.5, "order": "center"}}
+```
+
+`delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot.
+
+`bm check` refuses a scene when its copies, dashes, mattes and liquids could add more than 3 million drawing steps to a frame, and names what adds the most. Copies multiply: those of a slot count in every copy of its actor, and in every echo.
+
+### Mattes
+
+`"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own.
+
+### Moving text
+
+`text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
+
+```json
+{"type": "text", "asset": "display", "text": "MOVE EVERY LETTER", "size": 180, "fill": {"type": "solid", "color": "#ffffff"},
+ "spans": [{"match": "EVERY", "fill": {"type": "solid", "color": "#ff5533"}}],
+ "animate": {"by": "char", "mask": true, "start": 10, "end": 90,
+   "in": {"from": {"y": 200}, "ease": "expo", "each": 1.2, "duration": 18},
+   "out": {"to": {"y": -200}, "ease": "expo_in"}}}
+```
+
+- **`animate`** moves a text `by` `char`, `word` or `line`. Each piece sets off `each` ticks after the one before it, in the `order` `forward`, `backward`, `center` or `random`. `from` and `to` say how far away it is: `x, y, rotation, scale, blur` and `opacity`, which is 0 unless you say otherwise. Nothing shows before `start`; from `end` on all of it is gone. `mask` cuts each line at its own height, so that letters rise from behind an edge.
+- **`count`** stands in place of `text`: `{"from": 0, "to": 1284.5, "decimals": 1, "group": ",", "prefix": "$", "suffix": "M", "start": 0, "duration": 60, "ease": "expo"}`.
+- **`type_on`** types a text with a caret: `{"start": 6, "each": 1.5}`. `color` colours the caret, `blink` sets its beat, and `"caret": false` leaves it out.
+
+Their ticks are those of the scene.
 
 ## Keys
 
@@ -181,7 +259,7 @@ One key states only what changes. Each property has its own track, so a key that
  "ik": {"foot_l": {"x": 380, "y": 640, "rotation": 0}}}
 ```
 
-- `ease` shapes the time from this key to the next key **of the same property**: `linear`, `hold`, `in`, `out`, `inout`, `auto`, `pivot`, or `bezier` with `curve`.
+- `ease` shapes the time from this key to the next key **of the same property**: `linear`, `hold`, `in`, `out`, `inout`, `auto`, `pivot`, or `bezier` with `curve`. `back`, `elastic`, `spring`, `bounce` and `expo` land with their character: the first three pass the value and come back to it. Add `_in` to set off that way, or `_inout` for both ends.
 - Angles take the short way round. `"turn": "exact"` turns by the numbers as written, so 0 to 720 is two full turns.
 - `path` moves the actor along a path from `paths`, `at` from 0 to 1 by distance. While it is on, it replaces `x` and `y`; `"id": ""` ends it.
 - `skins`, `expression`, `attachment`, `visible` and flips change at their key and hold.
@@ -197,7 +275,7 @@ An action asks for acting in one line, and the engine writes the keys.
 "actions": [
   {"type": "move", "start": 0, "to": 900},
   {"type": "move", "to": 1600, "style": "run"},
-  {"type": "freeze", "start": 40, "duration": 5}
+  {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
 ]
 ```
 
@@ -218,8 +296,75 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
 - All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
 - A blow, a block or a draw during a `move` uses the upper body, and the legs go on. A jump, a kick or a fall ends the move.
+- An action with an `id` names its **moments**, and any tick in the scene can stand on them: `"start": "cut.contact"` for an effect or a shake, `"duration": "cut.end-cut.start"`. The table below lists them. They count the ticks that freezes add. Animals have only `start` and `end`.
+- `stop` on `slash`, `thrust`, `punch`, `kick`, `slam` and `land` holds the actor for that many ticks as the blow lands, and `stops` names other actors to hold with it. Use it for hit-stop, not a `freeze`: one that starts in full swing jolts the limb, and gives a warning.
 - `freeze` stops the actor for `duration` ticks, with its keys and clips, and everything after it comes that much later. Write every other `start` as if there were no freeze.
 - Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
+- A stated `start` is never moved. After a `fall` the figure gets up by itself in the time there is. If that is less than about a second, the next action starts from the ground, and a warning says when the figure would have been up.
+- One actor can act for 60,000 ticks and a scene for 240,000. Actions that others cut off count too.
+- Let a trip end before the figure turns back or falls. About three in a thousand random schedules still slide or sink a foot, or jolt a limb; `bm critique` finds it. Moving the start by a few ticks, or adding ticks to the turn, helps.
+
+Ticks from the start of each action to its moments, at 24 frames a second, without `duration`. A dash changes with its distance and a jump with its height.
+
+| Action | `wind` | `contact` | `settle` | `end` |
+|---|---|---|---|---|
+| `slash` | 11 | 18 | 20 | 36 |
+| `slash`, `heavy` | 18 | 24 | 27 | 49 |
+| `thrust` | 10 | 14 | 17 | 32 |
+| `punch` | 6 | 10 | 14 | 26 |
+| `kick` | 6 | 10 | 15 | 29 |
+| `slam` | 24 | 31 | 37 | 58 |
+| `draw` | 11 | 17 | 19 | 34 |
+| `sheathe` | 6 | 21 | 21 | 35 |
+| `fall` | 4 | 13 | 18 | 27 |
+| `dash` (4 legs far) | 10 | 16 | 19 | 32 |
+| `jump` | 7 | 27 | 38 | 48 |
+| `block` | | 6 | 21 | 35 |
+| `crouch` | | 6 | 6 | 16 |
+| `land` | | 2 | 11 | 21 |
+| `hit` | | 2 | 9 | 26 |
+| `get_up` | | 22 | 30 | 46 |
+
+Every action also has `start`. `jump` has `takeoff` (9), `apex` (18) and `land` (27), `dash` has `takeoff` and `land`, `idle` only `start` and `end`, and `move` has `settle`, `arrive` and `end`.
+
+### Animals
+
+Animals take the same `actions` by roles of their own. `bm new dog`, `cat`, `horse`, `wolf`, `bird` and `spider` have them. The rig faces right at rest and stands on its origin, and `l` is the near side.
+
+```json
+"roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
+          "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+```
+
+- **Four legs:** the trunk runs from `hip`, the croup, to `chest`, the withers. Every bone between them bends, and so does every bone between the withers and the `head`. A back with two bones or more between croup and withers is supple.
+- **Legs** are IK chains of 2 or 3 bones with the paw or hoof as `foot`. The rest pose says which way each joint bends, so draw the stifle forward, the hock and the elbow back. `jaw`, `tail`, `ears` and `sole` are optional.
+- **A bird** has `hip`, `head`, `foot_f`, `foot_b` and `"wings": ["wing_l", "wing_r"]`, the first bone of each.
+- **A crawler** has `hip` and `legs`, 4 to 16 IK chains from front to back, each near leg before its far one.
+
+`{"type": "move", "to": 900, "style": "trot"}` takes `speed`, `duration`, `lean`, `energy`, `face` and `path` as above. On a `path` the body pitches with the ground. Moves that follow each other the same way run into each other, so walk, trot, canter and gallop in a row speed up.
+
+| `style` | Feet | Leg lengths a second |
+|---|---|---|
+| `walk` | four beats: a hind foot, then the fore one of its side | 1.75 |
+| `trot` | diagonal pairs with a flight after each | 4.1 |
+| `canter` | three beats and a flight | 5 |
+| `gallop` | hind pair, then fore pair. A supple back flies twice a cycle, stretched and gathered; a stiff one only gathered | 9 or 8.4 |
+| `stalk` | a slow, low walk with a level head | 0.6 |
+| `bound` | both hind feet, then both fore feet | 5.2 |
+
+`"lead": "far"` puts the far forefoot last in a canter, gallop or bound; the default is `near`. A bird walks or takes `hop`. A crawler steps in waves, faster with `run`.
+
+| Action | Does |
+|---|---|
+| `idle` | breathes, flicks an ear, swings the tail, rests a hind foot |
+| `sit`, `lie`, `get_up` | keep their posture until something else is asked for. A `move` or a `jump` gets up by itself |
+| `jump` | to `to_x`, `to_y`, by `height` pixels; `pounce` leaps higher and lands on its forefeet |
+| `look` | at `{"actor"}` or `{"x", "y"}` |
+| `bark` | `times` 2; `howl`, `sniff`, `shake`, `scratch`, `stretch` and `eat` have no fields of their own |
+| `fly` | a bird goes to `to` and ends `height` above the ground; 0 lands. `"glide": true` holds the wings out |
+| `peck` | a bird, `times` 3 |
+
+`look`, `bark`, `howl` and `sniff` with a `start` inside a `move` go on top of it. All take `duration` and `intensity` 0 to 2. An animal that waits still breathes.
 
 ### Acting with the face, hands and body
 
@@ -335,6 +480,25 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
+### Liquids
+
+An effect of the kind `liquid` lets drops, bodies and a surface run into each other. Everything counts from the target.
+
+```json
+{"id": "sea", "layer": "main", "start": 0, "duration": 120, "target": {"x": 960, "y": 820}, "kind": {
+  "type": "liquid", "fill": {"type": "solid", "color": "#2563ff"}, "smoothing": 0.5, "rim": {"width": 8, "angle": -110},
+  "surface": {"y": 300, "to": 0, "duration": 50,
+    "waves": [{"height": 14, "length": 520, "speed": 5}, {"height": 8, "length": 260, "speed": -3}],
+    "splashes": [{"t": 60, "x": 0, "strength": 120}]},
+  "emitters": [{"burst": 24, "delay": 60, "speed": [10, 24], "spread": 50, "gravity": 0.9, "life": [24, 40], "size": [40, 8]}]}}
+```
+
+- **`emitters`** give drops as wide as their `size`. Their colours and looks do not count.
+- **`bones`** wraps every bone of the target actor in liquid that thick, and **`slots`** makes the shapes or the text of its slots liquid.
+- **`surface`** fills what is below `y`, between `left` and `right` and down to `depth`. It rises to `to`, and adds up its `waves` and `splashes`.
+- `smoothing` is how far things reach for each other, `threshold` makes the whole swell (below 1) or draw back, and `rim` lights the edge that looks toward its `angle`.
+- `time_scale`, `delay`, `step` and `prefill` act on the whole liquid. The `t` of a splash stays a tick of the scene, and only what follows it runs faster or slower. `prefill` gives the drops and the waves their run-up, while the level still starts at `y`.
+
 Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
 
 All but filters also take `time_scale` (0.1 to 4), `delay` (ticks to the first particle), `step` (1, 2 or 3: move on every tick, on twos or on threes), `unique` (copies with other ids or actors look different) and `prefill` (in full swing on the first tick; not for explosions). An `echo` takes `delay` of these: its trail starts that many ticks after `start`.
@@ -356,6 +520,65 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
 | `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
 
+## Sound
+
+`audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with no sample over -1 dBFS. `examples/sound.json` shows all of it.
+
+```json
+"assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
+"audio": {
+  "volume": 1, "room": 0.5, "auto": true,
+  "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
+              "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
+              "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
+  "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
+  "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+}
+```
+
+- **`tracks`** play files. WAV needs nothing; other formats need `ffmpeg`, and a `data:` URI must hold a WAV. Sounds can come from packs and the library like every asset. Times are ticks. `offset` skips the beginning of the file, `pan` runs from -1 to 1, and `duck` makes room while another track, or everything in `lines`, is heard.
+- **`sounds`** are made from nothing: `whoosh`, `hit`, `boom`, `sword`, `step`, `cloth`, `wind`, `rain`, `fire`, `drone`, `riser`, `sub_drop`, `click`, `pop`, `chime`, `type`, `glitch`, `magic`, `heartbeat`. `pitch` is in semitones. Another `seed` is another take of the same sound. A `whoosh` is loudest after half its length and a `riser` at its end, so start them before the moment they lead to.
+- **`auto`** adds sounds that fit what is seen: footfalls, fast swings, blows, camera impacts, effects, wind, words that fly in and characters that are typed, each from its side of the picture. `auto_volume` sets them all.
+- **`music`** is composed from a `mood` (`calm`, `tense`, `heroic`, `dark`, `playful`, `tender`); `key`, `tempo` and `layers` are optional. A bar starts on every named beat of the scene that is four quarter notes or more from the last one, and the tempo bends a little for it; `"hits": false` turns that off. It makes room for `lines` by itself. Or write `notes`: `{"t": 24, "note": "F#3", "length": 12, "instrument": "pluck", "velocity": 0.8}`, with `pluck`, `pad`, `bass`, `bell`, `lead` and `drum`; a drum's note can be `kick`, `snare`, `hat`, `tom` or `crash`.
+- **`room`** is how much of a hall is heard behind sounds and music. Tracks and voices stay dry.
+
+### Voices
+
+`lines` are spoken by [Vois Studio](https://vois.so):
+
+```json
+"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
+"captions": true,
+"lines": [
+  {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
+  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "cloned_mine", "volume": 1}
+],
+"actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+```
+
+1. `bm voice --list` prints the voices and their engines.
+2. `bm voice scene.json --dry-run` says what it would make and how many characters that is.
+3. `bm voice scene.json` makes the recordings that are missing. It starts Vois Studio's service when it is not running, and stops it again.
+
+Every line is a **beat**: `hello` is its first tick and `hello.end` the tick after its last, so keys, sounds, shots and other lines can follow the voice. A line without `start` follows the line before it after `gap` ticks. Vois Studio gives no times for single words, so make one line for each thing that something else waits for.
+
+Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine and language, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it never makes the same line twice. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
+
+Writing recordings needs a paid Vois plan or export credits. `bm voice` finds the program by `$BM_VOIS`, then on the `PATH`, then in `/Applications/Vois.app`.
+
+`captions` shows each line as a subtitle over the picture, in the first `font` of `assets`.
+
+### Mouths
+
+A line with an `actor` moves its mouth. Without a recording, or for a track of your own, say it on the actor:
+
+```json
+"say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+```
+
+A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. `style` is `talk`, `whisper`, `shout` or `sing`.
+
+The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
 ## Changing a scene
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
@@ -382,9 +605,10 @@ All steps are done or none. The file is written only when the result passes the 
 | `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves |
 | `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
+| `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
 | `empty_scene` | a warning: there is nothing to see |
 
-Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something. With `--json`, an error is one JSON object.
+Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
 
 ## Notes from `bm critique`
 
@@ -403,6 +627,8 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
 | `off_screen`, `tiny` | the camera misses the figure, its head or its feet; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
 | `unread` | an attachment, expression or skin shows for under 3 ticks | hold it for 3 ticks |
+| `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
+| `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
 
 `--strict` exits with 1 when there is a fault, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
@@ -421,7 +647,7 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 
 ## Rendering
 
-The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. Output has no sound.
+The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
 
 Two marks help you judge motion from one still (`.png` or `.jpg`):
 

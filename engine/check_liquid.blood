@@ -1,0 +1,57 @@
+namespace bm.check
+
+/// Straight pieces that the outlines of one liquid may have.
+const MAX_EDGES: f64 = 20000.0
+/// Drops of one liquid that may live together. Each is weighed at every place around it.
+const MAX_DROPS: f64 = 800.0
+
+/// The slots of the target that a liquid takes its form from.
+priv fn wet_slots(
+    mut n: Notes, slots: Vec<str>, on: bm.model.Target, s: bm.spec.Scene, scope: Scope, rigs: Vec<bm.model.Rig>,
+    names: Vec<RigNames>, at: str,
+) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if on.actor < 0 { return out }
+    let .Some(r) = scope.rigs.index.lookup(s.actors[on.actor.to_u64()].rig) else { return out }
+    for i in 0..slots.len() {
+        let .Some(k) = n.find(names[r.to_u64()].slots, slots[i], "slot", "$at/slots", "$i") else { continue }
+        let any = for p in rigs[r.to_u64()].parts { if p.slot == k && p.attachment is .Shape { .. } { break true } } else { false }
+        if !any { n.err(.OutOfRange, "$at/slots/$i", "slot \"${slots[i]}\" has no shape", "a liquid takes its form from shapes and text at rest") }
+        // Named twice it is the same liquid.
+        if !out.contains(k) { out.push(k) }
+    }
+    let sum: f64 = 0.0
+    for k in out { sum += bm.cost.edges(rigs[r.to_u64()], k) }
+    if sum > MAX_EDGES { n.err(.OutOfRange, "$at/slots", "the outlines have ${sum.to_u64()} straight pieces, over ${MAX_EDGES.to_u64()}", "use simpler shapes") }
+    out
+}
+
+priv fn surface_of(mut n: Notes, q: bm.spec.Surface, length: bm.num.Coord, at: str) -> bm.model.Surface {
+    let time = n.timing(0, q.ease, q.curve, .Shortest, at)
+    let waves: Vec<bm.model.Wave> = []
+    if q.waves.len() > 16 { n.err(.OutOfRange, "$at/waves", "a surface has 16 waves at most") }
+    for i in 0..q.waves.len() {
+        let (w, here) = (q.waves[i], "$at/waves/$i")
+        waves.push(bm.model.Wave {
+            height: n.range(w.height, -10000.0, 10000.0, here, "height"), length: n.range(w.length, 4.0, 100000.0, here, "length"),
+            speed: n.gain(w.speed, here, "speed"), phase: n.angle(w.phase, here, "phase"),
+        })
+    }
+    let splashes: Vec<bm.model.Splash> = []
+    if q.splashes.len() > 64 { n.err(.OutOfRange, "$at/splashes", "a surface has 64 splashes at most") }
+    for i in 0..q.splashes.len() {
+        let (w, here) = (q.splashes[i], "$at/splashes/$i")
+        splashes.push(bm.model.Splash {
+            t: n.tick(w.t, here, "t"), x: n.coord(w.x, here, "x"), strength: n.range(w.strength, -10000.0, 10000.0, here, "strength"),
+            length: n.range(w.length, 4.0, 100000.0, here, "length"), speed: n.range(w.speed, 0.0, 1000.0, here, "speed"),
+        })
+    }
+    let y = n.coord(q.y, at, "y")
+    let (left, right) = (n.coord(q.left, at, "left"), n.coord(q.right, at, "right"))
+    if left >= right { n.err(.OutOfRange, "$at/right", "the right end is not to the right of the left one") }
+    bm.model.Surface {
+        y, to: if q.to is .Some(v) { n.coord(v, at, "to") } else { y },
+        duration: if q.duration is .Some(d) { n.ticks(d, at, "duration") } else { length }, ease: time.ease, curve: time.curve,
+        left, right, depth: n.len(q.depth, at, "depth"), waves, splashes,
+    }
+}

@@ -1,0 +1,93 @@
+namespace bm.check
+
+pub fn Notes.copies(mut n: Notes, r: Option<bm.spec.Repeat>, at: str) -> Vec<bm.model.Copy> {
+    let .Some(k) = r else { return [] }
+    let before = n.errors
+    let _ = n.range(k.count.to_f64(), 1.0, bm.repeat.MAX_COPIES.to_f64(), at, "count")
+    let _ = n.coord(k.x, at, "x")
+    let _ = n.coord(k.y, at, "y")
+    let _ = n.angle(k.rotation, at, "rotation")
+    let _ = n.coord(k.radius, at, "radius")
+    let _ = n.range(k.scale, 0.0, 1000.0, at, "scale")
+    let _ = n.unit(k.opacity, at, "opacity")
+    let _ = n.range(k.delay, 0.0, 100000.0, at, "delay")
+    let _ = n.seed(k.seed, at)
+    if k.rows is .Some(m) {
+        let _ = n.range(m.count.to_f64(), 1.0, bm.repeat.MAX_COPIES.to_f64(), at, "rows/count")
+        let _ = n.coord(m.x, at, "rows/x")
+        let _ = n.coord(m.y, at, "rows/y")
+        let _ = n.range(m.delay, 0.0, 100000.0, at, "rows/delay")
+        if n.errors == before && k.count * m.count > bm.repeat.MAX_COPIES {
+            n.err(.OutOfRange, "$at/rows/count", "the grid has ${k.count * m.count} copies, over ${bm.repeat.MAX_COPIES}")
+        }
+    }
+    if n.errors > before { return [] }
+    bm.repeat.copies(k)
+}
+
+/// The thing that `m` names, out of `names`, for thing `own` of the same kind.
+pub fn Notes.matte(mut n: Notes, m: Option<bm.spec.Matte>, names: Names, own: u64, what: str, at: str) -> Option<bm.model.Matte> {
+    let .Some(k) = m else { return .None }
+    let .Some(by) = n.find(names, k.by, what, "$at/matte", "by") else { return .None }
+    if by.to_u64() == own {
+        n.err(.Cycle, "$at/matte/by", "a $what cannot be its own matte")
+        return .None
+    }
+    .Some(bm.model.Matte { by, mode: k.mode })
+}
+
+pub fn Notes.chain(mut n: Notes, move at: str) {
+    n.err(.Cycle, at, "a matte cannot have a matte of its own", "put the two masks into one thing, or mask the layer around it")
+}
+
+priv fn actor_mattes(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, order: Vec<u32>,
+) {
+    // Actors that are wrong are left out, and then the numbers of the others mean nothing.
+    if actors.len() != s.actors.len() || order.len() != actors.len() { return }
+    for i in 0..actors.len() {
+        actors[i].matte = n.matte(s.actors[i].matte, scope.actors, i, "actor", "/actors/$i")
+        if actors[i].matte is .Some(m) { actors[m.by.to_u64()].hidden = true }
+    }
+    // What is tucked into a matte is drawn with it, and must not lead back to it.
+    let part = [a.hidden for a in actors]
+    for o in order {
+        let i = o.to_u64()
+        if actors[i].attach is .Some(j) && j.under >= 0 && part[j.actor.to_u64()] { part[i] = true }
+        if part[i] && actors[i].matte.is_some() { n.chain("/actors/$i/matte") }
+    }
+}
+
+priv fn layer_mattes(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut layers: Vec<bm.model.Layer>) {
+    for i in 0..layers.len() {
+        layers[i].matte = n.matte(s.layers[i].matte, scope.layers, i, "layer", "/layers/$i")
+        if layers[i].matte is .Some(m) { layers[m.by.to_u64()].hidden = true }
+    }
+    for i in 0..layers.len() { if layers[i].hidden && layers[i].matte.is_some() { n.chain("/layers/$i/matte") } }
+}
+
+/// Steps that a following camera may take before the first frame, to find all copies of its targets.
+const MAX_WALK: f64 = 100000000.0
+
+/// Refuses a scene whose copies, dashes, mattes and liquids add more to a frame than can be drawn. What
+/// a scene has without them is its own affair.
+priv fn check_cost(mut n: Notes, m: bm.model.Model) {
+    let c = bm.cost.frame(m)
+    if c.extra > bm.cost.MAX_EXTRA {
+        n.err(.OutOfRange, c.at, "with its copies, dashes, mattes and liquids a frame takes about ${(c.extra / 1000000.0).ceil().to_u64()} million steps, over ${(bm.cost.MAX_EXTRA / 1000000.0).to_u64()}",
+            "use fewer copies or liquids at a time, simpler shapes, longer dashes, or a delay that whole rows share")
+    }
+    for i in 0..m.camera.follows.len() {
+        let f = m.camera.follows[i]
+        let sum: f64 = 0.0
+        for t in f.targets {
+            let a = m.actors[t.actor.to_u64()]
+            if a.repeat.is_empty() && !m.rigs[a.rig.to_u64()].slots.any({ s => !s.repeat.is_empty() }) { continue }
+            sum += bm.cost.reach(m, t.actor.to_u64())
+        }
+        if sum * (bm.num.min(f.duration, m.duration.to_f64()) + f.p.look_ahead) > MAX_WALK {
+            n.err(.OutOfRange, "/camera/follow/$i/targets", "the camera would have to find too many copies at every tick",
+                "follow an actor without copies, or give them one delay")
+        }
+    }
+}

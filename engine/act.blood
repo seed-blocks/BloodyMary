@@ -25,7 +25,8 @@ pub fn id_of(a: bm.spec.Action) -> Option<str> {
     match a {
         .Move { id, .. } | .Dash { id, .. } | .Jump { id, .. } | .Idle { id, .. } | .Land { id, .. } | .Crouch { id, .. } | .Draw { id, .. } |
             .Sheathe { id, .. } | .Slash { id, .. } | .Thrust { id, .. } | .Block { id, .. } | .Punch { id, .. } | .Kick { id, .. } |
-            .Slam { id, .. } | .Hit { id, .. } | .Fall { id, .. } | .GetUp { id, .. } | .Freeze { id, .. } => id.clone(),
+            .Slam { id, .. } | .Hit { id, .. } | .Fall { id, .. } | .GetUp { id, .. } | .Freeze { id, .. } | .Lie { id, .. } | .Pounce { id, .. } | .Shake { id, .. } | .Sniff { id, .. } |
+            .Bark { id, .. } | .Howl { id, .. } | .Scratch { id, .. } | .Eat { id, .. } | .Stretch { id, .. } | .Peck { id, .. } | .Fly { id, .. } => id.clone(),
         _ => gesture_id(a),
     }
 }
@@ -34,7 +35,8 @@ pub fn id_of(a: bm.spec.Action) -> Option<str> {
 pub fn phases(a: bm.spec.Action) -> Vec<str> {
     match a {
         .Move { .. } => ["start", "settle", "arrive", "end"],
-        .Idle { .. } | .Freeze { .. } => ["start", "end"],
+        .Idle { .. } | .Freeze { .. } | .Look { .. } | .Sit { .. } | .Lie { .. } | .Pounce { .. } | .Shake { .. } | .Sniff { .. } | .Bark { .. } |
+            .Howl { .. } | .Scratch { .. } | .Eat { .. } | .Stretch { .. } | .Peck { .. } | .Fly { .. } => ["start", "end"],
         .Jump { .. } => ["start", "wind", "takeoff", "apex", "land", "contact", "settle", "end"],
         .Dash { .. } => ["start", "wind", "takeoff", "land", "contact", "settle", "end"],
         .Crouch { .. } | .Block { .. } | .Hit { .. } | .GetUp { .. } | .Land { .. } | .Throw { .. } | .Catch { .. } => ["start", "contact", "settle", "end"],
@@ -57,6 +59,13 @@ pub fn stops(a: bm.spec.Action) -> (i64, Vec<str>) {
 pub fn Common.of(a: bm.spec.Action) -> Common {
     match a {
         .Move { start, duration, .. } => Common { start, duration, intensity: 1.0 },
+        .Look { start, duration, intensity, .. }
+            | .Pounce { start, duration, intensity, .. } | .Bark { start, duration, intensity, .. }
+            | .Peck { start, duration, intensity, .. } | .Fly { start, duration, intensity, .. }
+            | .Sit { start, duration, intensity } | .Lie { start, duration, intensity }
+            | .Shake { start, duration, intensity } | .Sniff { start, duration, intensity }
+            | .Howl { start, duration, intensity } | .Scratch { start, duration, intensity }
+            | .Eat { start, duration, intensity } | .Stretch { start, duration, intensity } => Common { start, duration, intensity },
         .Freeze { start, duration, .. } => Common { start: .Some(start), duration: .Some(duration), intensity: 1.0 },
         .Dash { start, duration, intensity, .. } | .Jump { start, duration, intensity, .. } |
             .Idle { start, duration, intensity, .. } | .Land { start, duration, intensity, .. } |
@@ -267,15 +276,15 @@ priv struct Run {
 
 /// The way from the last action into this one: an offset that fades, with its speed.
 @derive(Copy)
-priv struct Ease { o: f64 = 0.0, v: f64 = 0.0, from: f64 = 0.0, ticks: f64 = 1.0 }
+pub struct Ease { o: f64 = 0.0, v: f64 = 0.0, from: f64 = 0.0, ticks: f64 = 1.0 }
 
 /// The way in from `now`, one tick before `t`, to a move that is at `a` at `t` and at `b` a tick later.
 /// The first tick goes on as the last one went.
-priv fn way_in(now: f64, past: f64, a: f64, b: f64, t: f64, ticks: f64) -> Ease {
+pub fn way_in(now: f64, past: f64, a: f64, b: f64, t: f64, ticks: f64) -> Ease {
     Ease { o: now + (now - past) - a, v: now - past - (b - a), from: t, ticks }
 }
 
-priv fn Ease.at(e: Ease, t: f64) -> f64 {
+pub fn Ease.at(e: Ease, t: f64) -> f64 {
     let u = (t - e.from) / e.ticks
     if u >= 1.0 || (e.o == 0.0 && e.v == 0.0) { return 0.0 }
     let u2 = u * u
@@ -568,13 +577,24 @@ priv fn Stage.open(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
 
 priv fn Stage.lying(s: Stage) -> bool { bm.num.abs(bm.num.wrap_pi(bm.num.rad(s.now.pose[TILT]))) > 0.5 }
 
-/// Counts `ticks` more of acting, or says that it is too much.
-priv fn Stage.charge(mut s: Stage, ticks: f64, mut n: bm.check.Notes, at: str) -> bool {
-    s.planned += ticks
-    if s.planned <= MAX_PLANNED && s.before + s.planned <= MAX_SCENE { return true }
-    let (who, most) = if s.planned > MAX_PLANNED { ("this actor", MAX_PLANNED) } else { ("the scene", MAX_SCENE) }
-    n.err(.OutOfRange, at.clone(), "the actions of $who come to more than $most ticks", "leave out actions that others cut off")
+/// Counts `ticks` of acting before they are worked out. `own` is what this actor has used so far and
+/// `others` what the actors before it did. Everything that acts goes through here, on two legs or more.
+pub fn charge(mut own: f64, others: f64, ticks: f64, mut n: bm.check.Notes, at: str) -> bool {
+    own += ticks
+    if own <= MAX_PLANNED && others + own <= MAX_SCENE { return true }
+    let (who, most) = if own > MAX_PLANNED { ("this actor", MAX_PLANNED) } else { ("the scene", MAX_SCENE) }
+    n.err(.OutOfRange, at.clone(), "the actions of $who come to more than $most ticks", "leave out actions that others cut off, or act with fewer actors")
     false
+}
+
+/// When to get up by oneself between something that ends at `ends` and the next action, and for how
+/// many ticks. A stated start is never moved, so the way up is at most twice as fast as the `whole`
+/// one, and `.None` when there is no time even for that.
+pub fn way_up(ends: f64, stated: Option<f64>, whole: f64) -> Option<(f64, f64)> {
+    let room = if stated is .Some(v) { v - ends } else { whole }
+    if room < (whole / 2.0).ceil() { return .None }
+    let take = bm.num.min(room, whole)
+    .Some((ends + room - take, take))
 }
 
 /// The one way for an action into the stage: its ticks are counted first. Answers when it ends.
@@ -584,7 +604,7 @@ priv fn Stage.keep(mut s: Stage, move r: Run, mut n: bm.check.Notes, at: str) ->
         n.err(.OutOfRange, at.clone(), "this ends after tick $MAX_TICKS, the most that one actor can act")
         return start
     }
-    if !s.charge(end - start, mut n, at) { return start }
+    if !charge(mut s.planned, s.before, end - start, mut n, at) { return start }
     s.runs.push(r)
     end
 }
@@ -1380,11 +1400,8 @@ pub fn write(
         let run = s.runs[s.runs.len() - 1]
         if list[i] is .Fall { .. } && follow is .Some(b) && !(b is .GetUp { .. } | .Fall { .. }) {
             // Whoever acts next gets up first, in the time there is and at most twice as fast as by themselves.
-            let whole = (RISE * s.fps).ceil()
-            let room = if Common.of(b).start is .Some(v) { v.to_f64() - ends } else { whole }
-            if room >= (whole / 2.0).ceil() {
-                let take = bm.num.min(room, whole)
-                let from = ends + room - take
+            let stated: Option<f64> = if Common.of(b).start is .Some(v) { .Some(v.to_f64()) } else { .None }
+            if way_up(ends, stated, (RISE * s.fps).ceil()) is .Some((from, take)) {
                 t = s.go_on(a, rig, t, bm.num.min(from, last + 1.0), settle)
                 if t < from { break }
                 s.open(a, rig, t)
@@ -1415,7 +1432,7 @@ pub fn write(
     let still = if settle && s.ready >= 0.0 { calm + 2.0 * breath } else { stop }
     t = s.go_on(a, rig, t, bm.num.min(still, last) + 1.0, settle)
     if settle && still < last { out.breath = .Some(bm.model.Span { start: calm + breath, end: calm + 2.0 * breath }) }
-    for r in s.runs { if r.rest { s.planned += bm.num.min(t, r.end) - r.start } }
+    for r in s.runs { if r.rest && r.end == UNTIL_NEXT { s.planned += bm.num.min(t, r.end) - r.start } }
     planned += s.planned
     // An own hand target that comes later pulls as if nobody had acted.
     for (i, k) in [(MIX_F, 0u64), (MIX_B, 1)] {

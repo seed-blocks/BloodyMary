@@ -1,0 +1,155 @@
+/// Lines that are only partly there: trimmed to a part of their length, and cut into dashes.
+namespace bm.outline
+
+/// One subpath as a polyline, with the travel length at each point.
+pub struct Contour { points: Vec<bm.num.Vec2>, at: Vec<f64>, closed: bool }
+
+pub fn Contour.length(c: Contour) -> f64 { if c.at.is_empty() { 0.0 } else { c.at[c.at.len() - 1] } }
+
+priv fn close_off(mut one: svg.PathBuf, closed: bool, tol: f64, mut out: Vec<Contour>) {
+    if one.cmds.len() > 1 {
+        let t = bm.path.flatten(one, tol, bm.cost.PIECES)
+        out.push(Contour { points: t.points, at: t.at, closed })
+    }
+    one.clear()
+}
+
+/// The subpaths of a path, each within `tol` of its curves.
+pub fn contours(path: svg.PathBuf, tol: f64) -> Vec<Contour> {
+    let out: Vec<Contour> = []
+    let one = svg.path_buf_new(16)
+    let start = bm.num.vec2(0.0, 0.0)
+    for c in path.cmds {
+        // What follows a closed subpath without a move goes on from where that began.
+        if one.cmds.is_empty() && !(c is .Move { .. }) { one.move_to(start.x, start.y) }
+        match c {
+            .Move { x, y } => {
+                close_off(mut one, false, tol, mut out)
+                start = bm.num.vec2(x, y)
+                one.move_to(x, y)
+            }
+            .Close => {
+                one.close()
+                close_off(mut one, true, tol, mut out)
+            }
+            _ => one.cmds.push(c),
+        }
+    }
+    close_off(mut one, false, tol, mut out)
+    out
+}
+
+/// The place `d` along a contour.
+priv fn Contour.place(c: Contour, d: f64) -> (bm.num.Vec2, u64) {
+    let lo: u64 = 0
+    let hi = c.at.len() - 1
+    // The last point at or before `d`.
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if c.at[mid] <= d { lo = mid } else { hi = mid - 1 }
+    }
+    if lo + 1 == c.at.len() { return (c.points[lo], lo) }
+    let k = bm.num.unit(bm.num.div_or(d - c.at[lo], c.at[lo + 1] - c.at[lo], 0.0))
+    (c.points[lo].lerp(c.points[lo + 1], k), lo)
+}
+
+/// Adds the part from `lo` to `hi`, both within the contour. `open` starts a new subpath.
+priv fn Contour.part(c: Contour, lo: f64, hi: f64, open: bool, mut out: svg.PathBuf) {
+    let (a, i) = c.place(lo)
+    let (b, j) = c.place(hi)
+    if open { out.move_to(a.x, a.y) }
+    for k in i + 1..=j { out.line_to(c.points[k].x, c.points[k].y) }
+    out.line_to(b.x, b.y)
+}
+
+/// The same for a part that may run on past the end of a closed contour.
+priv fn Contour.stretch(c: Contour, lo: f64, hi: f64, mut out: svg.PathBuf) {
+    let whole = c.length()
+    if lo >= whole { c.part(lo - whole, bm.num.min(hi - whole, whole), true, mut out); return }
+    c.part(lo, bm.num.min(hi, whole), true, mut out)
+    if hi > whole { c.part(0.0, bm.num.min(hi - whole, whole), false, mut out) }
+}
+
+/// The share of a line that shows, 0 to 1 by its length.
+@derive(Copy, std.Eq)
+pub struct Window { from: f64 = 0.0, to: f64 = 1.0, offset: f64 = 0.0, dash: f64 = 0.0 }
+
+/// `w` seen through the window that the part has of its own.
+pub fn Window.within(w: Window, own: Window) -> Window {
+    let size = own.to - own.from
+    Window {
+        from: own.from + size * bm.num.unit(w.from), to: own.from + size * bm.num.unit(w.to), offset: own.offset + w.offset,
+        dash: own.dash + w.dash,
+    }
+}
+
+/// The parts of a line of length 1 that a window shows: one, or two when it runs over the end.
+priv fn shown(w: Window) -> Vec<(f64, f64)> {
+    let (from, to) = (bm.num.unit(w.from), bm.num.unit(w.to))
+    if to <= from { return [] }
+    if to - from >= 1.0 { return [(0.0, 1.0)] }
+    let lo = std.f64.rem_euclid(from + w.offset, 1.0)
+    let hi = lo + to - from
+    if hi <= 1.0 { return [(lo, hi)] }
+    [(0.0, hi - 1.0), (lo, 1.0)]
+}
+
+/// More dashes than this are no longer dashes, and take longer to draw than a line is worth.
+pub const MAX_DASHES: f64 = 20000.0
+
+/// The dashes that a path of this length falls into.
+pub fn dashes(length: f64, pattern: Vec<bm.num.Len>) -> f64 {
+    let sum: f64 = 0.0
+    for d in pattern { sum += d }
+    if sum <= 0.0 { return 0.0 }
+    length / sum * pattern.len().to_f64() / 2.0
+}
+
+priv fn dashed(c: Contour, lo: f64, hi: f64, pattern: Vec<bm.num.Len>, shift: f64, mut out: svg.PathBuf) {
+    let sum: f64 = 0.0
+    for d in pattern { sum += d }
+    // The pattern counts from the start of the contour, so a line that grows does not push its dashes along.
+    let at = lo - std.f64.rem_euclid(lo + shift, sum)
+    let i: u64 = 0
+    while at < hi {
+        let size: f64 = pattern[i % pattern.len()]
+        if i % 2 == 0 && at + size >= lo {
+            // A dash without length still has its caps.
+            let (a, b) = (bm.num.max(at, lo), bm.num.min(bm.num.max(at + size, at + 0.01), hi))
+            if b > a { c.stretch(a, b, mut out) }
+        }
+        at += size
+        i += 1
+    }
+}
+
+/// The part of `path` that shows. `each` gives every subpath a window of its own; otherwise they
+/// come one after the other, as one long line.
+pub fn visible(path: svg.PathBuf, w: Window, each: bool, pattern: Vec<bm.num.Len>, tol: f64) -> svg.PathBuf {
+    let list = contours(path, tol)
+    let total: f64 = 0.0
+    for c in list { total += c.length() }
+    let cut = !pattern.is_empty() && dashes(total, pattern) <= MAX_DASHES && dashes(total, pattern) > 0.0
+    let out = svg.path_buf_new(64)
+    let start: f64 = 0.0
+    let shares = shown(w)
+    for c in list {
+        let own = c.length()
+        let runs: Vec<(f64, f64)> = []
+        for (a, b) in shares {
+            let (lo, hi) = if each { (a * own, b * own) } else { (a * total - start, b * total - start) }
+            if hi > 0.0 && lo < own { runs.push((bm.num.max(lo, 0.0), bm.num.min(hi, own))) }
+        }
+        start += own
+        if own <= 0.0 { continue }
+        // The two parts of a ring that meet at its start are one.
+        if c.closed && runs.len() == 2 && runs[0].0 <= 0.0 && runs[1].1 >= own { runs = [(runs[1].0, own + runs[0].1)] }
+        for (lo, hi) in runs {
+            if cut { dashed(c, lo, hi, pattern, w.dash, mut out) } else {
+                c.stretch(lo, hi, mut out)
+                if c.closed && lo <= 0.0 && hi >= own { out.close() }
+            }
+        }
+    }
+    out
+}

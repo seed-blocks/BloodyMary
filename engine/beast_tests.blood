@@ -1,0 +1,445 @@
+namespace bm.beast_tests
+
+fn limb(id: str, parent: str, x: f64, y: f64, length: f64, angle: f64) -> bm.spec.Bone {
+    bm.spec.Bone { id: id.clone(), parent: if parent.is_empty() { .None } else { .Some(parent.clone()) }, x, y, length, angle }
+}
+
+/// An animal of someone else: other names, one bone for the back, and two bones in each leg without a paw.
+fn plain_rig() -> bm.spec.Rig {
+    let bones: Vec<bm.spec.Bone> = [
+        limb("pelvis", "", -40.0, -90.0, 45.0, 0.0), limb("ribs", "pelvis", 0.0, 0.0, 45.0, 0.0), limb("nape", "ribs", 0.0, 0.0, 30.0, -50.0), limb("skull", "nape", 0.0, 0.0, 30.0, 60.0),
+    ]
+    let ik: Vec<bm.spec.Ik> = []
+    for (id, on, x, up, low) in [("a", "ribs", 0.0f64, 120.0f64, -60.0f64), ("b", "ribs", 4.0, 120.0, -60.0), ("c", "pelvis", -45.0, 60.0, 60.0), ("d", "pelvis", -41.0, 60.0, 60.0)] {
+        bones.push(limb("up_$id", on, x, 0.0, 52.0, up))
+        bones.push(limb("low_$id", "up_$id", 0.0, 0.0, 52.0, low))
+        ik.push(bm.spec.Ik { id: "leg_$id", tip: "low_$id" })
+    }
+    bm.spec.Rig {
+        id: "beast", bones, ik, slots: [bm.spec.Slot { id: "s", bone: "ribs", attachment: .Some("a") }],
+        skins: [bm.spec.Skin { id: "default", parts: [bm.spec.Part { slot: "s", name: "a", shape: bm.spec.Attachment.Capsule { width: 9.0, color: "#336699", cap: .Round } }] }],
+        roles: .Some(bm.spec.Roles { hip: "pelvis", chest: "ribs", head: "skull", foot_fl: "leg_a", foot_fr: "leg_b", foot_bl: "leg_c", foot_br: "leg_d" }),
+    }
+}
+
+const KINDS: [str; 6] = ["dog", "wolf", "cat", "horse", "hocks", "plain"]
+
+/// The four starters; a dog whose chains end at the hock, with the bone below it as `foot`; and the plain one.
+fn figure(kind: str) -> bm.spec.Rig {
+    if kind == "plain" { return plain_rig() }
+    let r = bm.preset.animal_rig(if kind == "hocks" { "dog" } else { kind }) ?? plain_rig()
+    r.id = "beast"
+    if kind == "hocks" {
+        for k in mut r.ik {
+            let side = k.id[k.id.len() - 1..]
+            let hind = k.id.starts_with("foot_b")
+            k.length = 2
+            k.foot = .Some(if hind { "hock_$side" } else { "wrist_$side" })
+            k.tip = if hind { "shin_$side" } else { "forearm_$side" }
+        }
+    }
+    r
+}
+
+fn stage(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> bm.spec.Scene fails { std.json.Bad } {
+    let text = "{\"canvas\":{\"width\":6000,\"height\":500,\"fps\":$fps},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"${rig.id}\",\"layer\":\"l\",\"keys\":[$keys],\"actions\":[$actions]}]}"
+    let s = bm.spec.parse(text)?
+    s.rigs.push(rig)
+    s
+}
+
+fn errors(c: bm.check.Compiled) -> str { std.text.join(["${n.code.text()} ${n.path} ${n.message} ${n.hint}" for n in c.notes if n.level is .Error], "\n") }
+
+fn play(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
+    let c = bm.check.compile(stage(rig, actions, keys, duration, fps)?, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { return .None }
+    .Some(bm.eval.prepare(m.clone()))
+}
+
+const START: str = "{\"t\":0,\"x\":300,\"y\":400}"
+
+/// Every leg of the rig by its roles: the bones of its chain, and the bone whose tip stays on the ground.
+struct Leg { chain: Vec<u64>, toe: u64 }
+
+fn legs(p: bm.eval.Prepared) -> Vec<Leg> {
+    let rig = p.model.rigs[0]
+    let out: Vec<Leg> = []
+    let .Some(b) = rig.beast else { return out }
+    for k in b.legs {
+        let chain: Vec<u64> = [c.to_u64() for c in rig.iks[k.to_u64()].chain]
+        let toe = chain[chain.len() - 1]
+        let at = rig.iks[k.to_u64()].foot
+        while at >= 0 {
+            toe = at.to_u64()
+            at = rig.bones.find_index { q => q.parent == at }.map { move i => i.to_i32() } ?? -1
+        }
+        out.push(Leg { chain, toe })
+    }
+    out
+}
+
+fn shown(p: bm.eval.Prepared, t: f64) -> bm.eval.Actor {
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut all)
+    all[0].clone()
+}
+
+fn tip(a: bm.eval.Actor, b: u64) -> bm.num.Vec2 {
+    let q = a.world.apply(a.bones[b].tip.x, a.bones[b].tip.y)
+    bm.num.vec2(q.x, q.y)
+}
+
+/// When each foot lands, how long it stands and how often no foot stands, in shares of a cycle that is counted
+/// from the landing of the near hind foot.
+struct Beat { lands: [f64; 4], duty: [f64; 4], flights: f64 }
+
+fn beat(kind: str, style: str, lead: str) -> Option<Beat> fails { std.json.Bad } {
+    let .Some(p) = play(figure(kind), "{\"type\":\"move\",\"to\":${if style == "stalk" { 6000u64 } else { 14000u64 }},\"style\":\"$style\",\"lead\":\"$lead\"}", START, 1300, 120)? else { return .None }
+    let feet = legs(p)
+    let n = 800u64
+    let down: Vec<Vec<bool>> = [[], [], [], []]
+    let last: Vec<bm.num.Vec2> = []
+    for t in 0..=n {
+        let a = shown(p, 400.0 + t.to_f64())
+        for i in 0..4u64 {
+            let q = tip(a, feet[i].toe)
+            if t > 0 {
+                down[i].push(q.dist(last[i]) < 0.01)
+                last[i] = q
+            } else { last.push(q) }
+        }
+    }
+    let first: Vec<Vec<f64>> = [[], [], [], []]
+    let share: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4u64 { for t in 1..n { if down[i][t] && !down[i][t - 1] { first[i].push(t.to_f64()) } } }
+    let hind = first[2]
+    let cycles = hind.len() - 1
+    let long = (hind[cycles] - hind[0]) / cycles.to_f64()
+    let out = Beat { lands: share, duty: share, flights: 0.0 }
+    let (from, to) = (hind[0].to_u64(), hind[cycles].to_u64())
+    for i in 0..4u64 {
+        // The first landing of this foot after one of the near hind foot.
+        for t in first[i] { if t >= hind[0] - 0.5 { out.lands[i] = (t - hind[0]) / long; break } }
+        for t in from..to { if down[i][t] { out.duty[i] += 1.0 / (to - from).to_f64() } }
+    }
+    let up = false
+    for t in from..to {
+        let none = !(down[0][t] || down[1][t] || down[2][t] || down[3][t])
+        if none && !up { out.flights += 1.0 / cycles.to_f64() }
+        up = none
+    }
+    .Some(out)
+}
+
+/// Whether phase `a` is `b`, give or take `by` of a cycle.
+fn near(a: f64, b: f64, by: f64) -> bool { bm.num.abs(a - b - (a - b + 0.5).floor()) <= by }
+
+@timeout(ms: 280000)
+test "every gait puts its feet down in its own order, for its own time, with its own flights" {
+    // Landings of the near fore, far fore, near hind and far hind foot, the least and most duty, and flights a cycle.
+    let known: Vec<(str, str, [f64; 4], f64, f64, f64)> = [
+        // Four even beats in lateral sequence: a hind foot, then the fore one of its side.
+        ("walk", "near", [0.25, 0.75, 0.0, 0.5], 0.55, 0.7, 0.0), ("stalk", "near", [0.25, 0.75, 0.0, 0.5], 0.7, 0.8, 0.0),
+        // Diagonal pairs with a flight after each.
+        ("trot", "near", [0.5, 0.0, 0.0, 0.5], 0.33, 0.48, 2.0),
+        // Three beats: the far hind foot, the diagonal, the near fore foot. Then one flight.
+        ("canter", "near", [0.3, 0.0, 0.0, 0.71], 0.28, 0.42, 1.0), ("canter", "far", [0.3, 0.59, 0.0, 0.29], 0.28, 0.42, 1.0),
+    ]
+    for kind in ["dog", "horse"] {
+        for (style, lead, lands, least, most, flights) in known {
+            let .Some(b) = beat(kind, style, lead)? else { assert false; return }
+            for i in 0..4u64 {
+                assert near(b.lands[i], lands[i], 0.04)
+                assert b.duty[i] > least && b.duty[i] < most
+            }
+            assert bm.num.abs(b.flights - flights) < 0.15
+        }
+    }
+    // A transverse gallop: hind and fore pairs land on the same side first. A dog flies stretched and gathered, a horse only gathered.
+    for (kind, flights) in [("dog", 2.0f64), ("cat", 2.0), ("horse", 1.0)] {
+        let .Some(b) = beat(kind, "gallop", "near")? else { assert false; return }
+        let far = b.lands[3] - 1.0
+        assert far < -0.05 && far > -0.2 && b.lands[1] > 0.1 && b.lands[0] > b.lands[1] + 0.05 && b.lands[0] < 0.6
+        for i in 0..4u64 { assert b.duty[i] > 0.15 && b.duty[i] < 0.3 }
+        assert bm.num.abs(b.flights - flights) < 0.15
+        // Pairs of hind and fore feet, half a cycle apart.
+        let .Some(c) = beat(kind, "bound", "near")? else { assert false; return }
+        assert near(c.lands[3], 0.0, 0.06) && near(c.lands[0], c.lands[1], 0.09) && near(c.lands[0], 0.5, 0.1)
+    }
+}
+
+/// The farthest that a planted toe drifts, how deep one sinks, and the most that a joint bends the wrong way.
+@derive(Copy)
+struct Walked { drift: f64, sunk: f64, back: f64, short: f64, ends: f64 }
+
+fn follow(p: bm.eval.Prepared, ticks: u64, floor: f64) -> Walked {
+    let feet = legs(p)
+    let rest = p.rigs[0].rest
+    let out = Walked { drift: 0.0, sunk: 0.0, back: 0.0, short: 0.0, ends: 0.0 }
+    let bend: fn(Vec<bm.pose.Frame>, u64, u64) -> f64 = { f, a, b => bm.num.deg(bm.num.shortest(f[a].m.heading(), f[b].m.heading())) }
+    let since: Vec<Vec<f64>> = [[] for _ in feet]
+    for t in 0..=ticks {
+        let a = shown(p, t.to_f64())
+        for i in 0..feet.len() {
+            let q = tip(a, feet[i].toe)
+            out.sunk = bm.num.max(out.sunk, q.y - floor)
+            if floor - q.y < 0.25 && t < ticks { since[i].push(q.x) } else {
+                // The first and the last tick of a stand are still on their way.
+                let n = since[i].len()
+                for k in 2..std.num.max(n, 3) - 1 { out.drift = bm.num.max(out.drift, bm.num.abs(since[i][k] - since[i][1])) }
+                since[i].clear()
+            }
+            let c = feet[i].chain
+            for k in 1..c.len() {
+                let own = bend(rest, c[k - 1], c[k])
+                // A wrist gives both ways.
+                if bm.num.abs(own) < if k == 1 { 5.0 } else { 25.0 } { continue }
+                let now = bend(a.bones, c[k - 1], c[k])
+                out.back = bm.num.max(out.back, if own > 0.0 { -now } else { now })
+            }
+        }
+        for k in a.iks { out.short = bm.num.max(out.short, k.error) }
+        out.ends = a.world.e
+    }
+    out
+}
+
+fn toes(p: bm.eval.Prepared, t: f64) -> f64 {
+    let a = shown(p, t)
+    let low = -1.0e9
+    for l in legs(p) { low = bm.num.max(low, tip(a, l.toe).y) }
+    low
+}
+
+fn fail_with(e: std.json.Bad) -> Option<bm.eval.Prepared> {
+    let _ = dbg("$e")
+    .None
+}
+
+@timeout(ms: 280000)
+test "sampled: planted feet stay, joints keep their side and every leg reaches, on six rigs in every gait" {
+    verify.property(seed: 17, trials: 120) { mut t =>
+        let kind = KINDS[t.pick(6)]
+        let style = ["walk", "trot", "canter", "gallop", "stalk", "bound"][t.pick(6)]
+        let speed = 0.5 + t.pick(9).to_f64() / 10.0
+        let scale = [0.6f64, 1.0, 1.8][t.pick(3)]
+        let to = 300.0 + (if t.pick(2) == 0 { -1.0 } else { 1.0 }) * (20.0 + t.pick(2200).to_f64()) * scale
+        let lead = ["near", "far"][t.pick(2)]
+        let face = ["", ",\"face\":\"left\"", ",\"face\":\"right\""][t.pick(3)]
+        let fps = [12i64, 24, 30, 60][t.pick(4)]
+        let text = "{\"type\":\"move\",\"to\":$to,\"style\":\"$style\",\"speed\":$speed,\"lead\":\"$lead\"$face}"
+        let .Some(p) = (play(figure(kind), text, "{\"t\":0,\"x\":300,\"y\":400,\"scale\":$scale}", 700, fps) catch { e => fail_with(e) }) else { return false }
+        let r = follow(p, 700, toes(p, 0.0))
+        let good = r.drift < 0.5 && r.sunk < 0.5 && r.back < 1.0 && r.short < 0.5 && (r.ends == to || shown(p, 640.0).world.e != r.ends)
+        if !good { let _ = dbg("$kind $text $scale $fps drift ${r.drift} sunk ${r.sunk} back ${r.back} short ${r.short} ends ${r.ends}") }
+        good
+    }
+}
+
+fn faults(p: bm.eval.Prepared) -> str {
+    let r = bm.critique.watch(p, 0, p.model.duration.to_u64())
+    std.text.join(["${f.code.text()} ${f.part} ${f.from}:${f.to} ${f.message}" for f in r.findings if f.level is .Fault], "\n")
+}
+
+@timeout(ms: 280000)
+test "no starter has a fault in any gait or action" {
+    let go = ["walk", "trot", "canter", "gallop", "stalk", "bound"]
+    let act = ["idle", "sit", "lie", "shake", "sniff", "bark", "howl", "scratch", "eat", "stretch", "jump", "pounce"]
+    for kind in ["dog", "wolf", "cat", "horse"] {
+        for style in go {
+            let .Some(p) = play(figure(kind), "{\"type\":\"move\",\"to\":1500,\"style\":\"$style\"}", START, 190, 24)? else { assert false; return }
+            assert faults(p) == ""
+        }
+        for name in act {
+            // From lying down too, and off again afterwards.
+            let .Some(p) = play(figure(kind), "{\"type\":\"$name\"},{\"type\":\"lie\"},{\"type\":\"$name\"},{\"type\":\"move\",\"to\":700}", START, 330, 24)? else { assert false; return }
+            assert faults(p) == ""
+        }
+    }
+    let fly = "{\"type\":\"move\",\"to\":500,\"style\":\"hop\"},{\"type\":\"peck\"},{\"type\":\"fly\",\"to\":1100,\"height\":200,\"glide\":true},{\"type\":\"idle\"},{\"type\":\"fly\",\"to\":1500},{\"type\":\"move\",\"to\":1700}"
+    for (kind, text) in [("bird", fly), ("spider", "{\"type\":\"move\",\"to\":700},{\"type\":\"idle\"},{\"type\":\"move\",\"to\":1500,\"style\":\"run\"}")] {
+        let .Some(p) = play(bm.preset.animal_rig(kind) ?? plain_rig(), text, START, 480, 24)? else { assert false; return }
+        assert faults(p) == ""
+        let end = shown(p, 479.0)
+        assert end.world.f == 400.0 && end.world.e == if kind == "bird" { 1700.0 } else { 1500.0 }
+    }
+}
+
+test "in a walk the croup and the withers take turns, and the nose nods down as a forefoot lands" {
+    let .Some(p) = play(figure("horse"), "{\"type\":\"move\",\"to\":9000}", START, 500, 60)? else { assert false; return }
+    let rig = p.model.rigs[0]
+    let at: fn(bm.model.Rig, str) -> u64 = { r, id => r.bone_names.find_index { n => n == id } ?? 0 }
+    let (croup, withers, neck) = (at(rig, "croup"), at(rig, "withers"), at(rig, "neck_top"))
+    let feet = legs(p)
+    let (a, b, nod): (Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [])
+    let lands: Vec<u64> = []
+    let was: Vec<bm.num.Vec2> = []
+    let still = [true, true]
+    for t in 200..440u64 {
+        let s = shown(p, t.to_f64())
+        a.push(s.bones[croup].start.y)
+        b.push(s.bones[withers].tip.y)
+        nod.push(s.bones[neck].m.heading())
+        for i in 0..2u64 {
+            let q = tip(s, feet[i].toe)
+            if t > 200 {
+                let now = q.dist(was[i]) < 0.02
+                if now && !still[i] { lands.push(t - 200) }
+                still[i] = now
+                was[i] = q
+            } else { was.push(q) }
+        }
+    }
+    let mean: fn(Vec<f64>) -> f64 = { v => v.fold(0.0) { m, x => m + x } / v.len().to_f64() }
+    let (ma, mb, mn) = (mean(a), mean(b), mean(nod))
+    let (ab, aa, bb) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..a.len() {
+        ab += (a[i] - ma) * (b[i] - mb)
+        aa += (a[i] - ma) * (a[i] - ma)
+        bb += (b[i] - mb) * (b[i] - mb)
+    }
+    assert ab / bm.num.sqrt0(aa * bb) < -0.5
+    assert lands.len() >= 6
+    // Down is a larger heading. Between two landings the head is up.
+    for i in 1..lands.len() {
+        let (u, v) = (lands[i - 1], lands[i])
+        assert nod[u + (v - u) / 5] > mn && nod[u + (v - u) * 7 / 10] < mn
+    }
+}
+
+test "on a slope the feet stand on the ground and the back runs along it" {
+    let text = "{\"type\":\"move\",\"to\":1500,\"path\":[{\"x\":300,\"y\":400},{\"x\":500,\"y\":400},{\"x\":1100,\"y\":250},{\"x\":1600,\"y\":250}]}"
+    let .Some(p) = play(figure("dog"), text, START, 260, 24)? else { assert false; return }
+    let rig = p.model.rigs[0]
+    let hip = rig.bone_names.find_index { n => n == "croup" } ?? 0
+    let feet = legs(p)
+    let off = toes(p, 0.0) - 400.0
+    let (stood, steep) = (0u64, 0.0f64)
+    let was: Vec<bm.num.Vec2> = []
+    for t in 0..260u64 {
+        let a = shown(p, t.to_f64())
+        if a.world.e > 750.0 && a.world.e < 850.0 { steep = bm.num.deg(a.bones[hip].m.heading()) - bm.num.deg(shown(p, 0.0).bones[hip].m.heading()) }
+        for i in 0..4u64 {
+            let q = tip(a, feet[i].toe)
+            if t == 0 { was.push(q); continue }
+            if q.dist(was[i]) < 0.02 {
+                stood += 1
+                let g = if q.x < 500.0 { 400.0 } else if q.x < 1100.0 { 400.0 - (q.x - 500.0) / 4.0 } else { 250.0 }
+                // The toe is ahead of the place that the paw takes on the slope.
+                assert bm.num.abs(q.y - off - g) < 5.0
+            }
+            was[i] = q
+        }
+    }
+    assert stood > 300 && steep < -9.0 && steep > -19.0
+}
+
+fn found(text: str, rig: bm.spec.Rig) -> str fails { std.json.Bad } { errors(bm.check.compile(stage(rig.clone(), text, START, 60, 24)?, bm.check.Assets.none())) }
+
+test "roles and actions that do not fit an animal are told apart" {
+    let dog = figure("dog")
+    let bare = figure("dog")
+    if bare.roles is .Some(r) { bare.roles = .Some(bm.spec.Roles { foot_br: "", ..r.clone() }) }
+    assert found("{\"type\":\"idle\"}", bare)?.starts_with("unknown_ref /rigs/0/roles/foot_br these roles need `foot_br`")
+    let turned = figure("dog")
+    if turned.roles is .Some(r) { turned.roles = .Some(bm.spec.Roles { chest: "tail_1", ..r.clone() }) }
+    assert found("{\"type\":\"idle\"}", turned)?.starts_with("out_of_range /rigs/0/roles/head ")
+    assert found("{\"type\":\"slash\"}", dog)?.starts_with("out_of_range /actors/0/actions/0 only a figure on two legs does this")
+    assert found("{\"type\":\"fly\",\"to\":400}", dog)?.starts_with("out_of_range /actors/0/actions/0 only a bird does this")
+    assert found("{\"type\":\"look\",\"at\":{\"actor\":\"b\"}}", dog)?.starts_with("unknown_ref /actors/0/actions/0/at/actor ")
+    assert found("{\"type\":\"bark\",\"times\":0}", dog)?.starts_with("out_of_range /actors/0/actions/0/times ")
+    let spider = bm.preset.animal_rig("spider") ?? plain_rig()
+    assert found("{\"type\":\"sit\"}", spider)?.starts_with("out_of_range /actors/0/actions/0 a figure with many legs cannot do this")
+    let man = bm.preset.humanoid_rig()
+    assert found("{\"type\":\"howl\"}", man)?.starts_with("out_of_range /actors/0/actions/0 only an animal does this")
+    assert found("{\"type\":\"move\",\"to\":400,\"style\":\"trot\"}", man)?.starts_with("out_of_range /actors/0/actions/0 a figure on two legs has no such style")
+}
+
+test "own keys hold a part, and a look or a bark goes on top of a trip" {
+    let keys = "$START,{\"t\":60,\"bones\":{\"jaw\":{\"angle\":40}}}"
+    let go = "{\"type\":\"move\",\"to\":1500}"
+    let .Some(p) = play(figure("dog"), go, START, 120, 24)? else { assert false; return }
+    let .Some(q) = play(figure("dog"), "$go,{\"type\":\"look\",\"start\":30,\"at\":{\"x\":900,\"y\":-900}},{\"type\":\"bark\",\"start\":80}", START, 120, 24)? else { assert false; return }
+    let .Some(k) = play(figure("dog"), go, keys, 120, 24)? else { assert false; return }
+    let rig = p.model.rigs[0]
+    let (head, jaw) = (rig.bone_names.find_index { n => n == "head" } ?? 0, rig.bone_names.find_index { n => n == "jaw" } ?? 0)
+    // It goes on at the same pace on the same feet, with its head up.
+    for t in [45.0f64, 85.0] { assert shown(p, t).world.e == shown(q, t).world.e && tip(shown(p, t), legs(p)[0].toe).dist(tip(shown(q, t), legs(q)[0].toe)) < 0.01 }
+    assert bm.num.deg(shown(p, 50.0).bones[head].m.heading() - shown(q, 50.0).bones[head].m.heading()) > 20.0
+    let open: fn(bm.eval.Prepared, f64, u64, u64) -> f64 = { p, t, a, b => let s = shown(p, t); bm.num.deg(bm.num.shortest(s.bones[a].m.heading(), s.bones[b].m.heading())) }
+    let widest = 0.0
+    for t in 80..100u64 { widest = bm.num.max(widest, open(q, t.to_f64(), head, jaw)) }
+    assert widest > 20.0
+    assert bm.num.abs(open(k, 90.0, head, jaw) - 40.0) < 0.001
+}
+
+/// A dog that walks by hand-made keys: its feet, FL, FR, BL and BR, land at `lands`, in shares of 24 ticks.
+fn keyed(lands: [f64; 4]) -> bm.spec.Scene fails { std.json.Bad } {
+    let s = stage(figure("dog"), "", START, 168, 24)?
+    let keys: Vec<bm.spec.Key> = [
+        bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(400.0) }, bm.spec.Key { t: 167, x: .Some(300.0 + 3.0 * 167.0) },
+    ]
+    let ids = ["foot_fl", "foot_fr", "foot_bl", "foot_br"]
+    let homes: [f64; 4] = [47.0, 57.0, -72.0, -62.0]
+    for i in 0..4u64 {
+        // Each foot is on the ground for 16 of the 24 ticks, while the body goes 3 pixels a tick.
+        for c in 0..7i64 {
+            let on = c * 24 + (lands[i] * 24.0).to_i64()
+            let x = 300.0 + 3.0 * (on.to_f64() + 8.0) + homes[i]
+            for (t, dx, y) in [(on, 0.0f64, 392.32f64), (on + 16, 0.0, 392.32), (on + 20, 36.0, 372.0)] {
+                if t > 167 { continue }
+                let ik: Map<str, bm.spec.IkPose> = Map.new()
+                ik.insert(ids[i].clone(), bm.spec.IkPose { x: .Some(x + dx), y: .Some(y) })
+                keys.push(bm.spec.Key { t, ik })
+            }
+        }
+    }
+    keys.sort_by { a, b => a.t.cmp(b.t) }
+    s.actors[0].keys = keys
+    s
+}
+
+fn codes(s: bm.spec.Scene) -> str {
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { return "" }
+    let p = bm.eval.prepare(m.clone())
+    std.text.join([f.code.text() for f in bm.critique.watch(p, 0, p.model.duration.to_u64()).findings], " ")
+}
+
+test "critique hears a walk with its feet in the wrong order, and sees a joint that bends backwards" {
+    // Both fore feet and then both hind ones, against the true order.
+    assert codes(keyed([0.0, 0.25, 0.5, 0.75])?).contains("footfall")
+    // A diagonal sequence: hind and fore take turns, but each hind foot is followed by the fore one across.
+    assert codes(keyed([0.75, 0.25, 0.0, 0.5])?).contains("footfall")
+    assert !codes(keyed([0.25, 0.75, 0.0, 0.5])?).contains("footfall")
+    // Diagonal pairs that land together are a slow trot.
+    assert !codes(keyed([0.5, 0.0, 0.0, 0.5])?).contains("footfall")
+    let s = stage(figure("dog"), "", START, 48, 24)?
+    let bones: Map<str, bm.spec.BonePose> = Map.new()
+    bones.insert("forearm_l", bm.spec.BonePose { angle: .Some(35.0) })
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(400.0), bones }]
+    assert codes(s).contains("backward_joint")
+}
+
+test "the actions of a herd have a start and an end that ticks can stand on" {
+    let s = stage(figure("dog"), "{\"type\":\"idle\"}", START, 200, 24)?
+    // The herd. If each could act for as long as an actor may, it would be too much for one scene.
+    for k in 0..30u64 { s.actors.push(bm.spec.Actor { id: "d$k", actions: [bm.spec.Action.Shake {}], ..s.actors[0].clone() }) }
+    let text = bm.spec.write(s)
+    let acts = "\"actions\":[{\"id\":\"go\",\"type\":\"move\",\"start\":2,\"to\":600},{\"id\":\"on\",\"type\":\"move\",\"to\":900,\"style\":\"run\"},{\"id\":\"cry\",\"type\":\"bark\",\"start\":\"on.end+4\"},{\"id\":\"rest\",\"type\":\"sit\",\"start\":\"cry.end\"}"
+    let whole = text.replace("\"actions\":[{\"type\":\"idle\"", "$acts,{\"type\":\"idle\"")
+    assert whole.contains("cry.end")
+    let got = bm.beats.read(whole)?
+    assert got.notes.is_empty()
+    let .Some(scene) = got.scene else { assert false; return }
+    let c = bm.check.compile(scene, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { assert false; return }
+    let ticks: Vec<i64> = [x.tick for x in m.moments[0..8]]
+    assert ticks[0] == 2 && ticks[1] == ticks[2] && ticks[3] > ticks[2] && ticks[4] == ticks[3] + 4 && ticks[5] > ticks[4] && ticks[6] == ticks[5]
+    // An animal has no other moments.
+    let wrong = bm.beats.read(whole.replace("cry.end", "cry.contact"))?
+    assert wrong.scene.is_none() && wrong.notes.len() == 1 && wrong.notes[0].code is .UnknownRef
+}
