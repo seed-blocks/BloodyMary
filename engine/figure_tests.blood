@@ -1,0 +1,215 @@
+/// Rigs from pictures: the triangles, the notes, and a figure that acts at once.
+namespace bm.figure_tests
+
+/// A person of round limbs, 300 by 520, with arms held away from the body. `near` moves the left hand.
+const JOINTS: str = r#"{"height":480,"points":600,"joints":{"hip":[150,270],"neck":[150,120],"crown":[150,24],
+  "shoulder_l":[112,140],"elbow_l":[72,205],"wrist_l":[42,270],"shoulder_r":[188,140],"elbow_r":[228,205],"wrist_r":[258,270],
+  "thigh_l":[130,285],"knee_l":[120,385],"ankle_l":[112,485],"toe_l":[140,497],"thigh_r":[172,285],"knee_r":[182,385],"ankle_r":[188,485],"toe_r":[216,497]}}"#
+
+fn person(hand: bm.num.Vec2, blue: u8) -> bm.figure.Picture {
+    let lines: Vec<(f64, f64, f64, f64, f64)> = [
+        (150.0, 50.0, 150.0, 60.0, 28.0), (150.0, 80.0, 150.0, 130.0, 14.0), (150.0, 160.0, 150.0, 260.0, 42.0), (118.0, 142.0, 182.0, 142.0, 16.0),
+        (112.0, 142.0, 72.0, 205.0, 15.0), (72.0, 205.0, hand.x, hand.y, 13.0), (188.0, 142.0, 228.0, 205.0, 15.0), (228.0, 205.0, 250.0, 300.0, 13.0),
+        (258.0, 270.0, 268.0, 296.0, 12.0), (130.0, 285.0, 120.0, 385.0, 19.0), (120.0, 385.0, 112.0, 485.0, 16.0), (112.0, 490.0, 140.0, 494.0, 9.0),
+        (172.0, 285.0, 182.0, 385.0, 19.0), (182.0, 385.0, 188.0, 485.0, 16.0), (188.0, 490.0, 216.0, 494.0, 9.0),
+    ]
+    let pixels: Vec<u8> = Vec.filled(300 * 520 * 4, 0)
+    for y in 0..520u64 {
+        for x in 0..300u64 {
+            for (ax, ay, bx, by, r) in lines {
+                let (px, py) = (x.to_f64() + 0.5 - ax, y.to_f64() + 0.5 - ay)
+                let (dx, dy) = (bx - ax, by - ay)
+                let u = bm.num.unit((px * dx + py * dy) / (dx * dx + dy * dy))
+                if bm.num.hypot(px - dx * u, py - dy * u) > r { continue }
+                let i = (y * 300 + x) * 4
+                pixels[i] = (x / 2).to_u8()
+                pixels[i + 1] = (y / 4).to_u8()
+                pixels[i + 2] = blue
+                pixels[i + 3] = 255
+                break
+            }
+        }
+    }
+    bm.figure.Picture { file: "p.png", width: 300, height: 520, pixels }
+}
+
+fn apart() -> bm.num.Vec2 { bm.num.vec2(36.0, 296.0) }
+
+fn png(p: bm.figure.Picture) -> Vec<u8> {
+    let made = (try image.png_encode(image.Image { w: p.width, h: p.height, pixels: p.pixels.clone() })).ok()
+    if made is .Some(bytes) { bytes.clone() } else { [] }
+}
+
+fn ready(s: bm.spec.Scene, files: Map<str, Vec<u8>>) -> bm.eval.Prepared {
+    let c = bm.check.compile(s, bm.check.Assets { files: files.clone() })
+    for x in c.notes { let _ = dbg("${x.path}: ${x.message}") }
+    let .Some(m) = move c.model else { assert false; return ready(s, files) }
+    bm.eval.prepare(move m)
+}
+
+test "triangles cover the plane once, and no circle holds another point" {
+    let spots: Vec<bm.delaunay.Spot> = []
+    // A grid, whose circles all meet in four points, then points in no order.
+    for y in 0..9i64 { for x in 0..9i64 { spots.push(bm.delaunay.Spot { x: x * 1000, y: y * 1000 }) } }
+    let k: i64 = 7
+    for _ in 0..200u64 {
+        k = (k * 7919 + 13) % 7993
+        let s = bm.delaunay.Spot { x: k, y: (k * k) % 7987 }
+        if !spots.contains(s) { spots.push(s) }
+    }
+    let list = bm.delaunay.triangles(spots)
+    let area: i64 = 0
+    for (a, b, c) in list {
+        let (p, q, r) = (spots[a.to_u64()], spots[b.to_u64()], spots[c.to_u64()])
+        let twice = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+        assert twice > 0
+        area += twice
+        for s in spots {
+            let (ax, ay, bx, by, cx, cy) = (p.x - s.x, p.y - s.y, q.x - s.x, q.y - s.y, r.x - s.x, r.y - s.y)
+            let inside = (ax * ax + ay * ay) * (bx * cy - by * cx) - (bx * bx + by * by) * (ax * cy - ay * cx) + (cx * cx + cy * cy) * (ax * by - ay * bx)
+            assert inside <= 0
+        }
+    }
+    assert area == 2 * 8000 * 8000
+}
+
+fn inked(p: bm.figure.Picture, x: u64, y: u64) -> bool { p.pixels[(y * 300 + x) * 4 + 3] > 0 }
+
+test "a picture becomes a rig that shows it whole and acts at once" {
+    let p = person(apart(), 0)
+    let made = bm.figure.make(std.json.decode<bm.figure.Joints>(JOINTS)?, [person(apart(), 0)], [])
+    for x in made.notes { let _ = dbg(x.message.clone()) }
+    assert made.notes.is_empty() && made.points > 400 && made.points < 900
+    let .Some(scene) = made.scene else { assert false; return }
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("figure", png(p))
+    let still = ready(scene, files)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(still, 0.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(still, f, mut items)
+    let (w, h) = (still.model.width.to_u64(), still.model.height.to_u64())
+    let r = bm.raster.Renderer.new(still, w.to_u32(), h.to_u32())?
+    let px: Vec<u8> = []
+    r.render(still, items, mut px)
+    // One pixel of the picture is one of the scene, so each is found where it was, in all of its colour.
+    let (low, top) = (504u64, 22u64)
+    let missing: u64 = 0
+    for y in top..low - 1 {
+        for x in 0..300u64 {
+            // The edge itself may fall between two pixels.
+            if x < 2 || x > 297 || !inked(p, x, y) || !inked(p, x - 2, y) || !inked(p, x + 2, y) || !inked(p, x, y - 2) || !inked(p, x, y + 2) { continue }
+            let k = 480.0 / (low - top).to_f64()
+            let (sx, sy) = (480.0 + (x.to_f64() + 0.5 - 150.0) * k, 538.0 + (y.to_f64() + 0.5 - low.to_f64()) * k)
+            if px[(sy.to_u64() * w + sx.to_u64()) * 4 + 3] < 120 { missing += 1 }
+        }
+    }
+    assert missing == 0
+    // The same rig walks: feet stand still on the ground while they carry it, and hands reach what they are sent to.
+    let walk = scene.clone()
+    walk.duration = 60
+    walk.actors[0].keys[0].x = .Some(100.0)
+    walk.actors[0].actions = [bm.spec.Action.Move { to: 700.0 }]
+    let q = ready(walk, files)
+    let g = bm.eval.Frame.new()
+    bm.eval.frame(q, 40.0, mut g)
+    assert g.actors[0].bounds.valid && g.actors[0].bounds.x0 > 200.0
+}
+
+test "an arm goes over the head without a jump of its skin" {
+    let p = person(apart(), 0)
+    let .Some(scene) = bm.figure.make(std.json.decode<bm.figure.Joints>(JOINTS)?, [person(apart(), 0)], []).scene else { assert false; return }
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("figure", png(p))
+    let rest: f64 = 0.0
+    for b in scene.rigs[0].bones { if b.id == "upper_arm_l" { rest = b.angle } }
+    // From a third of a turn back, down and forward to well past the head: through half a turn from rest.
+    for (t, angle) in [(0i64, 120.0f64), (170, -220.0)] {
+        let bones: Map<str, bm.spec.BonePose> = Map.new()
+        bones.insert("upper_arm_l", bm.spec.BonePose { angle: .Some(rest + angle) })
+        scene.actors[0].keys.push(bm.spec.Key { t, bones, turn: .Exact })
+    }
+    scene.actors[0].keys.sort_by { a, b => a.t.cmp(b.t) }
+    scene.actors[0].keys[0] = bm.spec.Key { bones: scene.actors[0].keys[1].bones.clone(), turn: .Exact, ..scene.actors[0].keys[0].clone() }
+    let _ = std.Vec.remove(mut scene.actors[0].keys, 1)?
+    scene.duration = 171
+    let q = ready(scene, files)
+    let rig = q.model.rigs[0]
+    let f = bm.eval.Frame.new()
+    for n in 0..rig.parts.len() {
+        let .Mesh { mesh } = rig.parts[n].attachment else { continue }
+        let before: Vec<bm.num.Vec2> = []
+        for t in 0..171u64 {
+            bm.eval.frame(q, t.to_f64(), mut f)
+            let now: Vec<bm.num.Vec2> = []
+            bm.eval.mesh_points(rig, q.rigs[0], f.actors[0], n, mesh, mut now)
+            // Two degrees at the end of an arm are less than 9 pixels.
+            for i in 0..before.len() { assert now[i].dist(before[i]) < 9.0 }
+            before = now
+        }
+    }
+}
+
+test "another picture of the hand gets a slot over its arm" {
+    let j = std.json.decode<bm.figure.Joints>(JOINTS)?
+    let made = bm.figure.make(j, [person(apart(), 0), person(apart(), 200)], [("hand_l", "fist")])
+    let .Some(scene) = made.scene else { assert false; return }
+    let rig = scene.rigs[0]
+    assert [s.id.clone() for s in rig.slots] == ["arm_r", "leg_r", "body", "leg_l", "arm_l", "hand_l"]
+    let hand: Map<str, bm.spec.SlotPose> = Map.new()
+    hand.insert("hand_l", bm.spec.SlotPose { attachment: .Some("fist") })
+    scene.actors[0].keys[0].slots = hand
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("figure", png(person(apart(), 0)))
+    files.insert("figure_hand_l_fist", png(person(apart(), 200)))
+    let q = ready(scene, files)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(q, 0.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(q, f, mut items)
+    let (w, h) = (q.model.width, q.model.height)
+    let r = bm.raster.Renderer.new(q, w, h)?
+    let px: Vec<u8> = []
+    r.render(q, items, mut px)
+    let blue: u64 = 0
+    for i in 0..px.len() / 4 { if px[i * 4 + 3] == 255 && px[i * 4 + 2] == 200 { blue += 1 } }
+    // The hand and nothing of the arm: some 26 by 40 pixels.
+    assert blue > 400 && blue < 1500
+}
+
+test "a joint beside the figure and limbs that touch are named with their places" {
+    let j = std.json.decode<bm.figure.Joints>(JOINTS)?
+    j.joints.insert("elbow_l", [20.0, 160.0])
+    let made = bm.figure.make(j, [person(apart(), 0)], [])
+    assert made.scene.is_none() && made.notes.len() == 1
+    assert made.notes[0].path == "/joints/elbow_l" && made.notes[0].hint.contains("nearest pixel")
+    // A hand on the hip has no gap to the trunk.
+    let k = std.json.decode<bm.figure.Joints>(JOINTS)?
+    k.joints.insert("wrist_l", [104.0, 262.0])
+    k.joints.insert("fingers_l", [112.0, 268.0])
+    let touching = bm.figure.make(k, [person(bm.num.vec2(110.0, 266.0), 0)], [])
+    assert touching.scene.is_some() && touching.notes.any({ x => x.code == .BadWeights && x.message.contains("touch near") })
+    // Without a joint, without a hole in the picture, and with another size.
+    let _ = j.joints.remove("hip")
+    assert bm.figure.make(j, [person(apart(), 0)], []).notes.any({ x => x.message.contains("\"hip\" is missing") })
+    let full = bm.figure.Picture { file: "f.png", width: 300, height: 520, pixels: Vec.filled(300 * 520 * 4, 255) }
+    assert bm.figure.make(k, [full], []).notes.any({ x => x.message.contains("no transparent background") })
+    let small = bm.figure.Picture { file: "f.png", width: 10, height: 10, pixels: Vec.filled(400, 0) }
+    assert bm.figure.make(k, [person(apart(), 0), small], [("hand_l", "fist")]).scene.is_none()
+}
+
+test "a creature with bones of its own needs no roles" {
+    let j = std.json.decode<bm.figure.Joints>(r#"{"id":"arm","height":100,"faces":"left","joints":{"a":[72,205],"b":[42,270],"c":[36,296],"top":[150,60],"low":[150,260]},
+      "bones":[{"id":"trunk","from":"low","to":"top"},{"id":"fore","parent":"trunk","from":"a","to":"b"},{"id":"end","parent":"fore","from":"b","to":"c"}],
+      "ik":[{"id":"reach","tip":"end"}],"groups":[{"slot":"front","bones":["fore","end"]}]}"#)?
+    let made = bm.figure.make(j, [person(apart(), 0)], [])
+    let .Some(scene) = made.scene else { assert false; return }
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("arm", png(person(apart(), 0)))
+    let q = ready(scene, files)
+    // It looked left, so what was left of the trunk is right of it now.
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(q, 0.0, mut f)
+    assert f.actors[0].bones[2].tip.x > f.actors[0].bones[0].start.x + 20.0
+    assert q.model.rigs[0].roles.is_none()
+}
