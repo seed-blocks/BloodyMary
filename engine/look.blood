@@ -453,10 +453,10 @@ priv fn blobs(p: bm.eval.Prepared, effect: u64, t: f64, grain: f64) -> Vec<Blob>
 
 /// A place where a body is as thin as a thread between two thick parts, and how thin.
 @derive(Copy)
-priv struct Neck { x: f64, y: f64, wide: f64, long: f64 }
+priv struct Neck { x: f64, y: f64, wide: f64, long: f64, share: f64 = 0.0 }
 
 /// The thinnest long neck of a body. Two drops that touch are joined by a waist, which is thin at one point only.
-priv fn neck_of(b: Blob, grain: f64) -> Option<Neck> {
+priv fn neck_of(b: Blob, grain: f64, thin: f64, floor: f64) -> Option<Neck> {
     // As many points as can be compared with each other.
     let skip = std.num.max(b.at.len() / 220, 1)
     let at: Vec<bm.num.Vec2> = [b.at[i * skip] for i in 0..b.at.len() / skip]
@@ -493,7 +493,10 @@ priv fn neck_of(b: Blob, grain: f64) -> Option<Neck> {
                 let (mx, my) = ((at[i].x + at[j].x) / 2.0, (at[i].y + at[j].y) / 2.0)
                 long += bm.num.hypot((at[u].x + at[v].x) / 2.0 - mx, (at[u].y + at[v].y) / 2.0 - my)
             }
-            if long < bm.num.max(0.5 * size, 3.0 * wide) || long > 96.0 * grain { continue }
+            // Drops that part have a short thick neck for a moment. What is thin in the frame is a thread much sooner.
+            let thick = bm.num.unit((wide / thin - 0.8) / 0.6)
+            let least = bm.num.max(bm.num.max((0.3 + 0.2 * thick) * size, (2.0 + thick) * wide), floor)
+            if long < least || long > 96.0 * grain { continue }
             score = wide / size
             best = .Some(Neck { x: (at[i].x + at[j].x) / 2.0, y: (at[i].y + at[j].y) / 2.0, wide, long })
         }
@@ -521,13 +524,19 @@ pub fn threads(p: bm.eval.Prepared, from: u64, to: u64, mut out: bm.critique.Pil
         for t in a..=b {
             let now: Vec<Neck> = []
             if t < b {
-                let found: Vec<Neck> = []
-                for q in blobs(p, e, t.to_f64(), grain) { if neck_of(q, grain) is .Some(x) { found.push(x) } }
+                // By the loosest rule first: how thin it looks depends on the camera, which is not asked for nothing.
+                let found: Vec<Blob> = []
+                for q in blobs(p, e, t.to_f64(), grain) { if neck_of(q, grain, 1.0e9, 0.0) is .Some(_) { found.push(q.clone()) } }
                 if !found.is_empty() {
                     // What the frame cuts off, nobody sees.
                     bm.eval.frame(p, t.to_f64(), mut f)
                     let view = bm.eval.layer_transform(p, f, fx.layer)
-                    for x in found {
+                    let zoom = bm.num.sqrt0(bm.num.abs(view.a * view.d - view.b * view.c))
+                    let thin = 0.025 * m.height.to_f64() / bm.num.max(zoom, 0.000001)
+                    for q in found {
+                        let .Some(x) = neck_of(q, grain, thin, 1.8 * thin) else { continue }
+                        // Its width in the picture, as a share of the height.
+                        x.share = x.wide * zoom / m.height.to_f64()
                         let c = view.apply(x.x, x.y)
                         if c.x > 0.0 && c.y > 0.0 && c.x < m.width.to_f64() && c.y < m.height.to_f64() { now.push(x) }
                     }
@@ -558,7 +567,7 @@ pub fn threads(p: bm.eval.Prepared, from: u64, to: u64, mut out: bm.critique.Pil
         if first is .Some((x, y, q)) {
             let reach = bm.num.max(q.long * 1.5, 10.0 * grain)
             out.put(bm.critique.Finding {
-                level: .Fault, code: .Threads, actor: "", part: fx.id.clone(), from: x, to: y + 1, value: short(q.wide), limit: short(q.long),
+                level: if y > x || q.share < 0.014 { .Fault } else { .Warning }, code: .Threads, actor: "", part: fx.id.clone(), from: x, to: y + 1, value: short(q.wide), limit: short(q.long),
                 message: "parts of the liquid `${fx.id}` hang together by a thread ${short(q.wide)} px wide and ${short(q.long)} px long for ${y + 1 - x} tick${if y == x { "" } else { "s" }}${if count > 1 { ", and $count times in all" } else { "" }}",
                 hint: "lower its `smoothing`, raise its `threshold`, or let the drops leave faster",
                 place: .Some(bm.critique.Place { x: short(q.x - reach), y: short(q.y - reach), width: short(2.0 * reach), height: short(2.0 * reach) }),
