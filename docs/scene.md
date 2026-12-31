@@ -187,6 +187,7 @@ bm lib show humanoid             # bones, slots, colours and clips, without the 
 bm lib add hero.json             # keeps each rig, motion, path and asset as its own item
 bm lib add city.json --name city/street --about "A street at night"   # the file as one item
 bm lib rm hero@1 && bm lib gc
+bm lib fonts                     # the licence of the fonts that are part of bm
 ```
 
 `lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. `gc` removes nothing when it meets something among the items that it cannot read. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
