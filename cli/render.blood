@@ -108,7 +108,9 @@ priv fn over_white(mut px: Vec<u8>) {
     }
 }
 
-priv fn still(mut c: Camera, p: bm.eval.Prepared, f: Format, tick: u64, w: u32, h: u32) -> Vec<u8> fails { bmcli.Failure } {
+priv fn still(
+    mut c: Camera, p: bm.eval.Prepared, marks: bmcli.marks.Marks, f: Format, tick: u64, w: u32, h: u32,
+) -> Vec<u8> fails { bmcli.Failure } {
     if f is .Svg {
         bm.eval.frame(p, tick.to_f64(), mut c.frame)
         bm.draw.list(p, c.frame, mut c.items)
@@ -116,6 +118,7 @@ priv fn still(mut c: Camera, p: bm.eval.Prepared, f: Format, tick: u64, w: u32, 
     }
     let pixels: Vec<u8> = []
     c.shoot(p, tick, mut pixels)
+    marks.lay(p, tick, w, mut c.renderer, mut pixels)
     if f is .Jpg {
         over_white(mut pixels)
         return encoded((try image.jpeg_encode(image.Image { w, h, pixels }, 94)).ok())?
@@ -123,10 +126,10 @@ priv fn still(mut c: Camera, p: bm.eval.Prepared, f: Format, tick: u64, w: u32, 
     encoded((try image.png_encode(image.Image { w, h, pixels })).ok())?
 }
 
-/// One PNG of `cols` by `rows` evenly spaced ticks from `from` to `to`, with their ticks printed.
+/// One PNG of `cols` by `rows` evenly spaced ticks from `from` to `to`, and a line that names them.
 priv fn sheet(
     a: bmcli.Render, p: bm.eval.Prepared, from: u64, to: u64, cols: u64, rows: u64, w: u32, h: u32,
-) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { bmcli.Failure } {
+) -> (Vec<u8>, str) needs { std.tasks.Tasks } fails { bmcli.Failure } {
     let gap: u64 = 2
     // More cells than pixels cannot fit, and their product could overflow.
     if cols > 16384 || rows > 16384 {
@@ -154,8 +157,7 @@ priv fn sheet(
         }
     }
     let png = encoded((try image.png_encode(image.Image { w: sw.to_u32(), h: sh.to_u32(), pixels: out })).ok())?
-    bmcli.command.write(a.out, png)?
-    bmcli.command.say("ticks, row by row: ${std.text.join(ticks, " ")}")?
+    (png, "ticks, row by row: ${std.text.join(ticks, " ")}")
 }
 
 priv fn animate(
@@ -201,11 +203,10 @@ priv fn animate(
     }
 }
 
-pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { bmcli.Failure } {
-    let .Some(f) = format_of(a.out) else {
-        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg or .svg")
-    }
-    if a.quality is .Some(q) && q > 51 { fail bmcli.failure(bmcli.USAGE, "usage", "--quality is 0 to 51") }
+/// What to draw: the scene, its ticks from `from` up to `to`, the size and what lies over a still.
+priv struct Job { p: bm.eval.Prepared, marks: bmcli.marks.Marks, from: u64, to: u64, w: u32, h: u32 }
+
+priv fn job(a: bmcli.Render) -> Job needs { std.sys.Fs } fails { bmcli.Failure } {
     let p = bmcli.command.load(a.scene)?
     let (from, to) = (0u64, p.model.duration.to_u64())
     if a.frames is .Some(r) {
@@ -213,6 +214,8 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         from = x
         to = y
     }
+    // With a trail, --frames is the part of it to draw.
+    let marks = bmcli.marks.Marks.new(p, a.onion, a.trail, from, to)?
     if a.frame is .Some(t) {
         from = t
         to = std.num.min(t, p.model.duration.to_u64()) + 1
@@ -229,26 +232,52 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         w = x.to_u32()
         h = y.to_u32()
     }
-    if a.sheet is .Some(s) {
-        if !(f is .Png) { fail bmcli.failure(bmcli.USAGE, "usage", "--sheet writes a .png") }
-        let (cols, rows) = bmcli.command.pair(s, "x", "--sheet")?
-        if a.size is .None && w > 320 {
-            h = std.num.max((h.to_u64() * 320 / w.to_u64()).to_u32(), 1)
-            w = 320
-        }
-        sheet(a, p, from, to, cols, rows, w, h)?
-        return
+    Job { p, marks, from, to, w, h }
+}
+
+priv fn grid(a: bmcli.Render, cells: str, move j: Job) -> (Vec<u8>, str) needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    let (cols, rows) = bmcli.command.pair(cells, "x", "--sheet")?
+    if a.size is .None && j.w > 320 {
+        j.h = std.num.max((j.h.to_u64() * 320 / j.w.to_u64()).to_u32(), 1)
+        j.w = 320
     }
+    sheet(a, j.p, j.from, j.to, cols, rows, j.w, j.h)?
+}
+
+/// A sheet or a still as PNG, with a line on what it shows. Nothing is written.
+pub fn picture(a: bmcli.Render) -> (Vec<u8>, str) needs { std.sys.Fs, std.tasks.Tasks } fails { bmcli.Failure } {
+    let j = job(a)?
+    if a.sheet is .Some(cells) { return grid(a, cells, move j)? }
+    let c = Camera.new(j.p, j.w, j.h)?
+    (still(mut c, j.p, j.marks, .Png, j.from, j.w, j.h)?, "tick ${j.from}")
+}
+
+pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { bmcli.Failure } {
+    let .Some(f) = format_of(a.out) else {
+        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg or .svg")
+    }
+    if a.quality is .Some(q) && q > 51 { fail bmcli.failure(bmcli.USAGE, "usage", "--quality is 0 to 51") }
+    if (a.onion.is_some() || a.trail.is_some()) && (a.sheet.is_some() || !(f is .Png | .Jpg)) {
+        fail bmcli.failure(bmcli.USAGE, "usage", "--onion and --trail draw on a .png or .jpg still")
+    }
+    let j = job(a)?
+    if a.sheet is .Some(cells) {
+        if !(f is .Png) { fail bmcli.failure(bmcli.USAGE, "usage", "--sheet writes a .png") }
+        let (png, ticks) = grid(a, cells, move j)?
+        bmcli.command.write(a.out, png)?
+        return bmcli.command.say(ticks)?
+    }
+    let (from, to, w, h) = (j.from, j.to, j.w, j.h)
     if !(f is .Png | .Jpg | .Svg) {
-        animate(a, p, f, from, to, w, h)?
+        animate(a, j.p, f, from, to, w, h)?
         return
     }
     let many = placeholder(a.out).is_some()
-    if !many && a.frame is .None && a.frames.is_some() && to - from > 1 {
+    if !many && a.frame is .None && a.frames.is_some() && a.trail is .None && to - from > 1 {
         fail bmcli.failure(bmcli.USAGE, "usage", "put %04d in the output name to write more than one still")
     }
-    let c = Camera.new(p, w, h)?
+    let c = Camera.new(j.p, w, h)?
     for t in from..(if many { to } else { from + 1 }) {
-        bmcli.command.write(numbered(a.out, t), still(mut c, p, f, t, w, h)?)?
+        bmcli.command.write(numbered(a.out, t), still(mut c, j.p, j.marks, f, t, w, h)?)?
     }
 }
