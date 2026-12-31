@@ -4,6 +4,7 @@ A scene is one JSON file. `bm` checks it, tells you where everything is, and ren
 
 ```sh
 bm new humanoid -o scene.json          # a character with a walk, faces and two skins, written out in full
+bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -108,9 +109,18 @@ Actors play it as `{"clip": "dip"}`. The roles are `hip, spine, chest, neck, hea
 
 ### The library
 
-`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`.
+```sh
+bm lib list rig                  # one line for each: size, bones, clips, expressions
+bm lib search "walk robot"
+bm lib show humanoid             # bones, slots, colours and clips, without the art
+bm lib add hero.json             # keeps each rig, motion, path and asset as its own item
+bm lib add city.json --name city/street --about "A street at night"   # the file as one item
+bm lib rm hero@1 && bm lib gc
+```
 
-A library folder holds `items/ID/@N.json`, one pack for each version.
+`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. Adding a changed item makes the next version, so write `@2` where a scene must never change.
+
+`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
 
 ## Rigs
 

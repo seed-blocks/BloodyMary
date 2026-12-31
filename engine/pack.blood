@@ -546,6 +546,98 @@ pub fn Merged.trace(m: Merged, mut x: bm.check.Note) {
     }
 }
 
+// ---- packs from files ----
+
+/// Something of a file that can be kept by itself.
+pub struct Part {
+    id: str
+    /// A pack that needs no other: what it extends is written out, and all that it names is in it.
+    value: std.json.Value
+    /// The place of each asset, by its id: a file, or the data itself.
+    files: Map<str, str>
+}
+
+/// What a pack is: the kind of its only item, not counting what that stands on, or `pack`.
+pub fn kind(pack: std.json.Value) -> str {
+    let count: Vec<u64> = [if pack.get_view(k) is .Some(v) { v.len() } else { 0 } for k in KINDS]
+    let all: u64 = 0
+    for c in count { all += c }
+    for k in [RIGS, PATHS, MOTIONS] { if count[k] == 1 && all - count[ASSETS] == 1 { return one(k) } }
+    if count[ASSETS] == 1 && all == 1 { return one(ASSETS) }
+    "pack"
+}
+
+/// The rigs, motions, paths and other assets that the first file writes itself, each as a pack; or
+/// with `whole`, one pack of all of them. The layers and beats of a pack stay in it, and those of a
+/// scene do not.
+pub fn parts(sources: Vec<Source>, asked: Vec<Vec<Use>>, whole: bool, mut n: bm.check.Notes) -> Vec<Part> {
+    let shelf = stock(sources, asked, mut n)
+    if n.errors > 0 { return [] }
+    let scene = sources[0].value.get_view("canvas").is_some()
+    let used: Set<str> = Set.new()
+    for x in shelf.items {
+        let names: Vec<str> = []
+        if x.source == 0 && x.kind == RIGS { mentions(x.body, false, mut names) }
+        for name in names { let _ = used.insert(name.clone()) }
+    }
+    let mine: Vec<u64> = []
+    for i in 0..shelf.items.len() {
+        let x = shelf.items[i]
+        if x.source > 0 || x.id.is_empty() { continue }
+        let alone = x.kind == RIGS || x.kind == PATHS || x.kind == MOTIONS || (x.kind == ASSETS && !used.contains(key(ASSETS, x.id)))
+        if alone || (whole && !scene) { mine.push(i) }
+    }
+    let about = if sources[0].value.get_view("about") is .Some(v) { v.as_str() ?? "" } else { "" }
+    let out: Vec<Part> = []
+    if whole && !mine.is_empty() { out.push(part(sources, shelf, move mine, about, !scene, mut n)); return out }
+    // A line about the file says nothing of one among many.
+    let line = if mine.len() == 1 { about } else { "" }
+    for i in mine {
+        let p = part(sources, shelf, [i], line, false, mut n)
+        p.id = shelf.items[i].id.clone()
+        out.push(move p)
+    }
+    out
+}
+
+priv fn part(sources: Vec<Source>, shelf: Shelf, move items: Vec<u64>, about: str, beats: bool, mut n: bm.check.Notes) -> Part {
+    let take = with_needs(shelf, move items)
+    let d = Draft { keys: [], values: [] }
+    if !about.is_empty() { d.set("about", .Str(about.clone())) }
+    let files: Map<str, str> = Map.new()
+    for kind in 0..KINDS.len() {
+        let named = Draft { keys: [], values: [] }
+        for i in 0..shelf.items.len() {
+            let x = shelf.items[i]
+            if !take[i] || x.kind != kind { continue }
+            named.set(x.id, x.body.clone())
+            if kind != ASSETS { continue }
+            let path = text_of(x.body, "path")
+            if path.starts_with("data:") { files.insert(x.id.clone(), path) }
+            // The file at hand can name any other of its author's. A pack that it uses cannot.
+            else if x.source == 0 { files.insert(x.id.clone(), std.path.join(sources[0].dir, path)) }
+            else { locate(x, sources[x.source], mut files, mut n) }
+        }
+        if named.keys.is_empty() { continue }
+        d.set(KINDS[kind], if kind == BEATS { named.value() } else { listed(named.values) })
+    }
+    if beats || !d.keys.contains("beats") { return Part { id: "", value: d.value(), files } }
+    // Its ticks become numbers, so that it does not bring names of moments with it.
+    let count: u64 = 0
+    let ticked = Draft.of(bm.beats.settle(d.value(), mut count, mut n))
+    let rest = Draft { keys: [], values: [] }
+    for i in 0..ticked.keys.len() { if ticked.keys[i] != "beats" { rest.set(ticked.keys[i], ticked.values[i].clone()) } }
+    Part { id: "", value: rest.value(), files }
+}
+
+/// A copy of a scene or pack with each asset path that is in `to` replaced.
+pub fn with_paths(v: std.json.Value, to: Map<str, str>) -> std.json.Value {
+    let list = members(v.get_view("assets"))
+    if list.is_empty() { return v.clone() }
+    for i in 0..list.len() { if to.lookup(text_of(list[i], "id")) is .Some(p) { list[i] = with(list[i], "path", .Str(p)) } }
+    with(v, "assets", listed(move list))
+}
+
 // ---- schema ----
 
 const USE_SCHEMA: str = r#"{"type":"array","description":"Packs whose items join the scene: \"lib:ID\", \"lib:ID@2\" or \"./FILE.json\". An object can take some of the items, and put a prefix before their names.","items":{"anyOf":[{"type":"string"},{"type":"object","required":["from"],"additionalProperties":false,"properties":{"from":{"type":"string"},"as":{"type":"string","description":"Put before each name of the pack"},"override":{"type":"boolean","default":false,"description":"What is named already wins over the pack"},"rigs":{"type":"array","items":{"type":"string"}},"assets":{"type":"array","items":{"type":"string"}},"folders":{"type":"array","items":{"type":"string"}},"layers":{"type":"array","items":{"type":"string"}},"paths":{"type":"array","items":{"type":"string"}},"motions":{"type":"array","items":{"type":"string"}},"beats":{"type":"array","items":{"type":"string"}}}}]}}"#
