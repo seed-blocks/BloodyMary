@@ -1,0 +1,154 @@
+/// Compile the view ring once. The evaluator never has to search names,
+/// compare triangles or decide whether there is a drawing for a slot.
+namespace bm.check
+
+priv fn twin(names: Names, i: u64) -> u32 {
+    let id = names.list[i]
+    if !id.ends_with("_l") && !id.ends_with("_r") { return i.to_u32() }
+    let other = if id.ends_with("_l") { "r" } else { "l" }
+    names.index.lookup("${id[0..id.len() - 1]}$other") ?? i.to_u32()
+}
+
+priv fn matches(r: bm.model.Rig, left: i32, right: i32) -> bool {
+    let .Mesh { mesh: i, image: a, fill: fa, .. } = r.parts[left.to_u64()].attachment else { return false }
+    let .Mesh { mesh: j, image: b, fill: fb, .. } = r.parts[right.to_u64()].attachment else { return false }
+    if a < 0 || b < 0 || fa.is_some() || fb.is_some() { return false }
+    let x = r.meshes[i.to_u64()]
+    let y = r.meshes[j.to_u64()]
+    if x.vertices.len() != y.vertices.len() || x.triangles.len() != y.triangles.len() { return false }
+    for t in 0..x.triangles.len() {
+        let (u, v) = (x.triangles[t], y.triangles[t])
+        if u.a != v.a || u.b != v.b || u.c != v.c { return false }
+    }
+    true
+}
+
+priv fn picture(r: bm.model.Rig, part: i32, mirror: bool) -> bm.model.Picture {
+    let p = bm.model.Picture { part, mirror }
+    if part < 0 { return p }
+    let a = r.parts[part.to_u64()].attachment
+    let b = bm.eval.part_box(a)
+    if a is .Mesh { mesh, .. } { for v in r.meshes[mesh.to_u64()].vertices { b = b.add(v.x, v.y, 0.0) } }
+    if b.valid { p.x = (b.x0 + b.x1) * (if mirror { -0.5 } else { 0.5 }); p.y = (b.y0 + b.y1) * 0.5 }
+    p
+}
+
+priv fn directions(mut n: Notes, q: bm.spec.Turnaround, rn: RigNames, r: bm.model.Rig, at: str) -> Option<bm.model.Atlas> {
+    let count = q.views.len()
+    let sets = std.num.max(1u64, r.skin_sets.len())
+    if count > 32 || count * sets * r.slots.len() > 131072 {
+        n.err(.OutOfRange, "$at/views", "a turnaround holds at most 32 drawings and 131072 combinations of view, slot and skin set")
+        return .None
+    }
+    let ids = Names.new()
+    let ring: Vec<(f64, u64, bool)> = []
+    for i in 0..count {
+        let v = q.views[i]
+        let there = "$at/views/$i"
+        let _ = ids.add(v.id, mut n, there)
+        let a = n.range(v.at, -180.0, 180.0, there, "at")
+        if ring.any({ p => p.0 == a || bm.num.abs(p.0 - a) == 360.0 }) { n.err(.DuplicateKey, "$there/at", "two views face the same way") }
+        ring.push((a, i, false))
+    }
+    for id in q.order.keys_view() { let _ = n.find(ids, id, "view", "$at/order", esc(id)) }
+    for id in q.rest.keys_view() { let _ = n.find(ids, id, "view", "$at/rest", esc(id)) }
+    if count == 0 || n.errors > 0 { return .None }
+    if q.mirror {
+        // At the two poles keep a copy for each side. Interpolating from
+        // a reflected mesh into an unreflected one would fold it to a line.
+        for i in 0..count {
+            let a = q.views[i].at
+            if a == 0.0 || (a > 0.0 && !ring.any({ p => p.0 == -a })) { ring.push((-a, i, true)) }
+        }
+    }
+    ring.sort_by { a, b => if a.0 < b.0 || (a.0 == b.0 && a.2 && !b.2) { .Less } else if a.0 > b.0 || (a.0 == b.0 && b.2 && !a.2) { .Greater } else { .Equal } }
+    let opposite: Vec<u32> = [twin(rn.bones, i) for i in 0..r.bones.len()]
+    let pairs: Vec<u32> = [twin(rn.slots, i) for i in 0..r.slots.len()]
+    let views: Vec<bm.model.Direction> = []
+    let work: u64 = 0
+    for (a, source, mirrored) in ring {
+        let id = q.views[source].id
+        let name = rn.attachments.index.lookup(id) ?? 0
+        let rest: Vec<bm.model.BoneAdd> = []
+        if q.rest.lookup(id) is .Some(pose) {
+            for key in pose.keys_view() {
+                let here = "$at/rest/${esc(id)}"
+                let .Some(b) = n.find(rn.bones, key, "bone", here, esc(key)) else { continue }
+                let change = bone_add(mut n, if mirrored { opposite[b.to_u64()] } else { b }, pose.lookup(key) ?? bm.spec.BonePose {}, "$here/${esc(key)}")
+                if mirrored {
+                    change.angle = bm.num.Rad.check(-change.angle) ?? 0.0
+                    change.bend = bm.num.Rad.check(-change.bend) ?? 0.0
+                    change.yaw = bm.num.Rad.check(-change.yaw) ?? 0.0
+                }
+                rest.push(change)
+            }
+        }
+        let order: Vec<u32> = []
+        if q.order.lookup(id) is .Some(list) {
+            let here = "$at/order/${esc(id)}"
+            let end = r.slots.len().to_u32()
+            order = Vec.filled(r.slots.len(), end)
+            for i in 0..list.len() {
+                let .Some(k) = n.find(rn.slots, list[i], "slot", here, "$i") else { continue }
+                let j = if mirrored { pairs[k.to_u64()].to_u64() } else { k.to_u64() }
+                if order[j] != end { n.err(.DuplicateId, "$here/$i", "a slot can only be drawn once") }
+                order[j] = i.to_u32()
+            }
+            for i in 0..order.len() { if order[i] == end { order[i] += i.to_u32() } }
+        }
+        let parts: Vec<bm.model.Picture> = []
+        for set in 0..sets {
+            if set < r.skin_sets.len() { work += r.skin_sets[set].len() * r.slots.len() }
+            for i in 0..r.slots.len() {
+                let slot = if mirrored { pairs[i] } else { i.to_u32() }
+                let p = bm.eval.lookup(r, set.to_u32(), slot, name)
+                let flip = mirrored
+                if p < 0 && q.mirror && a < 0.0 && !mirrored {
+                    for v in q.views {
+                        if v.at == -a { p = bm.eval.lookup(r, set.to_u32(), pairs[i], rn.attachments.index.lookup(v.id) ?? 0); flip = true }
+                    }
+                }
+                if p >= 0 && r.parts[p.to_u64()].attachment is .Mesh { mesh, .. } {
+                    work += r.meshes[mesh.to_u64()].vertices.len() + r.meshes[mesh.to_u64()].triangles.len()
+                }
+                if work > 16000000 {
+                    n.err(.OutOfRange, "$at/views", "more than 16 million skin lookups and mesh corners across this turnaround")
+                    return .None
+                }
+                parts.push(picture(r, p, flip))
+            }
+        }
+        views.push(bm.model.Direction { at: bm.num.rad(a), rest, order, parts })
+    }
+    for slot in 0..r.slots.len() {
+        let (missing, swap) = (false, false)
+        for set in 0..sets {
+            let k = set * r.slots.len() + slot
+            if !views.any({ v => v.parts[k].part >= 0 }) { continue }
+            for i in 0..views.len() {
+                if views[i].parts[k].part >= 0 { continue }
+                missing = true
+                let (best, near) = (10.0f64, 0u64)
+                for j in 0..views.len() {
+                    if views[j].parts[k].part < 0 || views[j].parts[k].held { continue }
+                    let d = bm.num.abs(bm.num.shortest(views[i].at, views[j].at))
+                    if d < best { best = d; near = j }
+                }
+                let found = views[near].parts[k]
+                views[i].parts[k] = bm.model.Picture { held: true, ..found }
+            }
+            for i in 0..views.len() {
+                let j = (i + 1) % views.len()
+                if views[i].at == views[j].at || bm.num.abs(views[i].at - views[j].at) >= bm.num.TAU { continue }
+                let (x, y) = (views[i].parts[k], views[j].parts[k])
+                if x.part == y.part && x.mirror == y.mirror { continue }
+                let blend = matches(r, x.part, y.part)
+                views[i].parts[k].blend = blend
+                if !blend { swap = true }
+            }
+        }
+        if missing { n.warn(.MissingAttachment, "$at/views", "${r.slot_names[slot]} lacks a view and holds its nearest drawing there", "draw the missing angle for a shorter blend") }
+        if swap { n.warn(.Dropped, "$at/views", "${r.slot_names[slot]} slides and swaps at the middle of a turn", "give both pictures the same mesh triangles to blend them") }
+    }
+    .Some(bm.model.Atlas { views, opposite })
+}

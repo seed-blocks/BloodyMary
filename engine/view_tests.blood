@@ -1,0 +1,47 @@
+namespace bm.view_tests
+
+fn scene() -> bm.spec.Scene fails { std.json.Bad } {
+    let a = "{'type':'mesh','asset':'a','vertices':[[0,0],[80,0],[0,80]],'uvs':[[0,0],[1,0],[0,1]],'triangles':[[0,1,2]]}"
+    let b = a.replace("'a'", "'b'").replace("[80,0]", "[120,0]")
+    let turn = "{'views':[{'id':'front','at':0},{'id':'side','at':90}],'mirror':true,'order':{'side':['button','body']},'rest':{'side':{'base':{'y':8}}}}"
+    let rig = "{'id':'r','bones':[{'id':'base','length':0}],'slots':[{'id':'body','bone':'base'},{'id':'button','bone':'base'}],'skins':[{'id':'default','parts':[{'slot':'body','name':'front','shape':$a},{'slot':'body','name':'side','shape':$b}]}],'turnaround':$turn}"
+    let text = "{'canvas':{'width':200,'height':200},'duration':21,'assets':[{'id':'a','type':'image','path':'a.png'},{'id':'b','type':'image','path':'b.png'}],'layers':[{'id':'l'}],'rigs':[$rig],'actors':[{'id':'x','rig':'r','layer':'l','keys':[{'t':0,'turn':0,'x':100},{'t':10,'turn':90},{'t':20,'turn':-90}]}]}"
+    bm.spec.parse(text.replace("'", "\""))?
+}
+
+test "turnaround blends two pictures on shared corners with one opaque coverage" {
+    let c = bm.check.compile(scene()?, bm.skin_tests.pictures())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 5.0, mut f)
+    assert bm.num.abs(f.actors[0].bones[0].start.y - 4.0) < 0.00001
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 200, 200)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    let i: u64 = (12 * 200 + 180) * 4
+    assert out[i + 3] == 255 && out[i + 2] == 100
+    bm.eval.frame(p, 20.0, mut f)
+    assert f.actors[0].bounds.x0 < 0.0 && f.actors[0].bounds.x1 == 100.0
+    assert f.actors[0].order[0] == 1
+    // Halfway from front to left must not collapse a reflected triangle.
+    bm.eval.frame(p, 17.5, mut f)
+    assert f.actors[0].bounds.x0 < 0.001 && f.actors[0].bounds.x1 == 100.0
+}
+
+test "turnaround diagnoses duplicate directions and unknown rest and order entries" {
+    let text = std.json.encode(scene()?).replace("\"side\"", "\"wrong\"")
+    let s = bm.spec.parse(text)?
+    if s.rigs[0].turnaround is .Some(q) {
+        let v = q.clone()
+        v.views[1].at = 0.0
+        v.views[1].id = "other"
+        s.rigs[0].turnaround = .Some(move v)
+    }
+    let c = bm.check.compile(s, bm.skin_tests.pictures())
+    assert c.model.is_none() && c.notes.any({ q => q.code is .DuplicateKey })
+    assert c.notes.any({ q => q.path == "/rigs/0/turnaround/order/wrong" })
+    assert c.notes.any({ q => q.path == "/rigs/0/turnaround/rest/wrong" })
+}

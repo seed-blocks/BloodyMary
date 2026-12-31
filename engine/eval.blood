@@ -54,6 +54,11 @@ priv fn Walk.none() -> Walk { Walk { on: false, chains: [], tracks: [] } }
 pub struct Slot {
     /// Index into the rig's parts, or -1 for nothing.
     part: i32
+    mirror: bool = false
+    other_mirror: bool = false
+    slide_x: f64 = 0.0
+    slide_y: f64 = 0.0
+    rank: i32 = -1
     /// The part came from a view, so its art already faces the viewer.
     faced: bool
     z: f64
@@ -675,7 +680,9 @@ priv fn evaluate(
     let fps = p.model.fps.to_f64()
     let mind = bm.face.mind(a, rig, index, t, fps)
     if mind is .Some(m) { bm.face.bear(rig, m, t, fps, mut s.bones) }
-    if rig.turnaround { bm.turn.joints(rig, data.rest, s.turn, mut s.bones) }
+    if rig.turnaround { bm.turn.joints(rig, data.rest, s.turn, a.walking, mut s.bones) }
+    let view = bm.turn.between(rig, s.turn)
+    if rig.atlas is .Some(atlas) { bm.turn.adjust(atlas, view, mut s.bones) }
     bm.pose.forward(rig, data.held, s.bones, world, mut frames)
     if !w.bare && mind.is_some() && bm.face.gazes(a, rig) {
         if w.aim {
@@ -699,8 +706,17 @@ priv fn evaluate(
             y = q.y
             turn = bm.pose.heading_in(world, turn)
         }
-        if rig.turnaround && rig.roles is .Some(body) && body.front && (k == body.foot_f || k == body.foot_b) {
-            x *= std.f64.cos(s.turn)
+        if rig.turnaround && rig.roles is .Some(body) && (body.front || a.walking) && (k == body.foot_f || k == body.foot_b) {
+            let c = std.f64.cos(s.turn)
+            if body.front { x *= c } else {
+                let side = bm.num.abs(std.f64.sin(s.turn))
+                let stride = x
+                let thigh = rig.iks[i].chain[0].to_u64()
+                x = stride * (0.22 + 0.78 * side) + data.rest[thigh].start.x * c
+                let reach = data.rest[thigh].length
+                if k == body.foot_b { y -= reach * bm.num.abs(c) * side * 0.045 }
+                y -= bm.num.max(0.0, stride) * (1.0 - side) * 0.18
+            }
             let target = if g.local { svg.Pt { x, y } } else { world.apply(x, y) }
             s.iks[i].x = target.x
             s.iks[i].y = target.y
@@ -750,6 +766,10 @@ priv fn evaluate(
             let tf = if bm.num.wrap_pi(around) < 0.0 { svg.tf_scale(-1.0, 1.0) } else { svg.tf_identity() }
             let mix: Vec<bm.face.Share> = if k > 0.0 && part >= 0 && next >= 0 { [bm.face.Share { base: part.to_u32(), to: next.to_u32(), w: k }] } else { [] }
             marks.push(bm.face.Mark { slot: i.to_u32(), tf, mix })
+        }
+        if rig.atlas is .Some(atlas) {
+            let free = s.names[i] == bm.model.NAME_AUTO.to_f64() && name == rig.slots[i].name && !faced && s.slots[i].mix == 0.0
+            bm.turn.select(atlas, view, skins.to_u64() * rig.slots.len() + i, i, free, mut s.slots[i])
         }
         let side = rig.slots[i].facing
         if !(side is .Both) && (frames[rig.slots[i].bone.to_u64()].m.z.z >= 0.0) != (side is .Front) { s.slots[i].part = -1 }
@@ -1010,6 +1030,7 @@ priv fn order_of(a: f64, b: f64) -> Ordering {
 }
 
 priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, a: u64, b: u64) -> Ordering {
+    if slots[a].rank >= 0 { return slots[a].rank.cmp(slots[b].rank) }
     let by_z = order_of(slots[a].z, slots[b].z)
     if !(by_z is .Equal) { return by_z }
     if rig.by_depth {
@@ -1139,7 +1160,7 @@ priv fn slot_bounds(
             }
             .Mesh { mesh, .. } => {
                 let points: Vec<bm.num.Vec2> = Vec.with_capacity(rig.meshes[mesh.to_u64()].vertices.len())
-                mesh_points(rig, data, a, mesh.to_u64(), mut points)
+                view_points(rig, data, a, i, mesh.to_u64(), mut points)
                 for q in points { out = out.add(q.x, q.y, 0.0) }
                 continue
             }
@@ -1178,9 +1199,14 @@ pub fn Actor.mark(a: Actor, slot: u64) -> Option<u64> { a.marks.find_index { m =
 
 /// The plane of a slot with its mark on it.
 pub fn Actor.marked(a: Actor, slot: u64, plane: svg.Transform) -> svg.Transform {
+    let s = a.slots[slot]
+    let tf = svg.Transform {
+        a: if s.mirror { -plane.a } else { plane.a }, c: if s.mirror { -plane.c } else { plane.c },
+        e: plane.e + s.slide_x, f: plane.f + s.slide_y, ..plane
+    }
     match a.mark(slot) {
-        .Some(k) => svg.tf_mul(plane, a.marks[k].tf),
-        .None => plane,
+        .Some(k) => svg.tf_mul(tf, a.marks[k].tf),
+        .None => tf,
     }
 }
 
@@ -1227,6 +1253,25 @@ pub fn corner(rig: bm.model.Rig, a: Actor, bone: i32) -> bm.num.Vec2 {
     bm.num.vec2(c.x, c.y)
 }
 
+/// Keyed deformation, in the spirit of Rivers, Igarashi and Durand (2010).
+/// Skin both drawings on the very same pose, then interpolate their corners.
+pub fn view_points(rig: bm.model.Rig, data: RigData, a: Actor, slot: u64, n: u64, mut out: Vec<bm.num.Vec2>) {
+    let s = a.slots[slot]
+    if !s.mirror && s.mix == 0.0 && s.slide_x == 0.0 && s.slide_y == 0.0 {
+        mesh_points(rig, data, a, n, mut out)
+        return
+    }
+    let next = n
+    if s.other >= 0 && rig.parts[s.other.to_u64()].attachment is .Mesh { mesh, .. } { next = mesh.to_u64() }
+    let dx = a.world.a * s.slide_x + a.world.c * s.slide_y
+    let dy = a.world.b * s.slide_x + a.world.d * s.slide_y
+    for v in 0..rig.meshes[n].vertices.len() {
+        let q = mesh_point(rig, data, a, rig.meshes[n], v, s.mirror)
+        if s.mix > 0.0 { q = q.lerp(mesh_point(rig, data, a, rig.meshes[next], v, s.other_mirror), s.mix) }
+        out.push(bm.num.vec2(q.x + dx, q.y + dy))
+    }
+}
+
 /// Every vertex of mesh `n`, blended over its bones, in canvas space.
 pub fn mesh_points(rig: bm.model.Rig, data: RigData, a: Actor, n: u64, mut out: Vec<bm.num.Vec2>) {
     let mesh = rig.meshes[n]
@@ -1244,12 +1289,19 @@ pub fn mesh_points(rig: bm.model.Rig, data: RigData, a: Actor, n: u64, mut out: 
 }
 
 /// Vertex `v` of a mesh by plain blending of its places, in canvas space.
-priv fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64) -> bm.num.Vec2 {
+priv fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64, mirror: bool = false) -> bm.num.Vec2 {
     let sum = bm.pose.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     for k in mesh.first[v].to_u64()..mesh.first[v + 1].to_u64() {
         let w = mesh.influences[k]
         let b = w.bone.to_u64()
-        let q = bm.pose.skin(data.rest[b], a.bones[b], mesh.vertices[v])
+        let at = mesh.vertices[v]
+        if mirror && rig.atlas is .Some(atlas) {
+            let other = atlas.opposite[b].to_u64()
+            at.x = data.rest[other].start.x - (at.x - data.rest[b].start.x)
+            at.y += data.rest[other].start.y - data.rest[b].start.y
+            b = other
+        }
+        let q = bm.pose.skin(data.rest[b], a.bones[b], at)
         sum = bm.pose.Vec3 { x: sum.x + q.x * w.weight, y: sum.y + q.y * w.weight, z: sum.z + q.z * w.weight }
     }
     let q = bm.pose.project(rig, sum)

@@ -2,7 +2,68 @@
 /// articulated lengths and the drawing planes available to FK and IK.
 namespace bm.turn
 
-pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, angle: f64, mut bones: Vec<bm.pose.Bone>) {
+/// A pair on a circle, including the wrap from the last drawing to the first.
+@derive(Copy)
+pub struct Span { a: u64 = 0, b: u64 = 0, w: f64 = 0.0 }
+
+pub fn between(r: bm.model.Rig, angle: f64) -> Span {
+    let .Some(atlas) = r.atlas else { return Span {} }
+    let list = atlas.views
+    let n = list.len()
+    if n < 2 { return Span {} }
+    let t = bm.num.wrap_pi(angle)
+    let i: u64 = 0
+    while i < n && list[i].at <= t { i += 1 }
+    let a = (i + n - 1) % n
+    let b = i % n
+    let lo = if i == 0 { list[a].at - bm.num.TAU } else { list[a].at }
+    let hi = if i == n { list[b].at + bm.num.TAU } else { list[b].at }
+    Span { a, b, w: bm.num.unit(bm.num.div_or(t - lo, hi - lo, 0.0)) }
+}
+
+pub fn adjust(atlas: bm.model.Atlas, span: Span, mut bones: Vec<bm.pose.Bone>) {
+    for (i, w) in [(span.a, 1.0 - span.w), (span.b, span.w)] {
+        if w == 0.0 { continue }
+        for d in atlas.views[i].rest {
+            let j = d.bone.to_u64()
+            bones[j].x += w * d.x
+            bones[j].y += w * d.y
+            bones[j].z += w * d.z
+            bones[j].length += w * d.length
+            bones[j].angle += w * d.angle
+            bones[j].bend += w * d.bend
+            bones[j].yaw += w * d.yaw
+            bones[j].pitch += w * d.pitch
+        }
+    }
+}
+
+pub fn select(atlas: bm.model.Atlas, span: Span, k: u64, slot: u64, free: bool, mut s: bm.eval.Slot) {
+    let w = span.w
+    let near = if w < 0.5 { span.a } else { span.b }
+    let order = atlas.views[near].order
+    if !order.is_empty() { s.rank = order[slot].to_i32() }
+    if !free { return }
+    let a = atlas.views[span.a].parts[k]
+    let b = atlas.views[span.b].parts[k]
+    if a.part < 0 { return }
+    s.faced = true
+    if a.blend && w > 0.0 && w < 1.0 {
+        s.part = a.part
+        s.other = b.part
+        s.mirror = a.mirror
+        s.other_mirror = b.mirror
+        s.mix = w
+    } else {
+        let use = atlas.views[near].parts[k]
+        s.part = use.part
+        s.mirror = use.mirror
+        s.slide_x = bm.num.lerp(a.x, b.x, w) - use.x
+        s.slide_y = bm.num.lerp(a.y, b.y, w) - use.y
+    }
+}
+
+pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, angle: f64, walking: bool, mut bones: Vec<bm.pose.Bone>) {
     let s = std.f64.sin(angle)
     let c = std.f64.cos(angle)
     for i in 0..bones.len() {
@@ -21,13 +82,14 @@ pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, angle: f64, mut bones: 
         bones[i].z += m.z.x * dx + m.z.z * dz
     }
     if r.face is .Some(f) { bones[f.bone.to_u64()].yaw += bm.num.wrap_pi(angle) }
-    if r.roles is .Some(body) && body.front {
+    if r.roles is .Some(body) && (body.front || walking) {
         for hand in [body.hand_f, body.hand_b] {
             let chain = r.iks[hand.to_u64()].chain
+            let gain = if body.front { c } else { bm.num.abs(s) * (if hand == body.hand_b { 0.7 } else { 1.0 }) }
             for i in chain {
                 let j = i.to_u64()
                 let neutral = if i == chain[0] { bm.num.PI } else { 0.0 }
-                bones[j].angle = neutral + c * bm.num.shortest(neutral, bones[j].angle)
+                bones[j].angle = neutral + gain * bm.num.shortest(neutral, bones[j].angle)
             }
         }
     }
