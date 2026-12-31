@@ -1105,19 +1105,19 @@ A camera shake. An absent number takes the default of its `type`.
 
 - **type**! shake handheld wobble impact pulse [word]: which shake
 - **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
-- **duration** tick, 1 to 1e6 [ticks]: how long it lasts
-- **strength** number, 0 to 3 [times]: of all of it
-- **move_x** number, 0 to 5000 [px]: how far across
-- **move_y** number, 0 to 5000 [px]: how far up and down
-- **roll** number, 0 to 180 [deg]: how far it tilts
-- **zoom** number, -0.9 to 5 [share]: how far it pushes in
-- **frequency** number, 0.01 to 120 [per s]: how fast
-- **roughness** number, 0 to 1 [share]: 0 is smooth, 1 is nervous
-- **direction** number, -1e6 to 1e6 [deg]: the way of an impact
-- **recovery** number, 0 to 30 [share]: how fast an impact dies down
-- **phase** number, -1e6 to 1e6 [share]: where in its cycle it begins
-- **fade_in** number, 0 to 100000 [ticks]: time to come in
-- **fade_out** number, 0 to 100000 [ticks]: time to go
+- **duration** tick, 1 to 1e6 [ticks]: how long it lasts; without it 14 for an impact, 30 for the others
+- **strength** number, 0 to 3 [times]: of all of it; without it 1
+- **move_x** number, 0 to 5000 [px]: how far across; without it, by type: shake 14, handheld 4, wobble 6, impact 22, pulse 0
+- **move_y** number, 0 to 5000 [px]: how far up and down; without it, by type: shake 10, handheld 3, wobble 3, impact 16, pulse 0
+- **roll** number, 0 to 180 [deg]: how far it tilts; without it, by type: shake 0.8, handheld 0.25, wobble 1.6, impact 1.2, pulse 0
+- **zoom** number, -0.9 to 5 [share]: how far it pushes in; without it, by type: shake 0, handheld 0, wobble 0, impact 0.05, pulse 0.1
+- **frequency** number, 0.01 to 120 [per s]: how fast; without it, by type: shake 9, handheld 0.6, wobble 1.2, impact 7, pulse 9
+- **roughness** number, 0 to 1 [share]: 0 is smooth, 1 is nervous; without it 0.5
+- **direction** number, -1e6 to 1e6 [deg]: the way of an impact; without it 0
+- **recovery** number, 0 to 30 [number]: how fast an impact dies down; without it 4, and more is faster
+- **phase** number, -1e6 to 1e6 [deg]: where in its cycle it begins; without it 0
+- **fade_in** number, 0 to 100000 [ticks]: time to come in; without it, by type: shake 3, handheld 3, wobble 3, impact 0, pulse 0
+- **fade_out** number, 0 to 100000 [ticks]: time to go; without it, by type: shake 5, handheld 5, wobble 5, impact 0, pulse 0
 - **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
 
 ## ShotEnd

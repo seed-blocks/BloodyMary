@@ -96,7 +96,7 @@ There is no public download of `bm` yet. `bm check`, `bm critique --full` and `b
 {loop}
 ```
 
-{judged} It was quicker to write with `bm`, and it won the request with animals. Take it for returning characters, many versions, charts, titles, overlays, explanations and animals.
+{judged} It was quicker to write with `bm`, and it won the request with animals. It lost most clearly with one character in two films. Take it for animals, type and charts, for overlays, for many versions and later changes, and when a film has to be made quickly.
 
 ## Skill
 
