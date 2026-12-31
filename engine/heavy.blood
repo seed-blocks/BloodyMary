@@ -16,20 +16,28 @@ const PICTURE: f64 = 14.0
 const MESH: f64 = 21.0
 const DAB: f64 = 4.0
 const GROUP: f64 = 3.5
+const LIT: f64 = 30.0
 
 /// The time of some drawing, how much of it goes into filters, and the pixels that it touches.
 @derive(Copy)
 priv struct Paint { time: f64, filters: f64, box: bm.camera.Box }
 
+/// What a filter takes for art in `box`, of which it works on `all`.
+priv fn filtered(f: bm.model.Filter, box: bm.camera.Box, all: bm.camera.Box) -> f64 {
+    // Most of what a shadow could reach stays empty, and is only looked at.
+    area(all) * filter(f) + (if f.look is .Body { .. } { area(box) * LIT } else { 0.0 })
+}
+
+/// The time for each pixel that a filter works on.
 priv fn filter(f: bm.model.Filter) -> f64 {
     match f.look {
         .Blur { .. } => 110.0,
         .Glow { .. } | .Shadow { .. } => 30.0,
         .Outline { .. } => 22.0,
         .Tint { .. } => 5.0,
-        .Form { .. } => 55.0,
-        .Body { .. } => 120.0,
-        .Finish { .. } => 60.0,
+        .Form { .. } => 25.0,
+        .Body { lit, .. } => if lit.line > 0.0 { 21.0 } else { 10.0 },
+        .Finish { .. } => 20.0,
         .Drag { .. } => 12.0,
     }
 }
@@ -109,9 +117,11 @@ priv fn weigh(m: bm.model.Model, list: Vec<bm.draw.Item>) -> Paint {
                 if matte { let _ = (try boxes.pop()).ok(); time += area(box) * GROUP }
                 if list[from] is .Push { group } {
                     for f in group.filters {
-                        box = seen(box, bm.filter.margin(f), w, h)
-                        time += area(box) * filter(f)
-                        filters += area(box) * filter(f)
+                        let all = seen(box, bm.filter.margin(f), w, h)
+                        let cost = filtered(f, box, all)
+                        time += cost
+                        filters += cost
+                        box = all
                     }
                     time += area(box) * (group.clips.len().to_f64() * GROUP + (if group.blend is .Normal { GROUP } else { BLENDED }))
                 } else { time += area(box) * GROUP }
