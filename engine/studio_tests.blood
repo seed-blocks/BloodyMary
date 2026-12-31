@@ -1,0 +1,67 @@
+/// The recipes give scenes that pass the check, and a look only touches what asks for one.
+namespace bm.studio_tests
+
+priv fn compiled(text: str) -> bm.check.Compiled fails { std.json.Bad, bm.beats.Malformed } {
+    let e = bm.studio.expand(std.json.Value.parse(text)?)
+    if e.notes.errors > 0 { return bm.check.Compiled { model: .None, notes: e.notes.items } }
+    let got = bm.beats.read_value(e.value)?
+    let .Some(s) = got.scene else { return bm.check.Compiled { model: .None, notes: got.notes } }
+    let own = s.clone()
+    bm.studio.arrange(mut own)
+    bm.check.compile(own, bm.check.Assets.none())
+}
+
+priv fn scene(more: str) -> str { "{\"canvas\":{\"width\":320,\"height\":180},\"duration\":300,$more}" }
+
+test "everybody that can be cast passes the check" {
+    for k in bm.preset.kinds() {
+        let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"$k\"}]"))?
+        assert c.model.is_some()
+    }
+}
+
+test "every head of hair and every dress passes the check" {
+    for h in bm.preset.HAIR { assert compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":{\"as\":\"man\",\"hair\":\"$h\"}}]"))?.model.is_some() }
+    for w in bm.preset.WEAR { assert compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":{\"as\":\"woman\",\"wear\":\"$w\"}}]"))?.model.is_some() }
+}
+
+test "every place passes the check at every hour" {
+    for p in bm.studio.PLACES { for t in bm.studio.TIMES { assert compiled(scene("\"place\":{\"name\":\"$p\",\"time\":\"$t\"},\"look\":\"soft3d\""))?.model.is_some() } }
+}
+
+test "every shot passes the check" {
+    for k in bm.studio.SHOTS {
+        let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\"},{\"id\":\"b\",\"cast\":\"woman\"}],\"shots\":[{\"type\":\"$k\",\"on\":\"a\",\"with\":\"b\",\"start\":20}]"))?
+        assert c.model.is_some()
+    }
+}
+
+test "a fight lands its blows on the ticks of its shots" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"fighter\"},{\"id\":\"b\",\"cast\":\"swordsman\",\"holds\":\"sword\",\"facing\":\"left\"}],\"fight\":{\"between\":[\"a\",\"b\"],\"blows\":[{\"by\":\"b\",\"blow\":\"slash\",\"then\":\"shatter\"},{\"by\":\"a\"}]}"))?
+    let .Some(m) = c.model else { assert false; return }
+    let hits = [x.start for x in m.camera.motions if x.kind is .Impact]
+    assert hits.len() == 3
+}
+
+test "a mistyped name gets the near one" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"beagel\"}]"))?
+    assert c.model.is_none()
+    assert c.notes[0].path == "/actors/0/cast/as"
+    assert c.notes[0].hint.contains("beagle")
+}
+
+test "the same seed is the same person, and another seed is another" {
+    let one: fn(u32) -> str = { s => std.json.encode(bm.preset.person_rig(bm.preset.Person { id: "x", kind: "woman", seed: s })) }
+    assert one(3) == one(3)
+    assert one(3) != one(4)
+}
+
+test "a look darkens the side away from the light and keeps the outline" {
+    let px: Vec<u8> = Vec.filled(60 * 60 * 4, 0)
+    for y in 10..50u64 { for x in 10..50u64 { for c in 0..4u64 { px[(y * 60 + x) * 4 + c] = if c == 3 { 255 } else { 180 } } } }
+    let l = bm.light.Lit { shade: 0.8, x: -0.6, y: 0.0, z: 0.8 }
+    bm.light.form(mut px, 60, bm.filter.Region { x0: 0, y0: 0, x1: 60, y1: 60 }, l, 200.0, bm.light.Joint {})
+    assert px[(30 * 60 + 48) * 4] < px[(30 * 60 + 30) * 4]
+    assert px[(30 * 60 + 48) * 4 + 3] == 255
+    assert px[(30 * 60 + 55) * 4 + 3] == 0
+}

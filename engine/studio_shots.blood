@@ -1,0 +1,295 @@
+/// Shots by name. Each stands for the camera, the lines, the flashes, the pieces and the stop that an animator would put
+/// together for it.
+namespace bm.studio
+
+pub const SHOTS: [str; 16] = ["wide", "follow", "two", "medium", "close", "push_in", "pull_out", "over_shoulder", "eyes", "whip", "impact", "speed_lines", "rush", "smear", "slow", "debris"]
+pub const MATERIALS: [str; 7] = ["dust", "steel", "stone", "wood", "glass", "leaves", "sparks"]
+
+/// The camera on somebody: how much of the figure fills the frame, and what to look at.
+priv fn Stage.framing(s: Stage, w: Who, kind: str) -> (f64, f64, f64) {
+    let size = bm.num.max(1.0, w.size)
+    let side: f64 = if w.left { -1.0 } else { 1.0 }
+    // Zoom, then the way from the face to the middle of the frame.
+    let (share, dx, dy) = if w.beast { if kind == "close" { (0.66f64, -0.08f64, 0.06f64) } else { (1.05f64, -0.22f64, 0.2f64) } } else if kind == "close" { (0.36f64, 0.0f64, 0.04f64) } else { (0.62f64, 0.0f64, 0.17f64) }
+    (bm.num.clamp(bm.num.min(s.height, s.width * 0.9) / (share * size), 1.0, 12.0), side * dx * size, dy * size)
+}
+
+priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str { "{'actor':${quoted(w.id)},'bone':'${w.face}','x':${num(dx)},'y':${num(dy)}$more}" }
+
+/// Frames of light and dark lines that run out from the middle, for an actor pinned to `on`.
+priv fn Stage.burst(mut s: Stage, id: str, layer: str, on: str, bone: str, start: std.json.Value, ticks: i64, inner: f64, color: str, count: u64, back: str, look: str = "") {
+    let far = 1.25 * bm.num.hypot(s.width, s.height)
+    let d = ""
+    for i in 0..count {
+        let a = bm.num.TAU * (i.to_f64() + 0.7 * bm.brush.rand(i.to_u32(), 1, 77)) / count.to_f64()
+        let t = (0.004 + 0.022 * bm.brush.rand(i.to_u32(), 2, 77) * bm.brush.rand(i.to_u32(), 3, 77)) * 40.0 / count.to_f64() * 1.6
+        let r = inner * (0.8 + 0.75 * bm.brush.rand(i.to_u32(), 4, 77))
+        d.push("M${num(r * std.f64.cos(a))} ${num(r * std.f64.sin(a))}L${num(far * std.f64.cos(a - t * 2.4))} ${num(far * std.f64.sin(a - t * 2.4))}L${num(far * std.f64.cos(a + t * 2.4))} ${num(far * std.f64.sin(a + t * 2.4))}Z")
+    }
+    let parts: Vec<str> = []
+    if !back.is_empty() { parts.push(part_of(box_of(-far, -far, 2.0 * far, 2.0 * far), back)) }
+    parts.push(part_of(d, color))
+    let name = "shot_$id"
+    s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${std.text.join(parts, ",")}]}}]}]}")
+    let keys = "{'t':0,'visible':false},{'t':${later(start, 0)},'visible':true,'ease':'hold','rotation':0}"
+    let n: i64 = 2
+    while n < ticks { keys.push(",{'t':${later(start, n)},'ease':'hold','rotation':${n * 37 % 360}}"); n += 2 }
+    keys.push(",{'t':${later(start, ticks)},'visible':false}")
+    s.actors.push("{'id':'$name','rig':'$name','layer':'$layer','attach':{'actor':${quoted(on)},'bone':'$bone','inherit_rotation':false,'inherit_scale':false},'keys':[$keys]$look}")
+}
+
+fn Stage.ensure(mut s: Stage, id: str, front: bool, more: str = "") {
+    let mark = "{'id':'$id'"
+    for x in if front { s.before.clone() } else { s.behind.clone() } { if x.starts_with(mark) { return } }
+    if front { s.before.push("$mark$more}") } else { s.behind.push("$mark$more}") }
+}
+
+priv fn thrown(look: str, n: f64, size: f64, colors: str, life: str, u: f64, v: f64, more: str, pull: f64 = 0.62) -> str {
+    "{'burst':${n.round()},'life':$life,'speed':[${num(5.0 * u * v)},${num(21.0 * u * v)}],'direction':-90,'spread':230,'gravity':${num(pull * u * v * v)},'drag':0.012,'size':[${num(size * u)},${num(size * 0.72 * u)}],'colors':$colors,'look':'$look'$more}"
+}
+
+/// What flies off, by what was hit.
+fn Stage.pieces(mut s: Stage, id: str, material: str, target: str, start: std.json.Value, k: f64, floor: f64) {
+    let u = s.height / 720.0 * bm.num.sqrt0(k)
+    let v = 24.0 / s.fps
+    let land = "'floor':${num(floor)},'bounce':0.34"
+    let list: Vec<str> = []
+    let dust = "{'burst':${(11.0 * k).round()},'life':[16,34],'speed':[${num(2.0 * u * v)},${num(8.0 * u * v)}],'direction':-90,'spread':200,'drag':0.13,'size':[${num(26.0 * u)},${num(74.0 * u)}],'opacity':0.5,'colors':['#efe3d2','#d8c6b4'],'look':'puff'}"
+    let spark = "{'burst':${(26.0 * k).round()},'life':[8,20],'speed':[${num(11.0 * u * v)},${num(34.0 * u * v)}],'spread':360,'gravity':${num(0.5 * u * v * v)},'drag':0.05,'size':[${num(5.0 * u)},${num(1.0 * u)}],'colors':['#fff6c8','#ffc24a','#ff8a2a'],'look':'spark','blend':'add'}"
+    match material {
+        "steel" => { list.push(thrown("shard", 15.0 * k, 25.0, "['#f4f8ff','#b9c8e6','#8d9dc4']", "[60,100]", u, v, ",'outline':'#27304e',$land")); list.push(thrown("shard", 20.0 * k, 9.0, "['#ffffff','#cfdcf5']", "[40,80]", u, v, ",$land")); list.push(spark) }
+        "stone" => { list.push(thrown("shard", 14.0 * k, 22.0, "['#8a7f92','#6a6076','#a89db0']", "[60,110]", u, v, ",'outline':'#2b2436',$land")); list.push(dust) }
+        "wood" => { list.push(thrown("shard", 18.0 * k, 20.0, "['#c98f58','#9a6438','#e3b27a']", "[60,100]", u, v, ",'outline':'#4a2c1a',$land")); list.push(dust) }
+        "glass" => list.push(thrown("shard", 34.0 * k, 16.0, "['#ffffffd0','#cfeefac0','#9fd8ee90']", "[50,90]", u, v, ",$land")),
+        "leaves" => list.push(thrown("petal", 26.0 * k, 17.0, "['#7fb84a','#c9d65a','#e0a43a']", "[70,130]", u * 0.7, v, ",'turbulence':2", 0.16)),
+        "sparks" => list.push(spark),
+        _ => list.push(dust),
+    }
+    s.effects.push("{'id':'shot_$id','layer':'stage','start':${later(start, 0)},'duration':${s.ticks(110.0)},'target':$target,'kind':{'type':'emitter','emitters':[${std.text.join(list, ",")}]}}")
+}
+
+/// Holds the blow and those that it hits, when the shot stands on the contact of an action.
+priv fn hold_blow(start: std.json.Value, ticks: i64, on: str, mut actors: Vec<std.json.Value>, slow: f64) {
+    let .Some(t) = start.as_str() else { return }
+    let id = t[..t.find(".") ?? t.len()].clone()
+    for i in 0..actors.len() {
+        let acts = list_of(actors[i], "actions")
+        for k in 0..acts.len() {
+            if text_of(acts[k], "id") != id { continue }
+            if slow > 0.0 {
+                if field(acts[k], "duration").is_null() { acts[k] = with(acts[k], "duration", .from_i64((slow * lasts(text_of(acts[k], "type"))).round().to_i64())) }
+            } else if ticks > 0 && field(acts[k], "stop").is_null() && strikes(text_of(acts[k], "type")) {
+                acts[k] = with(with(acts[k], "stop", .from_i64(ticks)), "stops", json("[${quoted(on)}]"))
+            }
+        }
+        if !acts.is_empty() { actors[i] = with(actors[i], "actions", list_from(acts)) }
+    }
+}
+
+priv fn strikes(kind: str) -> bool { kind == "slash" || kind == "thrust" || kind == "punch" || kind == "kick" || kind == "slam" }
+
+/// Ticks of an action at 24 a second, as the guide lists them.
+priv fn lasts(kind: str) -> f64 {
+    match kind { "slash" => 36.0, "thrust" => 32.0, "punch" => 26.0, "kick" => 29.0, "slam" => 58.0, "jump" => 48.0, "dash" => 32.0, "fall" => 27.0, "hit" => 27.0, "draw" => 34.0, _ => 36.0 }
+}
+
+priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec<std.json.Value>) {
+    let at = "/shots/$index"
+    let kind = text_of(shot, "type")
+    known(mut s, kind, SHOTS.to_vec(), at, "type")
+    if shot is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["type", "start", "on", "over", "with", "duration", "zoom", "strength", "material", "color", "by", "of", "side", "frame", "x", "y", "to"].to_vec(), at, keys[i]) } }
+    let start = field(shot, "start")
+    if start.is_null() { start = .from_i64(0) }
+    let on = text_of(shot, "on")
+    let both = [x.as_str() ?? "" for x in list_of(shot, "on")]
+    if on.is_empty() && !both.is_empty() { on = both[0].clone() }
+    let needs = kind != "wide" && kind != "rush" && kind != "slow"
+    let who = s.find(on)
+    if who.is_none() && (needs || !on.is_empty()) {
+        let ids = bm.check.Names.new()
+        for w in s.cast { let _ = ids.intern(w.id) }
+        s.notes.err(.UnknownRef, "$at/on", if on.is_empty() { "this shot is of somebody" } else { "there is no actor \"$on\" with a cast or a size" }, ids.near(on))
+    }
+    if s.notes.errors > 0 { return }
+    let w = who ?? Who { id: "", rig: "", x: s.width / 2.0, y: s.ground, size: s.height * 0.6, left: false, beast: false, face: "", eyes: (0.0, 0.0), palette: Map.new() }
+    let long = s.ticks(30.0)
+    let whole = field(shot, "duration").as_str()
+    if field(shot, "duration").as_i64() is .Some(n) { long = std.num.max(n, 1) }
+    let k = bm.num.clamp(num_of(shot, "strength", 1.0), 0.1, 3.0)
+    let id = "${kind}_$index"
+    let chest = if w.beast { "withers" } else { "chest" }
+    let unit = s.height / 720.0
+    match kind {
+        "wide" => {
+            let z = num_of(shot, "zoom", 1.0)
+            let (x, y) = (num_of(shot, "x", s.width / 2.0), num_of(shot, "y", s.height / 2.0))
+            s.shots.push("{'start':${later(start, 0)},'x':${num(x)},'y':${num(y)},'zoom':${num(z)},'to':{'zoom':${num(z * 1.05)}},'ease':'linear'}")
+        }
+        "follow" => {
+            // Along with somebody who goes somewhere. The ground stays where it is in the frame.
+            let zoom = num_of(shot, "zoom", 1.0)
+            let ahead = (if w.left { -1.0 } else { 1.0 }) * (if w.beast { w.size * 0.16 } else { s.width * 0.04 })
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.06)}},'ease':'linear','track':{'actor':${quoted(w.id)},'x':${num(ahead)},'y':${num((s.height / 2.0 - w.y) / zoom)},'lag':${num(num_of(shot, "strength", 1.0))}}}")
+        }
+        "medium" | "close" => {
+            let (z, dx, dy) = s.framing(w, kind)
+            let zoom = num_of(shot, "zoom", z)
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.07)}},'ease':'linear','track':${track_of(w, dx, dy, ",'lag':5")},'handheld':0.12}")
+        }
+        "two" => {
+            // Both in the frame, as close as they let it be.
+            let other = text_of(shot, "with", if both.len() > 1 { both[1].clone() } else { "" })
+            let .Some(o) = s.find(other) else { s.notes.err(.UnknownRef, "$at/with", "a shot for two needs somebody \"with\" the one that it is \"on\"", ""); return }
+            let zoom = num_of(shot, "zoom", 0.62 * s.height / bm.num.max(w.size, o.size))
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.06)}},'ease':'linear','track':${track_of(w, 0.0, w.size * 0.36, ",'lag':7,'with':${quoted(o.id)}")},'handheld':0.12}")
+        }
+        "push_in" | "pull_out" => {
+            let (z, dx, dy) = s.framing(w, text_of(shot, "to", "close"))
+            let zoom = num_of(shot, "zoom", z)
+            let into = kind == "push_in"
+            let way = if into { "'settle'" } else { "'release'" }
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(if into { 1.0 } else { zoom })},'to':{'zoom':${num(if into { zoom } else { 1.0 })}},'ease':'inout','duration':$long,'track':${track_of(w, dx, dy, ",'lag':3,$way:$long")}}")
+        }
+        "over_shoulder" => {
+            // The one that is looked at stands off the middle, and the other fills the near edge.
+            let (z, dx, dy) = s.framing(w, "medium")
+            let over = s.find(text_of(shot, "over"))
+            let side: f64 = if over is .Some(o) { if o.x > w.x { 1.0 } else { -1.0 } } else if w.left { -1.0 } else { 1.0 }
+            let gap = if over is .Some(o) { bm.num.abs(o.x - w.x) } else { s.width * 0.3 }
+            let zoom = num_of(shot, "zoom", bm.num.min(z, s.width / (bm.num.max(gap, 1.0) * 1.12)))
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.05)}},'ease':'linear','track':${track_of(w, dx + side * gap * 0.5, dy, ",'lag':6")},'handheld':0.12}")
+        }
+        "whip" => {
+            let (z, dx, dy) = s.framing(w, "medium")
+            let ticks = s.ticks(8.0)
+            let zoom = num_of(shot, "zoom", z)
+            s.shots.push("{'start':${later(start, 0)},'x':${num(w.x + (if w.left { -1.0 } else { 1.0 }) * s.width * 0.8)},'y':${num(w.y - w.size * 0.6)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.04)}},'track':${track_of(w, dx, dy, ",'settle':$ticks")}}")
+            let layers = [text_of(json(x), "id") for x in s.behind if !x.contains("'screen'")]
+            layers.push("stage")
+            for l in layers { s.effects.push("{'id':'shot_${id}_$l','layer':'$l','start':${later(start, 0)},'duration':$ticks,'fade_out':3,'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'blur','mode':'directional','angle':0,'radius':${num(70.0 * unit)}}}}") }
+        }
+        "impact" => {
+            let color = text_of(shot, "color", "#ff3b30")
+            let hit = "{'actor':${quoted(w.id)},'bone':'$chest'}"
+            hold_blow(start, s.ticks(3.0 + 3.0 * k), w.id, mut actors, 0.0)
+            if k >= 1.0 && (field(shot, "frame").as_bool() ?? true) {
+                // Two frames of ink on paper, two of paper on ink, and a red star where it lands.
+                let (a, b) = (s.ticks(2.0), s.ticks(4.0))
+                s.ensure("shot_back", false)
+                let own = ",'look':'none'"
+                s.burst("${id}_a", "shot_back", w.id, chest, start, a, 90.0 * unit, "#0c0a12", 56, "#fbfaf5", own.replace("'none'", "{'style':'none'}"))
+                s.burst("${id}_b", "shot_back", w.id, chest, json(later(start, a).replace("'", "\"")), b - a, 110.0 * unit, "#fbfaf5", 60, "#0c0a12", own.replace("'none'", "{'style':'none'}"))
+                for (n, from, ticks, ink, edge) in [(0u64, 0i64, a, "#000000", "#fbfaf5"), (1, a, b - a, "#ffffff", "#0c0a12")] {
+                    s.effects.push("{'id':'shot_${id}_ink_$n','layer':'stage','start':${later(start, from)},'duration':$ticks,'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'tint','color':'$ink','mix':1,'blend':'threshold'}}}")
+                    s.effects.push("{'id':'shot_${id}_edge_$n','layer':'stage','start':${later(start, from)},'duration':$ticks,'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'outline','color':'${if n == 0 { "#0c0a12" } else { "#fbfaf5" }}','width':${num(2.4 * unit)}}}}")
+                    let _ = edge
+                }
+                s.star("${id}_star", w.id, chest, start, b + 2, 66.0 * unit * bm.num.sqrt0(k), color)
+            } else { s.star("${id}_star", w.id, chest, start, s.ticks(5.0), 70.0 * unit * bm.num.sqrt0(k), "#fff3c4") }
+            s.ensure("shot_front", true)
+            s.burst("${id}_lines", "shot_front", w.id, chest, json(later(start, if k >= 1.0 { s.ticks(4.0) } else { 0 }).replace("'", "\"")), s.ticks(5.0 + 5.0 * k), 230.0 * unit, "#ffffffb8", 46, "")
+            s.effects.push("{'id':'shot_${id}_ring','layer':'shot_front','start':${later(start, 0)},'duration':${s.ticks(24.0)},'target':$hit,'kind':{'type':'emitter','emitters':[{'burst':1,'delay':${s.ticks(3.0)},'life':[13,13],'speed':[0,0],'size':[${num(60.0 * unit)},${num(620.0 * unit * k)}],'colors':['#ffffff'],'look':'ring','opacity':0.85}]}}")
+            let material = text_of(shot, "material", if k >= 1.0 { "stone" } else { "sparks" })
+            known(mut s, material, MATERIALS.to_vec(), at, "material")
+            s.pieces(id, material, hit, start, k, s.ground)
+            s.motion.push("{'type':'impact','start':${later(start, 0)},'duration':${s.ticks(10.0 + 8.0 * k)},'strength':${num(bm.num.min(2.0, 0.75 * k))}}")
+            s.motion.push("{'type':'pulse','start':${later(start, 0)},'duration':${s.ticks(9.0)},'zoom':${num(0.09 * k)}}")
+            s.sounds.push("{'start':${later(start, 0)},'type':'${if k >= 1.5 { "boom" } else { "hit" }}','volume':${num(0.7 + 0.15 * k)},'pitch':${num(-2.0 * k)}}")
+        }
+        "speed_lines" => {
+            s.ensure("shot_front", true)
+            s.burst(id, "shot_front", w.id, chest, start, long, 250.0 * unit, text_of(shot, "color", "#ffffffa8"), 52, "")
+        }
+        "rush" => {
+            // Nothing is left of the place but its speed.
+            let color = text_of(shot, "color", "#d8432e")
+            s.ensure("shot_back", false)
+            let (ww, h) = (s.width, s.height)
+            let (d, e) = ("", "")
+            for i in 0..46u64 {
+                let (x, y, l) = (3.0 * ww * bm.brush.rand(i.to_u32(), 5, 31), h * (bm.brush.rand(i.to_u32(), 6, 31) * 1.3 - 0.15), ww * (0.2 + 0.5 * bm.brush.rand(i.to_u32(), 7, 31)))
+                let t = h * (0.0016 + 0.008 * bm.brush.rand(i.to_u32(), 8, 31) * bm.brush.rand(i.to_u32(), 9, 31))
+                let one = "M${num(x)} ${num(y)}q${num(l * 0.5)} ${num(-t)} ${num(l)} 0q${num(-l * 0.5)} ${num(t)} ${num(-l)} 0Z"
+                if i % 3 == 0 { e.push(one) } else { d.push(one) }
+            }
+            let name = "shot_$id"
+            s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'},{'id':'c','bone':'b','attachment':'c'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${part_down(box_of(-ww, -h, 6.0 * ww, 3.0 * h), 0.0, h, [st(0.0, bm.preset.dim_hex(color, 0.5)), st(0.5, bm.preset.blend_hex(color, "#ffb347", 0.35)), st(1.0, bm.preset.dim_hex(color, 0.45))])}]}},{'slot':'c','name':'c','shape':{'type':'shape','parts':[${part_of(d, "#fff3d0c0")},${part_of(e, bm.preset.dim_hex(color, 0.35))}]}}]}]}")
+            let way: f64 = if w.left { 1.0 } else { -1.0 }
+            s.actors.push("{'id':'$name','rig':'$name','layer':'shot_back','look':{'style':'none'},'keys':[{'t':0,'visible':false,'x':0,'y':0},{'t':${later(start, 0)},'visible':true,'slots':{'c':{}},'bones':{}},{'t':${if whole is .Some(e) { "'${text_of(shot, "start")}+$e'" } else { later(start, long) }},'visible':false}]}")
+            s.actors[s.actors.len() - 1] = s.actors[s.actors.len() - 1].replace("'visible':true,'slots':{'c':{}},'bones':{}}", "'visible':true,'x':${num(if way < 0.0 { 0.0 } else { -2.0 * ww })}}").replace("'visible':false}]}", "'visible':false,'x':${num(if way < 0.0 { -2.0 * ww } else { 0.0 })}}]}")
+        }
+        "smear" => s.effects.push("{'id':'shot_$id','layer':'stage','start':${later(start, 0)},'duration':$long,'target':{'actor':${quoted(w.id)}},'kind':{'type':'echo','copies':5,'every':1,'opacity':${num(bm.num.min(0.9, 0.42 * k))}}}"),
+        "slow" => hold_blow(json("\"${text_of(shot, "of")}.\""), 0, "", mut actors, bm.num.clamp(num_of(shot, "by", 2.0), 1.0, 6.0)),
+        "debris" => {
+            let material = text_of(shot, "material", "stone")
+            known(mut s, material, MATERIALS.to_vec(), at, "material")
+            s.pieces(id, material, "{'actor':${quoted(w.id)},'bone':'$chest'}", start, k, s.ground)
+        }
+        _ => s.eyes(id, [w.id.clone()].to_vec(), both, start, long, at),
+    }
+}
+
+/// The jagged outline of a star about `r` large.
+priv fn star_of(r: f64, kind: u32) -> str {
+    let d = ""
+    for i in 0..22u64 {
+        let a = bm.num.TAU * i.to_f64() / 22.0
+        let q = if i % 2 == 0 { r * (0.72 + 0.7 * bm.brush.rand(i.to_u32(), kind, 5)) } else { r * 0.34 }
+        d.push("${if i == 0 { "M" } else { "L" }}${num(q * std.f64.cos(a))} ${num(q * std.f64.sin(a))}")
+    }
+    "${d}Z"
+}
+
+/// A star of light where a blow lands.
+priv fn Stage.star(mut s: Stage, id: str, on: str, bone: str, start: std.json.Value, ticks: i64, r: f64, color: str) {
+    s.ensure("shot_front", true)
+    let name = "shot_$id"
+    s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${part_of(star_of(r, 1), color)},${part_of(star_of(r * 0.62, 2), "#fff6d8")},${part_of(star_of(r * 0.3, 3), "#ffffff")}]}}]}]}")
+    s.actors.push("{'id':'$name','rig':'$name','layer':'shot_front','look':{'style':'none'},'attach':{'actor':${quoted(on)},'bone':'$bone','inherit_rotation':false,'inherit_scale':false},'keys':[{'t':0,'visible':false,'scale':0.6},{'t':${later(start, 0)},'visible':true,'scale':0.6,'rotation':0,'ease':'out'},{'t':${later(start, std.num.max(2i64, ticks / 2))},'scale':1.25,'rotation':12,'ease':'in'},{'t':${later(start, ticks)},'scale':0.3,'rotation':20,'visible':false}]}")
+}
+
+/// Eyes across the whole frame, of one or of two that face each other.
+fn Stage.eyes(mut s: Stage, id: str, first: Vec<str>, both: Vec<str>, start: std.json.Value, ticks: i64, at: str) {
+    let list: Vec<Who> = []
+    for x in if both.len() > 1 { both } else { first } {
+        let .Some(w) = s.find(x) else { s.notes.err(.UnknownRef, "$at/on", "there is no actor \"$x\" with a cast"); return }
+        if w.eyes.1 <= 0.0 { s.notes.err(.OutOfRange, "$at/on", "only people have eyes that fill a frame", "use \"close\" for an animal"); return }
+        list.push(w)
+    }
+    let (ww, h) = (s.width, s.height)
+    let many = list.len()
+    let bar = h * 0.09
+    let slant = if many > 1 { h * 0.07 } else { 0.0 }
+    for i in 0..many {
+        let w = list[i]
+        let (cut, layer) = ("shot_${id}_cut_$i", "shot_${id}_layer_$i")
+        s.before.push("{'id':'$cut','space':'screen'}")
+        s.before.push("{'id':'$layer','space':'screen','matte':{'by':'$cut'}}")
+        let (y0, y1) = if many == 1 { (bar, h - bar) } else if i == 0 { (bar, h * 0.5) } else { (h * 0.5, h - bar) }
+        let (l0, r0) = if i == 0 { (y0, y0) } else { (y0 + slant, y0 - slant) }
+        let (l1, r1) = if i + 1 == many { (y1, y1) } else { (y1 + slant, y1 - slant) }
+        let shown = "'keys':[{'t':0,'visible':false,'x':0,'y':0},{'t':${later(start, 0)},'visible':true"
+        s.rigs.push("{'id':'$cut','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${part_of("M0 ${num(l0)}L${num(ww)} ${num(r0)}V${num(r1)}L0 ${num(l1)}Z", "#ffffff")}]}}]}]}")
+        // The panels shoot in from both sides.
+        let from = if i == 0 { -ww } else { ww }
+        s.actors.push("{'id':'$cut','rig':'$cut','layer':'$cut',$shown,'x':${num(from)},'ease':'expo'},{'t':${later(start, s.ticks(7.0))},'x':0},{'t':${later(start, ticks)},'visible':false}]}")
+        let tint = w.palette.lookup("trim") ?? "#6a4a7a"
+        let back = "shot_${id}_back_$i"
+        s.rigs.push("{'id':'$back','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${part_down(box_of(0.0, 0.0, ww, h), y0, y1, [st(0.0, bm.preset.dim_hex(tint, 0.5)), st(1.0, tint)])}]}}]}]}")
+        s.actors.push("{'id':'$back','rig':'$back','layer':'$layer',$shown},{'t':${later(start, ticks)},'visible':false}]}")
+        let scale = (if many > 1 { 0.52 } else { 0.72 }) * ww / w.eyes.1
+        let mid = (l0 + r0 + l1 + r1) / 4.0
+        let drift = (if i == 0 { 1.0 } else { -1.0 }) * ww * 0.014
+        let copy = "shot_${id}_face_$i"
+        let y = mid + w.eyes.0 * scale
+        s.actors.push("{'id':'$copy','rig':'${w.rig}','layer':'$layer','settle':false,'look':{'style':'${s.style}','shadow':0,'rim':0,'line':0.3,'volume':0.4},'keys':[{'t':0,'visible':false,'x':${num(ww * 0.5 - drift)},'y':${num(y)},'scale':${num(scale)},'flip_x':${w.left},'gaze':{'camera':true},'alive':false,'face':{'anger':0.55,'focus':0.2}},{'t':${later(start, 0)},'visible':true,'x':${num(ww * 0.5 - drift)}},{'t':${later(start, ticks)},'visible':false,'x':${num(ww * 0.5 + drift)}}]}")
+    }
+    // The bars and the line between the panels.
+    s.before.push("{'id':'shot_${id}_bars','space':'screen'}")
+    let parts = [part_of("${box_of(0.0, 0.0, ww, bar)}${box_of(0.0, h - bar, ww, bar)}", "#08060c")].to_vec()
+    if many > 1 { parts.push(line_part("M0 ${num(h * 0.5 + slant)}L${num(ww)} ${num(h * 0.5 - slant)}", "#ffffff", h * 0.009)) }
+    let name = "shot_${id}_bars"
+    s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${std.text.join(parts, ",")}]}}]}]}")
+    s.actors.push("{'id':'$name','rig':'$name','layer':'$name','keys':[{'t':0,'visible':false},{'t':${later(start, 0)},'visible':true},{'t':${later(start, ticks)},'visible':false}]}")
+    s.sounds.push("{'start':${later(start, 0)},'type':'whoosh','length':${s.ticks(10.0)},'pitch':-3}")
+}

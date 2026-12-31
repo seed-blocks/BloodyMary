@@ -1,0 +1,146 @@
+/// A fight as a list of blows. Who stands where, when a blow lands, what it does to the other and what the camera makes
+/// of it follow from that list, so that no blow misses and none is without weight.
+namespace bm.studio
+
+pub const BLOWS: [str; 5] = ["punch", "kick", "slash", "thrust", "slam"]
+pub const ANSWERS: [str; 6] = ["hit", "block", "dodge", "stagger", "shatter", "down"]
+
+/// Somebody in a fight: where it stands when all that was said so far is done.
+priv struct Fighter { who: Who, x: f64, acts: Vec<str>, keys: Vec<str> }
+
+/// How far a blow reaches as a share of the height, and the ticks to its contact.
+priv fn reach_of(blow: str) -> (f64, i64) { match blow { "kick" => (0.47, 10), "slash" => (0.6, 18), "thrust" => (0.72, 14), "slam" => (0.5, 31), _ => (0.43, 10) } }
+
+priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Value>) {
+    let at = "/fight"
+    if f is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["between", "start", "blows", "camera"].to_vec(), at, keys[i]) } }
+    let ids = [x.as_str() ?? "" for x in list_of(f, "between")]
+    if ids.len() != 2 { s.notes.err(.OutOfRange, "$at/between", "a fight is between two actors", "write \"between\": [\"kai\", \"ren\"]"); return }
+    let two: Vec<Fighter> = []
+    for id in ids {
+        let .Some(w) = s.find(id) else { s.notes.err(.UnknownRef, "$at/between", "there is no actor \"$id\" with a cast"); return }
+        two.push(Fighter { x: w.x, who: w, acts: [], keys: [] })
+    }
+    let own = field(f, "start").as_i64() ?? 0
+    // The clock of the actors, which stops while a blow is held. Everything in it counts in ticks at 24 a second.
+    let v = s.fps / 24.0
+    let t = own.to_f64() / v
+    let blows = list_of(f, "blows")
+    let shown = field(f, "camera").as_bool() ?? true
+    if shown { shoot(mut s, "{'type':'two','on':[${quoted(ids[0])},${quoted(ids[1])}],'start':$own}", mut actors) }
+    for i in 0..blows.len() {
+        let b = blows[i].clone()
+        let here = "$at/blows/$i"
+        if b is .Object { keys, .. } { for k in 0..keys.len() { known(mut s, keys[k], ["by", "blow", "then", "after", "strength", "id"].to_vec(), here, keys[k]) } }
+        let by = text_of(b, "by", ids[i % 2])
+        let last = i + 1 == blows.len()
+        let blow = text_of(b, "blow", "punch")
+        let answer = text_of(b, "then", if last { "down" } else { "hit" })
+        known(mut s, by, ids, here, "by")
+        known(mut s, blow, BLOWS.to_vec(), here, "blow")
+        known(mut s, answer, ANSWERS.to_vec(), here, "then")
+        if s.notes.errors > 0 { return }
+        let (me, you) = if by == ids[0] { (0u64, 1u64) } else { (1u64, 0u64) }
+        let big = answer == "down"
+        let force = num_of(b, "strength", if big { 2.0 } else if answer == "shatter" { 1.5 } else if answer == "block" || answer == "dodge" { 0.55 } else { 0.85 })
+        let id = text_of(b, "id", "blow_${i + 1}")
+        let size = two[me].who.size
+        let (near, wait) = reach_of(blow)
+        let share = if big { near + 0.08 } else { near }
+        let side: f64 = if two[you].x >= two[me].x { 1.0 } else { -1.0 }
+        let to = two[you].x - side * share * size
+        let way = bm.num.abs(to - two[me].x)
+        t += num_of(b, "after", if i == 0 { 0.0 } else { 3.0 })
+        let face = if side > 0.0 { "right" } else { "left" }
+        if big {
+            // A wind-up that everybody sees coming, on a ground of its own.
+            two[me].acts.push("{'type':'crouch','id':'${id}_wind','start':${ticked(t, v)},'duration':${ticked(20.0, v)},'intensity':1.4}")
+            two[me].keys.push("{'t':${ticked(t, v)},'face':{'anger':0.8,'fear':0},'alive':false}")
+            if shown {
+                shoot(mut s, "{'type':'push_in','on':${quoted(by)},'start':'${id}_wind.start','duration':${ticked(18.0, v)},'to':'medium'}", mut actors)
+                s.effects.push("{'id':'${id}_aura','layer':'stage','start':'${id}_wind.start','duration':${ticked(24.0, v)},'fade_in':6,'target':{'actor':${quoted(by)},'point':'${if blow == "slash" || blow == "thrust" { "hand_l" } else { "hand_l" }}'},'kind':{'type':'explosion','style':'electric','size':0.5,'smoke':0,'debris':0,'color':'#ffb347'}}")
+            }
+            t += 19.0
+        }
+        if way > 0.5 * size {
+            two[me].acts.push("{'type':'dash','id':'${id}_in','start':${ticked(t, v)},'to':${num(to)},'face':'$face'}")
+            shoot(mut s, "{'type':'smear','on':${quoted(by)},'start':'${id}_in.takeoff','duration':${ticked(8.0, v)}}", mut actors)
+            // Its feet have to be down before the blow plants them anew.
+            t += 21.0
+        } else if way > 0.05 * size {
+            let long = bm.num.clamp(way / size * 26.0, 5.0, 14.0)
+            two[me].acts.push("{'type':'move','start':${ticked(t, v)},'to':${num(to)},'style':'run','duration':${ticked(long, v)},'face':'$face'}")
+            t += bm.num.max(1.0, long - 4.0)
+        }
+        two[me].x = to
+        let hand = if (blow == "punch") && i % 2 == 1 { ",'hand':'b'" } else { "" }
+        two[me].acts.push("{'type':'$blow','id':${quoted(id)},'start':${ticked(t, v)},'intensity':${num(if big { 1.7 } else { 1.25 })}$hand${if blow == "slash" && i % 2 == 1 { ",'direction':'across'" } else { "" }}}")
+        let land = t + wait.to_f64()
+        let back = side * two[you].who.size
+        let hit = "'$id.contact'"
+        match answer {
+            "block" => {
+                two[you].acts.push("{'type':'block','start':${ticked(land - 6.0, v)},'duration':${ticked(22.0, v)}}")
+            }
+            "dodge" => {
+                two[you].acts.push("{'type':'jump','start':${ticked(land - 13.0, v)},'to_x':${num(two[you].x + back * 0.62)},'height':${num(two[you].who.size * 0.2)},'air':'arch','face':'${if side > 0.0 { "left" } else { "right" }}'}")
+                two[you].x += back * 0.62
+            }
+            "shatter" => {
+                // The other one meets the weapon with the bare fist, and it breaks.
+                two[you].acts.push("{'type':'punch','start':${ticked(land - 10.0, v)},'intensity':1.5}")
+                two[me].acts.push("{'type':'hit','start':${ticked(land + 1.0, v)},'force':1.6}")
+                two[me].slide(land + 7.0, 11.0, -side * size * 0.34, v)
+            }
+            "down" => {
+                // Off the feet and backwards, and down where that ends.
+                two[you].x += back * 0.75
+                two[you].acts.push("{'type':'jump','start':${ticked(land - 6.0, v)},'duration':${ticked(36.0, v)},'to_x':${num(two[you].x)},'height':${num(two[you].who.size * 0.24)},'air':'arch','face':'${if side > 0.0 { "left" } else { "right" }}'}")
+                two[you].acts.push("{'type':'fall','id':'${id}_down','start':${ticked(land + 13.0, v)}}")
+                s.pieces("${id}_dust", "dust", "{'actor':${quoted(two[you].who.id)},'bone':'hip'}", json("\"${id}_down.contact\""), 1.4, s.ground)
+                s.motion.push("{'type':'impact','start':'${id}_down.contact','duration':${ticked(16.0, v)},'strength':0.9}")
+            }
+            _ => {
+                two[you].acts.push("{'type':'hit','start':${ticked(land, v)},'force':${num(1.0 + 0.7 * force)}}")
+                two[you].slide(land + 6.0, 10.0, back * (if answer == "stagger" { 0.5 } else { 0.2 + 0.12 * force }), v)
+                two[you].keys.push("{'t':${ticked(land, v)},'face':{'fear':0.8}}")
+                two[you].keys.push("{'t':${ticked(land + 16.0, v)},'face':{'fear':0,'anger':0.6}}")
+            }
+        }
+        if answer == "shatter" {
+            for a in mut s.actors { if a.contains("'id':${quoted("${by}_sword")}") || a.contains("'id':${quoted("${by}_staff")}") { a = a.replace("'keys':[{'t':0}]", "'keys':[{'t':0,'visible':true},{'t':$hit,'visible':false}]") } }
+        }
+        let material = if answer == "shatter" { "steel" } else if big { "stone" } else { "sparks" }
+        shoot(mut s, "{'type':'impact','on':${quoted(ids[you])},'start':$hit,'strength':${num(force)},'material':'$material'${if answer == "block" || answer == "dodge" { ",'frame':false" } else { "" }}}", mut actors)
+        if big && shown {
+            shoot(mut s, "{'type':'rush','on':${quoted(by)},'start':'$id.start','duration':'$id.contact-$id.start'}", mut actors)
+            shoot(mut s, "{'type':'two','on':[${quoted(ids[me])},${quoted(ids[you])}],'start':'$id.start'}", mut actors)
+        }
+        t = land + (if big { 40.0 } else if answer == "dodge" { 12.0 } else if answer == "shatter" { 14.0 } else { 9.0 })
+        // The stop that the shot asks for is held by the blow itself.
+        for x in mut two[me].acts { if x.contains("'id':${quoted(id)}") { x = x.replace("'intensity':", "'stop':${s.ticks(3.0 + 3.0 * force)},'stops':[${quoted(ids[you])}],'intensity':") } }
+    }
+    for w in two {
+        for a in mut actors {
+            if text_of(a, "id") != w.who.id { continue }
+            let acts = list_of(a, "actions")
+            for x in w.acts { acts.push(json(x)) }
+            let keys = list_of(a, "keys")
+            for x in w.keys { keys.push(json(x)) }
+            keys.sort_by { p, q => (field(p, "t").as_i64() ?? 0).cmp(field(q, "t").as_i64() ?? 0) }
+            a = with(with(a, "actions", list_from(acts)), "keys", list_from(keys))
+        }
+    }
+}
+
+priv fn ticked(t: f64, v: f64) -> str { "${(t * v).round().to_i64()}" }
+
+/// A shot of the fight, by the same recipes.
+priv fn shoot(mut s: Stage, text: str, mut actors: Vec<std.json.Value>) { let n = 100 + s.effects.len() + s.actors.len(); set_shot(mut s, json(text), n, mut actors) }
+
+/// Makes somebody stagger back from tick `t` on, in steps, with the eyes on the other.
+fn Fighter.slide(mut f: Fighter, t: f64, long: f64, by: f64, v: f64) {
+    if bm.num.abs(by) < 1.0 { return }
+    f.x += by
+    f.acts.push("{'type':'move','start':${ticked(t, v)},'to':${num(f.x)},'style':'run','energy':0.6,'lean':-14,'duration':${ticked(long, v)},'face':'${if by > 0.0 { "left" } else { "right" }}'}")
+}

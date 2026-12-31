@@ -1,0 +1,661 @@
+/// Places: layers with depth, the light that belongs to them, and the ground that people stand on. All of it is drawn
+/// from a seed, and wide enough for a camera that goes along.
+namespace bm.studio
+
+pub const PLACES: [str; 8] = ["meadow", "street", "room", "forest", "stage", "sky", "studio", "temple"]
+pub const TIMES: [str; 4] = ["day", "sunset", "night", "dawn"]
+
+/// What the hour gives to a place.
+priv struct Air {
+    /// The sky from its top to the horizon.
+    sky: (str, str, str, str)
+    sun: str
+    glow: str
+    cloud: str
+    /// Hills from the farthest to the nearest, then the ground at the horizon and at the viewer's feet.
+    hills: (str, str, str)
+    ground: (str, str)
+    leaf: (str, str, str)
+    light: str
+    look: str
+}
+
+priv fn air_of(time: str) -> Air {
+    match time {
+        "sunset" => Air {
+            sky: ("#2b1d52", "#7c3466", "#e8664f", "#ffc163"), sun: "#fff2c4", glow: "#ffb84a", cloud: "#ffb08a", hills: ("#d9705f", "#a94f62", "#6e3a55"), ground: ("#d99a4a", "#43431f"),
+            leaf: ("#e8b04c", "#a5763a", "#3a3a1c"), light: "{'yaw':158,'pitch':24,'color':'#ffd68a'}",
+            look: "{'grade':'#d09a8cb4','air':'#ff9d6b','ground':'#a8642c','rim':2.4,'volume':1.3}",
+        },
+        "night" => Air {
+            sky: ("#0b1030", "#141f4c", "#25386e", "#41609a"), sun: "#f6f1dc", glow: "#9fc0ff", cloud: "#5a76ad", hills: ("#35508a", "#243a6c", "#182852"), ground: ("#2c4a6a", "#0f1c30"),
+            leaf: ("#4a7a86", "#2c5266", "#14283c"), light: "{'yaw':140,'pitch':42,'color':'#cfe0ff'}",
+            look: "{'grade':'#7f94d8a8','air':'#31497e','ground':'#3a5a9a','rim':2.2}",
+        },
+        "dawn" => Air {
+            sky: ("#5b7fb8", "#a9a4cf", "#f3b9b6", "#ffe3b8"), sun: "#fffbe6", glow: "#ffe0a8", cloud: "#fff0ea", hills: ("#c3a6c4", "#9a8ab4", "#6d7d9c"), ground: ("#cfd0a0", "#58805a"),
+            leaf: ("#dfe0a8", "#93b06a", "#4a7048"), light: "{'yaw':-60,'pitch':20,'color':'#ffe6c0'}", look: "{'grade':'#ffe2d860','air':'#f5cfd0','ground':'#ffd8a0'}",
+        },
+        _ => Air {
+            sky: ("#4aa5e6", "#86c9f2", "#bfe5f7", "#eef8ee"), sun: "#fffdf0", glow: "#fff7cf", cloud: "#ffffff", hills: ("#a5d3cd", "#7fc3a0", "#5cab6c"), ground: ("#9ad05e", "#2f8a34"),
+            leaf: ("#c9ec7c", "#6fc04a", "#2a7a30"), light: "{'yaw':-38,'pitch':42,'color':'#fffbe8'}", look: "{'air':'#d6ecf5','ground':'#d8f08a'}",
+        },
+    }
+}
+
+// ---- drawing ----
+
+priv fn part_of(d: str, color: str) -> str { "{'d':'$d','fill':{'type':'solid','color':'$color'}}" }
+
+priv fn part_down(d: str, y0: f64, y1: f64, stops: Vec<(f64, str)>) -> str {
+    let list: Vec<str> = ["{'at':${num(a)},'color':'$c'}" for (a, c) in stops]
+    "{'d':'$d','fill':{'type':'linear','x1':0,'y1':${num(y0)},'x2':0,'y2':${num(y1)},'stops':[${std.text.join(list, ",")}]}}"
+}
+
+priv fn part_round(d: str, x: f64, y: f64, r: f64, stops: Vec<(f64, str)>) -> str {
+    let list: Vec<str> = ["{'at':${num(a)},'color':'$c'}" for (a, c) in stops]
+    "{'d':'$d','fill':{'type':'radial','cx':${num(x)},'cy':${num(y)},'r':${num(r)},'stops':[${std.text.join(list, ",")}]}}"
+}
+
+priv fn st(at: f64, c: str) -> (f64, str) { (at, c.clone()) }
+
+priv fn line_part(d: str, color: str, width: f64) -> str { "{'d':'$d','stroke':{'type':'solid','color':'$color'},'stroke_width':${num(width)}}" }
+
+priv fn box_of(x: f64, y: f64, w: f64, h: f64) -> str { "M${num(x)} ${num(y)}h${num(w)}v${num(h)}h${num(-w)}Z" }
+
+priv fn oval_of(x: f64, y: f64, rx: f64, ry: f64) -> str { "M${num(x - rx)} ${num(y)}a${num(rx)} ${num(ry)} 0 1 1 ${num(2.0 * rx)} 0a${num(rx)} ${num(ry)} 0 1 1 ${num(-2.0 * rx)} 0Z" }
+
+/// A rig that is one drawing, and one actor of it.
+pub fn Stage.art(mut s: Stage, id: str, layer: str, parts: Vec<str>, x: f64, y: f64, more: str = "") {
+    let name = "place_$id"
+    s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','shape':{'type':'shape','parts':[${std.text.join(parts, ",")}]}}]}]}")
+    s.actors.push("{'id':'$name','rig':'$name','layer':'$layer','keys':[{'t':0,'x':${num(x)},'y':${num(y)}}]$more}")
+}
+
+priv fn Stage.layer(mut s: Stage, id: str, share: f64, more: str = "") { s.behind.push("{'id':'$id','parallax':{'x':${num(share)},'y':${num(0.4 + 0.6 * share)}},'shutter':0.5$more}") }
+
+/// Chance from 0 to 1 for the `i`th thing of a kind.
+priv fn dice(seed: i64, kind: u32, i: u64) -> f64 { bm.brush.rand((i % 100000).to_u32(), kind, (seed % 100000).to_u32() + 5) }
+
+/// Tiles of width `w` on both sides, so that a camera can go along.
+/// `count` is for a camera that stays about where it is; one that runs along gets as many as it can meet.
+priv fn tiled(w: f64, count: u64) -> str {
+    let n = if count >= 7 { (std.num.max(count, (18000.0 / w).ceil().to_u64()) / 2) * 2 + 1 } else { count }
+    ",'repeat':{'count':$n,'x':${num(w)},'center':true}"
+}
+
+/// A line of hills that comes back to its start after `w`, closed below at `low`.
+priv fn ridge(w: f64, y: f64, high: f64, seed: i64, kind: u32, low: f64, sharp: bool) -> str {
+    let d = "M0 ${num(low)}"
+    let n: u64 = if sharp { 26 } else { 36 }
+    let (a, b, c) = (dice(seed, kind, 1) * 6.28, dice(seed, kind, 2) * 6.28, dice(seed, kind, 3) * 6.28)
+    for i in 0..=n {
+        let u = i.to_f64() / n.to_f64()
+        let v = 0.5 * std.f64.sin(bm.num.TAU * u + a) + 0.3 * std.f64.sin(2.0 * bm.num.TAU * u + b) + 0.16 * std.f64.sin((if sharp { 5.0 } else { 3.0 }) * bm.num.TAU * u + c)
+        if sharp && i % n != 0 { v += (dice(seed, kind + 40, i) - 0.5) * 0.5 }
+        d.push("L${num(u * w)} ${num(y - high * (0.5 + 0.5 * v))}")
+    }
+    d.push("L${num(w)} ${num(low)}Z")
+    d
+}
+
+/// Blades of grass between two heights, thin and dense far away.
+priv fn blades(w: f64, y0: f64, y1: f64, n: u64, tall: f64, seed: i64, kind: u32) -> str {
+    let d = ""
+    for i in 0..n {
+        let u = (i.to_f64() + dice(seed, kind, i * 3)) / n.to_f64()
+        let y = bm.num.lerp(y0, y1, dice(seed, kind + 1, i))
+        let near = 0.35 + 0.65 * bm.num.div_or(y - y0, y1 - y0, 1.0)
+        let h = tall * near * (0.55 + 0.75 * dice(seed, kind + 2, i))
+        let lean = h * 0.8 * (dice(seed, kind + 3, i) - 0.4)
+        let t = bm.num.max(1.0, h * 0.09)
+        let x = u * w
+        d.push("M${num(x)} ${num(y)}q${num(lean * 0.2)} ${num(-h * 0.6)} ${num(lean)} ${num(-h)}q${num(t - lean * 0.6)} ${num(h * 0.45)} ${num(t - lean)} ${num(h)}Z")
+    }
+    d
+}
+
+/// Small round things scattered over the ground.
+priv fn dots(w: f64, y0: f64, y1: f64, n: u64, r: f64, seed: i64, kind: u32) -> str {
+    let d = ""
+    for i in 0..n {
+        let y = bm.num.lerp(y0, y1, dice(seed, kind, i * 2))
+        let k = r * (0.45 + 0.75 * bm.num.div_or(y - y0, y1 - y0, 1.0))
+        d.push(oval_of(w * dice(seed, kind + 1, i), y, k, k * 0.7))
+    }
+    d
+}
+
+priv fn puffs(x: f64, y: f64, w: f64, h: f64, n: u64, seed: i64, kind: u32) -> str {
+    let d = ""
+    for i in 0..n {
+        let u = (i.to_f64() + 0.5) / n.to_f64()
+        let r = h * (0.34 + 0.62 * std.f64.sin(bm.num.PI * u)) * (0.78 + 0.4 * dice(seed, kind, i))
+        d.push(oval_of(x + w * u, y - r * 0.55, bm.num.max(r * 1.1, w / n.to_f64() * 0.8), r))
+    }
+    d
+}
+
+// ---- parts of places ----
+
+priv fn Stage.heavens(mut s: Stage, a: Air, horizon: f64, time: str, seed: i64, sun_x: f64, sun_y: f64, sun_r: f64) {
+    let (w, h) = (s.width, s.height)
+    let (c0, c1, c2, c3) = a.sky.clone()
+    s.background = "{'type':'linear','x1':0,'y1':0,'x2':0,'y2':${num(horizon)},'stops':[{'at':0,'color':'$c0'},{'at':0.36,'color':'$c1'},{'at':0.74,'color':'$c2'},{'at':1,'color':'$c3'}]}"
+    s.layer("place_sky", 0.03)
+    if sun_r > 0.0 {
+        let glow = sun_r * (if time == "sunset" { 9.0 } else { 4.6 })
+        let list = [
+            part_round(oval_of(0.0, 0.0, glow, glow), 0.0, 0.0, glow, [st(0.0, "${a.glow}e8"), st(0.16, "${a.glow}9c"), st(0.42, "${a.glow}40"), st(1.0, "${a.glow}00")]),
+            part_round(oval_of(0.0, 0.0, sun_r, sun_r), 0.0, 0.0, sun_r, [st(0.0, a.sun), st(0.8, a.sun), st(1.0, "${a.sun}e8")]),
+        ].to_vec()
+        if time == "night" { for (x, y, r) in [(-0.3f64, -0.25f64, 0.22f64), (0.32, 0.1, 0.16), (-0.1, 0.42, 0.13), (0.2, -0.48, 0.1)] { list.push(part_of(oval_of(x * sun_r, y * sun_r, r * sun_r, r * sun_r), "#d9d3bc90")) } }
+        s.art("sun", "place_sky", list, sun_x, sun_y)
+    }
+    if time == "night" {
+        let d = ""
+        for i in 0..90u64 { let r = h * (0.0009 + 0.0016 * dice(seed, 63, i) * dice(seed, 64, i)); d.push(oval_of(w * dice(seed, 61, i), horizon * 0.9 * dice(seed, 62, i), r, r)) }
+        s.art("stars", "place_sky", [part_of(d, "#ffffffd0")], 0.0, 0.0)
+    }
+    // Clouds: heaps by day, long streaks when the sun is low.
+    s.layer("place_clouds", 0.1)
+    let low = time == "sunset" || time == "dawn" || time == "night"
+    let list: Vec<str> = []
+    for i in 0..(if low { 8u64 } else { 6u64 }) {
+        let (x, y) = (w * 1.3 * dice(seed, 71, i), horizon * (0.12 + 0.7 * dice(seed, 72, i)))
+        let far = 1.0 - 0.55 * y / horizon
+        if low {
+            // Each streak fades out at both ends.
+            let long = w * (0.34 + 0.4 * dice(seed, 73, i))
+            let t = h * 0.0056 * (0.6 + dice(seed, 74, i))
+            for (dx, dy, k) in [(0.0f64, 0.0f64, 1.0f64), (long * 0.3, -t * 2.6, 0.55), (-long * 0.1, t * 2.4, 0.62), (long * 0.12, t * 4.4, 0.36)] {
+                let l = long * k
+                let d = "M${num(x + dx)} ${num(y + dy)}q${num(l * 0.2)} ${num(-t * 1.3)} ${num(l * 0.42)} ${num(-t * 0.8)}t${num(l * 0.3)} ${num(-t * 0.5)}q${num(l * 0.2)} ${num(t * 0.4)} ${num(l * 0.28)} ${num(t * 1.3)}q${num(-l * 0.5)} ${num(t * 1.2)} ${num(-l)} 0Z"
+                let peak = if k > 0.9 { "a8" } else { "70" }
+                list.push("{'d':'$d','fill':{'type':'linear','x1':${num(x + dx)},'y1':0,'x2':${num(x + dx + l)},'y2':0,'stops':[{'at':0,'color':'${a.cloud}00'},{'at':0.4,'color':'${a.cloud}$peak'},{'at':0.7,'color':'${a.cloud}$peak'},{'at':1,'color':'${a.cloud}00'}]}}")
+            }
+        } else {
+            let cw = w * 0.2 * far * (0.7 + 0.7 * dice(seed, 75, i))
+            let d = puffs(x, y, cw, cw * 0.34, 6, seed, 76 + i.to_u32())
+            list.push(part_down(d, y - cw * 0.36, y + cw * 0.06, [st(0.0, a.cloud), st(0.55, "${a.cloud}f0"), st(1.0, "#cfe6f4c0")]))
+        }
+    }
+    s.actors_last_drift("clouds", list, w * 1.3, low)
+}
+
+/// Clouds that drift slowly over the whole scene.
+priv fn Stage.actors_last_drift(mut s: Stage, id: str, list: Vec<str>, w: f64, low: bool) {
+    s.art(id, "place_clouds", list, -0.15 * w, 0.0, tiled(w, 3))
+    let last = s.actors.len() - 1
+    s.actors[last] = s.actors[last].replace("}]", "},{'t':${s.duration},'x':${num(-0.15 * w + s.duration.to_f64() / s.fps * s.width * (if low { 0.004 } else { 0.008 }))}}]")
+}
+
+/// A tree with a round crown, or a birch with its marks. It stands at 0, 0.
+priv fn tree(kind: str, h: f64, a: Air, seed: i64, i: u64) -> Vec<str> {
+    let (hi, mid, low) = a.leaf.clone()
+    let out: Vec<str> = []
+    if kind == "birch" {
+        let t = h * 0.022
+        out.push(part_of("M${num(-t)} 0C${num(-t * 0.7)} ${num(-h * 0.4)} ${num(-t * 0.6)} ${num(-h * 0.7)} ${num(-t * 0.2)} ${num(-h * 0.96)}L${num(t * 0.3)} ${num(-h * 0.96)}C${num(t * 0.6)} ${num(-h * 0.6)} ${num(t * 0.8)} ${num(-h * 0.3)} ${num(t)} 0Z", "#f3ece2"))
+        let marks = ""
+        for k in 0..11u64 { let y = -h * (0.04 + 0.07 * k.to_f64() + 0.03 * dice(seed, 80, i * 20 + k)); marks.push(box_of(if k % 2 == 0 { -t * 0.8 } else { t * 0.05 }, y, t * 0.75, h * 0.008)) }
+        out.push(part_of(marks, "#4a3a3c"))
+        for (y, k) in [(-0.5f64, 0.1f64), (-0.66, 0.115), (-0.82, 0.085)] { out.push(part_of(oval_of(h * 0.02 * (dice(seed, 79, i * 4) - 0.5), h * y, h * k, h * 0.12), "${mid}48")) }
+        // Leaves in small dabs, so that the sky shows between them.
+        for (tone, n, k) in [(low.clone(), 190u64, 81u32), (mid.clone(), 260, 83), (hi.clone(), 170, 85)] {
+            let d = ""
+            for j in 0..n {
+                let v = dice(seed, k, i * 400 + j)
+                let y = -h * (0.34 + 0.68 * v)
+                let wide = h * 0.15 * std.f64.pow(std.f64.sin(bm.num.PI * bm.num.clamp(0.1 + 0.86 * v, 0.0, 1.0)), 0.7) * (0.8 + 0.3 * std.f64.sin(v * 23.0 + i.to_f64()))
+                let x = wide * (2.0 * dice(seed, k + 1, i * 400 + j) - 1.0)
+                let r = h * 0.0115 * (0.6 + 0.8 * dice(seed, k + 7, i * 400 + j))
+                d.push("M${num(x - r)} ${num(y)}q${num(r)} ${num(-r * 1.1)} ${num(2.0 * r)} 0q${num(-r)} ${num(r * 1.1)} ${num(-2.0 * r)} 0Z")
+            }
+            out.push(part_of(d, tone))
+        }
+        return out
+    }
+    let t = h * 0.045
+    out.push(part_of("M${num(-t)} 0C${num(-t * 0.5)} ${num(-h * 0.2)} ${num(-t * 0.5)} ${num(-h * 0.4)} ${num(-t * 0.3)} ${num(-h * 0.6)}L${num(t * 0.4)} ${num(-h * 0.6)}C${num(t * 0.5)} ${num(-h * 0.3)} ${num(t * 0.7)} ${num(-h * 0.1)} ${num(t * 1.3)} 0Z", bm.preset.blend_hex(low, "#4a2f28", 0.6)))
+    // The crown is a few heaps of leaves, each lighter toward the sun, with an edge that is never smooth.
+    let heaps: [(f64, f64, f64); 6] = [(0.0, -0.55, 0.2), (-0.15, -0.6, 0.16), (0.16, -0.6, 0.165), (-0.09, -0.77, 0.165), (0.09, -0.79, 0.155), (0.0, -0.68, 0.185)]
+    for (tone, dx, dy, k, n) in [(low.clone(), 0.0f64, 0.0f64, 1.0f64, 22u64), (mid.clone(), -0.018, -0.026, 0.8, 18), (hi.clone(), -0.045, -0.06, 0.44, 14)] {
+        let d = ""
+        for q in 0..6u64 {
+            let (x, y, r) = heaps[q]
+            let (cx, cy) = (h * (x * 1.05 + dx + 0.03 * (dice(seed, 88, i * 9 + q) - 0.5)), h * (y + dy))
+            d.push(oval_of(cx, cy, h * r * k * 0.93, h * r * k * 0.9))
+            for j in 0..n {
+                let a = bm.num.TAU * (j.to_f64() + dice(seed, 89, i * 300 + q * 30 + j)) / n.to_f64()
+                let f = h * r * k * (0.86 + 0.16 * dice(seed, 92, i * 300 + q * 30 + j))
+                let g = h * 0.021 * (0.6 + 0.8 * dice(seed, 93, i * 300 + q * 30 + j))
+                d.push(oval_of(cx + f * std.f64.cos(a), cy + f * std.f64.sin(a), g, g * 0.86))
+            }
+        }
+        out.push(part_of(d, tone))
+    }
+    out
+}
+
+/// How a tree or a plant takes the look of the scene: with a volume of its own, but without a shadow.
+priv fn Stage.leafy(s: Stage) -> str { if s.style == "soft3d" || s.style == "ink" || s.style == "night" { ",'look':{'style':'${s.style}','volume':0.7,'shadow':0,'rim':0.3,'line':0.4}" } else { "" } }
+
+/// Grass from the horizon to the viewer: a gradient, blades in three tones and flowers.
+priv fn Stage.grass(mut s: Stage, a: Air, horizon: f64, seed: i64, flowers: Vec<str>) {
+    let (w, h) = (s.width, s.height)
+    let (far, near) = a.ground.clone()
+    let (hi, mid, low) = a.leaf.clone()
+    s.layer("place_ground", 1.0)
+    let parts = [part_down(box_of(-12.0 * w, horizon, 25.0 * w, h * 1.6 - horizon), horizon, h, [st(0.0, far), st(0.16, bm.preset.blend_hex(far, near, 0.3)), st(0.62, bm.preset.blend_hex(far, near, 0.72)), st(1.0, near)])].to_vec()
+    s.art("field", "place_ground", parts, 0.0, 0.0)
+    let deep = h * 1.04 - horizon
+    let n = (26.0 * w / 720.0).to_u64() + 60
+    let tile: Vec<str> = []
+    // Soft swells of the ground.
+    let swell = ""
+    for i in 0..14u64 { let y = horizon + deep * (0.08 + 0.9 * dice(seed, 90, i)); let k = (y - horizon) / deep; swell.push(oval_of(w * dice(seed, 91, i), y, w * (0.05 + 0.2 * k), h * (0.002 + 0.012 * k))) }
+    tile.push(part_of(swell, "${low}38"))
+    tile.push(part_of(blades(w, horizon + deep * 0.02, horizon + deep * 0.4, n * 3, h * 0.026, seed, 100), "${mid}b0"))
+    tile.push(part_of(blades(w, horizon + deep * 0.05, horizon + deep * 0.62, n * 2, h * 0.034, seed, 110), "${hi}a0"))
+    tile.push(part_of(blades(w, horizon + deep * 0.25, h * 1.02, n * 3, h * 0.055, seed, 120), low))
+    tile.push(part_of(blades(w, horizon + deep * 0.3, h * 1.02, n, h * 0.06, seed, 130), mid))
+    tile.push(part_of(blades(w, horizon + deep * 0.36, h * 1.02, n / 2, h * 0.058, seed, 140), "${hi}d8"))
+    for i in 0..flowers.len() { tile.push(part_of(dots(w, horizon + deep * 0.12, h * 1.0, 26, h * 0.0062, seed, 150 + 4 * i.to_u32()), flowers[i])) }
+    s.art("grass", "place_ground", tile, 0.0, 0.0, tiled(w, 7))
+}
+
+/// The glare of a low sun, which lies over the hills and trees before it.
+priv fn Stage.bloom(mut s: Stage, a: Air, x: f64, y: f64, r: f64) {
+    s.behind.push("{'id':'place_bloom','blend':'screen','parallax':{'x':0.03,'y':0.42}}")
+    s.art("bloom", "place_bloom", [part_round(oval_of(0.0, 0.0, r, r), 0.0, 0.0, r, [st(0.0, "#fff0b8f0"), st(0.09, "#ffd888c8"), st(0.26, "${a.glow}80"), st(0.55, "${a.glow}30"), st(1.0, "${a.glow}00")])], x, y)
+}
+
+/// Tall blades right before the camera, out of focus.
+priv fn Stage.near_grass(mut s: Stage, a: Air, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    let (_, mid, low) = a.leaf.clone()
+    s.before.push("{'id':'place_front','parallax':{'x':1.4,'y':1.1},'shutter':0.5}")
+    s.art("near_grass", "place_front", [part_of(blades(w, h * 1.02, h * 1.1, 34, h * 0.17, seed, 170), bm.preset.blend_hex(low, "#000000", 0.24)), part_of(blades(w, h * 1.03, h * 1.1, 16, h * 0.15, seed, 180), bm.preset.blend_hex(mid, low, 0.55))], 0.0, 0.0, tiled(w, 7))
+    s.effects.push("{'id':'place_front_blur','layer':'place_front','start':0,'duration':${s.duration},'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'blur','radius':${num(h * 0.006)}}}}")
+}
+
+/// What is left of dust and seeds in the light.
+priv fn Stage.motes(mut s: Stage, layer: str, color: str, rate: f64, size: f64, up: bool) {
+    let (w, h) = (s.width, s.height)
+    for i in 0..3u64 {
+        s.effects.push("{'id':'place_motes_$i','layer':'$layer','start':0,'duration':${s.duration},'seed':${i + 3},'prefill':true,'target':{'x':${num(w * (0.2 + 0.3 * i.to_f64()))},'y':${num(h * 0.55)}},'kind':{'type':'emitter','emitters':[{'rate':${num(rate)},'life':[60,120],'speed':[${num(w * 0.0008)},${num(w * 0.004)}],'direction':${if up { "-60" } else { "120" }},'spread':150,'turbulence':1.2,'size':[${num(size)},0],'opacity':0.7,'colors':['$color'],'look':'disc'}]}}")
+    }
+}
+
+// ---- the places ----
+
+priv fn meadow(mut s: Stage, a: Air, time: str, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    let tall = h > w
+    let horizon = h * (if tall { 0.6 } else { 0.5 })
+    s.ground = h * (if tall { 0.745 } else { 0.83 })
+    let small = bm.num.min(w, h)
+    s.heavens(a, horizon, time, seed, w * (if time == "day" { 0.8 } else { 0.6 }), horizon - small * (if time == "sunset" { 0.075 } else if time == "day" { 0.36 } else { 0.26 }), small * (if time == "day" { 0.045 } else { 0.085 }))
+    let (h0, h1, h2) = a.hills.clone()
+    s.layer("place_far", 0.18)
+    s.art("hills_far", "place_far", [part_down(ridge(w * 1.6, horizon, small * 0.2, seed, 11, horizon + small * 0.1, false), horizon - small * 0.2, horizon, [st(0.0, h0), st(1.0, bm.preset.blend_hex(h0, a.sky.3, 0.55))])], 0.0, 0.0, tiled(w * 1.6, 3))
+    s.layer("place_mid", 0.36)
+    s.art("hills_mid", "place_mid", [part_down(ridge(w * 1.4, horizon + small * 0.012, small * 0.11, seed, 12, horizon + small * 0.1, false), horizon - small * 0.1, horizon, [st(0.0, h1), st(1.0, bm.preset.blend_hex(h1, a.sky.3, 0.3))])], 0.0, 0.0, tiled(w * 1.4, 7))
+    // A hedge far off, then trees with room between them for the light.
+    let hedge = ""
+    for i in 0..16u64 { let r = small * (0.012 + 0.022 * dice(seed, 14, i)); hedge.push(oval_of(w * 1.4 * (i.to_f64() + dice(seed, 15, i)) / 16.0, horizon + small * 0.004, r * 1.9, r)) }
+    s.art("hedge", "place_mid", [part_of(hedge, h2)], 0.0, 0.0, tiled(w * 1.4, 7))
+    s.layer("place_trees", 0.55)
+    let kind = if time == "sunset" || time == "dawn" { "birch" } else { "round" }
+    for i in 0..5u64 {
+        let x = w * 1.5 * (i.to_f64() + 0.15 + 0.6 * dice(seed, 16, i)) / 5.0
+        s.art("tree_$i", "place_trees", tree(kind, small * (0.24 + 0.22 * dice(seed, 17, i)) * (if kind == "birch" { 1.25 } else { 0.85 }), a, seed, i), x - 0.2 * w, horizon + small * 0.012, "${tiled(w * 1.5, 7)}${if kind == "round" { s.leafy() } else { "" }}")
+    }
+    if time == "sunset" || time == "dawn" { s.bloom(a, w * 0.6, horizon - small * 0.075, small * 0.95) }
+    s.grass(a, horizon, seed, if time == "night" { ["#8fb0e0b0"].to_vec() } else if time == "sunset" { ["#ffe9c4e0", "#ff9d8ad0"].to_vec() } else { ["#ffffffe8", "#ffd84ae8", "#ff8fb0e0"].to_vec() })
+    s.near_grass(a, seed)
+    if time == "sunset" || time == "night" { s.motes("place_front", if time == "night" { "#d8f08a" } else { "#ffe2a0" }, 0.12, h * 0.005, true) }
+}
+
+priv fn forest(mut s: Stage, a: Air, time: str, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    let horizon = h * 0.58
+    s.ground = h * 0.85
+    s.heavens(a, horizon * 1.1, time, seed, w * 0.62, h * 0.3, h * (if time == "night" { 0.09 } else { 0.07 }))
+    let (_, _, h2) = a.hills.clone()
+    let fog = bm.preset.blend_hex(a.sky.3, a.leaf.1, 0.32)
+    for (k, share) in [(0u64, 0.2f64), (1, 0.42), (2, 0.7)] {
+        let id = "place_wood_$k"
+        s.layer(id, share)
+        let near = k.to_f64() / 2.0
+        let trunk = bm.preset.blend_hex(fog, bm.preset.blend_hex(h2, "#24161c", 0.55), 0.3 + 0.6 * near)
+        let crown = bm.preset.blend_hex(fog, a.leaf.2, 0.35 + 0.6 * near)
+        let (d, leaves) = ("", "")
+        let n = 9 - 2 * k
+        for i in 0..n {
+            let x = w * 1.2 * (i.to_f64() + 0.2 + 0.6 * dice(seed, 20 + k.to_u32(), i)) / n.to_f64()
+            let t = h * (0.014 + 0.02 * near) * (0.7 + 0.7 * dice(seed, 24, i * 3 + k))
+            let foot = horizon + h * (0.03 + 0.16 * near)
+            d.push("M${num(x - t * 1.7)} ${num(foot)}C${num(x - t)} ${num(foot - h * 0.1)} ${num(x - t * 0.8)} ${num(h * 0.2)} ${num(x - t * 0.7)} ${num(-h * 0.06)}L${num(x + t * 0.7)} ${num(-h * 0.06)}C${num(x + t * 0.8)} ${num(h * 0.24)} ${num(x + t)} ${num(foot - h * 0.12)} ${num(x + t * 1.9)} ${num(foot)}Z")
+        }
+        for i in 0..22u64 {
+            let r = h * (0.07 + 0.07 * dice(seed, 28, i + 40 * k))
+            leaves.push(oval_of(w * 1.2 * i.to_f64() / 22.0, h * (0.015 + 0.075 * near) * (2.0 * dice(seed, 29, i + 40 * k)) - h * 0.02, r * 1.3, r))
+        }
+        s.art("trunks_$k", id, [part_of(d, trunk), part_of(leaves, crown)], 0.0, 0.0, tiled(w * 1.2, 3))
+        // Mist between the rows.
+        s.art("mist_$k", id, [part_down(box_of(-w, horizon - h * 0.3, 3.0 * w, h * 0.5), horizon - h * 0.3, horizon + h * 0.16, [st(0.0, "${fog}00"), st(0.7, "$fog${if k == 2 { "30" } else { "80" }}"), st(1.0, "${fog}00")])], 0.0, 0.0)
+    }
+    s.behind.push("{'id':'place_beams','blend':'screen','parallax':{'x':0.5,'y':0.7}}")
+    let beams = ""
+    for i in 0..6u64 { let (x, t) = (w * (0.28 + 0.13 * i.to_f64() + 0.05 * dice(seed, 31, i)), w * (0.02 + 0.045 * dice(seed, 32, i))); beams.push("M${num(x)} ${num(-h * 0.05)}h${num(t)}L${num(x + t * 2.4 - w * 0.22)} ${num(h * 0.9)}h${num(-t * 2.4)}Z") }
+    s.art("beams", "place_beams", [part_down(beams, 0.0, h * 0.88, [st(0.0, "${a.glow}60"), st(0.5, "${a.glow}30"), st(1.0, "${a.glow}00")])], 0.0, 0.0)
+    s.effects.push("{'id':'place_beams_soft','layer':'place_beams','start':0,'duration':${s.duration},'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'blur','radius':${num(h * 0.014)}}}}")
+    let (far, near) = a.ground.clone()
+    let b = Air { ground: (bm.preset.blend_hex(far, a.leaf.2, 0.45), bm.preset.blend_hex(near, "#1a1a14", 0.35)), ..a.clone() }
+    s.grass(b, horizon + h * 0.06, seed, ["#ffffffb0"].to_vec())
+    s.near_grass(b, seed + 3)
+    s.motes("place_front", if time == "night" { "#c8f07a" } else { "#fff6c8" }, 0.16, h * 0.006, true)
+}
+
+priv fn street(mut s: Stage, a: Air, time: str, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    let walk = h * 0.76
+    s.ground = h * 0.86
+    s.heavens(a, h * 0.7, time, seed, w * 0.76, h * 0.22, h * 0.055)
+    let dark = time == "night" || time == "sunset"
+    let lamp = "#ffd98a"
+    for (k, share) in [(0u64, 0.2f64), (1, 0.42)] {
+        let id = "place_city_$k"
+        s.layer(id, share)
+        let (d, win, lit) = ("", "", "")
+        let tone = if k == 0 { a.hills.0 } else { a.hills.1 }
+        let n: u64 = 9
+        for i in 0..n {
+            let x = w * 1.3 * i.to_f64() / n.to_f64()
+            let bw = w * 1.3 / n.to_f64() * (0.86 + 0.16 * dice(seed, 33, i + 20 * k))
+            let bh = h * (0.24 + 0.3 * dice(seed, 34, i + 20 * k)) * (1.1 - 0.2 * k.to_f64())
+            d.push(box_of(x, walk - bh, bw, bh + h * 0.1))
+            if dice(seed, 35, i + 20 * k) > 0.6 { d.push(box_of(x + bw * 0.3, walk - bh - h * 0.05, bw * 0.12, h * 0.06)) }
+            let (cols, rows) = (4u64, (bh / (h * 0.048)).to_u64())
+            for r in 0..rows { for c in 0..cols {
+                let q = box_of(x + bw * (0.12 + 0.21 * c.to_f64()), walk - bh + h * (0.022 + 0.046 * r.to_f64()), bw * 0.11, h * 0.024)
+                if dice(seed, 36, (i * 100 + r * 7 + c) + 900 * k) > (if dark { 0.55 } else { 0.94 }) { lit.push(q) } else { win.push(q) }
+            } }
+        }
+        if lit.is_empty() { lit = "M0 0h1v1Z" }
+        s.art("city_$k", id, [part_down(d, h * 0.2, walk, [st(0.0, tone), st(1.0, bm.preset.blend_hex(tone, a.sky.3, 0.35))]), part_of(win, "${bm.preset.dim_hex(tone, 0.2)}70"), part_of(lit, if dark { lamp } else { "#ffffffc0" })], 0.0, 0.0, tiled(w * 1.3, 3))
+    }
+    // The houses across the pavement: shops below, windows above.
+    s.layer("place_houses", 0.9)
+    let walls = ["#c9705a", "#d9a05b", "#5b8a8c", "#8a6a9c", "#b5b08a", "#6a7fa8"]
+    let signs = ["#e4483c", "#2f9e8f", "#f2b134", "#5b6fd6", "#d85a8a"]
+    let list: Vec<str> = []
+    let n: u64 = 5
+    let bw = w * 1.4 / n.to_f64()
+    for i in 0..n {
+        let x = bw * i.to_f64()
+        let bh = h * (0.5 + 0.2 * dice(seed, 41, i))
+        let own = walls[(bm.preset.lot((seed % 9999).to_u32() + 3, 42, 6) + i) % 6]
+        let wall = if dark { bm.preset.blend_hex(own, a.hills.2, 0.62) } else { own }
+        let top = walk - bh
+        list.push(part_down(box_of(x, top, bw + 1.0, bh + h * 0.03), top, walk, [st(0.0, bm.preset.blend_hex(wall, "#ffffff", 0.08)), st(1.0, bm.preset.dim_hex(wall, 0.2))]))
+        list.push(part_of("${box_of(x - bw * 0.012, top - h * 0.02, bw * 1.024, h * 0.026)}${box_of(x, walk - h * 0.262, bw, h * 0.012)}", bm.preset.blend_hex(wall, "#ffffff", 0.24)))
+        let rows = ((bh - h * 0.3) / (h * 0.13)).to_u64() + 1
+        for r in 0..rows { for c in 0..3u64 {
+            let (wx, wy) = (x + bw * (0.12 + 0.29 * c.to_f64()), top + h * (0.045 + 0.13 * r.to_f64()))
+            if wy > walk - h * 0.36 { continue }
+            let on = dark && dice(seed, 43, i * 31 + r * 5 + c) > 0.45
+            list.push(part_of(box_of(wx - bw * 0.012, wy - h * 0.008, bw * 0.184, h * 0.096), bm.preset.blend_hex(wall, "#ffffff", 0.34)))
+            list.push(part_down(box_of(wx, wy, bw * 0.16, h * 0.08), wy, wy + h * 0.08, if on { [st(0.0, "#ffe9b0"), st(1.0, "#ffbf5a")].to_vec() } else { [st(0.0, if dark { "#2a3a5c" } else { "#bfe0ee" }), st(1.0, if dark { "#1d2844" } else { "#7fb2cc" })].to_vec() }))
+            list.push(part_of("${box_of(wx + bw * 0.074, wy, bw * 0.012, h * 0.08)}${box_of(wx - bw * 0.02, wy + h * 0.088, bw * 0.2, h * 0.012)}", bm.preset.blend_hex(wall, "#ffffff", 0.44)))
+        } }
+        // The shop: glass, a door, an awning with stripes.
+        let sy = walk - h * 0.2
+        list.push(part_down(box_of(x + bw * 0.08, sy, bw * 0.56, h * 0.17), sy, walk, if dark { [st(0.0, "#ffe6a6"), st(1.0, "#f7a94a")].to_vec() } else { [st(0.0, "#d5ecf4"), st(1.0, "#8dbdd2")].to_vec() }))
+        list.push(part_of("${box_of(x + bw * 0.355, sy, bw * 0.014, h * 0.17)}${box_of(x + bw * 0.06, walk - h * 0.032, bw * 0.6, h * 0.034)}", bm.preset.dim_hex(wall, 0.4)))
+        list.push(part_of("${box_of(x + bw * 0.71, sy - h * 0.004, bw * 0.2, h * 0.206)}", bm.preset.dim_hex(signs[i % 5], if dark { 0.5 } else { 0.24 })))
+        list.push(part_of(box_of(x + bw * 0.735, sy + h * 0.02, bw * 0.15, h * 0.08), if dark { "#ffd98ad0" } else { "#cfe8f0" }))
+        let sign = if dark { bm.preset.dim_hex(signs[(i + 1) % 5], 0.3) } else { signs[(i + 1) % 5].clone() }
+        let (a0, b0) = ("", "")
+        for q in 0..8u64 { let ax = x + bw * (0.04 + 0.08 * q.to_f64()); let one = "M${num(ax)} ${num(sy - h * 0.03)}h${num(bw * 0.08)}l${num(bw * (0.004 * (q.to_f64() - 3.5)))} ${num(h * 0.05)}q${num(-bw * 0.04)} ${num(h * 0.02)} ${num(-bw * 0.08)} 0Z"; if q % 2 == 0 { a0.push(one) } else { b0.push(one) } }
+        list.push(part_of(a0, sign))
+        list.push(part_of(b0, if dark { "#cdbfae" } else { "#fff6e8" }))
+    }
+    s.art("houses", "place_houses", list, 0.0, 0.0, tiled(w * 1.4, 5))
+    s.layer("place_ground", 1.0)
+    let stone = if dark { "#4a4a64" } else { "#cfc8c0" }
+    let road = if dark { "#26263c" } else { "#7d7f8c" }
+    let joints = ""
+    for i in 0..40u64 { let x = w * 0.14 * (i.to_f64() - 20.0) + w * 0.5; joints.push("M${num(x)} ${num(walk)}h${num(h * 0.003)}L${num(x + (x - w * 0.5) * 0.16 + h * 0.004)} ${num(h * 0.925)}h${num(-h * 0.005)}Z") }
+    s.art("pavement", "place_ground", [
+        part_down(box_of(-3.0 * w, walk, 7.0 * w, h * 0.17), walk, h * 0.93, [st(0.0, bm.preset.dim_hex(stone, 0.22)), st(1.0, stone)]), part_of(joints, "${bm.preset.dim_hex(stone, 0.4)}70"),
+        part_of(box_of(-3.0 * w, h * 0.925, 7.0 * w, h * 0.018), bm.preset.dim_hex(stone, 0.45)), part_down(box_of(-3.0 * w, h * 0.943, 7.0 * w, h * 0.6), h * 0.94, h * 1.1, [st(0.0, bm.preset.dim_hex(road, 0.3)), st(1.0, road)]),
+    ], 0.0, 0.0)
+    let post = if dark { "#1c1c2e" } else { "#3a3f50" }
+    for i in 0..5u64 {
+        let x = w * (0.08 + 0.85 * (i.to_f64() - 1.5))
+        let t = h * 0.007
+        let list = [
+            part_of("${box_of(-t, -h * 0.56, 2.0 * t, h * 0.56)}${box_of(-2.4 * t, -h * 0.05, 4.8 * t, h * 0.05)}M0 ${num(-h * 0.55)}q0 ${num(-h * 0.06)} ${num(h * 0.07)} ${num(-h * 0.06)}v${num(2.0 * t)}q${num(-h * 0.055)} 0 ${num(-h * 0.06)} ${num(h * 0.05)}Z", post),
+            part_of("M${num(h * 0.05)} ${num(-h * 0.61)}h${num(h * 0.055)}l${num(h * 0.012)} ${num(h * 0.034)}h${num(-h * 0.079)}Z", post), part_of(oval_of(h * 0.0775, -h * 0.574, h * 0.026, h * 0.012), if dark { "#fff3c4" } else { "#f3efe4" }),
+        ].to_vec()
+        if dark {
+            list.push(part_round(oval_of(h * 0.0775, -h * 0.57, h * 0.2, h * 0.2), h * 0.0775, -h * 0.57, h * 0.2, [st(0.0, "${lamp}b0"), st(0.3, "${lamp}40"), st(1.0, "${lamp}00")]))
+            list.push(part_down("M${num(h * 0.05)} ${num(-h * 0.57)}h${num(h * 0.055)}L${num(h * 0.26)} ${num(h * 0.06)}h${num(-h * 0.36)}Z", -h * 0.57, h * 0.06, [st(0.0, "${lamp}50"), st(1.0, "${lamp}08")]))
+            list.push(part_round(oval_of(h * 0.08, h * 0.05, h * 0.26, h * 0.04), h * 0.08, h * 0.05, h * 0.26, [st(0.0, "${lamp}60"), st(1.0, "${lamp}00")]))
+        }
+        s.art("lamp_$i", "place_ground", list, x, walk + h * 0.03)
+    }
+    if dark { s.light = "{'yaw':-40,'pitch':48,'color':'#ffdf9e'}" }
+}
+
+priv fn room(mut s: Stage, a: Air, time: str, seed: i64, color: str) {
+    let (w, h) = (s.width, s.height)
+    let floor = h * 0.78
+    s.ground = h * 0.9
+    let tints = ["#e9d3b8", "#bcd6cf", "#d3c5de", "#c9d7e6", "#ecc9b8"]
+    let wall = if color.is_empty() { tints[bm.preset.lot((seed % 9999).to_u32() + 1, 45, 5)].clone() } else { color.clone() }
+    let night = time == "night"
+    let paint = if night { bm.preset.blend_hex(wall, "#2a2a52", 0.55) } else { wall }
+    s.background = "{'type':'linear','x1':0,'y1':0,'x2':0,'y2':${num(floor)},'stops':[{'at':0,'color':'${bm.preset.blend_hex(paint, "#ffffff", 0.16)}'},{'at':1,'color':'${bm.preset.dim_hex(paint, 0.12)}'}]}"
+    s.layer("place_wall", 0.92)
+    s.art("wall", "place_wall", [
+        part_down(box_of(-2.0 * w, -h, 5.0 * w, h + floor), 0.0, floor, [st(0.0, bm.preset.blend_hex(paint, "#ffffff", 0.16)), st(1.0, bm.preset.dim_hex(paint, 0.1))]),
+        part_of(box_of(-2.0 * w, floor - h * 0.2, 5.0 * w, h * 0.2), "${bm.preset.blend_hex(paint, "#ffffff", 0.3)}80"), part_of("${box_of(-2.0 * w, floor - h * 0.206, 5.0 * w, h * 0.012)}${box_of(-2.0 * w, floor - h * 0.032, 5.0 * w, h * 0.034)}", bm.preset.blend_hex(paint, "#ffffff", 0.55)),
+    ], 0.0, 0.0)
+    // A window with a view, and curtains.
+    let (x, y, ww, wh) = (w * 0.09, h * 0.12, h * 0.36, h * 0.42)
+    let drape = if night { "#5a4a7a" } else { "#f6f1e8" }
+    let fold = bm.preset.dim_hex(drape, 0.14)
+    let folds: fn(f64, f64, f64, f64) -> str = { fx, fy, fw, fh => "M${num(fx)} ${num(fy)}h${num(fw)}C${num(fx + fw * 0.8)} ${num(fy + fh * 0.4)} ${num(fx + fw * 1.1)} ${num(fy + fh * 0.7)} ${num(fx + fw)} ${num(fy + fh)}q${num(-fw * 0.5)} ${num(fh * 0.02)} ${num(-fw)} 0C${num(fx - fw * 0.06)} ${num(fy + fh * 0.6)} ${num(fx + fw * 0.05)} ${num(fy + fh * 0.4)} ${num(fx)} ${num(fy)}Z" }
+    let (c0, _, c2, c3) = a.sky.clone()
+    s.art("window", "place_wall", [
+        part_of(box_of(-h * 0.018, -h * 0.018, ww + h * 0.036, wh + h * 0.036), "#fffaf0"), part_down(box_of(0.0, 0.0, ww, wh), 0.0, wh, [st(0.0, c0), st(0.6, c2), st(1.0, c3)]),
+        part_of("M0 ${num(wh * 0.78)}q${num(ww * 0.25)} ${num(-wh * 0.13)} ${num(ww * 0.5)} ${num(-wh * 0.04)}t${num(ww * 0.5)} ${num(-wh * 0.05)}V${num(wh)}H0Z", a.hills.1), part_of("M0 ${num(wh * 0.9)}q${num(ww * 0.3)} ${num(-wh * 0.1)} ${num(ww * 0.6)} ${num(-wh * 0.02)}t${num(ww * 0.4)} 0V${num(wh)}H0Z", a.hills.2),
+        part_of("${box_of(ww * 0.48, 0.0, ww * 0.04, wh)}${box_of(0.0, wh * 0.46, ww, wh * 0.03)}${box_of(-h * 0.035, wh + h * 0.012, ww + h * 0.07, h * 0.024)}", "#fffaf0"),
+        part_of("${folds(-h * 0.07, -h * 0.03, h * 0.09, wh + h * 0.12)}${folds(ww - h * 0.02, -h * 0.03, h * 0.09, wh + h * 0.12)}", drape),
+        line_part("M${num(-h * 0.045)} 0q${num(h * 0.008)} ${num(wh * 0.5)} ${num(-h * 0.004)} ${num(wh + h * 0.07)}M${num(-h * 0.018)} 0q${num(h * 0.01)} ${num(wh * 0.5)} ${num(h * 0.002)} ${num(wh + h * 0.07)}M${num(ww + h * 0.012)} 0q${num(h * 0.008)} ${num(wh * 0.5)} 0 ${num(wh + h * 0.07)}M${num(ww + h * 0.042)} 0q${num(h * 0.008)} ${num(wh * 0.5)} ${num(h * 0.004)} ${num(wh + h * 0.07)}", fold, h * 0.004),
+        part_of(box_of(-h * 0.1, -h * 0.045, ww + h * 0.2, h * 0.012), "#8a5a3c"),
+    ], x, y)
+    // A shelf with books, a picture, a plant on the floor.
+    let books = [part_of("${box_of(0.0, 0.0, h * 0.42, h * 0.018)}${box_of(h * 0.03, h * 0.018, h * 0.012, h * 0.03)}${box_of(h * 0.378, h * 0.018, h * 0.012, h * 0.03)}", "#9a6a48")].to_vec()
+    let bx = h * 0.02
+    for i in 0..11u64 {
+        let (t, tall) = (h * (0.016 + 0.014 * dice(seed, 46, i)), h * (0.075 + 0.05 * dice(seed, 47, i)))
+        if i != 6 { books.push(part_of(box_of(bx, -tall, t, tall), ["#d9574a", "#3f7f8c", "#efb64a", "#6a5a9c", "#e9e0d0", "#4a7a5a"][bm.preset.lot((i + 7).to_u32(), 48 + (seed % 90).to_u32(), 6)])) }
+        bx += t + h * 0.003
+    }
+    s.art("shelf", "place_wall", books, w * 0.72, h * 0.4)
+    s.art("picture", "place_wall", [part_of(box_of(0.0, 0.0, h * 0.17, h * 0.13), "#fffaf0"), part_of(box_of(h * 0.012, h * 0.012, h * 0.146, h * 0.106), a.sky.1), part_of("M${num(h * 0.012)} ${num(h * 0.118)}l${num(h * 0.05)} ${num(-h * 0.06)}l${num(h * 0.03)} ${num(h * 0.03)}l${num(h * 0.03)} ${num(-h * 0.045)}l${num(h * 0.036)} ${num(h * 0.075)}Z", a.hills.1)], w * 0.72 + h * 0.12, h * 0.1)
+    s.layer("place_ground", 1.0)
+    let wood = if night { "#6a4a50" } else { "#c99567" }
+    let boards = ""
+    for i in 0..30u64 { let q = w * 0.12 * (i.to_f64() - 15.0) + w * 0.5; boards.push("M${num(q)} ${num(floor)}h${num(h * 0.002)}L${num(q + (q - w * 0.5) * 0.5 + h * 0.004)} ${num(h * 1.02)}h${num(-h * 0.005)}Z") }
+    s.art("floor", "place_ground", [
+        part_down(box_of(-2.0 * w, floor, 5.0 * w, h), floor, h, [st(0.0, bm.preset.dim_hex(wood, 0.2)), st(1.0, wood)]), part_of(boards, "${bm.preset.dim_hex(wood, 0.4)}80"),
+        part_of(oval_of(w * 0.5, h * 0.905, w * 0.36, h * 0.062), bm.preset.blend_hex(paint, "#b0484a", 0.55)), part_of(oval_of(w * 0.5, h * 0.905, w * 0.325, h * 0.05), bm.preset.blend_hex(paint, "#fff0dc", 0.6)), part_of(oval_of(w * 0.5, h * 0.905, w * 0.3, h * 0.045), bm.preset.blend_hex(paint, "#b0484a", 0.4)),
+        part_of("M${num(w * 0.16)} ${num(floor + h * 0.012)}h${num(h * 0.3)}L${num(w * 0.42)} ${num(h * 0.97)}h${num(-h * 0.42)}Z", if night { "#8fa8e81c" } else { "#fff3c84c" }),
+    ], 0.0, 0.0)
+    let pot: Vec<str> = []
+    for i in 0..9u64 {
+        let q = bm.num.rad(-90.0 + 17.0 * (i.to_f64() - 4.0))
+        let l = h * (0.26 + 0.09 * dice(seed, 49, i)) * (1.0 - 0.05 * bm.num.abs(i.to_f64() - 4.0))
+        let (tx, ty) = (l * std.f64.cos(q) * 0.9, l * std.f64.sin(q))
+        pot.push(part_of("M0 ${num(-h * 0.08)}Q${num(tx * 0.2 - h * 0.03)} ${num(ty * 0.7 - h * 0.08)} ${num(tx)} ${num(ty - h * 0.05)}Q${num(tx * 0.7 + h * 0.02)} ${num(ty * 0.35 - h * 0.06)} 0 ${num(-h * 0.08)}Z", if i % 2 == 0 { "#4f8f5a" } else { "#3a7550" }))
+    }
+    pot.push(part_down("M${num(-h * 0.055)} ${num(-h * 0.1)}h${num(h * 0.11)}l${num(-h * 0.014)} ${num(h * 0.1)}h${num(-h * 0.082)}Z", -h * 0.1, 0.0, [st(0.0, "#f0ede6"), st(1.0, "#c8c2ba")]))
+    s.art("plant", "place_ground", pot, w * 0.94, h * 0.86, s.leafy())
+    s.light = if night { "{'yaw':50,'pitch':40,'color':'#ffd79a'}" } else { "{'yaw':-46,'pitch':34,'color':'#fff3d6'}" }
+}
+
+priv fn theatre(mut s: Stage, color: str) {
+    let (w, h) = (s.width, s.height)
+    let floor = h * 0.74
+    s.ground = h * 0.86
+    let cloth = if color.is_empty() { "#a3202e" } else { color.clone() }
+    s.background = "{'type':'solid','color':'#140a14'}"
+    s.layer("place_drop", 0.6)
+    let (folds, light) = ("", "")
+    for i in 0..34u64 {
+        let x = w * 0.05 * (i.to_f64() - 7.0)
+        folds.push("M${num(x)} ${num(-h * 0.1)}h${num(w * 0.022)}q${num(w * 0.008)} ${num(h * 0.5)} 0 ${num(h * 0.9)}h${num(-w * 0.022)}q${num(w * 0.008)} ${num(-h * 0.4)} 0 ${num(-h * 0.9)}Z")
+        light.push("M${num(x + w * 0.03)} ${num(-h * 0.1)}h${num(w * 0.007)}q${num(w * 0.006)} ${num(h * 0.5)} 0 ${num(h * 0.9)}h${num(-w * 0.007)}q${num(w * 0.006)} ${num(-h * 0.4)} 0 ${num(-h * 0.9)}Z")
+    }
+    s.art("drop", "place_drop", [part_down(box_of(-w, -h * 0.1, 3.0 * w, h * 0.92), 0.0, floor, [st(0.0, bm.preset.dim_hex(cloth, 0.62)), st(0.7, bm.preset.dim_hex(cloth, 0.28)), st(1.0, bm.preset.dim_hex(cloth, 0.55))]), part_of(folds, "#12040a5c"), part_of(light, "${bm.preset.blend_hex(cloth, "#ffb08a", 0.4)}38")], 0.0, 0.0)
+    s.layer("place_ground", 1.0)
+    let boards = ""
+    for i in 0..30u64 { let q = w * 0.1 * (i.to_f64() - 15.0) + w * 0.5; boards.push("M${num(q)} ${num(floor)}h${num(h * 0.002)}L${num(q + (q - w * 0.5) * 0.6 + h * 0.004)} ${num(h * 1.02)}h${num(-h * 0.005)}Z") }
+    s.art("boards", "place_ground", [
+        part_down(box_of(-w, floor, 3.0 * w, h), floor, h, [st(0.0, "#3a1f1c"), st(1.0, "#8a5636")]), part_of(boards, "#1c0c0c80"),
+        part_round(oval_of(w * 0.5, s.ground, w * 0.34, h * 0.095), w * 0.5, s.ground, w * 0.34, [st(0.0, "#fff1c8c0"), st(0.72, "#ffe0a070"), st(1.0, "#ffe0a000")]),
+    ], 0.0, 0.0)
+    s.behind.push("{'id':'place_beams','blend':'screen'}")
+    s.art("beams", "place_beams", [
+        part_down("M${num(w * 0.2)} ${num(-h * 0.05)}h${num(w * 0.03)}L${num(w * 0.82)} ${num(s.ground)}H${num(w * 0.2)}Z", 0.0, s.ground, [st(0.0, "#ffe9b86c"), st(1.0, "#ffe9b814")]), part_down("M${num(w * 0.8)} ${num(-h * 0.05)}h${num(-w * 0.03)}L${num(w * 0.18)} ${num(s.ground)}H${num(w * 0.8)}Z", 0.0, s.ground, [st(0.0, "#cfe0ff54"), st(1.0, "#cfe0ff10")]),
+    ], 0.0, 0.0)
+    s.effects.push("{'id':'place_beams_soft','layer':'place_beams','start':0,'duration':${s.duration},'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'blur','radius':${num(h * 0.012)}}}}")
+    s.before.push("{'id':'place_front','parallax':{'x':1.2,'y':1.05}}")
+    for (id, x, k) in [("wing_l", -w * 0.06, 1.0f64), ("wing_r", w * 1.06, -1.0f64)] {
+        let list: Vec<str> = []
+        for i in 0..5u64 {
+            let (q, t) = (k * w * 0.036 * i.to_f64(), k * w * 0.044)
+            list.push(part_down("M${num(q)} ${num(-h * 0.1)}h${num(t)}C${num(q + t * 1.2)} ${num(h * 0.4)} ${num(q + t * 0.7 - k * w * 0.05)} ${num(h * 0.6)} ${num(q + t * 1.1 - k * w * 0.03)} ${num(h * 1.05)}H${num(q - k * w * 0.02)}C${num(q - k * w * 0.05)} ${num(h * 0.6)} ${num(q + t * 0.2)} ${num(h * 0.4)} ${num(q)} ${num(-h * 0.1)}Z", 0.0, h, [st(0.0, bm.preset.dim_hex(cloth, if i % 2 == 0 { 0.5 } else { 0.3 })), st(0.6, if i % 2 == 0 { bm.preset.dim_hex(cloth, 0.2) } else { cloth.clone() }), st(1.0, bm.preset.dim_hex(cloth, 0.55))]))
+        }
+        s.art(id, "place_front", list, x, 0.0)
+    }
+    s.motes("place_front", "#fff0c8", 0.1, h * 0.004, false)
+    s.light = "{'yaw':-24,'pitch':58,'color':'#fff0cc'}"
+    s.look = "{'air':'#3a1a24','ground':'#ffb070','rim':1.6}"
+}
+
+priv fn heights(mut s: Stage, a: Air, time: str, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    s.ground = h * 0.7
+    s.heavens(a, h, time, seed, w * 0.72, h * 0.28, h * 0.07)
+    for (k, share) in [(0u64, 0.22f64), (1, 0.5), (2, 1.3)] {
+        let id = if k == 2 { "place_front" } else { "place_bank_$k" }
+        if k == 2 { s.before.push("{'id':'place_front','parallax':{'x':1.3,'y':1.2}}") } else { s.layer(id, share) }
+        let list: Vec<str> = []
+        for i in 0..5u64 {
+            let cw = w * (0.24 + 0.12 * k.to_f64()) * (0.8 + 0.5 * dice(seed, 52, i + 9 * k))
+            let (x, y) = (w * 1.5 * (i.to_f64() + 0.5 * dice(seed, 53, i + 9 * k)) / 5.0, h * (0.74 + 0.11 * k.to_f64() + 0.1 * dice(seed, 54, i + 9 * k)) + (if k == 2 { h * 0.1 } else { 0.0 }))
+            list.push(part_down(puffs(x, y, cw, cw * 0.36, 7, seed, 300 + (i + 9 * k).to_u32()), y - cw * 0.4, y + cw * 0.1, [st(0.0, bm.preset.blend_hex(a.cloud, "#ffffff", 0.4)), st(0.6, a.cloud), st(1.0, bm.preset.blend_hex(a.cloud, a.sky.2, 0.5))]))
+        }
+        s.art("bank_$k", id, list, 0.0, 0.0, tiled(w * 1.5, 7))
+    }
+}
+
+priv fn backdrop(mut s: Stage, color: str, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    s.ground = h * 0.88
+    let list = ["#f7d9b4", "#bfe0dc", "#f6c6c0", "#cfd3f0", "#d9e6b8", "#f3dc8e"]
+    let base = if color.is_empty() { list[bm.preset.lot((seed % 9999).to_u32() + 2, 55, 6)].clone() } else { color.clone() }
+    s.background = "{'type':'radial','cx':${num(w * 0.5)},'cy':${num(h * 0.46)},'r':${num(w * 0.72)},'stops':[{'at':0,'color':'${bm.preset.blend_hex(base, "#ffffff", 0.5)}'},{'at':0.55,'color':'$base'},{'at':1,'color':'${bm.preset.dim_hex(base, 0.12)}'}]}"
+    s.layer("place_ground", 1.0)
+    s.art("sweep", "place_ground", [part_down(box_of(-2.0 * w, h * 0.72, 5.0 * w, h), h * 0.72, h, [st(0.0, "${bm.preset.dim_hex(base, 0.1)}00"), st(0.45, "${bm.preset.dim_hex(base, 0.1)}70"), st(1.0, "${bm.preset.blend_hex(base, "#ffffff", 0.25)}90")])], 0.0, 0.0)
+    s.light = "{'yaw':-36,'pitch':44,'color':'#fffaf0'}"
+    s.look = "{'ground':'${bm.preset.blend_hex(base, "#ffffff", 0.3)}'}"
+}
+
+priv fn temple(mut s: Stage, a: Air, time: str, seed: i64) {
+    let (w, h) = (s.width, s.height)
+    let floor = h * 0.7
+    s.ground = h * 0.85
+    let b = if time == "sunset" { Air { sky: ("#241448", "#5a2468", "#b8447a", "#ff9a6a"), cloud: "#ff8fa0", hills: ("#a04684", "#6e2f70", "#3f1d50"), ..a.clone() } } else { a }
+    s.heavens(b, floor, time, seed, w * 0.54, h * 0.32, h * (if time == "day" { 0.06 } else { 0.24 }))
+    let (h0, h1, h2) = b.hills.clone()
+    s.layer("place_far", 0.16)
+    s.art("peaks_far", "place_far", [part_down(ridge(w * 1.5, floor - h * 0.06, h * 0.3, seed, 56, floor + h * 0.02, true), h * 0.36, floor, [st(0.0, h0), st(1.0, bm.preset.blend_hex(h0, b.sky.3, 0.4))])], 0.0, 0.0, tiled(w * 1.5, 3))
+    s.layer("place_mid", 0.34)
+    s.art("peaks_mid", "place_mid", [part_down(ridge(w * 1.4, floor - h * 0.01, h * 0.22, seed, 57, floor + h * 0.02, true), h * 0.46, floor, [st(0.0, h1), st(1.0, bm.preset.blend_hex(h1, b.sky.3, 0.24))])], 0.0, 0.0, tiled(w * 1.4, 7))
+    // Blossom trees and a dark hedge.
+    s.layer("place_trees", 0.6)
+    let bloom = Air { leaf: (bm.preset.blend_hex("#ffb3cc", h1, 0.25), bm.preset.blend_hex("#e0709c", h1, 0.4), bm.preset.blend_hex("#9c3a70", h2, 0.4)), ..b.clone() }
+    for (i, x, k) in [(0u64, -0.04f64, 0.86f64), (1, 0.17, 0.6), (2, 0.86, 0.66), (3, 1.05, 0.95)] { s.art("blossom_$i", "place_trees", tree("round", h * k, bloom, seed, i), w * x, floor + h * 0.01, s.leafy()) }
+    let hedge = ""
+    for i in 0..30u64 { let r = h * (0.03 + 0.03 * dice(seed, 58, i)); hedge.push(oval_of(w * 1.4 * i.to_f64() / 30.0, floor + h * 0.004, r * 1.5, r)) }
+    s.art("hedge", "place_trees", [part_of(hedge, h2)], 0.0, 0.0, tiled(w * 1.4, 7))
+    // The gate, before the moon.
+    s.layer("place_gate", 0.82)
+    let red = bm.preset.blend_hex("#c8352e", h2, if time == "day" { 0.0 } else { 0.42 })
+    let deep = bm.preset.dim_hex(red, 0.42)
+    let (gw, gh) = (w * 0.2, h * 0.56)
+    let t = h * 0.026
+    s.art("gate", "place_gate", [
+        part_down("M${num(-gw - t)} 0L${num(-gw + t * 0.2)} ${num(-gh)}h${num(1.7 * t)}L${num(-gw + 1.2 * t)} 0ZM${num(gw + t)} 0L${num(gw - t * 0.2)} ${num(-gh)}h${num(-1.7 * t)}L${num(gw - 1.2 * t)} 0Z", -gh, 0.0, [st(0.0, red), st(1.0, deep)]),
+        part_of("${box_of(-gw - 1.8 * t, -gh * 0.76, 2.0 * gw + 3.6 * t, t * 1.1)}${box_of(-t * 0.7, -gh * 0.98, t * 1.4, gh * 0.22)}${box_of(-gw - 1.4 * t, -t * 1.6, 2.8 * t, 1.6 * t)}${box_of(gw - 1.4 * t, -t * 1.6, 2.8 * t, 1.6 * t)}", deep),
+        part_of("M${num(-gw - 4.0 * t)} ${num(-gh - t * 0.7)}Q0 ${num(-gh + t * 1.2)} ${num(gw + 4.0 * t)} ${num(-gh - t * 0.7)}l${num(-t * 0.6)} ${num(t * 1.5)}Q0 ${num(-gh + t * 2.5)} ${num(-gw - 3.4 * t)} ${num(-gh + t * 0.8)}Z", red),
+        part_of("M${num(-gw - 5.0 * t)} ${num(-gh - t * 2.0)}Q0 ${num(-gh + t * 0.2)} ${num(gw + 5.0 * t)} ${num(-gh - t * 2.0)}l${num(-t * 0.8)} ${num(t * 1.5)}Q0 ${num(-gh + t * 1.5)} ${num(-gw - 4.2 * t)} ${num(-gh - t * 0.5)}Z", "#1c1226"),
+    ], w * 0.54, floor + h * 0.03)
+    s.layer("place_ground", 1.0)
+    let stone = bm.preset.blend_hex("#a89aa8", h2, if time == "day" { 0.0 } else { 0.55 })
+    let (rows, cols) = ("", "")
+    for i in 0..7u64 { let y = floor + (h * 1.02 - floor) * std.f64.pow(i.to_f64() / 7.0, 1.6); rows.push(box_of(-2.0 * w, y, 5.0 * w, h * 0.0016 + h * 0.0006 * i.to_f64())) }
+    for i in 0..44u64 { let q = w * 0.09 * (i.to_f64() - 22.0) + w * 0.5; cols.push("M${num(q)} ${num(floor)}h${num(h * 0.0016)}L${num(q + (q - w * 0.5) * 0.9 + h * 0.004)} ${num(h * 1.02)}h${num(-h * 0.005)}Z") }
+    s.art("stones", "place_ground", [
+        part_down(box_of(-3.0 * w, floor, 7.0 * w, h), floor, h, [st(0.0, bm.preset.blend_hex(stone, b.sky.2, 0.3)), st(0.4, stone), st(1.0, bm.preset.dim_hex(stone, 0.4))]), part_of("$rows$cols", "${bm.preset.dim_hex(stone, 0.6)}8c"),
+        part_round(oval_of(w * 0.54, floor + h * 0.07, w * 0.34, h * 0.07), w * 0.54, floor + h * 0.07, w * 0.34, [st(0.0, "${b.glow}48"), st(1.0, "${b.glow}00")]),
+    ], 0.0, 0.0)
+    for (i, x) in [(0u64, 0.09f64), (1, 0.93)] {
+        let glow = "#ffcf7a"
+        s.art("lantern_$i", "place_ground", [
+            part_of("${box_of(-h * 0.012, -h * 0.15, h * 0.024, h * 0.15)}${box_of(-h * 0.03, -h * 0.016, h * 0.06, h * 0.016)}${box_of(-h * 0.032, -h * 0.165, h * 0.064, h * 0.016)}${box_of(-h * 0.024, -h * 0.222, h * 0.048, h * 0.06)}M${num(-h * 0.052)} ${num(-h * 0.216)}L0 ${num(-h * 0.262)}L${num(h * 0.052)} ${num(-h * 0.216)}Z", bm.preset.dim_hex(stone, 0.36)),
+            part_of(box_of(-h * 0.014, -h * 0.21, h * 0.028, h * 0.036), glow), part_round(oval_of(0.0, -h * 0.19, h * 0.13, h * 0.13), 0.0, -h * 0.19, h * 0.13, [st(0.0, "${glow}90"), st(0.35, "${glow}38"), st(1.0, "${glow}00")]),
+        ], w * x, floor + h * 0.05)
+    }
+    s.before.push("{'id':'place_front','parallax':{'x':1.15,'y':1.05}}")
+    s.effects.push("{'id':'place_petals','layer':'place_front','start':0,'duration':${s.duration},'prefill':true,'target':{'x':${num(w * 0.9)},'y':${num(-h * 0.1)}},'kind':{'type':'emitter','emitters':[{'rate':0.34,'life':[110,190],'speed':[${num(w * 0.0025)},${num(w * 0.007)}],'direction':150,'spread':90,'gravity':0.006,'turbulence':1.6,'size':[${num(h * 0.016)},${num(h * 0.012)}],'colors':['#ffc2d6','#ff9dbd','#ffe3ec'],'look':'petal','spin':[-5,5]}]}}")
+    if time != "day" {
+        s.light = "{'yaw':128,'pitch':46,'color':'${if time == "night" { "#d5e2ff" } else { "#ffd2b0" }}'}"
+        s.look = if time == "night" { "{'grade':'#9aa6e890','air':'#3a4a86','ground':'#4a5a9a','rim':1.6}" } else { "{'grade':'#ffc8d860','air':'#d8608a','ground':'#c8608a','rim':1.8}" }
+    }
+}
+
+/// Builds the place that a scene names, as `"meadow"` or as an object with its time, seed and colour.
+priv fn set_place(mut s: Stage, place: std.json.Value) {
+    let p = if place.as_str() is .Some(n) { json("{'name':${quoted(n)}}") } else { place.clone() }
+    let name = text_of(p, "name")
+    known(mut s, name, PLACES.to_vec(), "/place", "name")
+    let time = text_of(p, "time", if name == "temple" || name == "stage" { "night" } else { "day" })
+    known(mut s, time, TIMES.to_vec(), "/place", "time")
+    if p is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["name", "time", "seed", "color", "ground"].to_vec(), "/place", keys[i]) } }
+    if s.notes.errors > 0 { return }
+    let seed = std.num.max(field(p, "seed").as_i64() ?? 1, 0)
+    let color = text_of(p, "color")
+    let a = air_of(time)
+    s.light = a.light.clone()
+    s.look = a.look.clone()
+    match name {
+        "street" => street(mut s, a, time, seed),
+        "room" => room(mut s, a, time, seed, color),
+        "forest" => forest(mut s, a, time, seed),
+        "stage" => theatre(mut s, color),
+        "sky" => heights(mut s, a, time, seed),
+        "studio" => backdrop(mut s, color, seed),
+        "temple" => temple(mut s, a, time, seed),
+        _ => meadow(mut s, a, time, seed),
+    }
+    if field(p, "ground").as_f64() is .Some(y) { s.ground = y }
+}

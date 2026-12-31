@@ -132,7 +132,10 @@ priv fn built_in(id: str) -> Option<str> {
     let (scene, about) = match id {
         "humanoid" => (bm.preset.humanoid(), "A person with a walk, a face, fingers, IK hands and feet, and a skin `short` for the hair"),
         "stick" => (bm.preset.stick(), "The smallest character: lines and a disc"),
-        _ => return .None,
+        _ => {
+            let .Some(rig) = bm.preset.animal_rig(id) else { return .None }
+            return .Some("{\"about\":\"An animal that acts by actions\",\"rigs\":[${std.json.encode(rig)}]}")
+        }
     }
     .Some("{\"about\":\"$about\",\"rigs\":${std.json.encode(scene.rigs)}}")
 }
@@ -338,6 +341,30 @@ pub fn open(path: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.P
 
 /// The same for the text that `path` holds or is about to hold.
 pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
+    if bm.studio.wanted(text) {
+        // A text that is no JSON is told of where it always was.
+        if (try std.json.Value.parse(text)) is .Ok(v) {
+            let e = bm.studio.expand(v)
+            if e.notes.errors > 0 { return Opened { scene: .None, notes: e.notes.items, files: bm.check.Assets.none(), merged: .None, bytes: 0 } }
+            let o = open_plain(path, e.value.encode(), lib)?
+            for x in mut o.notes { x.path = written_at(x.path, e.ahead) }
+            if o.scene is .Some(s) { let own = s.clone(); bm.studio.arrange(mut own); o.scene = .Some(own) }
+            return o
+        }
+    }
+    open_plain(path, text, lib)?
+}
+
+/// Where the scene file has the layer that a pointer means, without the `ahead` ones that a place put before them.
+priv fn written_at(at: str, ahead: u64) -> str {
+    if ahead == 0 || !at.starts_with("/layers/") { return at.clone() }
+    let rest = at[8..].clone()
+    let end = rest.find("/") ?? rest.len()
+    let n = std.num.parse_u64(rest[..end].clone()) ?? 0
+    if n < ahead { "/place" } else { "/layers/${n - ahead}${rest[end..]}" }
+}
+
+priv fn open_plain(path: str, text: str, lib: Option<str>) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let voice = bmcli.voice.takes(path, text)?
     if !bm.pack.wanted(text) {
         let got = bm.beats.read_with(text, voice) catch { e => fail bad_json(path, if e.path.is_empty() { e.message } else { "${e.path}: ${e.message}" }) }
