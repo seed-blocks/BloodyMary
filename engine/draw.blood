@@ -331,9 +331,9 @@ pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
 
 priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start && t < e.start + e.duration }
 
-/// `layer` is the one being drawn, whose opacity already covers all of this.
+/// `inside` lists the layers whose opacity already covers all of this.
 priv fn draw_actor(
-    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, layer: u64, screen: svg.Transform, mut out: Vec<Item>,
+    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
 ) {
     let a = frame.actors[index]
     if !a.visible || !(a.opacity > 0.0) { return }
@@ -360,7 +360,7 @@ priv fn draw_actor(
             if p.model.actors[c].attach is .Some(j) {
                 if j.actor.to_u64() == index && j.under == i.to_i32() {
                     if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
-                    draw_tucked(p, frame, c, layer, screen, mut out)
+                    draw_tucked(p, frame, c, inside, screen, mut out)
                 }
             }
         }
@@ -412,16 +412,18 @@ priv fn clipped(clips: Vec<Clip>) -> Group { Group { opacity: 1.0, blend: .Norma
 
 /// Draws an actor inside its parent. Its own layer can still hide or fade it.
 priv fn draw_tucked(
-    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, layer: u64, screen: svg.Transform, mut out: Vec<Item>,
+    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
 ) {
     let own = p.model.actors[index].layer.to_u64()
     let l = p.model.layers[own]
-    let share: f64 = if own == layer { 1.0 } else { l.opacity }
+    let share: f64 = if inside.contains(own) { 1.0 } else { l.opacity }
     if !l.visible || share <= 0.0 { return }
     let group = plain_group()
     group.opacity = share
     if share < 1.0 { out.push(.Push(move group)) }
-    draw_actor(p, frame, index, own, screen, mut out)
+    let deeper = inside.clone()
+    deeper.push(own)
+    draw_actor(p, frame, index, deeper, screen, mut out)
     if share < 1.0 { out.push(.Pop) }
 }
 
@@ -469,7 +471,7 @@ pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
             if m.actors[r.to_u64()].layer.to_u64() != k { continue }
             let root = bm.eval.root_layer(m, r)
             let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
-            draw_actor(p, frame, r.to_u64(), k, screen, mut out)
+            draw_actor(p, frame, r.to_u64(), [k], screen, mut out)
         }
         for e in 0..m.effects.len() {
             if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { bm.fx.draw(p, frame.tick, e, here, mut out) }
