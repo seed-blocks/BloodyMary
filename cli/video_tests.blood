@@ -1,0 +1,60 @@
+namespace bmcli.video
+
+/// An encoder without ffmpeg. It fails at call `fail_at` (0 is `begin`), or never for a high number.
+layer Encoder.Recording(fail_at: u64, frames: u64): Encoder needs { std.sys.Fs, std.sys.Process } {
+    fn begin(job: Job) -> Stream fails { EncodeError } {
+        if fail_at == 0 { fail broken() }
+        std.sys.Fs.write(job.path, [1]) catch { _ => fail broken() }
+        Stream.Memory
+    }
+    fn frame(move s: Stream, rgba: [u8]) -> Stream fails { EncodeError } {
+        if fail_at == rgba[0].to_u64() + 1 { put_away(move s); fail broken() }
+        s
+    }
+    fn finish(move s: Stream) -> () fails { EncodeError } {
+        put_away(move s)
+        if fail_at == frames + 1 { fail broken() }
+    }
+}
+
+fn put_away(move s: Stream) needs { std.sys.Process } {
+    match move s {
+        .Memory => {}
+        .Child { child } => std.sys.PipeChild.abort(move child),
+    }
+}
+
+fn broken() -> EncodeError { EncodeError { message: "broken", missing: false } }
+
+fn job() -> Job {
+    Job { container: .Mp4, width: 1, height: 1, fps: 24, path: "/a.mp4", quality: .None }
+}
+
+test "the file appears only after success, wherever the encoder fails" {
+    for fail_at in 0..6u64 {
+        provide { std.sys.MemFs, std.sys.SystemProcess, Encoder.Recording(fail_at, 3) } {
+            let r = try export(job(), 3, { i, mut out => out.clear(); out.push(i.to_u8()) })
+            assert r.is_ok() == (fail_at == 5)
+            assert std.sys.Fs.exists("/a.mp4")? == (fail_at == 5)
+            assert !std.sys.Fs.exists("/a.mp4.part")?
+        }
+    }
+}
+
+test "mp4 frames are matted on black and padded to even sides" {
+    let out: Vec<u8> = []
+    let size = matte_even([200, 100, 50, 128], 1, 1, mut out)
+    assert size == (2, 2)
+    assert out == [100, 50, 25, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]
+}
+
+test "numbered names" {
+    assert bmcli.render.numbered("a/f%04d.png", 7) == "a/f0007.png"
+    assert bmcli.render.numbered("f%d.png", 12) == "f12.png"
+    assert bmcli.render.numbered("f.png", 12) == "f.png"
+}
+
+test "arguments carry the size, rate and quality" {
+    let a = std.text.join(arguments(Job { quality: .Some(30), ..job() }), " ")
+    assert a.contains("-s 1x1 -r 24 -i -") && a.contains("-crf 30") && a.ends_with("-f mp4 /a.mp4")
+}

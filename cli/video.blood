@@ -1,0 +1,178 @@
+/// Video files through ffmpeg. The output path appears only when encoding has succeeded.
+namespace bmcli.video
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Container { Mp4, Webm }
+
+pub struct Job {
+    container: Container
+    width: u32
+    height: u32
+    fps: u32
+    /// The file to write. A `.part` name until it is published.
+    path: str
+    /// Replaces the usual CRF of 18.
+    quality: Option<u32>
+}
+
+/// Why there is no video. `missing` means that ffmpeg is not installed.
+@derive(std.Show, std.Eq)
+pub struct EncodeError { message: str, missing: bool }
+
+/// An encoding in progress. `Memory` is for tests, which need no ffmpeg.
+pub linear enum Stream { Child { child: std.sys.PipeChild }, Memory }
+
+pub service Encoder {
+    fn begin(job: Job) -> Stream fails { EncodeError };
+    /// Hands the stream back. On a failure the stream is already closed.
+    fn frame(move s: Stream, rgba: [u8]) -> Stream fails { EncodeError };
+    fn finish(move s: Stream) -> () fails { EncodeError };
+}
+
+/// The arguments after `ffmpeg`. Frames arrive as straight-alpha RGBA on standard input.
+pub fn arguments(job: Job) -> Vec<str> {
+    let crf = job.quality ?? 18
+    let out: Vec<str> = [
+        "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba",
+        "-s", "${job.width}x${job.height}", "-r", "${job.fps}", "-i", "-",
+    ]
+    let codec: Vec<str> = match job.container {
+        .Mp4 => [
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-c:v", "libx264", "-preset", "medium",
+            "-crf", "$crf", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", "-f", "mp4",
+        ],
+        .Webm => [
+            "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", "-b:v", "0", "-crf", "$crf",
+            "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-f", "webm",
+        ],
+    }
+    out.append_move(move codec)
+    out.push(job.path.clone())
+    out
+}
+
+pub layer Encoder.Ffmpeg: Encoder needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    fn begin(job: Job) -> Stream fails { EncodeError } {
+        let .Some(program) = std.sys.which("ffmpeg", .BinaryOnly) else {
+            fail EncodeError {
+                message: "ffmpeg was not found; install it (macOS: brew install ffmpeg, Debian: apt install ffmpeg)",
+                missing: true,
+            }
+        }
+        let cmd = std.sys.command(program)
+        for a in arguments(job) { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_stdin(cmd) catch {
+            e => fail EncodeError { message: "ffmpeg did not start: $e", missing: false }
+        }
+        Stream.Child { child: move child }
+    }
+
+    fn frame(move s: Stream, rgba: [u8]) -> Stream fails { EncodeError } {
+        match move s {
+            .Child { child } => {
+                let c = move child
+                if (try c.write_all(rgba)) is .Err(e) {
+                    // What ffmpeg says on its way out tells more than the broken pipe.
+                    close(move c)?
+                    fail EncodeError { message: "ffmpeg stopped reading: $e", missing: false }
+                }
+                Stream.Child { child: move c }
+            }
+            .Memory => Stream.Memory,
+        }
+    }
+
+    fn finish(move s: Stream) -> () fails { EncodeError } {
+        match move s {
+            .Child { child } => close(move child)?,
+            .Memory => {}
+        }
+    }
+}
+
+priv fn close(move c: std.sys.PipeChild) needs { std.sys.Process } fails { EncodeError } {
+    let out = std.sys.PipeChild.close(move c) catch {
+        e => fail EncodeError { message: "ffmpeg did not finish: $e", missing: false }
+    }
+    if !(out.status is .Code(0)) {
+        fail EncodeError { message: "ffmpeg failed: ${out.stderr.trim()}", missing: false }
+    }
+}
+
+// ---- publishing ----
+
+/// What has happened to one output file.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Phase { Idle, Writing, Closed, Done, Failed }
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Event { Begin, Frame, Finish, Publish, Fail }
+
+/// The next phase, or `.None` when the event cannot happen now. `export` follows this table.
+pub fn next(p: Phase, e: Event) -> Option<Phase> {
+    match (p, e) {
+        (.Idle, .Begin) => .Some(.Writing),
+        (.Writing, .Frame) => .Some(.Writing),
+        (.Writing, .Finish) => .Some(.Closed),
+        (.Closed, .Publish) => .Some(.Done),
+        (.Idle, .Fail) | (.Writing, .Fail) | (.Closed, .Fail) => .Some(.Failed),
+        _ => .None,
+    }
+}
+
+priv fn step(mut p: Phase, e: Event) {
+    let n = next(p, e)
+    assert n.is_some()
+    p = n ?? .Failed
+}
+
+/// Removes a `.part` file. There is none when the encoder never started.
+priv fn discard(part: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(part) }
+
+/// Encodes `count` frames, each filled in by `draw`, and then gives the file its name.
+/// On any failure neither `path` nor its `.part` file is left behind.
+pub fn export(job: Job, count: u64, draw: (u64, mut Vec<u8>) -> ()) needs { Encoder, std.sys.Fs } fails { EncodeError } {
+    let path = job.path.clone()
+    let part = "$path.part"
+    let phase: Phase = .Idle
+    let work = Job { path: part.clone(), ..job.clone() }
+    try {
+        let s = Encoder.begin(work)?
+        step(mut phase, .Begin)
+        let pixels: Vec<u8> = []
+        for i in 0..count {
+            draw(i, mut pixels)
+            step(mut phase, .Frame)
+            s = Encoder.frame(move s, pixels)?
+        }
+        Encoder.finish(move s)?
+        step(mut phase, .Finish)
+        std.sys.Fs.rename(part, path) catch {
+            e => fail EncodeError { message: "could not name the finished file: $e", missing: false }
+        }
+        step(mut phase, .Publish)
+    } catch {
+        e => {
+            step(mut phase, .Fail)
+            discard(part)
+            fail e
+        }
+    }
+}
+
+/// Mattes over black and pads to even sides, for H.264 in 4:2:0. The answer is the padded size.
+pub fn matte_even(rgba: Vec<u8>, w: u32, h: u32, mut out: Vec<u8>) -> (u32, u32) {
+    let (ew, eh) = (w + w % 2, h + h % 2)
+    out.clear()
+    for y in 0..eh.to_u64() {
+        for x in 0..ew.to_u64() {
+            if x >= w.to_u64() || y >= h.to_u64() { out.push_bytes(b"\x00\x00\x00\xff"); continue }
+            let i = (y * w.to_u64() + x) * 4
+            let a = rgba[i + 3].to_u32()
+            for c in 0..3u64 { out.push(((rgba[i + c].to_u32() * a + 127) / 255).to_u8()) }
+            out.push(255)
+        }
+    }
+    (ew, eh)
+}
