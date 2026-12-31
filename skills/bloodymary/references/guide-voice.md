@@ -60,7 +60,7 @@ Put your own file into `path`. It counts from the scene file. More in [sound.md]
 
 | You see | Do |
 |---|---|
-| `no_voice` | a warning: nothing was recorded yet. The film renders, silent at that line |
+| `no_voice` | a warning: nothing was recorded yet. The film renders: the caption shows and the mouth moves, only the voice is missing |
 | `masked` | music too loud: `volume` 0.3 |
 | `silence` | 3 s of nothing: `music`, or `"auto": true` |
 | `off_sync` | the sound stands on a number: bind it to a name |

@@ -107,7 +107,7 @@ Writing recordings needs a paid Vois plan or export credits. `bm voice` finds th
 
 ## Mouths
 
-A line with an `actor` moves its mouth. Without a recording, or for a track of your own, say it on the actor:
+A line with an `actor` moves its mouth, also while it has no recording yet. Without `lines`, for a `track` of your own or a mouth that only seems to speak, say it on the actor:
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"vo","type":"audio","path":"examples/assets/tone.wav"}],"audio":{"tracks":[{"id":"narration","asset":"vo"}]},"actors":[{"id":"a","cast":"woman","keys":[{"t":0}],@}]} -->
 ```json

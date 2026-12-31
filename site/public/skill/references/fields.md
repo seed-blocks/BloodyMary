@@ -161,9 +161,13 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Paint.solid
 
+Written with `"type": "solid"`, and:
+
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Paint.linear
+
+Written with `"type": "linear"`, and:
 
 - **x1**! number, -1e6 to 1e6 [px]: where the first colour is
 - **y1**! number, -1e6 to 1e6 [px]: where the first colour is
@@ -172,6 +176,8 @@ A motion path: SVG path data in canvas coordinates.
 - **stops**! [Stop] [names]: actors that hold still with it
 
 ## Paint.radial
+
+Written with `"type": "radial"`, and:
 
 - **cx**! number, -1e6 to 1e6 [px]: the middle
 - **cy**! number, -1e6 to 1e6 [px]: the middle
@@ -249,17 +255,23 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Attachment.capsule
 
+Written with `"type": "capsule"`, and:
+
 - **width**! number, 0 to 100000 [px]: width
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **cap** butt round square [word]: how the ends look; a square end goes past the bone
 
 ## Attachment.disc
 
+Written with `"type": "disc"`, and:
+
 - **mode** fill ring white [word]: full, only a ring, or white with a ring
-- **width** number `= 0.0`, 0 to 100000 [px]: width of the ring
+- **width** number `= 0.0`, 0 to 100000 [px]: width of the ring; the circle itself is as large as the bone is long
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Attachment.shape
+
+Written with `"type": "shape"`, and:
 
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
 - **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
@@ -269,6 +281,8 @@ A motion path: SVG path data in canvas coordinates.
 - **parts**! [ShapePart]: what it is made of, back to front
 
 ## Attachment.sprite
+
+Written with `"type": "sprite"`, and:
 
 - **asset**! text [name]: an entry of `assets`
 - **region** Crop [px]: a piece of the picture
@@ -283,6 +297,8 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Attachment.span
 
+Written with `"type": "span"`, and:
+
 - **asset**! text [name]: an entry of `assets`
 - **ax**! number, -1e6 to 1e6 [px]: the pixel that lies on the bone's start
 - **ay**! number, -1e6 to 1e6 [px]: the pixel that lies on the bone's start
@@ -292,6 +308,8 @@ A motion path: SVG path data in canvas coordinates.
 - **filter** smooth nearest [word]: `nearest` keeps pixel art sharp
 
 ## Attachment.mesh
+
+Written with `"type": "mesh"`, and:
 
 - **asset** text [name]: an entry of `assets`
 - **fill** Paint [paint]: what fills it
@@ -305,6 +323,8 @@ A motion path: SVG path data in canvas coordinates.
 
 The triangles of the mesh in slot `of` that `bones` hold, which that slot then no longer draws. Later bones lie over earlier ones. `asset` shows them in another picture of the same figure, and without `bones` it is all that is left of the mesh.
 
+Written with `"type": "piece"`, and:
+
 - **of**! text [name]: the slot whose mesh it is taken from
 - **bones** [text] [names]: the bones whose triangles it takes
 - **asset** text [name]: an entry of `assets`
@@ -312,11 +332,15 @@ The triangles of the mesh in slot `of` that `bones` hold, which that slot then n
 
 ## Attachment.polygon
 
+Written with `"type": "polygon"`, and:
+
 - **bones**! [text] [names]: its corners are their tips; `root` is the actor's place
 - **fill**! Paint [paint]: what fills it
 - **rule** nonzero evenodd [word]: how holes are found
 
 ## Attachment.text
+
+Written with `"type": "text"`, and:
 
 - **asset**! text [name]: an entry of `assets`
 - **text** text `= ""` [text]: the words; `\n` breaks a line
@@ -338,11 +362,15 @@ The triangles of the mesh in slot `of` that `bones` hold, which that slot then n
 
 ## Attachment.brush
 
+Written with `"type": "brush"`, and:
+
 - **strokes**! [Stroke]: the strokes, in order
 
 ## Attachment.solid
 
 A body with faces around the start of the bone, turned by its `angle`, `yaw` and `pitch`. Its z comes out of the picture.
+
+Written with `"type": "solid"`, and:
 
 - **form**! Form: its body
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
@@ -359,10 +387,14 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 
 ## Attachment.clip
 
+Written with `"type": "clip"`, and:
+
 - **d**! text [SVG path]: what stays visible
 - **until**! text [name]: the last slot that it cuts
 
 ## Attachment.point
+
+Written with `"type": "point"`, and:
 
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
 - **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
@@ -698,6 +730,8 @@ An actor's head, or `x, y` on the canvas.
 
 ## Action.move
 
+Written with `"type": "move"`, and:
+
 - **id** text [name]: its name, which others use for it
 - **start** tick, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
 - **duration** tick, 1 to 100000 [ticks]: how long it lasts
@@ -713,11 +747,15 @@ An actor's head, or `x, y` on the canvas.
 
 ## Action.lie
 
+Written with `"type": "lie"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pounce
 
 A high leap that comes down on the forefeet.
+
+Written with `"type": "pounce"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to_x** number, -1e6 to 1e6 [px]: where it lands
@@ -726,34 +764,50 @@ A high leap that comes down on the forefeet.
 
 ## Action.shake
 
+Written with `"type": "shake"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.sniff
 
+Written with `"type": "sniff"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.bark
+
+Written with `"type": "bark"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **times** integer `= 2`, 1 to 50 [number]: how often
 
 ## Action.howl
 
+Written with `"type": "howl"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.scratch
+
+Written with `"type": "scratch"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.eat
 
+Written with `"type": "eat"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.stretch
 
+Written with `"type": "stretch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.peck
+
+Written with `"type": "peck"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **times** integer `= 3`, 1 to 50 [number]: how often
@@ -761,6 +815,8 @@ A high leap that comes down on the forefeet.
 ## Action.fly
 
 Through the air to `to`. `height` is how far above the ground it ends, and 0 lands.
+
+Written with `"type": "fly"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to**! number, -1e6 to 1e6 [px]: the x to fly to
@@ -770,6 +826,8 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.dash
 
+Written with `"type": "dash"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to**! number, -1e6 to 1e6 [px]: the x to rush to
 - **face** left right [left, right]: which way it looks while it does this
@@ -777,6 +835,8 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 ## Action.jump
 
 `height` is the rise in pixels.
+
+Written with `"type": "jump"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to_x** number, -1e6 to 1e6 [px]: where it lands
@@ -787,9 +847,13 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.idle
 
+Written with `"type": "idle"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.land
+
+Written with `"type": "land"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
@@ -797,17 +861,25 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.crouch
 
+Written with `"type": "crouch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.draw
+
+Written with `"type": "draw"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.sheathe
 
+Written with `"type": "sheathe"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.slash
+
+Written with `"type": "slash"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
@@ -818,6 +890,8 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.thrust
 
+Written with `"type": "thrust"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
 - **stops** [text] [names]: actors that hold still with it
@@ -825,9 +899,13 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.block
 
+Written with `"type": "block"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.punch
+
+Written with `"type": "punch"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
@@ -835,6 +913,8 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.kick
+
+Written with `"type": "kick"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
@@ -844,11 +924,15 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.slam
 
+Written with `"type": "slam"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
 - **stops** [text] [names]: actors that hold still with it
 
 ## Action.hit
+
+Written with `"type": "hit"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **from** front back [word]: where the blow comes from
@@ -856,18 +940,26 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.wave
 
+Written with `"type": "wave"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.nod
 
+Written with `"type": "nod"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.shake_head
 
+Written with `"type": "shake_head"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.point
+
+Written with `"type": "point"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
@@ -875,12 +967,16 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.look
 
+Written with `"type": "look"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **at**! Aim [share]: An actor's head, or `x, y` on the canvas.
 
 ## Action.reach
 
 A hand goes to a place and stays there for as long as the action lasts: a handle, a lamp, somebody's hair. The body does what that takes: it leans, bends its knees or steps nearer. `busy` keeps the hand at work there, and `take` brings a thing along. Its `contact` is the tick at which the hand arrives.
+
+Written with `"type": "reach"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
@@ -893,11 +989,15 @@ A hand goes to a place and stays there for as long as the action lasts: a handle
 
 Stops and looks at us, for as long as it lasts: the look of somebody who is found out, or who has understood.
 
+Written with `"type": "stare"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.hang
 
 Leaps to an edge, catches it with both hands and hangs there. `at` is the edge itself. `slip` lets one hand slide off and catch it again. Its `contact` is the catch, and it hangs until `climb` or another action.
+
+Written with `"type": "hang"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **at**! Aim [share]: An actor's head, or `x, y` on the canvas.
@@ -907,58 +1007,84 @@ Leaps to an edge, catches it with both hands and hangs there. `at` is the edge i
 
 Pulls itself up over the edge that it hangs on, and stands on top. Its `contact` is the first foot on top.
 
+Written with `"type": "climb"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.read
 
 Holds what is in the front hand before the chest with both hands, and reads it.
 
+Written with `"type": "read"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.shrug
 
+Written with `"type": "shrug"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.beckon
+
+Written with `"type": "beckon"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.stop
 
+Written with `"type": "stop"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.clap
+
+Written with `"type": "clap"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.think
 
+Written with `"type": "think"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.facepalm
+
+Written with `"type": "facepalm"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.bow
 
+Written with `"type": "bow"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.salute
+
+Written with `"type": "salute"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.cheer
 
+Written with `"type": "cheer"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.present
+
+Written with `"type": "present"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.count
 
 Shows the numbers from 1 to `n` on the fingers of one hand.
+
+Written with `"type": "count"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **n** integer `= 3`, 1 to 5 [1 to 5]: fingers
@@ -967,37 +1093,55 @@ Shows the numbers from 1 to `n` on the fingers of one hand.
 
 Hands, head and mouth in the rhythm of speech, for `duration` ticks.
 
+Written with `"type": "talk"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.cross_arms
+
+Written with `"type": "cross_arms"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.hands_on_hips
 
+Written with `"type": "hands_on_hips"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pray
+
+Written with `"type": "pray"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.plead
 
+Written with `"type": "plead"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.laugh
+
+Written with `"type": "laugh"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.cry
 
+Written with `"type": "cry"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.gasp
 
+Written with `"type": "gasp"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.tremble
+
+Written with `"type": "tremble"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -1005,9 +1149,13 @@ Hands, head and mouth in the rhythm of speech, for `duration` ticks.
 
 Sits on something half a leg high behind it, and stays there. The next move or whole-body action gets up.
 
+Written with `"type": "sit"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.kneel
+
+Written with `"type": "kneel"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -1015,45 +1163,65 @@ Sits on something half a leg high behind it, and stays there. The next move or w
 
 Against a wall behind, or with a hand on the place `on`.
 
+Written with `"type": "lean"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **on** Aim: An actor's head, or `x, y` on the canvas.
 
 ## Action.type
 
+Written with `"type": "type"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.phone
+
+Written with `"type": "phone"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.carry
 
+Written with `"type": "carry"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.push
+
+Written with `"type": "push"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pull
 
+Written with `"type": "pull"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.throw
+
+Written with `"type": "throw"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to** Aim: An actor's head, or `x, y` on the canvas.
 
 ## Action.catch
 
+Written with `"type": "catch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.drink
+
+Written with `"type": "drink"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pose
 
 Goes into a pose of the library, such as "hero", and stays there.
+
+Written with `"type": "pose"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **name**! text [word]: a pose of the library, without `@`
@@ -1063,16 +1231,22 @@ Goes into a pose of the library, such as "hero", and stays there.
 
 `thrown` is how many pixels a blow carries it back through the air before it lies.
 
+Written with `"type": "fall"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **thrown** number `= 0.0` [px]: flies back so far before it lies
 
 ## Action.get_up
+
+Written with `"type": "get_up"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.freeze
 
 Stops the actor for `duration` ticks. Everything after it on this actor comes that much later.
+
+Written with `"type": "freeze"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -1258,6 +1432,8 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 ## EffectKind.explosion
 
+Written with `"type": "explosion"`, and:
+
 - **style** fireball cartoon electric dust [word]: which kind
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **size** number `= 1.0`, 0.1 to 8 [times]: of the whole burst
@@ -1272,6 +1448,8 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 - **fireball** true/false `= true` [yes/no]: its body
 
 ## EffectKind.aura
+
+Written with `"type": "aura"`, and:
 
 - **style** fire electric ice shadow [word]: which kind
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
@@ -1289,6 +1467,8 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 ## EffectKind.beam
 
+Written with `"type": "beam"`, and:
+
 - **style** energy laser lightning [word]: which kind
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **width** number `= 18.0`, 0.5 to 400 [px]: width of the beam
@@ -1300,6 +1480,8 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 - **aim**! Target: A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canvas.
 
 ## EffectKind.smoke
+
+Written with `"type": "smoke"`, and:
 
 - **style** soft cartoon dust [word]: which kind
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
@@ -1317,11 +1499,15 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 ## EffectKind.emitter
 
+Written with `"type": "emitter"`, and:
+
 - **emitters**! [Emitter]: one or more sources
 
 ## EffectKind.liquid
 
 Drops, bodies and a surface that flow into each other. Everything counts from the target.
+
+Written with `"type": "liquid"`, and:
 
 - **emitters** [Emitter]: Their particles are the drops, as wide as `size`. Colours and looks do not count.
 - **bones** number `= 0.0`, 0 to 1000 [px]: Liquid this thick around every bone of the target.
@@ -1336,6 +1522,8 @@ Drops, bodies and a surface that flow into each other. Everything counts from th
 
 Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
+Written with `"type": "echo"`, and:
+
 - **copies** integer `= 3`, 1 to 12 [number]: how many
 - **every** tick `= 3`, 1 to 1e6 [ticks]: from copy to copy
 - **tint** text [colour]: laid over the art; its alpha says how much
@@ -1343,6 +1531,8 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 - **fade** true/false `= true` [yes/no]: later copies are weaker
 
 ## EffectKind.filter
+
+Written with `"type": "filter"`, and:
 
 - **filter**! Filter: which one
 
@@ -1377,6 +1567,8 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
 `angle` is for `directional`. `center_x, center_y` are shares of the canvas, for `zoom` and `radial`.
 
+Written with `"type": "blur"`, and:
+
 - **radius** number `= 5.0`, 0 to 200 [px]: radius
 - **mode** gaussian directional zoom radial [word]: which kind of it
 - **angle** number `= 0.0`, -1e6 to 1e6 [deg]: of a `directional` blur
@@ -1386,6 +1578,8 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 ## Filter.glow
 
 `core_mix` moves the colour to `core_color` where the glow is strongest.
+
+Written with `"type": "glow"`, and:
 
 - **color** text `= "#8ab4ff"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **radius** number `= 14.0`, 0 to 200 [px]: radius
@@ -1400,6 +1594,8 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
 ## Filter.shadow
 
+Written with `"type": "shadow"`, and:
+
 - **color** text `= "#000000"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **radius** number `= 10.0`, 0 to 200 [px]: radius
 - **offset_x** number `= 5.0`, -500 to 500 [px]: to the right
@@ -1412,6 +1608,8 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
 `only` leaves out the art itself. `softness` blurs the line, in pixels.
 
+Written with `"type": "outline"`, and:
+
 - **color** text `= "#1c1822"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **width** number `= 4.0`, 0 to 100 [px]: width
 - **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
@@ -1421,6 +1619,8 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 - **softness** number `= 0.0`, 0 to 100 [px]: blurred edge
 
 ## Filter.tint
+
+Written with `"type": "tint"`, and:
 
 - **color** text `= "#8ab4ff"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **mix** number `= 0.6`, 0 to 1 [share]: how much
@@ -1561,6 +1761,8 @@ Text that is typed, one character after the other.
 
 ## Form.box
 
+Written with `"type": "box"`, and:
+
 - **width**! number, 0 to 100000 [px]: width
 - **height**! number, 0 to 100000 [px]: height
 - **depth**! number, 0 to 100000 [px]: depth
@@ -1568,6 +1770,8 @@ Text that is typed, one character after the other.
 ## Form.prism
 
 A path or a text, pushed out of its plane. A text stands around the middle.
+
+Written with `"type": "prism"`, and:
 
 - **d** text [SVG path]: its front
 - **text** text [text]: its front as letters
@@ -1579,11 +1783,15 @@ A path or a text, pushed out of its plane. A text stands around the middle.
 
 Its axis is y, as for all that is round.
 
+Written with `"type": "cylinder"`, and:
+
 - **radius**! number, 0 to 100000 [px]: radius
 - **height**! number, 0 to 100000 [px]: along its axis
 - **sides** integer `= 48`, 3 to 128 [number]: faces around; more is rounder
 
 ## Form.sphere
+
+Written with `"type": "sphere"`, and:
 
 - **radius**! number, 0 to 100000 [px]: radius
 - **sides** integer `= 48`, 3 to 128 [number]: faces around; more is rounder
@@ -1592,12 +1800,16 @@ Its axis is y, as for all that is round.
 
 A line of points `[distance from the axis, y]`, turned about the axis.
 
+Written with `"type": "lathe"`, and:
+
 - **profile**! [[number]] [px]: pairs of distance from the axis and y
 - **sides** integer `= 48`, 3 to 128 [number]: faces around; more is rounder
 
 ## Form.mesh
 
 Points `[x, y, z]`, and faces of point numbers that run clockwise as seen from outside.
+
+Written with `"type": "mesh"`, and:
 
 - **vertices**! [[number]] [px]: x, y, z
 - **faces**! [[integer]] [numbers]: corners, clockwise from outside

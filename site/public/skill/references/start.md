@@ -1,6 +1,6 @@
 # Start here: from an empty folder to a film
 
-Read it first: it takes you from an empty folder to a finished film in five commands, and says where to read on for the film that was asked for.
+Read it before everything else: it takes you from an empty folder to a finished film in five commands, and says where to read on for the film that was asked for.
 
 Contents: [What it is](#what-it-is) · [Get it](#get-it) · [The first film](#the-first-film) · [The loop](#the-loop) · [Which page for which film](#which-page-for-which-film)
 
@@ -66,7 +66,7 @@ Change one thing, such as `"cast": "corgi"` or `"time": "night"`, and run the fo
 
 ## The loop
 
-1. **Check** until it is silent. Mend all errors in one go; the [list of codes](notes.md) says how.
+1. **Check** until it is silent. A field or word that does not exist is told one at a time, everything else in one go; the [list of codes](notes.md) says what to do.
 2. **Critique**: repair every `fault`; a `warning` can be a choice, so read it and decide. Without `--full` only the motion is judged, not picture and sound. It measures defects, not taste.
 3. **Look** with your own eyes: the sheet, the strips in `look/`, one full-size still for each text (`--frame 60`).
 4. **Render**, and hand over the file with one line on what is not perfect.

@@ -953,7 +953,7 @@ Writing recordings needs a paid Vois plan or export credits. `bm voice` finds th
 
 ## Mouths
 
-A line with an `actor` moves its mouth. Without a recording, or for a track of your own, say it on the actor:
+A line with an `actor` moves its mouth, also while it has no recording yet. Without `lines`, for a `track` of your own or a mouth that only seems to speak, say it on the actor:
 
 ```json
 {
@@ -1191,7 +1191,7 @@ Contents: [Decide](#decide) · [Notes from `bm check`](#notes-from-bm-check) · 
 
 ## Decide
 
-1. `bm check` until it is silent, all errors in one go. `no_voice` is not an error.
+1. `bm check` until it is silent. A field or word that the format does not have stops it at once (`bad_json`), one at a time; after that it lists all errors in one go. `no_voice` is not an error.
 2. `bm critique scene.json --full --strips look`. Repair every `fault`; read every `warning` and decide.
 3. Open a sheet, then the strips, then one full-size still for each text and each contact. The critic measures defects, not taste: only your eyes tell whether a frame is empty, a pose weak or a joke flat.
 4. Change, and go back to 1. Two or three rounds are normal. Stop when a round changes nothing that a viewer would see.
@@ -1280,7 +1280,7 @@ The exit code says what kind of failure it was. With `--json`, it is one JSON ob
 |---|---|---|---|
 | `invalid_scene` | 1 | the scene has errors | `notes` lists them all: mend them in one go |
 | `invalid_figure` | 1 | `bm rig` can make no rig of the picture | compare `joints` with the picture; `notes` names the joint |
-| `bad_json` | 1 | the file is not JSON, or not UTF-8 | look at the place in the message; a comma too many is the usual cause |
+| `bad_json` | 1 | the file is not JSON, or holds a field or a word that the format does not have, such as `"ease": "springy"`. It stops at the first one and has not looked at the rest yet | the message names the field and its place. A comma too many, or a word: the page of [every field](fields.md) lists the words that a field takes. Then check again |
 | `bad_file` | 1 | a file of another program cannot be read, for one of the [reasons below](#why-a-file-of-another-program-is-refused) | save it again in that program |
 | `bad_patch` | 1 | a step of a patch does not fit | compare its `path` with the scene; nothing was changed |
 | `bad_id` | 1 | a name that no item of the library can have | rename it, or add the file as one item with `--name` |

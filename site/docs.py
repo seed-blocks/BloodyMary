@@ -480,7 +480,8 @@ def tools_page(bm):
 
 def recipe_text(name, section):
     source = (SKILL / f"recipes/{name}.json").read_text().rstrip("\n")
-    return f"# Recipe: {name}\n\nRead it when the film should be like this one: change the scene below rather than begin with nothing.\n\n{section.strip()}\n\nThe file: [{name}.json]({URL}/skill/recipes/{name}.json), in the skill `recipes/{name}.json`.\n\n## The scene\n\n```json\n{source}\n```\n"
+    clip, what, rest = section.strip().split("\n", 2)
+    return f"# Recipe: {name}\n\nRead it to start from this scene. {what}\n\n{clip}\n{rest.strip()}\n\nThe file: [{name}.json]({URL}/skill/recipes/{name}.json), in the skill `recipes/{name}.json`.\n\n## The scene\n\n```json\n{source}\n```\n"
 
 
 # ---- all of it
@@ -577,8 +578,8 @@ def write(bm):
 
     for name, c in chapters.items():
         front = {"title": c.title.replace("`", ""), "description": re.sub(r"[`*]", "", re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", c.when))}
-        save(PAGES / f"{name}.md", "---\n" + "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in front.items()) + f"\n---\n\n<p class=\"when\">{inline(c.when)}</p>\n\n{c.body}\n")
-        head = f"# {c.title}\n\n{c.when}\n\nPage: {URL}/docs/{name}/ · all pages: {URL}/docs.md · search: {URL}/docs/index.json\n\n"
+        save(PAGES / f"{name}.md", "---\n" + "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in front.items()) + f"\n---\n\n<p class=\"when\">{inline(links(c.when, HTML))}</p>\n\n{c.body}\n")
+        head = f"# {c.title}\n\n{links(c.when, TWIN)}\n\nPage: {URL}/docs/{name}/ · all pages: {URL}/docs.md · search: {URL}/docs/index.json\n\n"
         twin = c.twin
         if name == "fields":
             intro, rest = twin.split("\n## ", 1)
@@ -594,7 +595,7 @@ def write(bm):
         save(PUBLIC / f"codes/{name}.md", f"# {name}\n\nOne of the {group[0].lower() + group[1:]}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**What to do:** {links(cure, TWIN)}.\n")
 
     front = ["# Documentation of BloodyMary (`bm`)", "", "Read it first to find the page you need: every page of the documentation, with one line on when to read it.", "",
-             "`bm` turns one JSON scene into a film. There is no public download yet; [start.md](start.md) says what to do then. New here? Begin with [start.md](start.md).", ""]
+             "`bm` turns one JSON scene into a film. New here? Begin with [start.md](start.md). There is no public download of the program yet, and that page says what to do then.", ""]
     for title, names in SECTIONS:
         front += [f"## {title}", ""] + [f"- [{label}]({n}.md): {brief(chapters[n].when)}" for n, label in names.items()]
         front += [f"  - [{r}](recipes.md#{r}): {brief_recipe(index, r)}" for r in RECIPES] if title == "Recipes" else []
@@ -748,6 +749,12 @@ def prove(folder, bm):
     for p in [folder / "docs.md", folder / "llms.txt", *(folder / "docs").rglob("*.md")]:
         for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?ms)^```.*?^```$|`[^`\n]*`", "", p.read_text())):
             target("/" + p.relative_to(folder).as_posix(), link)
+
+    # the lists of contents, which the skill has and the pages do not
+    for path in REFS.glob("*.md"):
+        text = re.sub(r"(?ms)^```.*?^```$", "", path.read_text())
+        own = {slug(h) for h in re.findall(r"(?m)^#+ (.+)$", text)}
+        wrong += [f"{path.name}: dead anchor #{a}" for a in re.findall(r"\]\(#([^)]+)\)", text) if a not in own]
 
     # everything of the engine has a place, and every entry of the index leads there
     for e in index:

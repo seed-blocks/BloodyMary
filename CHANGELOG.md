@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Documentation** at bloodymary.dev/docs: guides by task, every recipe with its clip, every field, command, code and MCP tool, and each page also as Markdown. The skill has the same guides.
 - **The licence changed from MIT:** `bm` now belongs to Seed Blocks Pty Ltd and is free for noncommercial use (PolyForm Noncommercial 1.0.0). Commercial use needs a licence: hello@seedblocks.com.
 - **People of `cast` look different:** larger heads, fuller trunks and limbs, calmer eyes. A seed gives the same clothes and hair as before, on the new body. The starter's trunk now bends at the waist, which it did not. Keep a copy of the `bm` that made a film.
 - `cast` takes an `age`: `child`, `teen`, `adult` or `old`, with its own proportions, face, posture and pace. New are the hair `plait`, the clothes `overcoat`, `apron` and `pyjamas`, and the extras `beanie`, `nightcap`, `big_beard`, `backpack` and `peg_leg`.

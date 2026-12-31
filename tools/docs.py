@@ -83,6 +83,9 @@ def fields(bm):
         out += [f"## {name}", ""]
         if part.get("description"):
             out += [" ".join(part["description"].split()), ""]
+        tag = part.get("properties", {}).get("type", {}).get("const")
+        if tag is not None:
+            out += [f'Written with `"type": "{tag}"`' + (", and:" if len(part["properties"]) > 1 and not (name.startswith("Action.") and name != "Action.move") else "."), ""]
         if name.startswith("Action.") and name != "Action.move":
             rest = [f for f in part["properties"] if f not in EVERY_ACTION + ("type",)]
             out.append("`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times)" + (", and:" if rest else "."))
