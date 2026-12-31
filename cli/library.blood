@@ -78,6 +78,21 @@ pub fn listing(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { s
     }
 }
 
+/// Where a path leads when every link on the way is followed.
+pub enum Reach { Path { path: str }, Missing, Outside }
+
+/// Finds `path`, which has to lead to something below `root`.
+pub fn reach(root: str, path: str) -> Reach needs { std.sys.Fs } fails { std.sys.IoError } {
+    let real: Vec<str> = []
+    for p in [root.clone(), path.clone()] {
+        match (try std.sys.Fs.resolve(p)) {
+            .Ok(to) => real.push(to.clone()),
+            .Err(e) => { if e.kind is .NotFound { return .Missing }; fail e.clone() }
+        }
+    }
+    if bm.pack.inside(real[0], real[1]) { .Path { path: real[1].clone() } } else { .Outside }
+}
+
 /// The versions of an item in one folder, oldest first.
 pub fn versions(folder: str, id: str) -> Vec<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: Vec<u64> = []
@@ -103,7 +118,12 @@ priv fn built_in(id: str) -> Option<str> {
 
 pub fn read_version(folder: str, id: str, version: u64) -> Found needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = item_dir(folder, id)
-    let bytes = std.sys.Fs.read(std.path.join(dir, "@$version.json"))?
+    let path = std.path.join(dir, "@$version.json")
+    let bytes = match reach(folder, path)? {
+        .Path { path: real } => std.sys.Fs.read(real)?,
+        .Missing => fail std.sys.IoError { kind: .NotFound, path },
+        .Outside => fail std.sys.IoError { kind: .Denied, path },
+    }
     let text = std.text.from_utf8_slice(bytes) ?? ""
     Found { name: "lib:$id@$version", text: text.clone(), dir, root: folder.clone() }
 }
@@ -191,6 +211,11 @@ priv fn refuse(mut g: Gathered, k: u64, at: str, code: bm.check.Code, move messa
     -1
 }
 
+/// The folder that a source cannot leave, for messages.
+priv fn place_name(source: str) -> str {
+    if source.is_empty() { "folder of the scene" } else if source.starts_with("lib:") { "library" } else { "folder of the pack" }
+}
+
 /// The index of the source that entry `u` of source `k` names.
 priv fn link(
     mut g: Gathered, k: u64, u: bm.pack.Use, shelves: Vec<str>, folder: str, mut known: Map<str, i32>,
@@ -218,21 +243,26 @@ priv fn link(
     } else {
         let full = std.path.normalize(std.path.join(g.sources[k].dir, u.from))
         if std.path.is_abs(u.from) || !bm.pack.inside(g.sources[k].root, full) {
-            return refuse(mut g, k, u.at, .BadAsset, "\"${u.from}\" is outside the folder of the ${if k > 0 && g.sources[k].name.starts_with("lib:") { "library" } else { "scene" }}",
+            return refuse(mut g, k, u.at, .BadAsset, "\"${u.from}\" is outside the ${place_name(g.sources[k].name)}",
                 "keep packs below that folder, or put them in the library with bm lib add")
         }
         id = full.clone()
-        let shown = std.path.relative(std.path.normalize(g.sources[k].root), full)
-        got = Found {
-            name: if g.sources[k].name.starts_with("lib:") { "lib:$shown" } else { shown }, text: "", dir: folder_of(full), root: g.sources[k].root.clone(),
-        }
+        // A pack cannot reach above its own folder, and one of the library not above the library.
+        got = if g.sources[k].name.starts_with("lib:") {
+            Found { name: "lib:${std.path.relative(std.path.normalize(g.sources[k].root), full)}", text: "", dir: folder_of(full), root: g.sources[k].root.clone() }
+        } else { Found { name: std.path.relative(std.path.normalize(folder), full), text: "", dir: folder_of(full), root: folder_of(full) } }
     }
     if known.lookup(id) is .Some(i) { return i }
     if g.sources.len() == bm.pack.MAX_FILES {
         return refuse(mut g, k, u.at, .OutOfRange, "the scene uses more than ${bm.pack.MAX_FILES} files", "")
     }
     if !from_lib {
-        match (try std.sys.Fs.read(id)) {
+        let real = match reach(g.sources[k].root, id) ?? Reach.Missing {
+            .Path { path } => path,
+            .Missing => id.clone(),
+            .Outside => return refuse(mut g, k, u.at, .BadAsset, "a link takes \"${u.from}\" out of the ${place_name(g.sources[k].name)}", "put the file itself there"),
+        }
+        match (try std.sys.Fs.read(real)) {
             .Ok(bytes) => {
                 let text = std.text.from_utf8_slice(bytes) ?? ""
                 got.text = text.clone()
@@ -252,11 +282,18 @@ priv fn link(
     }
 }
 
-/// The bytes of an asset: a file, or a `data:` URI that holds them. Empty when it cannot be read.
-pub fn asset(path: str) -> Vec<u8> needs { std.sys.Fs } {
-    if !path.starts_with("data:") { return std.sys.Fs.read(path) ?? [] }
-    let at = path.find(";base64,") catch { std.NotFound { .. } => return [] }
-    std.enc.base64_decode_vec(std.bytes.of_str(path)[at + 8..], .Standard) ?? []
+/// The bytes of an asset, empty when it cannot be read. `.None` when a link takes it out of its folder.
+pub fn asset(f: bm.pack.File) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if f.path.starts_with("data:") {
+        let at = f.path.find(";base64,") catch { std.NotFound { .. } => return .Some([]) }
+        return .Some(std.enc.base64_decode_vec(std.bytes.of_str(f.path)[at + 8..], .Standard) ?? [])
+    }
+    if f.root.is_empty() { return .Some(std.sys.Fs.read(f.path) ?? []) }
+    match reach(f.root, f.path) ?? Reach.Missing {
+        .Path { path } => .Some(std.sys.Fs.read(path) ?? []),
+        .Missing => .Some([]),
+        .Outside => .None,
+    }
 }
 
 /// A scene, ready for the check, and where its parts came from.
@@ -305,18 +342,23 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs } {
     let .Some(scene) = o.scene else { return o }
     let list = scene.assets.clone()
     let folder = folder_of(path)
-    for a in list {
-        let from: Option<str> = if o.merged is .Some(m) { m.files.lookup(a.id) } else { .None }
-        let full = if from is .Some(f) { f.clone() } else if a.path.starts_with("data:") { a.path.clone() } else { std.path.join(folder, a.path) }
-        let got = asset(full)
+    for i in 0..list.len() {
+        let a = list[i]
+        // What the scene names itself can be anywhere.
+        let own = bm.pack.File { path: if a.path.starts_with("data:") { a.path.clone() } else { std.path.join(folder, a.path) }, root: "" }
+        let from: Option<bm.pack.File> = if o.merged is .Some(m) { m.files.lookup(a.id) } else { .None }
+        let .Some(got) = asset(from ?? own) else {
+            let x = bm.check.Note {
+                level: .Error, code: .BadAsset, path: "/assets/$i/path", message: "a link takes \"${a.path}\" out of the folder of its pack",
+                hint: "put the file itself there",
+            }
+            if o.merged is .Some(m) { m.trace(mut x) }
+            o.notes.push(x)
+            continue
+        }
         if got.is_empty() { continue }
-        if o.merged is .Some(m) && m.places.lookup(place_of(scene, a.id)) is .Some(p) && p.file.starts_with("lib:") { o.bytes += got.len() }
+        if o.merged is .Some(m) && m.places.lookup("/assets/$i") is .Some(p) && p.file.starts_with("lib:") { o.bytes += got.len() }
         o.files.files.insert(a.id.clone(), got)
     }
     o
-}
-
-priv fn place_of(s: bm.spec.Scene, id: str) -> str {
-    for i in 0..s.assets.len() { if s.assets[i].id == id { return "/assets/$i" } }
-    ""
 }

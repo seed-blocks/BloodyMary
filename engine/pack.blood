@@ -45,12 +45,15 @@ pub struct Use {
 /// Where a part of the merged scene was written.
 pub struct Place { file: str, at: str }
 
+/// A file to read, or a `data:` URI in its place. By its real path, it has to be below `root` when there is one.
+pub struct File { path: str, root: str }
+
 pub struct Merged {
     value: std.json.Value
     /// By JSON pointer into `value`, for all that is not at the same pointer of the scene file.
     places: Map<str, Place>
     /// The file of each asset that came from a pack, by asset id.
-    files: Map<str, str>
+    files: Map<str, File>
 }
 
 /// `under` is a pointer below the item, which came from `at` in file `source`.
@@ -536,17 +539,17 @@ priv fn Merged.mark(mut m: Merged, x: Item, here: str, sources: Vec<Source>) {
 }
 
 /// The file of an asset that a pack names. It cannot be outside the pack's own folder tree.
-priv fn locate(x: Item, s: Source, mut files: Map<str, str>, mut n: bm.check.Notes) {
+priv fn locate(x: Item, s: Source, mut files: Map<str, File>, mut n: bm.check.Notes) {
     let .Some(v) = x.body.get_view("path") else { return }
     let .Some(path) = v.as_str() else { return }
     if path.starts_with("data:") { return }
     let full = std.path.normalize(std.path.join(s.dir, path))
     if std.path.is_abs(path) || !inside(s.root, full) {
-        say(mut n, s.name, .BadAsset, "${x.at}/path", "\"$path\" is outside the folder of the ${if s.name.starts_with("lib:") { "library" } else { "scene" }}",
-            "a pack can only name files below that folder")
+        say(mut n, s.name, .BadAsset, "${x.at}/path", "\"$path\" is outside the ${if s.name.starts_with("lib:") { "library" } else { "folder of the pack" }}",
+            "a pack can only name files below its own folder")
         return
     }
-    files.insert(x.id.clone(), full)
+    files.insert(x.id.clone(), File { path: full, root: s.root.clone() })
 }
 
 /// Turns the pointer of a note into the file and pointer where that part was written.
@@ -572,7 +575,7 @@ pub struct Part {
     /// A pack that needs no other: what it extends is written out, and all that it names is in it.
     value: std.json.Value
     /// The place of each asset, by its id: a file, or the data itself.
-    files: Map<str, str>
+    files: Map<str, File>
 }
 
 /// What a pack is: the kind of its only item, not counting what that stands on, or `pack`.
@@ -623,7 +626,7 @@ priv fn part(sources: Vec<Source>, shelf: Shelf, move items: Vec<u64>, about: st
     let take = with_needs(shelf, move items)
     let d = Draft { keys: [], values: [] }
     if !about.is_empty() { d.set("about", .Str(about.clone())) }
-    let files: Map<str, str> = Map.new()
+    let files: Map<str, File> = Map.new()
     for kind in 0..KINDS.len() {
         let named = Draft { keys: [], values: [] }
         for i in 0..shelf.items.len() {
@@ -632,9 +635,9 @@ priv fn part(sources: Vec<Source>, shelf: Shelf, move items: Vec<u64>, about: st
             named.set(x.id, x.body.clone())
             if kind != ASSETS { continue }
             let path = text_of(x.body, "path")
-            if path.starts_with("data:") { files.insert(x.id.clone(), path) }
+            if path.starts_with("data:") { files.insert(x.id.clone(), File { path, root: "" }) }
             // The file at hand can name any other of its author's. A pack that it uses cannot.
-            else if x.source == 0 { files.insert(x.id.clone(), std.path.join(sources[0].dir, path)) }
+            else if x.source == 0 { files.insert(x.id.clone(), File { path: std.path.join(sources[0].dir, path), root: "" }) }
             else { locate(x, sources[x.source], mut files, mut n) }
         }
         if named.keys.is_empty() { continue }
