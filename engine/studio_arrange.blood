@@ -119,12 +119,9 @@ priv fn cut_in(mut c: bm.spec.Camera, from: Vec<str>, end: i64, mut trail: Trail
 /// Both sides of a pickup or gift. The copy's visibility key is on the screen clock.
 pub struct Pass { source: u64, held: u64, receiver: u64, action: u64, giver: i64 = -1, receive: str = "" }
 
-priv fn clock(a: bm.spec.Actor, t: i64) -> i64 {
-    let freezes: Vec<bm.model.Freeze> = []
-    for act in a.actions {
-        if act is .Freeze { start, duration, .. } { bm.model.freeze(mut freezes, start.to_f64(), duration.to_f64()) }
-    }
-    bm.model.own_time(bm.model.led(a.ahead.to_f64(), freezes), t.to_f64()).round().to_i64()
+priv fn clock(clocks: Vec<Vec<bm.model.Freeze>>, actor: u64, t: i64) -> i64 {
+    if actor >= clocks.len() { return t }
+    bm.model.own_time(clocks[actor], t.to_f64()).round().to_i64()
 }
 
 /// A cut under the closing hand still needs the actual size at contact, including keyed easing.
@@ -137,10 +134,10 @@ priv fn size_at(a: bm.spec.Actor, t: i64) -> f64 {
         track.opt(mut quiet, .Scale, 0, w, k.scale, .Scale, "", "scale")
     }
     if track.channels.is_empty() { return 1.0 }
-    bm.num.clamp(bm.channel.sample(track.channels[0], clock(a, t).to_f64()) ?? 1.0, 0.0, 1000.0)
+    bm.num.clamp(bm.channel.sample(track.channels[0], t.to_f64()) ?? 1.0, 0.0, 1000.0)
 }
 
-priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>) {
+priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.Freeze>>) {
     let sizes: Map<u64, f64> = Map.new()
     let ticks: Set<i64> = Set.new()
     let count: u64 = 0
@@ -152,7 +149,7 @@ priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>) {
         let receiver = s.actors[p.receiver]
         if p.giver >= 0 {
             // The receiver may have a different clock, or a duration written as a beat.
-            let now = clock(receiver, t)
+            let now = clock(clocks, p.receiver, t)
             let name = p.receive
             let slot = receiver.actions.find_index { x => x is .Reach { id, .. } && id is .Some(v) && v == name }
             if slot is .Some(i) && receiver.actions[i] is .Reach { duration, busy, at, hand, .. } {
@@ -163,7 +160,7 @@ priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>) {
         }
         let previous = sizes.lookup(p.source)
         let owner = if p.giver >= 0 { p.giver.to_u64() } else { p.source }
-        let scale = previous ?? size_at(s.actors[owner], t)
+        let scale = previous ?? size_at(s.actors[owner], clock(clocks, owner, t))
         sizes.insert(p.held, scale)
         let simple = previous.is_none() && count < 256 && (count + 1) * s.actors.len() <= 1000000 &&
             !(s.actors[p.source].attach is .Some(a) && a.transfer.is_some()) &&
@@ -180,7 +177,7 @@ priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>) {
 
 /// Finishes a scene that `expand` has written out, now that its ticks are numbers. Answers the way back from there, and
 /// what there is to say of it.
-pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> (Trail, Vec<bm.check.Note>) {
+pub fn arrange(mut s: bm.spec.Scene, e: Expanded, clocks: Vec<Vec<bm.model.Freeze>>) -> (Trail, Vec<bm.check.Note>) {
     let trail = e.trail.clone()
     let n = bm.check.Notes { items: [], errors: 0 }
     let left = e.left
@@ -201,7 +198,7 @@ pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> (Trail, Vec<bm.check.Note>)
         s.actors[i].keys = keys
         if own { trail.list(i, "keys", [marks[k].clone() for k in from]) }
     }
-    if !e.passes.is_empty() { passes(mut s, e.passes) }
+    if !e.passes.is_empty() { passes(mut s, e.passes, clocks) }
     if !e.shots.is_empty() && s.camera is .Some(c) {
         let own = c.clone()
         cut_in(mut own, e.shots, s.duration, mut trail, mut n)
