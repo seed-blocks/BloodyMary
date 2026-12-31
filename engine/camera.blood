@@ -25,25 +25,16 @@ pub fn distant(calm: View, shaken: View, depth: f64) -> View {
 
 // ---- shakes ----
 
-@overflow(wrap)
-priv fn cell(n: i64, seed: u32) -> f64 {
-    let x = n.to_u32() ^ seed
-    x = (x ^ (x >> 16)) * 0x45d9f3b
-    x = (x ^ (x >> 16)) * 0x45d9f3b
-    x = x ^ (x >> 16)
-    x.to_f64() / 2147483647.5 - 1.0
-}
-
-/// Smooth noise in -1 to 1 with one value per whole `t`.
-pub fn noise(t: f64, seed: u32) -> f64 {
-    let i = t.floor()
-    let n = i.to_i64()
-    let a = cell(n, seed)
-    a + (cell(n + 1, seed) - a) * bm.num.smooth(t - i)
-}
-
+/// Three layers of noise, each twice as fast as the one before and `r / 2` as strong (fractal Brownian motion).
 priv fn rough(a: f64, seed: u32, r: f64) -> f64 {
-    (noise(a, seed) + 0.5 * r * noise(2.17 * a, seed + 91)) / (1.0 + 0.5 * r)
+    let (sum, all, share, speed) = (0.0f64, 0.0f64, 1.0f64, 1.0f64)
+    for i in 0..3u32 {
+        sum += share * bm.chance.noise(a * speed, bm.chance.branch(seed, i))
+        all += share
+        share *= r / 2.0
+        speed *= 2.0
+    }
+    sum / all
 }
 
 /// 0 to 1 over a fade-in, and back over a fade-out. A fade of zero ticks is no fade.
@@ -64,23 +55,25 @@ pub fn shake(v: View, motions: Vec<bm.model.Motion>, fps: f64, t: f64) -> View {
         let env = m.strength * bm.num.smooth(fades(age, m.duration, m.fade_in, m.fade_out))
         let (nx, ny, nr, nz): (f64, f64, f64, f64) = match m.kind {
             .Impact => {
-                let k = std.f64.cos(bm.num.TAU * m.frequency * time) * std.f64.exp(-m.recovery * u) *
-                    (1.0 - bm.num.smooth(u))
-                (k * std.f64.cos(m.direction), k * std.f64.sin(m.direction), k, k)
+                // A damped swing along the direction. The roll follows a quarter of a swing later, and the
+                // zoom is one push that lets go.
+                let left = std.f64.exp(-m.recovery * u) * (1.0 - u) * (1.0 - u)
+                let a = bm.num.TAU * m.frequency * time
+                let k = left * std.f64.cos(a)
+                (k * std.f64.cos(m.direction), k * std.f64.sin(m.direction), left * std.f64.sin(a), left)
             }
-            .Pulse => {
-                let s = std.f64.sin(bm.num.PI * u)
-                (0.0, 0.0, 0.0, s * s)
-            }
+            // One beat: in over the first third, out over the rest.
+            .Pulse => (0.0, 0.0, 0.0, bm.num.min(bm.num.smooth(u * 3.0), bm.num.smooth((1.0 - u) * 1.5))),
             .Wobble => {
+                // A lying figure of eight, with the roll a little behind.
                 let a = bm.num.TAU * m.frequency * time + m.phase
-                let s = std.f64.sin(a)
-                (s, std.f64.sin(a + bm.num.PI / 2.0), s, s)
+                (std.f64.sin(a), std.f64.sin(2.0 * a), std.f64.sin(a - bm.num.PI / 4.0), std.f64.cos(a))
             }
             .Shake | .Handheld => {
                 let a = m.frequency * time + m.phase / bm.num.TAU
                 let r: f64 = m.roughness
-                (rough(a, m.seed, r), rough(a, m.seed + 17, r), rough(a, m.seed + 43, r), rough(a, m.seed + 71, r))
+                (rough(a, bm.chance.branch(m.seed, 0), r), rough(a, bm.chance.branch(m.seed, 1), r),
+                    rough(a, bm.chance.branch(m.seed, 2), r), rough(a, bm.chance.branch(m.seed, 3), r))
             }
         }
         dx += env * m.move_x * nx
@@ -88,7 +81,7 @@ pub fn shake(v: View, motions: Vec<bm.model.Motion>, fps: f64, t: f64) -> View {
         turn += env * m.roll * nr
         zoom += env * std.f64.ln(1.0 + m.zoom) * nz
     }
-    let span = v.span / std.f64.exp(bm.num.clamp(zoom, -8.0, 8.0))
+    let span = v.span / std.f64.exp(bm.num.clamp(zoom, -5.0, 5.0))
     let angle = v.angle + turn
     let (s, c) = (std.f64.sin(angle), std.f64.cos(angle))
     View { x: v.x + span * (c * dx - s * dy), y: v.y + span * (s * dx + c * dy), span, angle }
@@ -145,14 +138,16 @@ pub struct Step { x: f64, y: f64, z: f64 }
 @derive(Copy)
 priv struct Spring { x: f64, v: f64 }
 
+/// One tick of a critically damped spring, solved exactly for a target that rests during the tick.
+/// It trails a steady walk by `lag` ticks.
 priv fn Spring.toward(s: Spring, target: f64, lag: f64) -> Spring {
     // Under a hundredth of a tick a spring is a snap, and its terms would overflow.
     if lag < 0.01 { return Spring { x: target, v: 0.0 } }
     let w = 2.0 / lag
-    let k = 1.0 / (1.0 + w + 0.48 * w * w + 0.235 * w * w * w)
+    let left = std.f64.exp(-w)
     let c = s.x - target
     let q = s.v + w * c
-    Spring { x: target + (c + q) * k, v: (s.v - w * q) * k }
+    Spring { x: target + (c + q) * left, v: (s.v - w * q) * left }
 }
 
 /// Walks one follow from its first tick. `views` holds one entry per tick of it, and `subjects`
@@ -176,7 +171,7 @@ pub fn follow(p: bm.spec.Follow, subjects: Vec<Subject>, views: Vec<View>, w: f6
         let ly = bm.num.div_or(cos * dy - sin * dx, v.span, 0.0) - p.offset_y
         let z: f64 = 0.0
         if p.zoom_fit > 0.0 {
-            let room = bm.num.max(0.05, 1.0 - 2.0 * p.padding)
+            let room = 1.0 - 2.0 * p.padding
             let fit = bm.num.div_or(bm.num.max(seen.w / (w * room), seen.h / (h * room)), v.span, 1.0)
             let most = std.f64.ln(p.max_zoom)
             z = p.zoom_fit * bm.num.clamp(std.f64.ln(bm.num.max(0.000001, fit)), -most, most)
@@ -189,8 +184,7 @@ pub fn follow(p: bm.spec.Follow, subjects: Vec<Subject>, views: Vec<View>, w: f6
         sy = sy.toward(hold_y, lag)
         sz = sz.toward(z, lag)
         out.push(Step {
-            x: (sx.x * p.follow_x).to_f32().to_f64(), y: (sy.x * p.follow_y).to_f32().to_f64(),
-            z: sz.x.to_f32().to_f64(),
+            x: sx.x * p.follow_x, y: sy.x * p.follow_y, z: sz.x,
         })
     }
     out

@@ -46,13 +46,40 @@ pub fn wants_of(s: bm.spec.Scene) -> Vec<Want> {
     [want(l.id, l.text, l.voice ?? q.voice, q.engine ?? "", q.language ?? "") for l in s.lines]
 }
 
+/// The recordings that a scene holds itself. What cannot be heard is left out, and has a note when the scene is checked.
+pub fn held(v: std.json.Value) -> Takes {
+    let out = Takes.none()
+    let .Some(.List { items }) = v.get_view("takes") else { return out }
+    for i in 0..items.len() {
+        let .Ok(t) = move (try std.json.decode<bm.spec.Take>(items[i].encode())) else { continue }
+        out.seconds.insert(t.key.clone(), t.seconds)
+        let bytes = sound_of(t)
+        if (try bm.wav.read(bytes)) is .Ok(_) { out.files.insert(t.key.clone(), bytes) }
+    }
+    out
+}
+
+pub fn sound_of(t: bm.spec.Take) -> Vec<u8> { std.enc.base64_decode_vec(std.bytes.of_str(t.data), .Standard) ?? [] }
+
+/// What `held` reads back: all that is known of the recordings that `wants` names.
+pub fn Takes.keep(t: Takes, wants: Vec<Want>) -> Vec<bm.spec.Take> {
+    let (out, seen): (Vec<bm.spec.Take>, Set<str>) = ([], Set.new())
+    for w in wants {
+        let (seconds, measured) = t.length(w)
+        if !measured || !seen.insert(w.key.clone()) { continue }
+        let data = if t.files.lookup(w.key) is .Some(b) { std.enc.base64_str(b, .Standard) } else { "" }
+        out.push(bm.spec.Take { key: w.key.clone(), seconds, data })
+    }
+    out
+}
+
 /// Seconds that a line takes, and whether its recording was measured. Without one it is a guess by the letters.
 pub fn Takes.length(t: Takes, w: Want) -> (f64, bool) {
     if t.files.get_view(w.key) is .Some(b) {
-        if (try bm.wav.read(b.view_of())) is .Ok(wav) { return (wav.seconds(), true) }
+        if (try bm.wav.extent(b.view_of())) is .Ok((_, seconds)) { return (seconds, true) }
     }
     if t.seconds.lookup(w.key) is .Some(s) && s > 0.0 && s < 3600.0 { return (s, true) }
-    (bm.num.max(bm.speech.seconds(bm.speech.spell(w.text, .Talk)) + 0.25, 0.3), false)
+    (bm.num.max(bm.speech.seconds(bm.speech.spell(w.text, .Talk, w.language)) + 0.25, 0.3), false)
 }
 
 pub fn ticks(seconds: f64, fps: f64) -> i64 { std.num.max((seconds * fps - 0.000001).ceil().to_i64(), 1) }

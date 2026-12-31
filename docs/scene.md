@@ -10,7 +10,7 @@ bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
-bm pose scene.json --frames 0:240      # the same for each of these ticks, in one answer
+bm pose scene.json --frames 0:132      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -61,7 +61,7 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
   - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
 - **`view`** `front` or `side`. Somebody who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at us; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
 - **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
-- **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys and actions count from its own beginning; the names of moments and lines still mean what they say.
+- **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the film, and so are the names of moments and lines.
 - **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower` or `lantern` in the front hand.
 - **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
 - **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
@@ -186,12 +186,13 @@ bm lib search "walk robot"
 bm lib show humanoid             # bones, slots, colours and clips, without the art
 bm lib add hero.json             # keeps each rig, motion, path and asset as its own item
 bm lib add city.json --name city/street --about "A street at night"   # the file as one item
-bm lib rm hero@1 && bm lib gc
+bm lib rm hero@1 && bm lib gc    # by the name that `add` printed: that of the rig, not of the file
+bm lib fonts                     # the licence of the fonts that are part of bm
 ```
 
 `lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. `gc` removes nothing when it meets something among the items that it cannot read. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
 
-`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
+`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send. Each picture, sound and font is in it once: an asset with the content of another has `"path": "asset:ID"`, which you can write too. The recordings of its `lines` go into `takes`, so it sounds the same and keeps its timing in any folder, and `bm voice` does not make them again.
 
 ## Rigs
 
@@ -269,7 +270,7 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 ```
 
 - `_l` is the near side and `_r` the far one. `thigh` is the joint at the hip. `chest`, `head` (where the skull sits on the neck) and `fingers_l`, `fingers_r` (the tips) are found from the others when you leave them out.
-- The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": ["./ana_scene.json"]}`.
+- The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": [{"from": "./ana_scene.json", "rigs": ["ana"]}]}` takes the figure without its layer.
 - `height` is the size in the scene. `"faces": "left"` turns a figure that looks left, because rigs face right. `points` (100 to 20000, 1500 when left out) is about how many points the mesh gets: more bend more finely and draw more slowly.
 - `pictures` are up to 32 pictures of the same size, 268 million pixels with the first one, in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
 - For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
@@ -324,13 +325,13 @@ A `solid` stands around the start of its bone and turns with the bone's `yaw`, `
   "center": true, "delay": 1.5, "order": "center"}}
 ```
 
-`delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot.
+`delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot. Its trails, and a matte that hangs on the same actor, go along.
 
 `bm check` refuses a scene when its copies, dashes, mattes and liquids could add more than 3 million drawing steps to a frame, and names what adds the most. Copies multiply: those of a slot count in every copy of its actor, and in every echo.
 
 ### Mattes
 
-`"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own.
+`"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own, and the look of the scene leaves it unlit, so that no shadow or outline adds to it.
 
 ### Moving text
 
@@ -356,8 +357,8 @@ One key states only what changes. Each property has its own track, so a key that
 
 ```json
 {"t": 12, "ease": "inout", "x": 400, "pose": "crouch", "expression": "angry",
- "bones": {"arm_l": {"angle": -40}},
- "slots": {"mouth": {"attachment": "open"}},
+ "bones": {"upper_arm_l": {"angle": -40}},
+ "slots": {"mouth": {"attachment": "a"}},
  "ik": {"foot_l": {"x": 380, "y": 640, "rotation": 0}}}
 ```
 
@@ -605,7 +606,7 @@ An effect of the kind `liquid` lets drops, bodies and a surface run into each ot
 
 Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
 
-All but filters also take `time_scale` (0.1 to 4), `delay` (ticks to the first particle), `step` (1, 2 or 3: move on every tick, on twos or on threes), `unique` (copies with other ids or actors look different) and `prefill` (in full swing on the first tick; not for explosions). An `echo` takes `delay` of these: its trail starts that many ticks after `start`.
+All but filters also take `time_scale` (0.05 to 8), `delay` (ticks to the first particle), `step` (1 to 4: move on every tick, on twos, on threes or on fours), `unique` (copies with other ids or actors look different) and `prefill` (in full swing on the first tick; not for explosions). An `echo` takes `delay` of these: its trail starts that many ticks after `start`.
 
 | Effect | Pieces to switch, and counts |
 |---|---|
@@ -655,7 +656,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 "captions": true,
 "lines": [
   {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
-  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "cloned_mine", "volume": 1}
+  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
 ],
 "actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
 ```
@@ -682,7 +683,7 @@ A line with an `actor` moves its mouth. Without a recording, or for a track of y
 "say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
 ```
 
-A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. `style` is `talk`, `whisper`, `shout` or `sing`.
+A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. In English a text is read as it is spoken: `BM` and `API` by the names of their letters, `115` and `2027` as numbers, `%`, `$` and `&` as words, and the dot of `bloodymary.dev` as "dot". `STOP` stays a word; up to three capitals are letters unless they are a common word, such as `NOW`. With another `voice.language` every letter is a sound. `style` is `talk`, `whisper`, `shout` or `sing`.
 
 The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. A key of the actor for the slot goes before speech, until a key with `"@auto"`. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
 ## Changing a scene
@@ -704,7 +705,7 @@ All steps are done or none. The file is written only when the result passes the 
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
 | `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off |
-| `out_of_range` | a number outside its limits, or fields that do not fit together |
+| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. What several assets have in common counts once, by its content |
 | `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
 | `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
@@ -716,6 +717,8 @@ All steps are done or none. The file is written only when the result passes the 
 | `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks; the hint names the actor or effect that takes most |
 
 Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
+
+A command writes all its files or none. When it fails, the files that were there are as they were, and nothing is left beside them. Only `bm voice` keeps what it has, because a recording may have been paid for.
 
 ## Notes from `bm critique`
 
@@ -775,7 +778,7 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 | `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
 | `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |
 | `masked` | words, in a line or in any track that sounds like a voice, less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
-| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall, bounce or landing; a mouth that starts before or after its voice | move it by the ticks in the hint, or bind it to a beat |
+| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall, bounce or landing; a mouth that opens before or after its voice, or stays shut through a line. Closed lips before a line and in its pauses are no speech | move it by the ticks in the hint, or bind it to a beat |
 | `unheard` | a blow, an explosion, a bounce or most footfalls without any sound; a mouth that moves while nobody speaks | set `auto`, or add a sound there |
 
 `--strips DIR` writes up to 6 pictures of 12 consecutive frames, cut around the worst findings and the fastest moments. The report names each one with its ticks. **Look at them**: they show what a still for every second misses. The MCP tool `critique` takes `"full": true` and answers with the same JSON and the pictures themselves. For programs, `bm.critique.watch`, `bm.look` and `bm.listen` are the same judges as functions.
@@ -791,7 +794,7 @@ It misses faults, so a report without any does not replace a look at the strips.
 
 ## Rendering
 
-The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
+The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4, WebM and sounds that are not WAV need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
 
 Two marks help you judge motion from one still (`.png` or `.jpg`):
 

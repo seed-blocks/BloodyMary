@@ -311,3 +311,68 @@ test "a long name is not written out for every key" {
     ] { assert std.text.join(told(scene(text))?, "; ") == note }
     assert std.text.join(told(scene("\"beats\":{\"$sum\":0},\"actors\":[$man],\"shots\":[{\"type\":\"speed_lines\",\"on\":\"a\",\"start\":\"$sum\",\"duration\":60}]"))?, "; ") == ""
 }
+
+test "a flight starts from where the thing is when it starts, by whatever name" {
+    let at = "\"beats\":{\"launch\":10},\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0,\"x\":100},{\"t\":\"launch-4\",\"x\":120},{\"t\":60,\"x\":290}],\"flights\":[{\"start\":$$,\"to\":{\"x\":250},\"height\":50,\"duration\":20}]}]"
+    let .Some(named) = compiled(scene(at.replace("$$", "\"launch\"")))?.model else { assert false; return }
+    let .Some(plain) = compiled(scene(at.replace("$$", "10")))?.model else { assert false; return }
+    let (p, q) = (bm.eval.prepare(move named), bm.eval.prepare(move plain))
+    for t in 0..70u64 { assert tip(p, "b", t.to_f64()).dist(tip(q, "b", t.to_f64())) < 0.05 }
+    assert bm.num.abs(tip(p, "b", 10.0).x - 120.0) < 0.5
+}
+
+test "a hand that holds something leaves alone what the scene says of it at the start" {
+    for (keys, shows) in [
+        ("{\"t\":0,\"x\":100},{\"t\":0,\"hands\":{\"f\":\"open\"}}", "open"), ("{\"t\":0,\"x\":100},{\"t\":0,\"hands\":{\"b\":\"open\"}}", "grip"),
+        ("{\"t\":0,\"hands\":{\"b\":\"open\"}}", "grip"), ("{\"t\":0,\"x\":100},{\"t\":0,\"slots\":{\"fingers_l\":{\"attachment\":\"open\"}}}", "open"),
+    ] {
+        let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"holds\":\"sword\",\"keys\":[$keys]}]"))?
+        for n in c.notes { std.test.assert_eq("notes", "${n.path} ${n.message}", "") }
+        let .Some(m) = c.model else { assert false; return }
+        let rig = m.rigs[m.actors[0].rig.to_u64()]
+        let name = bm.act.below(m.actors[0], rig, .SlotName, rig.hands[0].to_u32(), 0.0, 0.0) ?? 0.0
+        std.test.assert_eq(keys, rig.names[name.to_u64()], shows)
+    }
+}
+
+test "a thrown thing is heard as it is seen to go, on a clock that is ahead" {
+    for (ahead, at) in [(0i64, 30i64), (12, 18), (40, -1)] {
+        let e = bm.studio.expand(std.json.Value.parse(scene("\"audio\":{\"auto\":true},\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"ahead\":$ahead,\"flights\":[{\"start\":30,\"to\":{\"x\":250},\"duration\":20}]}]"))?)
+        let .Some(s) = bm.beats.read_value(e.value)?.scene else { assert false; return }
+        let heard: i64 = -1
+        if s.audio is .Some(a) { for x in a.sounds { heard = x.start } }
+        assert heard == at
+    }
+}
+
+// The time is the test: each short flight once looked for every key of the long one among all of them.
+@timeout(ms: 60000)
+test "flights after a very long one are found in one walk through its keys" {
+    let short: Vec<str> = ["{\"start\":${200100 + 100 * i},\"to\":{\"x\":${100 + i}},\"duration\":20,\"bounces\":0}" for i in 0..12i64]
+    let c = compiled(scene("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"flights\":[{\"start\":0,\"to\":{\"x\":200},\"duration\":200000,\"bounces\":0},${std.text.join(short, ",")}]}]"))?
+    let .Some(m) = c.model else { assert false; return }
+    assert bm.act.below(m.actors[0], m.rigs[m.actors[0].rig.to_u64()], .X, 0, 201300.0, 0.0) == .Some(111.0)
+}
+
+test "what the scene says at the start counts, whatever its tick is called" {
+    let own = "{\"t\":\"begin\",\"x\":70,\"y\":90,\"scale\":0.3,\"flip_x\":false,\"gaze\":{},\"hands\":{\"f\":\"open\"}}"
+    for (who, first) in [("\"cast\":\"man\",\"facing\":\"left\",\"holds\":\"sword\"", "{\"t\":0},"), ("\"cast\":\"man\",\"facing\":\"left\",\"holds\":\"sword\"", ""), ("\"prop\":\"ball\"", "{\"t\":0},")] {
+        let person = ",\"gaze\":{},\"hands\":{\"f\":\"open\"}"
+        let mine = own.replace(person, if who.contains("prop") { "" } else { person })
+        let c = compiled(scene("\"beats\":{\"begin\":0},\"actors\":[{\"id\":\"a\",$who,\"keys\":[$first$mine]}]"))?
+        for n in c.notes { std.test.assert_eq("notes", "${n.path} ${n.message}", "") }
+        let .Some(m) = c.model else { assert false; return }
+        let rig = m.rigs[m.actors[0].rig.to_u64()]
+        let at: fn(bm.model.Model, bm.model.Prop) -> f64 = { m, p => bm.act.below(m.actors[0], m.rigs[m.actors[0].rig.to_u64()], p, 0, 0.0, 0.0) ?? 0.0 }
+        assert at(m, .X) == 70.0 && at(m, .Y) == 90.0 && at(m, .Scale) == 0.3 && at(m, .FlipX) == 0.0
+        if rig.hands[0] >= 0 { assert rig.names[(bm.act.below(m.actors[0], rig, .SlotName, rig.hands[0].to_u32(), 0.0, 0.0) ?? 0.0).to_u64()] == "open" }
+    }
+}
+
+test "a moment is worked out from the place that the scene gives, not from a made one" {
+    let at = "\"beats\":{\"begin\":0},\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"size\":100,\"keys\":[{\"t\":0},{\"t\":$$,\"x\":20}],\"actions\":[{\"type\":\"move\",\"id\":\"go\",\"to\":300}]}],\"effects\":[{\"id\":\"e\",\"start\":\"go.end\",\"duration\":5,\"target\":{\"x\":9,\"y\":9},\"layer\":\"stage\",\"kind\":{\"type\":\"smoke\"}}]"
+    let .Some(named) = compiled(scene(at.replace("$$", "\"begin\"")))?.model else { assert false; return }
+    let .Some(plain) = compiled(scene(at.replace("$$", "0")))?.model else { assert false; return }
+    assert named.effects[0].start == plain.effects[0].start
+    for x in named.moments { if x.name == "go.end" { assert x.tick.to_f64() == 0.0 + named.effects[0].start } }
+}

@@ -69,4 +69,6 @@ blood build bmcli.main --release -o bm
 
 ## Licence
 
-Modified MIT. BloodyMary was inspired by StykAnimate. The fonts in `examples/` and `skills/` have their own licences beside them.
+Modified MIT. BloodyMary was inspired by StykAnimate.
+
+Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.

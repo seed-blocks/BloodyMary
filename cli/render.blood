@@ -209,21 +209,19 @@ priv fn animate(
         _ => {
             let mp4 = f is .Mp4
             let quality: Option<u32> = if a.quality is .Some(q) { .Some(q.to_u32()) } else { .None }
-            let audio: Option<str> = if a.mute { .None } else { bmcli.sound.stage(p, a.out, from, to)? }
+            let sound: Option<Vec<u8>> = if a.mute { .None } else { bmcli.sound.stage(p, from, to) }
             let job = bmcli.video.Job {
                 container: if mp4 { .Mp4 } else { .Webm }, width: if mp4 { w + w % 2 } else { w },
-                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality, audio: audio.clone(),
+                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality,
             }
-            let done = provide { bmcli.video.Encoder.Ffmpeg } {
-                try bmcli.video.export(job, to - from, { i, mut buffer =>
+            provide { bmcli.video.Encoder.Ffmpeg } {
+                bmcli.video.export(job, sound, to - from, { i, mut buffer =>
                     if mp4 {
                         c.take(p, i, mut pixels)
                         let _ = bmcli.video.matte_even(pixels, w, h, mut buffer)
                     } else { c.take(p, i, mut buffer) }
-                })
+                })?
             }
-            if audio is .Some(path) { let _ = try std.sys.Fs.remove(path) }
-            if done is .Err(e) { fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message.clone()) }
         }
     }
 }
@@ -308,19 +306,21 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
     }
     let n = if many { to - from } else { 1 }
     let crew = hire(j.p, w, h, a.jobs, from, n, n)?
-    let done: u64 = 0
-    while done < n {
-        let ready = std.num.min(crew.cameras.len(), n - done)
-        let cells = crew.cameras.slice_mut(0, ready)
-        let first = from + done
-        std.tasks.par_for_chunks_mut(mut cells, 1, { i, mut cell =>
-            // An encoder that refuses leaves nothing, which `encoded` reports below.
-            cell[0].1 = (try still(mut cell[0].0, j.p, j.marks, f, first + i, w, h)).ok() ?? []
-        })
-        for i in 0..ready {
-            let bytes = std.mem.replace(mut crew.cameras[i].1, [])
-            bmcli.command.write(numbered(a.out, first + i), encoded(if bytes.is_empty() { .None } else { .Some(move bytes) })?)?
+    bmcli.publish.all({ mut files =>
+        let done: u64 = 0
+        while done < n {
+            let ready = std.num.min(crew.cameras.len(), n - done)
+            let cells = crew.cameras.slice_mut(0, ready)
+            let first = from + done
+            std.tasks.par_for_chunks_mut(mut cells, 1, { i, mut cell =>
+                // An encoder that refuses leaves nothing, which `encoded` reports below.
+                cell[0].1 = (try still(mut cell[0].0, j.p, j.marks, f, first + i, w, h)).ok() ?? []
+            })
+            for i in 0..ready {
+                let bytes = std.mem.replace(mut crew.cameras[i].1, [])
+                files.put(numbered(a.out, first + i), encoded(if bytes.is_empty() { .None } else { .Some(move bytes) })?)?
+            }
+            done += ready
         }
-        done += ready
-    }
+    })?
 }

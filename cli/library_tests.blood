@@ -356,3 +356,141 @@ test "a sound comes from the library as a picture does, and only a sound that ca
         assert (try add("/work/bell.json", .None)).is_err()
     }
 }
+
+test "a file that many assets name is read once, also from a pack and through a link, and a bundle has it for each" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bm-once")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.write("$root/p.png", picture(77))?
+        std.sys.Fs.symlink("p.png", "$root/q.png")?
+        std.sys.Fs.write("$root/cat.json", std.bytes.of_str(rig("cat", "p.png")))?
+        let list = std.text.join(["{\"id\":\"a$i\",\"type\":\"image\",\"path\":\"${["p.png", "./p.png", "q.png"][i % 3]}\"}" for i in 0..60u64], ",")
+        std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"assets\":[$list],${using("\"./cat.json\"", "cat")[1..]}"))?
+        let o = bmcli.library.open("$root/s.json", .None)?
+        assert o.files.files.len() == 1 && o.files.same.len() == 60
+        let .Some(m) = move bmcli.command.checked(o).model else { assert false; return }
+        assert m.images.len() == 1
+        bmcli.shelf.bundle(bmcli.Bundle { scene: "$root/s.json", out: "$root/whole.json", json: false, lib: .None })?
+        std.sys.Fs.remove("$root/p.png")?
+        assert bmcli.command.checked(bmcli.library.open("$root/whole.json", .None)?).model.is_some()
+    }
+}
+
+test "files and sounds past the budget are refused before they are read, and an endless one is not read" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bm-room")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = dir.join("a.wav")?
+        std.sys.Fs.write(path, bm.wav.write(bm.wav.Stereo.new(48000), 48000, 0, 48000))?
+        let at = bm.pack.File { path: path.clone(), root: "" }
+        let r = bmcli.library.Reader { most: 288000 }
+        assert r.raw("a", at, "sound") is .Large { .. }
+        let s = bmcli.library.Reader { budget: bm.check.Budget { samples: 95999 } }
+        if move s.raw("a", at, "sound") is .Bytes { bytes } { assert s.sound(path, move bytes) is .Large { .. } } else { assert false }
+        assert s.raw("b", at, "sound") is .Same { .. }
+        if move s.raw("z", bm.pack.File { path: "/dev/zero", root: "" }, "") is .Bytes { bytes } { assert bytes.is_empty() } else { assert false }
+        // What is no WAV is converted for as long as there is room, and a little more.
+        let .Some(program) = std.sys.which("ffmpeg", .BinaryOnly) else { return }
+        let cmd = std.sys.command(program)
+        for a in ["-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=8000:cl=mono", "-t", "600", dir.join("long.flac")?] { std.sys.arg(mut cmd, a) }
+        let _ = std.sys.run_bytes(cmd, 4096)?
+        let long = dir.join("long.flac")?
+        let wav = bmcli.sound.as_wav(long, std.sys.Fs.read(long)?, 960000)
+        assert bm.wav.extent(wav)?.1 < 13.0 && bm.wav.extent(wav)?.0 > 960000
+    }
+}
+
+test "every asset of a file that is too large says so at its place" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let dir = std.r#test.TempDir.with_prefix("bm-large")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        // A sparse file, which takes no room on the disk.
+        let fd = std.sys.Fs.open("$root/big.wav", .Truncate)?
+        let grown = try std.sys.Fs.truncate(fd, 1073741825)
+        std.sys.Fs.close(move fd)?
+        assert grown is .Ok(_)
+        std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":2,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"a\",\"type\":\"audio\",\"path\":\"big.wav\"},{\"id\":\"b\",\"type\":\"audio\",\"path\":\"big.wav\"}]}"))?
+        let c = bmcli.command.checked(bmcli.library.open("$root/s.json", .None)?)
+        assert [(x.code, x.path.clone()) for x in c.notes if x.level is .Error] == [(.OutOfRange, "/assets/0/path"), (.OutOfRange, "/assets/1/path")]
+    }
+}
+
+/// A sound of `n` samples of 8 bits. `mark` makes it one of its own.
+fn beep(n: u64, mark: u8) -> Vec<u8> {
+    let out = b"RIFF\x00\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\xbb\x00\x00\x80\xbb\x00\x00\x01\x00\x08\x00data".to_vec()
+    for k in 0..4u64 { out.push((n >> (k * 8) & 255).to_u8()) }
+    for i in 0..n { out.push(if i % 100 < 50 { mark } else { 128 }) }
+    out
+}
+
+fn inline(bytes: Vec<u8>, kind: str) -> str { "data:$kind;base64,${std.enc.base64_str(bytes, .Standard)}" }
+
+test "what passes the check passes it as a bundle too, with the same pictures and mix, and holds each content once" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("bm-whole")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        std.sys.Fs.make_dir_all("$root/away")?
+        std.sys.Fs.write("$root/p.png", picture(77))?
+        std.sys.Fs.write("$root/copy.png", picture(77))?
+        std.sys.Fs.write("$root/long.wav", beep(6000000, 255))?
+        std.sys.Fs.write("$root/short.wav", beep(9000, 1))?
+        std.sys.Fs.write("$root/cat.json", std.bytes.of_str(rig("cat", "p.png")))?
+        // Written out for each, the long sound would be over an hour of stereo.
+        let list: Vec<str> = ["{\"id\":\"s$i\",\"type\":\"audio\",\"path\":\"long.wav\"}" for i in 0..61u64]
+        for (id, kind, path) in [("t", "audio", "short.wav"), ("u", "audio", inline(beep(9000, 1), "audio/wav")), ("v", "audio", "asset:t"),
+            ("p", "image", "p.png"), ("q", "image", "copy.png"), ("r", "image", inline(picture(77), "image/png")), ("o", "image", inline(picture(9), "image/png")), ("n", "image", "asset:o")] {
+            list.push("{\"id\":\"$id\",\"type\":\"$kind\",\"path\":\"$path\"}")
+        }
+        let tracks = "\"audio\":{\"tracks\":[{\"id\":\"1\",\"asset\":\"s60\"},{\"id\":\"2\",\"asset\":\"v\",\"start\":3},{\"id\":\"3\",\"asset\":\"u\",\"start\":9}]}"
+        std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"assets\":[${std.text.join(list, ",")}],$tracks,${using("\"./cat.json\"", "cat")[1..]}"))?
+        let was = bmcli.command.checked(bmcli.library.open("$root/s.json", .None)?)
+        for x in was.notes { let _ = dbg("${x.path} ${x.message}") }
+        let .Some(a) = move was.model else { assert false; return }
+        bmcli.shelf.bundle(bmcli.Bundle { scene: "$root/s.json", out: "$root/away/whole.json", json: false, lib: .None })?
+        for f in ["p.png", "copy.png", "long.wav", "short.wav", "cat.json"] { std.sys.Fs.remove("$root/$f")? }
+        // The long sound once, in base64, and little else.
+        assert std.sys.Fs.stat("$root/away/whole.json")?.len < 8100000
+        // As a scene, as a bundle of a bundle, and as a pack that puts a word before every name.
+        bmcli.shelf.bundle(bmcli.Bundle { scene: "$root/away/whole.json", out: "$root/away/again.json", json: false, lib: .None })?
+        for name in ["whole", "again"] {
+            let now = bmcli.command.checked(bmcli.library.open("$root/away/$name.json", .None)?)
+            for x in now.notes { let _ = dbg("${x.path} ${x.message}") }
+            let .Some(b) = move now.model else { assert false; return }
+            assert b.images.len() == 2 && [i.pixels.clone() for i in a.images] == [i.pixels.clone() for i in b.images]
+            assert bm.mix.tracks(a).l == bm.mix.tracks(b).l && bm.loudness.peak(bm.mix.tracks(b)) > 0.1
+        }
+        let pack = "{\"use\":[{\"from\":\"./whole.json\",\"assets\":[\"n\",\"v\"],\"as\":\"my_\"}],\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"audio\":{\"tracks\":[{\"id\":\"t\",\"asset\":\"my_v\"}]}}"
+        std.sys.Fs.write("$root/away/user.json", std.bytes.of_str(pack))?
+        let c = bmcli.command.checked(bmcli.library.open("$root/away/user.json", .None)?)
+        assert [x.message.clone() for x in c.notes if x.level is .Error].is_empty()
+        // The library keeps a shared content shared.
+        bmcli.shelf.add(bmcli.LibAdd { file: "$root/away/whole.json", name: .Some("all"), about: .None, json: false, lib: .Some("$root/lib"), global: false })?
+        assert std.sys.Fs.list("$root/lib/blobs")?.len() == 4
+    }
+}
+
+test "an asset that leads nowhere, or to another kind, is told of" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
+        let p = inline(picture(3), "image/png")
+        put("/work/s.json", "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":2,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"far\",\"type\":\"image\",\"path\":\"asset:way\"},{\"id\":\"ear\",\"type\":\"audio\",\"path\":\"asset:pic\"},{\"id\":\"way\",\"type\":\"image\",\"path\":\"asset:pic\"},{\"id\":\"lost\",\"type\":\"image\",\"path\":\"asset:pik\"},{\"id\":\"pic\",\"type\":\"image\",\"path\":\"$p\"}]}")?
+        let c = check("/work/s.json")?
+        assert [(x.code, x.path.clone()) for x in c.notes if x.level is .Error] == [(.OutOfRange, "/assets/0/path"), (.OutOfRange, "/assets/1/path"), (.UnknownRef, "/assets/3/path")]
+    }
+}
+
+test "data that several assets hold counts once, whatever it is called" {
+    provide { std.sys.Host } {
+        let r = bmcli.library.Reader { most: 5000, budget: bm.check.Budget { samples: 4000 } }
+        let first = r.raw("a", bm.pack.File { path: inline(beep(4000, 9), "audio/wav"), root: "" }, "sound")
+        if move first is .Bytes { bytes } { assert r.sound("a", move bytes) is .Bytes { .. } } else { assert false }
+        for (id, kind) in [("b", "audio/wav"), ("c", "application/octet-stream")] {
+            if r.raw(id, bm.pack.File { path: inline(beep(4000, 9), kind), root: "" }, "sound") is .Same { id: k } { assert k == "a" } else { assert false }
+        }
+        assert r.raw("d", bm.pack.File { path: inline(beep(4000, 8), "audio/wav"), root: "" }, "sound") is .Large { .. }
+        assert r.raw("p", bm.pack.File { path: inline(picture(5), "image/png"), root: "" }, "") is .Bytes { .. }
+        assert r.raw("q", bm.pack.File { path: inline(picture(5), "image/x"), root: "" }, "") is .Same { .. }
+    }
+}
