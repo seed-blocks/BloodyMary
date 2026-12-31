@@ -10,6 +10,8 @@ pub struct RigData {
     boxes: Vec<bm.camera.Box>
     /// Controllers with the ones nearest the root first.
     iks: Vec<u32>
+    /// What to place after the springs, in order.
+    sweep: Vec<bm.spring.Act>
 }
 
 pub struct Prepared {
@@ -148,14 +150,14 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     let rigs: Vec<RigData> = []
     for r in m.rigs {
         let held = bm.pose.held(r)
-        let free = bm.pose.Held { lock: Vec.filled(r.bones.len(), -1), connector: Vec.filled(r.bones.len(), -1) }
+        let free = bm.pose.Held { lock: Vec.filled(r.bones.len(), -1), connector: Vec.filled(r.bones.len(), -1), hangs: [] }
         let rest: Vec<bm.pose.Frame> = []
         let values: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(b) for b in r.bones]
         bm.pose.forward(r, free, values, svg.tf_identity(), mut rest)
         let boxes: Vec<bm.camera.Box> = [part_box(p.attachment) for p in r.parts]
         let iks: Vec<u32> = [i.to_u32() for i in 0..r.iks.len()]
         iks.sort_by { a, b => r.iks[a.to_u64()].chain[0].cmp(r.iks[b.to_u64()].chain[0]) }
-        rigs.push(RigData { held, rest, boxes, iks })
+        rigs.push(RigData { sweep: bm.spring.sweep(r, held), held, rest, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
     let p = Prepared { model: m, rigs, paths, follows: [], tracks: [], holds: [], framed: [] }
@@ -736,9 +738,30 @@ priv fn swing(
     let turns: Vec<f64> = []
     let leapt = w.on && leaps(p.model, index, t)
     let far = (p.model.width + p.model.height).to_f64() / 4.0
-    for i in 0..rig.springs.len() {
+    if !w.on && p.tracks.is_empty() { return }
+    for act in p.rigs[p.model.actors[index].rig.to_u64()].sweep {
+        let i: u64 = 0
+        match act {
+            .Spring { index: k } => { i = k.to_u64() }
+            .Connector { index: k } => {
+                let c = rig.connectors[k.to_u64()]
+                let f = bm.pose.spanned(c, frames)
+                frames[c.bone.to_u64()] = f
+                continue
+            }
+            .Bone { index: k } => {
+                let f = bm.pose.place(rig, held, values, world, k.to_u64(), frames)
+                frames[k.to_u64()] = f
+                continue
+            }
+        }
         let s = rig.springs[i]
         if w.on {
+            // The keyed pose of the chain from where its root is now.
+            for b in s.chain {
+                let f = bm.pose.place(rig, held, values, world, b.to_u64(), frames)
+                frames[b.to_u64()] = f
+            }
             let k = bm.spring.keyed(rig, s, world, basis, frames, shown, leapt, far)
             let push = Vec.filled(s.chain.len(), bm.num.vec2(0.0, 0.0))
             if p.model.wind is .Some(air) {
@@ -749,13 +772,10 @@ priv fn swing(
             w.chains[index][i].turns(mut turns)
             w.tracks[index][i].add(turns, cut)
         } else {
-            if p.tracks.is_empty() { return }
             p.tracks[index][i].at(t, mut turns)
         }
         bm.spring.apply(rig, held, s, turns, world, basis, mut values, mut frames)
         if w.on && s.limited { w.chains[index][i].obey(rig, s, world, frames) }
-        // A connector may end on the chain.
-        bm.pose.connect(rig, held, values, world, mut frames)
     }
 }
 

@@ -100,7 +100,7 @@ One key states only what changes. Each property has its own track, so a key that
 
 ### Which value wins
 
-1. **Numbers:** the rest value, then each `play` entry in order, then the actor's own key, then the expression's offsets, then IK, then locks and connectors.
+1. **Numbers:** the rest value, then each `play` entry in order, then the actor's own key, then the expression's offsets, then IK, then locks and connectors, then springs.
 2. **A slot's attachment:** its own key, then the expression, then a matching `view`, then its default. `""` shows nothing, and `"@auto"` gives the slot back to the later rules.
 3. **A part:** the actor's `skins` from last to first, then `default`.
 
@@ -118,6 +118,42 @@ One key states only what changes. Each property has its own track, so a key that
 ## Feet that do not slide
 
 Key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 5.5 pixels a tick. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
+
+### Contacts
+
+A contact pins the end of an IK chain to a place for a while, whatever the keys say. It goes on the actor:
+
+```json
+"contacts": [{"ik": "foot_l", "start": 10, "duration": 40,
+              "target": {"actor": "titan", "bone": "forearm", "x": -20, "y": -5}}]
+```
+
+- The place moves with the other actor's `bone` or `point`. `x, y` run along and across it and scale with that actor. Without an `actor` they are a place on the canvas.
+- Without a `target`, the end stays where it is on the canvas at `start`. Use that to plant a foot.
+- `fade_in` and `fade_out` are 2 ticks. `fade_in` counts only with a `target`. `"rotation": false` lets the chain's `foot` turn freely; otherwise it keeps the turn it had at `start`, counted from the target.
+- A place out of reach is not held. `bm pose` shows the gap as the chain's `error`.
+
+## Hair, cloth and ropes
+
+A spring lets a chain of bones follow through by itself, so it needs no keys. It goes on the rig, with the bones from root to tip:
+
+```json
+"springs": [{"id": "scarf", "bones": ["scarf_1", "scarf_2", "scarf_3"], "stiffness": 0.15, "ground": 640}]
+```
+
+- `stiffness` pulls back to the keyed pose. Keep the default 0.3 for hair, use 0.15 to 0.2 for a scarf and 0 for a rope. At 1 the chain is rigid. At 0.1 and below, a short chain hangs almost straight down whatever its pose.
+- `bend` (0.5) keeps each link at its keyed angle to the one before. `drag` (0.06) is the share of its speed that the chain loses in a tick.
+- `gravity` (0.25) is in canvas pixels per square tick and does not grow with the actor. `ground` is a canvas `y` that the bones cannot pass; leave room for the width of the art.
+- A chain starts at rest. Only long ones do not: 64 links keyed sideways at a stiffness of 0.1 or less still move after tick 0.
+- A cut carries the chain along instead of whipping it: a `hold` key or a first key that moves the actor, a flip, a hidden actor, or a move too far for one tick.
+
+`wind` goes on the scene and blows on every spring, in the units of `gravity`:
+
+```json
+"wind": {"x": -0.35, "gust": 0.6, "keys": [{"t": 48, "x": -0.35}, {"t": 72, "x": 0.5, "ease": "inout"}]}
+```
+
+`gust` (0.3) makes it swell and sends ripples from root to tip; 0 is steady. Another `seed` gives other gusts. A spring's own `wind`, 0 to 4, is its share.
 
 ## Camera and effects
 
@@ -151,11 +187,12 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | Code | Meaning |
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one |
-| `duplicate_id`, `cycle` | a name used twice; something that hangs on itself |
+| `duplicate_id`, `cycle` | a name used twice; something that hangs on itself, or holds what moves with it |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
 | `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
 | `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
+| `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves |
 | `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
 | `empty_scene` | a warning: there is nothing to see |
