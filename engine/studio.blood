@@ -3,8 +3,8 @@
 /// so that nothing after this knows of them and every number of theirs can also be written by hand.
 namespace bm.studio
 
-/// The scene written out. `ahead` layers of a place lie before those of the scene.
-pub struct Expanded { value: std.json.Value, ahead: u64, notes: bm.check.Notes }
+/// The scene written out, and the way back to where each part of it was said.
+pub struct Expanded { value: std.json.Value, trail: Trail, notes: bm.check.Notes }
 
 /// Whether the text of a scene may have anything to write out; `short` knows.
 pub fn wanted(text: str) -> bool {
@@ -97,6 +97,8 @@ pub struct Stage {
     closer: bool = false
     /// Bytes of JSON that may still be made.
     left: f64 = MAX_MADE
+    trail: Trail
+    from: Sources = Sources {}
     notes: bm.check.Notes
 }
 
@@ -126,11 +128,11 @@ pub fn Stage.ticks(s: Stage, n: f64) -> i64 { std.num.max(1i64, (n * s.fps / 24.
 pub fn expand(v: std.json.Value) -> Expanded {
     let found = bm.check.Notes { items: [], errors: 0 }
     inspect(v, mut found)
-    if found.errors > 0 { return Expanded { value: v.clone(), ahead: 0, notes: found } }
+    if found.errors > 0 { return Expanded { value: v.clone(), trail: Trail.none(), notes: found } }
     let canvas = field(v, "canvas")
     let s = Stage {
         width: num_of(canvas, "width", 1280.0), height: num_of(canvas, "height", 720.0), fps: num_of(canvas, "fps", 24.0), duration: field(v, "duration").as_i64() ?? 240, ground: 0.0,
-        rigs: [], behind: [], before: [], actors: [], effects: [], shots: [], motion: [], sounds: [], notes: found,
+        rigs: [], behind: [], before: [], actors: [], effects: [], shots: [], motion: [], sounds: [], trail: Trail.none(), notes: found,
     }
     s.ground = s.height * 0.84
     for a in list_of(v, "assets") { if s.font.is_empty() && text_of(a, "type") == "font" { s.font = text_of(a, "id") } }
@@ -138,11 +140,13 @@ pub fn expand(v: std.json.Value) -> Expanded {
     out = with_look(out, "look")
     s.style = text_of(field(out, "look"), "style", "none")
     let place = field(v, "place")
-    if !place.is_null() { set_place(mut s, place); out = without(out, "place") }
+    if !place.is_null() { set_place(mut s, place); s.stamp("/place"); out = without(out, "place") }
     // Words and numbers have a font of the library where the scene brings none.
     if s.font.is_empty() && (!list_of(v, "words").is_empty() || !field(v, "chart").is_null() || !field(v, "captions").is_null()) {
         s.font = "lib_round"
         let files = list_of(out, "assets")
+        let asks = if !list_of(v, "words").is_empty() { "/words" } else if !field(v, "chart").is_null() { "/chart" } else { "/captions" }
+        for i in 0..bm.fonts.NAMES.len() { s.trail.made("/assets/${files.len() + i}", asks) }
         for name in bm.fonts.NAMES { files.push(json("{'id':'lib_$name','type':'font','path':'lib:$name'}")) }
         out = with(out, "assets", list_from(files))
     }
@@ -163,23 +167,35 @@ pub fn expand(v: std.json.Value) -> Expanded {
         actors[i] = somebody(mut s, actors[i], i, k, count, !place.is_null())
     }
     let words = list_of(v, "words")
-    for i in 0..words.len() { set_words(mut s, words[i], "/words/$i") }
+    for i in 0..words.len() { set_words(mut s, words[i], "/words/$i"); s.stamp("/words/$i") }
     out = without(out, "words")
     let chart = field(v, "chart")
-    if !chart.is_null() { set_chart(mut s, chart); out = without(out, "chart") }
+    if !chart.is_null() { set_chart(mut s, chart); s.stamp("/chart"); out = without(out, "chart") }
     let fight = field(v, "fight")
     if !fight.is_null() && s.notes.errors == 0 { set_fight(mut s, fight, mut actors); out = without(out, "fight") }
     let shots = list_of(v, "shots")
-    for i in 0..shots.len() { set_shot(mut s, shots[i], i, "/shots/$i", mut actors) }
+    for i in 0..shots.len() { set_shot(mut s, shots[i], i, "/shots/$i", mut actors); s.stamp("/shots/$i") }
     out = without(out, "shots")
-    let ahead = s.behind.len()
+    let staged = false
     let named = layers.any({ l => text_of(l, "id") == "stage" })
     // Whoever has no layer stands on it, and so does what a shot adds.
     let asked = !place.is_null() || actors.any({ a => text_of(a, "layer") == "stage" }) || s.effects.any({ x => x.contains("'layer':'stage'") })
-    if !named && asked { layers.insert(0, json("{'id':'stage'}")) ?? (); ahead += 1 }
+    if !named && asked { layers.insert(0, json("{'id':'stage'}")) ?? (); staged = true }
+    let ahead = s.behind.len() + (if staged { 1 } else { 0 })
+    s.trail.add("/layers", 0, s.from.behind)
+    if staged { s.trail.made("/layers/${ahead - 1}", if place.is_null() { "/actors" } else { "/place" }) }
+    let own = list_of(v, "layers").len()
+    for i in 0..own { s.trail.moved("/layers/${ahead + i}", "/layers/$i") }
+    s.trail.add("/layers", ahead + own, s.from.before)
+    s.trail.add("/rigs", list_of(v, "rigs").len(), s.from.rigs)
+    s.trail.add("/actors", actors.len(), s.from.actors)
+    s.trail.add("/effects", list_of(v, "effects").len(), s.from.effects)
+    s.trail.add("/camera/shots", list_of(field(v, "camera"), "shots").len(), s.from.shots)
+    s.trail.add("/camera/motion", list_of(field(v, "camera"), "motion").len(), s.from.motion)
+    s.trail.add("/audio/sounds", list_of(field(v, "audio"), "sounds").len(), s.from.sounds)
     { for i in 0..s.behind.len() { layers.insert(i, json(s.behind[i])) ?? () }; for x in s.before { layers.push(json(x)) } }
     // What was made up to a fault is of no use.
-    if s.notes.errors > 0 { return Expanded { value: v.clone(), ahead: 0, notes: s.notes } }
+    if s.notes.errors > 0 { return Expanded { value: v.clone(), trail: Trail.none(), notes: s.notes } }
     if !s.shots.is_empty() || !s.motion.is_empty() {
         let c = field(out, "camera")
         if c.is_null() { c = json("{}") }
@@ -209,7 +225,7 @@ pub fn expand(v: std.json.Value) -> Expanded {
         out = with(out, "look", base)
     }
     if !s.light.is_empty() && field(v, "light").is_null() { out = with(out, "light", json(s.light)) }
-    Expanded { value: out, ahead, notes: s.notes }
+    Expanded { value: out, trail: s.trail, notes: s.notes }
 }
 
 /// Puts the shots in the order of time, once their ticks are known. Of two that start together, the one written last stays.
@@ -361,10 +377,12 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
             }
         }
         out = with(without(out, "cast"), "rig", .Str(name))
+        s.stamp("/actors/$index/cast")
+        s.trail.made("/actors/$index/rig", "/actors/$index/cast")
     }
     let sized = !field(a, "size").is_null()
     if cast.is_null() && !sized && field(a, "facing").is_null() && field(a, "view").is_null() && !(placed && field(a, "layer").is_null()) { return out }
-    if field(a, "layer").is_null() { out = with(out, "layer", .Str("stage")) }
+    if field(a, "layer").is_null() { out = with(out, "layer", .Str("stage")); s.trail.made("/actors/$index/layer", "/actors/$index") }
     if tall <= 0.0 { tall = 300.0 }
     if field(a, "attach").is_null() && (!cast.is_null() || sized || !field(a, "facing").is_null()) {
         let keys = list_of(out, "keys")
@@ -382,7 +400,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
         if who_is.front && field(k, "gaze").is_null() { k = with(k, "gaze", json("{'camera':true}")) }
         if field(k, "x").is_null() { k = with(k, "x", .from_f64((s.width * nth.to_f64() / (count.to_f64() + 1.0)).round())) }
         if field(k, "y").is_null() { k = with(k, "y", .from_f64(s.ground.round())) }
-        if field(k, "scale").is_null() { k = with(k, "scale", .from_f64((size / tall * 1000.0).round() / 1000.0)) }
+        if field(k, "scale").is_null() { s.trail.made("/actors/$index/keys/0/scale", if sized { "/actors/$index/size" } else { "/actors/$index" }); k = with(k, "scale", .from_f64((size / tall * 1000.0).round() / 1000.0)) }
         if text_of(a, "facing") == "left" && field(k, "flip_x").is_null() { k = with(k, "flip_x", .Bool(true)) }
         keys[0] = k.clone()
         who_is.rig = text_of(out, "rig")
@@ -395,6 +413,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
     let holds = field(a, "holds")
     if !holds.is_null() {
         s.holding(id, text_of(out, "layer", "stage"), holds, "/actors/$index")
+        s.stamp("/actors/$index/holds")
         // A hand that holds something is closed round it.
         let keys = list_of(out, "keys")
         if !keys.is_empty() && field(keys[0], "hands").is_null() { let k = with(keys[0], "hands", json("{'f':'grip'}")); keys[0] = k; out = with(out, "keys", list_from(keys)) }
