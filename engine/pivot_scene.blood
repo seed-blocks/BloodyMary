@@ -17,6 +17,8 @@ priv struct Build {
     cut: bool
     pixels: u64
     outlines: u64
+    /// Angles and tints in the keys made so far.
+    posed: u64
 }
 
 /// A segment as a scene has it: the length is never negative and the angle counts from the parent.
@@ -412,7 +414,7 @@ priv fn figures(
         }
         b.scene.actors.push(bm.spec.Actor {
             id: c.name.clone(), rig: "figure_type_${t.figure}", layer: "figures", attach,
-            keys: keys_of(mut b, d, cues, rigs[t.figure.to_u64() - 1], t, c),
+            keys: keys_of(mut b, d, cues, rigs[t.figure.to_u64() - 1], t, c)?,
         })
         if f.outline is .Some(o) {
             let width = b.fit(o.thickness.to_f64(), 0.0, 64.0)
@@ -435,7 +437,7 @@ priv fn index_in(list: Vec<u32>, v: u32) -> Option<u64> {
     if lo < list.len() && list[lo] == v { .Some(lo) } else { .None }
 }
 
-priv fn keys_of(mut b: Build, d: Document, cues: Vec<Cue>, g: Rigged, t: Track, c: Cast) -> Vec<bm.spec.Key> {
+priv fn keys_of(mut b: Build, d: Document, cues: Vec<Cue>, g: Rigged, t: Track, c: Cast) -> Vec<bm.spec.Key> fails { bm.codec.CodecError } {
     let out: Vec<bm.spec.Key> = []
     // A shown interval needs the poses at its two ends, and Pivot's curve looks at one more each way.
     let near: Vec<u64> = []
@@ -456,6 +458,10 @@ priv fn keys_of(mut b: Build, d: Document, cues: Vec<Cue>, g: Rigged, t: Track, 
         clear = clear || o.transparency != 0
         scaled = scaled || o.scale != 1.0
     }
+    // One tint gives every key of the actor tints. Counted before any is made.
+    let tints = if covered && g.pictures { f.polygons.len() } else { 0 }
+    b.posed += near.len() * (f.segments.len() + tints)
+    if b.posed > MAX_POSED { fail stop(.CountLimit, 0) }
     let pose: Vec<Pose> = []
     for n in 0..near.len() {
         let i = near[n]
@@ -741,11 +747,7 @@ pub fn to_scene(d: Document) -> bm.codec.Imported fails { bm.codec.CodecError } 
         if k.duration == 0 { continue }
         cues.push(Cue { key: i, start: at })
         at += k.duration.to_i64()
-        for o in k.objects {
-            let f = d.figures[o.figure.to_u64() - 1]
-            posed += o.angles.len()
-            if tinted(o.color) && !f.images.is_empty() { posed += f.polygons.len() }
-        }
+        for o in k.objects { posed += o.angles.len() }
     }
     // From version 5 on, the last key is one tick long.
     if !d.held && !cues.is_empty() { at = cues[cues.len() - 1].start + 1 }
@@ -755,7 +757,7 @@ pub fn to_scene(d: Document) -> bm.codec.Imported fails { bm.codec.CodecError } 
             canvas: bm.spec.Canvas { width: w, height: h, fps: std.num.min(d.fps, 240).to_i64() },
             duration: std.num.max(at, 1), layers: [bm.spec.Layer { id: "figures" }],
         },
-        files: Map.new(), notes: bm.check.Notes { items: [], errors: 0 }, cut: false, pixels: 0, outlines: 0,
+        files: Map.new(), notes: bm.check.Notes { items: [], errors: 0 }, cut: false, pixels: 0, outlines: 0, posed: 0,
     }
     if !d.trailer.is_empty() {
         b.notes.warn(.Dropped, "", "${d.trailer.len()} bytes at the end of the file have no known meaning")
