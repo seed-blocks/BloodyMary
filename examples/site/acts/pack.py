@@ -17,7 +17,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
-from common import PAPER
+from common import JOBS, PAPER
 
 EVERY, TILE = 12, 32
 
@@ -74,7 +74,7 @@ def group(job):
 
 def pack(frames, to, quality=60, **more):
     frames, to = [str(f) for f in frames], pathlib.Path(to)
-    with multiprocessing.Pool() as pool:
+    with multiprocessing.Pool(JOBS) as pool:
         groups = pool.map(group, [(frames[i:i + EVERY], quality) for i in range(0, len(frames), EVERY)])
     head, files = [], {True: bytearray(), False: bytearray()}
     for i, (rects, data) in enumerate(one for g in groups for one in g):

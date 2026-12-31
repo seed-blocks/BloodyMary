@@ -5,9 +5,14 @@ export const what = "BloodyMary is an animation engine for AI agents, written in
 export const blood = "https://github.com/anomalyco/blood";
 export const owner = { name: "Seed Blocks", legal: "Seed Blocks Pty Ltd", url: "https://seedblocks.com", email: "hello@seedblocks.com" };
 export const voices = { name: "Vois Studio", url: "https://vois.so" };
-export const copyright = `Copyright 2026 ${owner.legal}.`;
-export const license = { url: "https://polyformproject.org/licenses/noncommercial/1.0.0", text: "Free for noncommercial use. Commercial use needs a licence:" };
+export const copyright = `© 2026 ${owner.legal}.`;
+export const license = { path: "/docs/licence/", name: "Modified MIT", text: "making films is free, for commercial purposes too. Building a commercial application on it?" };
 export const install = "npx skills add bloodymary.dev";
+
+/** What the library holds: `bm features` lists the actions, `bm lib show humanoid` the poses. */
+export const counts = { actions: 71, poses: 44 };
+/** The votes of the round in which agents were told to use bm; docs/evidence.md has all rounds. */
+export const votes = { bm: 28, own: 52, all: 80 };
 
 /** What an agent can read here, in the order in which it should. */
 export const reading = [

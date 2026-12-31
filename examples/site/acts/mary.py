@@ -128,7 +128,7 @@ class Figure:
         self.key(t + 16, (hx + 1, hy + 3), between(1.03), way(1, -49.6, 0))
         self.key(t + 22, (hx, hy + 2), with_(), way(1, -49.6, 0))
         both = way(1, -49.6, 0)
-        sway = {"level": {}, "sky": dict(spine=-2.5, chest=-3.5, neck=-7, head=-13), "you": dict(spine=.4, neck=1, head=4)}
+        sway = {"level": {}, "sky": dict(spine=-2.5, chest=-3.5, neck=-7, head=-13), "you": dict(spine=.4, neck=1, head=4), "brace": dict(spine=-6, chest=-7, neck=2, head=9, upper_arm_l=-24, upper_arm_r=-46, forearm_r=-50)}
         begin = t + 26
         for k in range(begin, end + 1, 4):
             lean, was = {b: 0 for b in BODY}, "level"

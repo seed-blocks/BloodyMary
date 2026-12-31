@@ -58,9 +58,10 @@ class Act {
       this.canvas.dataset.frame = this.shown;
     }
     for (const { node, from, to } of this.beats) node.classList.toggle("on", frame >= from && frame <= to);
-    const cam = this.strip.head?.cam;
+    const { cam, words } = this.strip.head ?? {};
     const down = (cam ? cam[frame] : 0) * unit;
-    for (const node of this.moved) node.style.transform = down ? `translateY(${-down}px)` : "";
+    const [x, y, turn] = words?.[frame] ?? [0, -down / unit, 0];
+    for (const node of this.moved) node.style.transform = x || y ? `translate(${x * unit}px, ${y * unit}px) rotate(${turn}deg)` : "";
     this.paper.style.transform = `translateY(${-((this.before + down) % tile)}px)`; // the sheet goes on and on
   }
 
@@ -88,6 +89,7 @@ function choose() {
   if (!found) found = list[0];
   if (found !== active) {
     active?.el.classList.remove("on");
+    active?.el.querySelector("video")?.pause();
     active = found;
     active.el.classList.add("on");
     active.now = active.goal();
@@ -108,6 +110,7 @@ function frame(time) {
   const passed = Math.min(time - last, 100);
   last = time;
   const goal = active.goal();
+  document.documentElement.classList.toggle("away", scrollY > 24);
   active.now += (goal - active.now) * (1 - Math.exp(-passed / SOFT));
   if (Math.abs(goal - active.now) < .3) active.now = goal;
   const resting = active.now === 0 && goal === 0 && active.breathe(time);
@@ -164,6 +167,11 @@ export function begin() {
   list[0].high = list[0].stage.offsetHeight;
   addEventListener("load", () => list[0].alive?.load("a").then(() => list[0].alive.load("b")).catch(() => {}));
   document.addEventListener("visibilitychange", wake);
+  document.addEventListener("focusin", (event) => { // the keyboard goes to words that do not stand there now: go to their place
+    const act = list.find((a) => a.el.contains(event.target)), beat = act?.beats.find(({ node }) => node.contains(event.target));
+    if (!beat && act?.moved.length && scrollY > act.top) scrollTo({ top: act.top, behavior: "instant" }); // the headline has gone up: back to it
+    if (beat && !(act === active && beat.node.classList.contains("on"))) scrollTo({ top: act.top + act.long * Math.min(beat.from + 4, beat.to) / (act.frames - 1), behavior: "instant" });
+  });
   document.addEventListener("click", (event) => {
     const link = event.target.closest?.('a[href*="#"]');
     if (link && new URL(link.href).pathname === location.pathname && visit(link.hash.slice(1), "smooth")) {

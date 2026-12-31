@@ -15,23 +15,23 @@ def render(scene, size, frame=0):
     return Image.open(to).convert("RGBA")
 
 
-def draft(scene, name, frame=0):
-    """Edges as pencil lines: where light or alpha changes, the pencil pressed, unevenly."""
+def draft(scene, name, frame=0, fine=2):
+    """Edges as pencil lines, `fine` times as large as the canvas: where light or alpha changes, the pencil pressed, unevenly."""
     canvas = json.loads(scene.read_text())["canvas"]
     w, h = canvas["width"], canvas["height"]
-    art = render(scene, f"{2 * w}x{2 * h}", frame).filter(ImageFilter.GaussianBlur(1.6))
+    art = render(scene, f"{fine * w}x{fine * h}", frame).filter(ImageFilter.GaussianBlur(1.6))
     pixels = np.asarray(art, float) / 255
     alpha = pixels[..., 3]
     light = (pixels[..., :3] @ [.3, .59, .11]) * alpha + (1 - alpha) * 1.25
     dy, dx = np.gradient(light)
     edge = np.clip((np.hypot(dx, dy) - .008) * 14, 0, 1) ** .7
     chance = np.random.default_rng(3)
-    grain = np.asarray(Image.fromarray((chance.random((h // 2, w // 2)) * 255).astype("uint8")).resize((2 * w, 2 * h), Image.BICUBIC), float) / 255
+    grain = np.asarray(Image.fromarray((chance.random((fine * h // 4, fine * w // 4)) * 255).astype("uint8")).resize((fine * w, fine * h), Image.BICUBIC), float) / 255
     ink = np.clip(edge * (.55 + .75 * grain), 0, 1)
-    out = np.zeros((2 * h, 2 * w, 4), "uint8")
+    out = np.zeros((fine * h, fine * w, 4), "uint8")
     out[..., :3] = (98, 90, 82)
     out[..., 3] = (ink * 200).astype("uint8")
-    Image.fromarray(out).resize((w, h), Image.LANCZOS).save(OUT / f"{name}.png")
+    Image.fromarray(out).save(OUT / f"{name}.png")
 
 
 def outline(scene, frame=0):
