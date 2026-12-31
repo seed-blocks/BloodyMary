@@ -60,6 +60,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
 - **`locks`** hold a bone's direction whatever its parents do. **`connectors`** stretch a bone between two other tips, in list order.
 - **`poses`** are named sets of bone values. **`clips`** are reusable animations.
+- **`roles`** say which bones and IK chains are the hips, trunk, head, hands and feet, so that `actions` can move the rig.
 - **`palette`** names colours. Parts write `"$skin"`, and each actor can change it.
 
 ### What a slot can show
@@ -99,6 +100,34 @@ One key states only what changes. Each property has its own track, so a key that
 
 `play` runs clips under the actor's own keys: `{"clip": "walk", "start": 0, "duration": 48, "fade_out": 4}`.
 
+### Actions
+
+An action asks for acting in one line, and the engine writes the keys.
+
+```json
+"actions": [
+  {"type": "move", "start": 0, "to": 900},
+  {"type": "move", "to": 1600, "style": "run"},
+  {"type": "freeze", "start": 40, "duration": 5}
+]
+```
+
+The rig needs `roles`. `bm new humanoid` has them; any other rig gets them like this:
+
+```json
+"roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
+          "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+```
+
+Hands and feet are names of **IK chains**, `f` for the near or leading side and `b` for the other. `neck`, `weapon` (a bone in the front hand) and `sole` (pixels from the ankle down to the ground) are optional. The rig faces right and stands upright at rest. All sizes come from the length of its legs.
+
+- `start` counts in ticks. Without it, an action begins when the one before it in the list ends. List actions by `start`.
+- `move` goes to `to` in x, from where the actor is or from `from`. `style` is `walk`, `run`, `sneak`, `march` or `sprint`, and `speed` 1 is the natural pace of that style. `duration` sets the time instead. `lean` adds degrees, and `energy` 0 to 2 the size of the swing.
+- Feet are planted on the canvas, so they do not slide. A move that follows another the same way takes over its pace. The figure turns to the way it goes; `"face": "right"` makes it walk backwards to the left.
+- `"path": [{"x": 0, "y": 300}, {"x": 400, "y": 260}]` gives the height of the ground.
+- `freeze` stops the actor for `duration` ticks, with its keys and clips, and everything after it comes that much later. Write every other `start` as if there were no freeze.
+- Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
+
 ### Which value wins
 
 1. **Numbers:** the rest value, then each `play` entry in order, then the actor's own key, then the expression's offsets, then IK, then locks and connectors, then springs.
@@ -118,7 +147,7 @@ One key states only what changes. Each property has its own track, so a key that
 
 ## Feet that do not slide
 
-Key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 5.5 pixels a tick. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
+Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 5.5 pixels a tick. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
 ### Contacts
 
@@ -187,7 +216,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 
 | Code | Meaning |
 |---|---|
-| `unknown_ref` | a name that nothing has; the hint gives the nearest one |
+| `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
 | `duplicate_id`, `cycle` | a name used twice; something that hangs on itself, or holds what moves with it |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
 | `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
