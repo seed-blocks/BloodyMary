@@ -172,3 +172,61 @@ test "a person points at an animal where it has gone, in either order" {
         assert f.actors[k].world.apply(f.actors[k].bones[hand].tip.x, f.actors[k].bones[hand].tip.y).x > 740.0
     }
 }
+
+test "what the actor's own keys say about hands, face and gaze stays through a gesture" {
+    let own = "\"hands\":{\"f\":\"grip\"},\"face\":{\"joy\":0.2},\"gaze\":{\"x\":600,\"y\":40}"
+    for (id, more) in [("wave", ",\"hand\":\"f\""), ("laugh", ""), ("point", ",\"at\":{\"x\":60,\"y\":60}")] {
+        let keys = "{\"t\":0,\"x\":300,\"y\":300},{\"t\":4,$own}"
+        let .Some(p) = bm.act_tests.play(0, "{\"type\":\"$id\",\"start\":0$more}", keys, 90, 24)? else { assert false; return }
+        let a = p.model.actors[0]
+        let rig = p.model.rigs[0]
+        let grip = rig.names.find_index({ x => x == "grip" }) ?? 0
+        for t in 4..90u64 {
+            let now = t.to_f64()
+            assert bm.act.below(a, rig, .SlotName, rig.hands[0].to_u32(), now, 0.0) == .Some(grip.to_f64())
+            assert bm.act.below(a, rig, .Feeling, 0, now, 0.0) == .Some(0.2)
+            assert bm.act.below(a, rig, .GazeX, 0, now, 0.0) == .Some(600.0)
+        }
+    }
+}
+
+test "a face key far after a gesture takes nothing from it, and is reached evenly" {
+    let keys = "{\"t\":0,\"x\":300,\"y\":300,\"face\":{\"joy\":0}},{\"t\":200,\"face\":{\"joy\":1}}"
+    let .Some(p) = bm.act_tests.play(0, "{\"type\":\"laugh\",\"start\":10}", keys, 210, 24)? else { assert false; return }
+    let joy: Vec<f64> = [bm.act.below(p.model.actors[0], p.model.rigs[0], .Feeling, 0, t.to_f64(), 0.0) ?? 0.0 for t in 0..201u64]
+    assert bm.num.max(joy[25], joy[35]) > 0.6
+    for t in 150..200u64 { assert joy[t + 1] - joy[t] > 0.0 && joy[t + 1] - joy[t] < 0.02 }
+}
+
+/// One who points, in the middle, and one far left of her with a lamp on a long pole that hangs right of her.
+fn lamp(owner: str, first: bool) -> bm.eval.Prepared fails { std.json.Bad } {
+    let s = bm.act_tests.stage(bm.act_tests.figure(0), "{\"type\":\"point\",\"start\":30,\"at\":{\"actor\":\"lamp\"}}", "{\"t\":0,\"x\":500,\"y\":300,\"alive\":false}", 90, 24)?
+    s.canvas.width = 1200
+    s.rigs.push(std.json.decode<bm.spec.Rig>("{\"id\":\"pole\",\"bones\":[{\"id\":\"pole\",\"length\":500},{\"id\":\"lamp\",\"parent\":\"pole\",\"length\":10}],\"slots\":[{\"id\":\"lamp\",\"bone\":\"lamp\",\"attachment\":\"lamp\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"lamp\",\"name\":\"lamp\",\"shape\":{\"type\":\"disc\",\"mode\":\"fill\",\"width\":0,\"color\":\"#ffffff\"}}]}]}")?)
+    let more = std.json.decode<Vec<bm.spec.Actor>>("[{\"id\":\"b\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":200,\"y\":300,\"alive\":false}],\"settle\":false,\"actions\":[$owner]},{\"id\":\"lamp\",\"rig\":\"pole\",\"layer\":\"l\",\"attach\":{\"actor\":\"b\",\"bone\":\"hand_l\",\"inherit_rotation\":false}}]")?
+    let a = s.actors[0].clone()
+    s.actors = if first { [a, more[0].clone(), more[1].clone()] } else { [more[1].clone(), more[0].clone(), a] }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert bm.act_tests.errors(c) == ""
+    let .Some(m) = move c.model else { fail std.json.Bad { expected: "a scene", found: .Other, field: .None, at: 0 } }
+    bm.eval.prepare(move m)
+}
+
+test "a person points at the thing that somebody holds, and not at who holds it" {
+    // Whoever holds it lifts it, or points at the first one meanwhile.
+    for owner in ["{\"type\":\"cheer\",\"start\":10,\"duration\":70}", "{\"type\":\"point\",\"start\":10,\"duration\":70,\"at\":{\"actor\":\"a\"}}"] {
+        for first in [true, false] {
+            let p = lamp(owner, first)?
+            let k: u64 = if first { 0 } else { 2 }
+            let f = bm.eval.Frame.new()
+            bm.eval.frame(p, 46.0, mut f)
+            let a = f.actors[k]
+            let (from, tip) = (point(a, p, "upper_arm_l"), point(a, p, "hand_l"))
+            let goal = bm.eval.head_of(p, 2 - k, 40.0)
+            let is = std.f64.atan2(tip.y - from.y, tip.x - from.x)
+            let want = std.f64.atan2(goal.y - from.y, goal.x - from.x)
+            let off = bm.num.abs(bm.num.deg(bm.num.shortest(is, want)))
+            if off >= 12.0 { let _ = dbg("$owner $first $off"); assert false }
+        }
+    }
+}
