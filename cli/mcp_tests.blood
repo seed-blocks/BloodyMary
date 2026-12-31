@@ -214,3 +214,35 @@ test "a video goes where a link to it leads, whatever the link is called" {
         assert std.sys.Fs.list("$base/root")?.len() == 3
     }
 }
+
+test "a video that is made through the server has its sound, wherever the server was started" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bm-mcp-sound")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = std.path.resolve(t.path())?
+        let s = bm.wav.Stereo.new(24000)
+        for i in 0..24000u64 { s.l[i] = 0.4f32 }
+        std.sys.Fs.write("$root/a.wav", bm.wav.write(s, 48000, 0, 24000))?
+        std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"canvas\":{\"width\":16,\"height\":16,\"fps\":10},\"duration\":10,\"assets\":[{\"id\":\"a\",\"type\":\"audio\",\"path\":\"a.wav\"}],\"audio\":{\"tracks\":[{\"id\":\"t\",\"asset\":\"a\"}]}}"))?
+        let probe = std.sys.which("ffprobe", .BinaryOnly)
+        let (failed, text) = (true, "")
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+            std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+            std.sys.Stdio.Capture.feed_text(call(2, "render", r#"{"scene":"s.json","out":"v.mp4"}"#))
+            bmcli.mcp.serve(bmcli.Mcp { root: .Some(root.clone()) })?
+            let got = answer(std.sys.Stdio.Capture.stdout_text()?.lines(), 2)
+            failed = got.0
+            text = got.1
+        }
+        // Without ffmpeg there is no video, and the server says so.
+        assert failed == probe.is_none()
+        if probe is .Some(program) {
+            assert text == "wrote v.mp4"
+            let cmd = std.sys.command(program)
+            for a in ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name,duration", "-of", "csv=p=0", "$root/v.mp4"] { std.sys.arg(mut cmd, a) }
+            assert std.sys.Process.run(cmd)?.stdout.trim() == "aac,1.000000"
+            assert std.sys.Fs.list(root)?.len() == 3
+        }
+    }
+}

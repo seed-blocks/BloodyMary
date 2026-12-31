@@ -181,6 +181,28 @@ test "words that fly in pop one by one" {
     assert [t for t in 0..30u64 if bm.cues.text_sound(x, t.to_f64(), 24.0).is_some()] == [5, 8, 11]
 }
 
+fn blows_of(actions: Vec<bm.spec.Action>) -> Vec<f64> {
+    let s = bm.preset.humanoid()
+    s.duration = 160
+    s.actors[0].actions = actions.clone()
+    s.audio = .Some(bm.spec.Audio { auto: true })
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { return [] }
+    [x.tick for x in bm.cues.find(bm.eval.prepare(move m)) if x.why is .Impact]
+}
+
+test "a blow without a start, and one after a freeze, are heard when they land" {
+    let first = bm.spec.Action.Crouch { start: .Some(10), duration: .Some(30) }
+    let chained = blows_of([first, .Hit { duration: .Some(20) }])
+    assert chained.len() == 1 && chained[0] == 40.0
+    let still = blows_of([.Hit { start: .Some(60), duration: .Some(20) }])
+    let late = blows_of([.Freeze { start: 20, duration: 12 }, .Hit { start: .Some(60), duration: .Some(20) }])
+    assert still == [60.0] && late == [72.0]
+    // What someone does to the ground is heard as the weight meets it, not as the action begins.
+    let slam = blows_of([.Slam { start: .Some(30) }])
+    assert slam.len() == 1 && slam[0] > 34.0
+}
+
 test "notes say what is wrong with sound" {
     let cases: Vec<(str, bm.check.Code, str)> = [
         ("{\"tracks\":[{\"id\":\"a\",\"asset\":\"g\"}]}", .UnknownRef, "/audio/tracks/0/asset"),
@@ -194,4 +216,59 @@ test "notes say what is wrong with sound" {
         let found: Vec<bm.check.Note> = [n.clone() for n in compiled(text)?.notes if n.level is .Error]
         assert found.len() == 1 && found[0].code == code && found[0].path == path
     }
+}
+
+// ---- what a scene can cost ----
+
+/// Bytes that a mix asks for.
+fn cost(p: bm.eval.Prepared) -> u64 {
+    let before = std.perf.heap_bytes()
+    let _ = bm.mix.render(p)
+    std.perf.heap_bytes() - before
+}
+
+test "a long file, a long note and a long effect cost no more than what is heard of them" {
+    // A quarter of an hour at 1000 samples a second, in a scene of one tick.
+    let s = bm.wav.Stereo.new(900000)
+    let files = bm.check.Assets.none()
+    files.files.insert("f", bm.wav.write(s, 1000, 0, 900000))
+    let head = "{\"canvas\":{\"width\":9,\"height\":9,\"fps\":1},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"f\",\"type\":\"audio\",\"path\":\"f.wav\"}]"
+    for rest in [
+        ",\"audio\":{\"tracks\":[{\"id\":\"a\",\"asset\":\"f\",\"loop\":true}]}}",
+        ",\"audio\":{\"music\":{\"notes\":[{\"t\":0,\"note\":\"C4\",\"length\":1000,\"instrument\":\"pad\"}]}}}",
+        ",\"audio\":{\"auto\":true},\"effects\":[{\"id\":\"e\",\"start\":0,\"duration\":1000,\"layer\":\"l\",\"target\":{\"x\":4,\"y\":4},\"kind\":{\"type\":\"aura\"}}]}",
+    ] {
+        let c = bm.check.compile(bm.spec.parse("$head$rest")?, files)
+        let .Some(m) = move c.model else { assert c.notes[0].message == ""; return }
+        assert cost(bm.eval.prepare(move m)) < 30000000
+    }
+}
+
+test "tracks and notes that are heard for too long together are refused" {
+    let tracks: Vec<str> = ["{\"id\":\"t$i\",\"asset\":\"f\",\"loop\":true}" for i in 0..20u64]
+    let c = compiled("{\"tracks\":[${std.text.join(tracks, ",")}]}", "", 24000)?
+    assert c.model is .None && c.notes[0].path == "/audio/tracks"
+    let notes: Vec<str> = ["{\"t\":0,\"note\":\"C4\",\"length\":24000}" for _ in 0..20u64]
+    let d = compiled("{\"music\":{\"notes\":[${std.text.join(notes, ",")}]}}", "", 24000)?
+    assert d.model is .None && d.notes[0].path == "/audio/music/notes"
+}
+
+test "a blow that lands with a hit-stop is heard as it lands, not after the stop" {
+    let s = bm.preset.humanoid()
+    s.duration = 120
+    s.actors[0].id = "foe"
+    s.actors[0].play = []
+    let hero = s.actors[0].clone()
+    hero.id = "hero"
+    hero.actions = [.Slash { id: .Some("cut"), start: .Some(30), stop: 6, stops: ["foe"] }]
+    s.audio = .Some(bm.spec.Audio { auto: true })
+    s.actors.push(hero)
+    let text = bm.spec.write(s).replace("\"id\":\"foe\",", "\"id\":\"foe\",\"actions\":[{\"type\":\"hit\",\"start\":\"cut.contact\"}],").replace("\"duration\":120", "\"duration\":120,\"beats\":{\"lands\":\"cut.contact\"}")
+    let got = bm.beats.read(text)?
+    let .Some(scene) = move got.scene else { assert got.notes[0].message == ""; return }
+    let lands = (scene.beats.lookup("lands") ?? 0).to_f64()
+    let c = bm.check.compile(scene, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert c.notes[0].message == ""; return }
+    let ticks = [x.tick for x in bm.cues.find(bm.eval.prepare(move m)) if x.why is .Impact]
+    assert lands > 30.0 && ticks == [lands]
 }
