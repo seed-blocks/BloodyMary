@@ -54,9 +54,11 @@ priv fn sample(b: [u8], i: u64, f: Format) -> f64 {
     if bm.num.finite(x) { bm.num.clamp(x, -8.0, 8.0) } else { 0.0 }
 }
 
-/// Reads PCM of 8, 16, 24 and 32 bits and floats of 32 and 64, at any rate. Of more than two channels
-/// the third goes to both ears and the rest is left out.
-pub fn read(b: [u8]) -> Wav fails { Bad } {
+/// Where the samples of a file are: the first byte, and how many there are for each channel.
+@derive(Copy)
+priv struct Body { f: Format, at: u64, n: u64 }
+
+priv fn body(b: [u8]) -> Body fails { Bad } {
     if !is_wav(b) { fail Bad { message: "it does not begin as a WAV file", offset: 0 } }
     let format: Option<Format> = .None
     let i: u64 = 12
@@ -82,20 +84,35 @@ pub fn read(b: [u8]) -> Wav fails { Bad } {
             let step = width * f.channels
             let n = size / step
             if n > MAX_FRAMES { fail Bad { message: "it is longer than ${MAX_FRAMES} samples", offset: i } }
-            let left: Vec<f32> = Vec.with_capacity(n)
-            let right: Vec<f32> = []
-            if f.channels > 1 { right.reserve(n) }
-            for k in 0..n {
-                let at = body + k * step
-                let mid = if f.channels > 2 { 0.7071 * sample(b, at + 2 * width, f) } else { 0.0 }
-                left.push((sample(b, at, f) + mid).to_f32())
-                if f.channels > 1 { right.push((sample(b, at + width, f) + mid).to_f32()) }
-            }
-            return Wav { rate: f.rate, left, right }
+            return Body { f, at: body, n }
         }
         i = body + size + size % 2
     }
     fail Bad { message: "it holds no samples", offset: b.len() }
+}
+
+/// How many samples `read` would keep of a file, and how many seconds they last. Looks at the headers alone.
+pub fn extent(b: [u8]) -> (u64, f64) fails { Bad } {
+    let s = body(b)?
+    (s.n * std.num.min(s.f.channels, 2), s.n.to_f64() / s.f.rate.to_f64())
+}
+
+/// Reads PCM of 8, 16, 24 and 32 bits and floats of 32 and 64, at any rate. Of more than two channels
+/// the third goes to both ears and the rest is left out.
+pub fn read(b: [u8]) -> Wav fails { Bad } {
+    let s = body(b)?
+    let f = s.f
+    let width = f.bits.to_u64() / 8
+    let left: Vec<f32> = Vec.with_capacity(s.n)
+    let right: Vec<f32> = []
+    if f.channels > 1 { right.reserve(s.n) }
+    for k in 0..s.n {
+        let at = s.at + k * width * f.channels
+        let mid = if f.channels > 2 { 0.7071 * sample(b, at + 2 * width, f) } else { 0.0 }
+        left.push((sample(b, at, f) + mid).to_f32())
+        if f.channels > 1 { right.push((sample(b, at + width, f) + mid).to_f32()) }
+    }
+    Wav { rate: f.rate, left, right }
 }
 
 priv fn put32(mut out: Vec<u8>, v: u64) { for k in 0..4u64 { out.push((v >> (k * 8) & 255).to_u8()) } }

@@ -175,3 +175,38 @@ test "scale in a clip that weighs nothing does not count" {
 fn big_child(weight: str) -> str {
     ",\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"main\",\"keys\":[{\"t\":0,\"scale\":100}]},{\"id\":\"y\",\"rig\":\"r\",\"layer\":\"main\",\"attach\":{\"actor\":\"x\"},\"play\":[{\"clip\":\"c\",\"weight\":$weight}]}]"
 }
+
+/// The start of a PNG that says it is 8192 pixels square. `mark` makes it a file of its own.
+fn vast(mark: u8) -> Vec<u8> {
+    let out = image.png_encode(image.Image { w: 1, h: 1, pixels: Vec.filled(4, 0) }) ?? []
+    for at in [16u64, 20] { out[at] = 0; out[at + 1] = 0; out[at + 2] = 32; out[at + 3] = 0 }
+    let sum = std.hash.crc32(out[12..29])
+    for k in 0..4u64 { out[29 + k] = ((sum >> (24 - 8 * k).to_u32()) & 255).to_u8() }
+    out.push(mark)
+    out
+}
+
+fn with_assets(kind: str, n: u64) -> bm.spec.Scene fails { std.json.Bad } {
+    let list = std.text.join(["{\"id\":\"a$i\",\"type\":\"$kind\",\"path\":\"$i\"}" for i in 0..n], ",")
+    bm.spec.parse("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":2,\"layers\":[{\"id\":\"l\"}],\"assets\":[$list],\"rigs\":[{\"id\":\"r\",\"skins\":[{\"id\":\"default\"}],\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\"}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\"}]}")?
+}
+
+test "pictures that are too large together are refused by their headers, at the one that is too much" {
+    let files: Map<str, Vec<u8>> = Map.new()
+    for i in 0..5u64 { files.insert("a$i", vast(i.to_u8())) }
+    let c = bm.check.compile(with_assets("image", 5)?, bm.check.Assets { files })
+    // Four of them are as much as there is room for. None is unpacked, or it would be told that it is broken.
+    assert [(x.code, x.path.clone()) for x in c.notes if x.level is .Error] == [(.OutOfRange, "/assets/4/path")]
+}
+
+test "one picture under many names is there once" {
+    let files: Map<str, Vec<u8>> = Map.new()
+    let one = image.png_encode(image.Image { w: 2, h: 1, pixels: Vec.filled(8, 9) }) ?? []
+    let other = image.png_encode(image.Image { w: 2, h: 1, pixels: Vec.filled(8, 8) }) ?? []
+    for i in 0..200u64 { files.insert("a$i", if i == 7 { other.clone() } else { one.clone() }) }
+    let s = with_assets("image", 200)?
+    s.rigs[0].slots[0].shape = .Some(bm.spec.Attachment.Sprite { asset: "a199" })
+    let .Some(m) = move bm.check.compile(s, bm.check.Assets { files }).model else { assert false; return }
+    assert m.images.len() == 2 && m.images[1].file == other
+    if m.rigs[0].parts[0].attachment is .Sprite { image, .. } { assert image == 0 } else { assert false }
+}

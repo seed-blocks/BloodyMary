@@ -704,7 +704,7 @@ All steps are done or none. The file is written only when the result passes the 
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
 | `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off |
-| `out_of_range` | a number outside its limits, or fields that do not fit together |
+| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. A file that several assets name counts once |
 | `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
 | `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
