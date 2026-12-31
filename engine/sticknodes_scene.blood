@@ -9,6 +9,40 @@ pub const HEIGHT: f64 = 1080.0
 const SPRITE_BONE: f64 = 100.0
 const MAX_ASPECT: f64 = 10.0
 
+/// The bone and slot values a scene may hold, over all frames. Every pose and polyfill of an instance is one, so
+/// this is room for the format's 5 million poses. Polyfills have no records of their own in a file.
+pub const MAX_VALUES: u64 = 11000000
+
+/// The values that one instance of a figure takes.
+pub fn values_of(f: Figure) -> u64 { f.nodes.len() * 2 + f.polyfills.len() }
+
+/// Refuses a project whose scene would be far larger than its file.
+fn check_size(p: Project) fails { bm.codec.CodecError } {
+    let each: Vec<u64> = [values_of(f) for f in p.figures]
+    let total: u64 = 0
+    for f in p.figures {
+        total += values_of(f)
+        for q in f.polyfills { total += q.ids.len() }
+    }
+    // What one showing of each clip frame takes.
+    let clips: Vec<Vec<u64>> = [
+        [items_size(f.items, each) for f in c.frames] for c in p.clips
+    ]
+    for f in p.frames {
+        total += items_size(f.items, each)
+        for i in f.items { if clip_shot(p, i) is .Some(k) { total += clips[i.asset.to_u64()][k] } }
+        // Checked on each frame, so that the sum stays far from the end of its type.
+        if total > MAX_VALUES { fail bm.codec.CodecError { code: .CountLimit, offset: 0 } }
+    }
+    if total > MAX_VALUES { fail bm.codec.CodecError { code: .CountLimit, offset: 0 } }
+}
+
+priv fn items_size(items: Vec<Instance>, each: Vec<u64>) -> u64 {
+    let n = items.len()
+    for i in items { if i.kind == 0 { n += each[i.asset.to_u64()] } }
+    n
+}
+
 /// The notes of one import, each kind of loss once.
 priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
 
@@ -17,12 +51,30 @@ priv fn Losses.drop(mut l: Losses, path: str, message: str) {
     l.notes.push(dropped(path, message))
 }
 
+/// `x` held between two limits of a scene, with a note when it was not.
+priv fn Losses.hold(mut l: Losses, x: f64, lo: f64, hi: f64) -> f64 {
+    let y = bm.num.clamp(x, lo, hi)
+    if y != x { l.drop("/actors", "numbers beyond the limits of a scene are held at them") }
+    y
+}
+
+priv fn Losses.coord(mut l: Losses, x: f64) -> f64 { l.hold(x, -1000000.0, 1000000.0) }
+
 pub fn dropped(path: str, message: str) -> bm.check.Note {
     bm.check.Note { level: .Warning, code: .Dropped, path: path.clone(), message: message.clone(), hint: "" }
 }
 
 /// Hands out ids that no one else has.
 priv struct Ids { used: Map<str, u32> }
+
+/// Every actor repeats the name of its rig, so a long one would be stored many times over.
+const MAX_NAME: u64 = 64
+
+priv fn short(name: str, mut lost: Losses) -> str {
+    if name.len() <= MAX_NAME { return name.clone() }
+    lost.drop("/rigs", "names are cut to $MAX_NAME bytes")
+    name[..name.floor_char_boundary(MAX_NAME)].clone()
+}
 
 priv fn Ids.make(mut s: Ids, name: str, fallback: str) -> str {
     let base = if name.is_empty() { fallback.clone() } else { name.clone() }
@@ -126,7 +178,9 @@ priv struct Plan {
     rest: Look
 }
 
-priv fn reach(p: Pose) -> f64 { bm.num.clamp(if p.use_scale { p.length * p.scale } else { p.length }, 0.0, 100000.0) }
+/// The length a pose asks for, in range or not.
+priv fn stated(p: Pose) -> f64 { if p.use_scale { p.length * p.scale } else { p.length } }
+priv fn reach(p: Pose) -> f64 { bm.num.clamp(stated(p), 0.0, 100000.0) }
 priv fn thick(p: Pose) -> f64 { bm.num.clamp(p.thickness.to_f64(), 0.0, 100000.0) }
 priv fn shade(p: Pose, body: u32) -> u32 { if p.use_color { p.color } else { body } }
 priv fn filled(p: Pose, body: u32) -> u32 { if p.use_fill { p.fill } else { shade(p, body) } }
@@ -137,13 +191,13 @@ pub fn rest_poses(f: Figure) -> Vec<Pose> {
         use_color: n.use_color, hollow: n.hollow, use_scale: n.use_scale, scale: n.scale, length: n.length,
         thickness: n.thickness, angle: n.angle, color: n.color,
     } for n in f.nodes]
+    let index: Map<i32, u32> = Map.new()
+    for i in 0..f.nodes.len() { index.insert(f.nodes[i].id, i.to_u32()) }
     for p in f.polyfills {
         if !p.use_color { continue }
-        for i in 0..f.nodes.len() {
-            if f.nodes[i].id == p.anchor {
-                out[i].use_fill = true
-                out[i].fill = p.color
-            }
+        if index.lookup(p.anchor) is .Some(i) {
+            out[i.to_u64()].use_fill = true
+            out[i.to_u64()].fill = p.color
         }
     }
     out
@@ -217,10 +271,45 @@ priv fn art(n: Node, f: Fit, mut lost: Losses, at: str) -> bm.spec.Attachment {
     .Shape { parts: [bm.spec.ShapePart { d, fill: .Some(.Solid { color }) }] }
 }
 
+/// Notes connectors that make no sense by node ID. The spec does not say that their numbers are IDs, and we
+/// keep no connectors, so this is no reason to refuse a file.
+priv fn note_connections(f: Figure, mut lost: Losses, at: str) {
+    let index: Map<i32, u32> = Map.new()
+    for i in 0..f.nodes.len() { index.insert(f.nodes[i].id, i.to_u32()) }
+    let next: Vec<Vec<u32>> = Vec.filled(f.nodes.len(), [])
+    let into: Vec<u32> = Vec.filled(f.nodes.len(), 0)
+    for k in f.connections {
+        match (index.lookup(k.source), index.lookup(k.target)) {
+            (.Some(a), .Some(b)) => {
+                next[a.to_u64()].push(b)
+                into[b.to_u64()] += 1
+            }
+            _ => lost.drop(at, "a connector points at no node")
+        }
+    }
+    // Take away nodes that nothing leads to. What cannot be taken away is on a cycle or behind one.
+    let free: Vec<u32> = [i.to_u32() for i in 0..into.len() if into[i] == 0]
+    let gone: u64 = 0
+    while !free.is_empty() {
+        let i = free[free.len() - 1].to_u64()
+        free.truncate(free.len() - 1)
+        gone += 1
+        for b in next[i] {
+            into[b.to_u64()] -= 1
+            if into[b.to_u64()] == 0 { free.push(b) }
+        }
+    }
+    if gone < f.nodes.len() { lost.drop(at, "a connector runs in a circle") }
+}
+
 priv fn figure_rig(f: Figure, fits: Vec<Fit>, id: str, at: str, mut lost: Losses) -> (bm.spec.Rig, Plan) {
-    let keep = std.num.min(f.nodes.len(), bm.check.MAX_BONES)
+    // The root is the actor, not a bone.
+    let keep = std.num.min(f.nodes.len(), bm.check.MAX_BONES + 1)
     if keep < f.nodes.len() { lost.drop(at, "a rig holds ${bm.check.MAX_BONES} bones, so the nodes after them are left out") }
-    if f.connections > 0 { lost.drop(at, "connector pairs are not kept") }
+    if !f.connections.is_empty() {
+        lost.drop(at, "connector pairs are not kept")
+        note_connections(f, mut lost, at)
+    }
     let plan = Plan { rig: id.clone(), keep, index: Map.new(), entries: [], fits: fits.clone(), rest: Look {} }
     let rig = bm.spec.Rig { id: id.clone() }
     for i in 0..keep {
@@ -283,9 +372,8 @@ priv fn polygon(f: Figure, plan: Plan, k: u64, color: u32, mut lost: Losses, at:
 }
 
 /// One bone, one slot, and one picture for each sprite it can show.
-priv fn sprite_rig(p: Project, i: u64, id: str, at: str, mut lost: Losses) -> bm.spec.Rig {
+priv fn sprite_rig(p: Project, shown: Vec<i32>, i: u64, id: str, at: str, mut lost: Losses) -> bm.spec.Rig {
     let parts: Vec<bm.spec.Part> = []
-    let shown = members(p, i)
     if shown.len() < p.sprites[i].members.len() { lost.drop(at, "sprite groups inside groups are left out") }
     let seen: Set<i32> = Set.new()
     for m in shown {
@@ -303,6 +391,10 @@ priv fn sprite_rig(p: Project, i: u64, id: str, at: str, mut lost: Losses) -> bm
         skins: [bm.spec.Skin { id: "default", parts }],
     }
 }
+
+/// The pictures of every sprite, by sprite. Worked out once, because a group can have thousands and be on
+/// every frame.
+priv fn all_members(p: Project) -> Vec<Vec<i32>> { [members(p, i) for i in 0..p.sprites.len()] }
 
 /// The pictures that sprite `i` can show: itself, or the plain sprites of its group.
 priv fn members(p: Project, i: u64) -> Vec<i32> {
@@ -341,7 +433,7 @@ priv struct Track {
     spots: Vec<Spot>
 }
 
-priv struct Cast { tracks: Vec<Track>, index: Map<str, u32>, spots: u64, poses: u64 }
+priv struct Cast { tracks: Vec<Track>, index: Map<str, u32> }
 
 priv fn Cast.put(mut c: Cast, i: Instance, parent: i32, node: i32, in_clip: bool, s: Spot) -> i32 {
     let key = "$parent/$node/$in_clip/${i.kind}/${i.asset}/${i.id}"
@@ -351,8 +443,6 @@ priv fn Cast.put(mut c: Cast, i: Instance, parent: i32, node: i32, in_clip: bool
         c.tracks.push(Track { kind: i.kind, asset: i.asset, id: i.id, parent, node, in_clip, spots: [] })
     }
     c.tracks[k.to_u64()].spots.push(s)
-    c.spots += 1
-    c.poses += i.poses.len()
     k.to_i32()
 }
 
@@ -412,10 +502,6 @@ priv fn Cast.frame(mut c: Cast, p: Project, plans: Vec<Plan>, f: u64, mut lost: 
         let .Some(shot) = clip_shot(p, fr.items[i]) else { continue }
         let k = fr.items[i].asset
         let inner = p.clips[k.to_u64()].frames[shot]
-        if c.spots + inner.items.len() > MAX_INSTANCES || c.poses > MAX_POSES {
-            lost.drop("/actors", "the movie clips after the first $MAX_INSTANCES things are left out")
-            continue
-        }
         if !inner.joins.is_empty() { lost.drop("/actors", "joins inside movie clips are left out") }
         for m in 0..inner.items.len() {
             let _ = c.put(inner.items[m], t, -1, true, Spot {
@@ -438,33 +524,32 @@ priv fn clip_shot(p: Project, i: Instance) -> Option<u64> {
 priv fn pivot(x: f64, size: f64) -> f64 { if x >= -1.0 && x <= 1.0 { x * size } else { x } }
 
 /// How instance `i`, written at `s`, looks.
-priv fn look(p: Project, plans: Vec<Plan>, t: Track, s: Spot, i: Instance, spins: bool, mut lost: Losses) -> Look {
-    let out = Look { opacity: bm.num.unit(i.style.opacity) * s.dim, z: coord(s.z.to_f64()) }
+priv fn look(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, s: Spot, i: Instance, spins: bool, mut lost: Losses) -> Look {
+    let out = Look { opacity: lost.hold(i.style.opacity, 0.0, 1.0) * s.dim, z: coord(s.z.to_f64()) }
     for k in 0..STYLE_FILTERS.len() {
         if (i.style.filters >> k.to_u32()) & 1 == 1 { lost.drop("/actors", "the ${STYLE_FILTERS[k]} style is left out") }
     }
     if t.in_clip {
         // A clip's items count from the clip.
-        out.x = coord(i.x)
-        out.y = coord(0.0 - i.y)
+        out.x = lost.coord(i.x)
+        out.y = lost.coord(0.0 - i.y)
     } else if t.parent < 0 {
-        out.x = coord(i.x)
-        out.y = coord(HEIGHT - i.y)
+        out.x = lost.coord(i.x)
+        out.y = lost.coord(HEIGHT - i.y)
     }
     if i.kind == 0 {
         let plan = plans[i.asset.to_u64()]
-        out.scale = bm.num.clamp(i.scale, 0.0, 1000.0)
-        if i.scale < 0.0 { lost.drop("/actors", "figures with a scale below 0 are not drawn") }
+        out.scale = lost.hold(i.scale, 0.0, 1000.0)
         if spins && !i.poses.is_empty() { out.rotation = turned(i.poses[0].angle) }
         for k in 0..plan.keep {
-            out.bones.push(BoneLook { angle: turned(i.poses[k].angle), length: reach(i.poses[k]) })
+            out.bones.push(BoneLook { angle: turned(i.poses[k].angle), length: lost.hold(stated(i.poses[k]), 0.0, 100000.0) })
         }
         for e in plan.entries {
             let q = i.poses[e.node.to_u64()]
             if e.fill >= 0 { out.slots.push(SlotLook { width: 1.0, color: filled(q, i.color) }); continue }
             let n = p.figures[i.asset.to_u64()].nodes[e.node.to_u64()]
             let f = plan.fits[e.node.to_u64()]
-            let w = bm.num.unit(bm.num.div_or(thick(q), f.width, 1.0))
+            let w = bm.num.unit(bm.num.div_or(lost.hold(q.thickness.to_f64(), 0.0, 100000.0), f.width, 1.0))
             // Drawn shapes have no keyed width.
             if w != 1.0 && !(n.kind is 0 | 1 | 2 | 4) && n.kind <= 7 {
                 lost.drop("/actors", "shapes keep one thickness")
@@ -478,7 +563,7 @@ priv fn look(p: Project, plans: Vec<Plan>, t: Track, s: Spot, i: Instance, spins
     out.flip_x = i.flip_x
     out.flip_y = i.flip_y
     if i.kind == 1 {
-        out.scale = bm.num.clamp(i.scale, 0.0, 1000.0)
+        out.scale = lost.hold(i.scale, 0.0, 1000.0)
         out.bones.push(BoneLook {})
         return out
     }
@@ -486,21 +571,21 @@ priv fn look(p: Project, plans: Vec<Plan>, t: Track, s: Spot, i: Instance, spins
     let (sx, sy) = (bm.num.abs(i.scale_x), bm.num.abs(i.scale_y))
     if i.scale_x < 0.0 { out.flip_x = !out.flip_x }
     if i.scale_y < 0.0 { out.flip_y = !out.flip_y }
-    out.scale = bm.num.min(sy, 1000.0)
+    out.scale = lost.hold(sy, 0.0, 1000.0)
     let aspect = bm.num.div_or(sx, sy, 1.0)
     if aspect > MAX_ASPECT {
         lost.drop("/actors", "sprites more than $MAX_ASPECT times as wide as high are narrowed")
         aspect = MAX_ASPECT
     }
-    let shown = members(p, i.asset.to_u64())
     let bone = BoneLook { length: SPRITE_BONE * aspect }
-    if !shown.is_empty() {
-        let m = shown[std.num.clamp(i.frame.to_i64(), 0, shown.len().to_i64() - 1).to_u64()]
+    if !groups[i.asset.to_u64()].is_empty() {
+        let n = groups[i.asset.to_u64()].len()
+        let m = groups[i.asset.to_u64()][std.num.clamp(i.frame.to_i64(), 0, n.to_i64() - 1).to_u64()]
         let pic = p.sprites[m.to_u64()]
         let (w, h) = (pic.width.to_f64(), pic.height.to_f64())
         if i.kind == 3 { out.member = m }
-        bone.x = coord(0.0 - pivot(i.pivot_x, w) * aspect)
-        bone.y = coord(pivot(i.pivot_y, h) - h)
+        bone.x = lost.coord(0.0 - pivot(i.pivot_x, w) * aspect)
+        bone.y = lost.coord(pivot(i.pivot_y, h) - h)
     }
     out.bones.push(bone)
     out
@@ -523,6 +608,7 @@ priv struct Times { start: Vec<i64>, hold: Vec<i64>, tween: Vec<bool>, end: i64 
 priv fn times(p: Project, fps: i64, mut lost: Losses) -> Times {
     let out = Times { start: [], hold: [], tween: [], end: 0 }
     let tweens = std.num.clamp(p.tweens.to_i64(), 0, 10000)
+    if tweens != p.tweens.to_i64() { lost.drop("/duration", "a tween takes 0 to 10000 ticks, not ${p.tweens}") }
     let limit = bm.check.MAX_TICKS.to_i64()
     for i in 0..p.frames.len() {
         let f = p.frames[i]
@@ -598,24 +684,24 @@ priv fn step_key(t: i64, l: Look, on: Diff, visible: Option<bool>) -> Option<bm.
     .Some(k)
 }
 
+/// How the thing of track `t` looks where it is seen for the `n`th time.
+priv fn look_at(p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, n: u64, spins: bool, mut lost: Losses) -> Look {
+    let s = t.spots[n]
+    let (shot, item) = (s.shot.to_u64(), s.item.to_u64())
+    if s.clip < 0 { return look(p, plans, groups, t, s, p.frames[shot].items[item], spins, mut lost) }
+    look(p, plans, groups, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
+}
+
 priv fn keys(
-    p: Project, plans: Vec<Plan>, t: Track, w: Times, spins: bool, slots: Vec<bm.spec.Slot>, mut lost: Losses,
+    p: Project, plans: Vec<Plan>, groups: Vec<Vec<i32>>, t: Track, w: Times, spins: bool, slots: Vec<bm.spec.Slot>, mut lost: Losses,
 ) -> Vec<bm.spec.Key> {
-    let looks: Vec<Look> = []
-    for s in t.spots {
-        let (shot, item) = (s.shot.to_u64(), s.item.to_u64())
-        let l = if s.clip < 0 {
-            look(p, plans, t, s, p.frames[shot].items[item], spins, mut lost)
-        } else {
-            look(p, plans, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
-        }
-        looks.push(move l)
-    }
-    let on = Diff { top: 0, bones: Vec.filled(looks[0].bones.len(), 0), slots: Vec.filled(looks[0].slots.len(), 0) }
-    for l in looks { on.add(l, looks[0]) }
+    // Looks are made one at a time and twice, because all of them together can take gigabytes.
+    let base = look_at(p, plans, groups, t, 0, spins, mut lost)
+    let on = Diff { top: 0, bones: Vec.filled(base.bones.len(), 0), slots: Vec.filled(base.slots.len(), 0) }
+    for i in 1..t.spots.len() { on.add(look_at(p, plans, groups, t, i, spins, mut lost), base) }
     // The first key also says what the rig does not.
     let first = on.clone()
-    first.add(looks[0], rest_look(plans, t))
+    first.add(base, rest_look(plans, t))
     let figure: Option<view Figure> = if t.kind == 0 { p.figures.get_view(t.asset.to_u64()) } else { .None }
     let out: Vec<bm.spec.Key> = []
     let last: i64 = -1
@@ -623,16 +709,17 @@ priv fn keys(
     for i in 0..t.spots.len() {
         let f = t.spots[i].frame.to_u64()
         let here = f.to_i64()
-        let now: Diff = if i == 0 { first.clone() } else { on.clone() }
+        if i == 1 { first = on.clone() }
+        let l = look_at(p, plans, groups, t, i, spins, mut lost)
         if i == 0 && f > 0 { out.push(bm.spec.Key { t: 0, ease: .Hold, visible: .Some(false) }) }
         let shown: Option<bool> = if f > 0 && last != here - 1 { .Some(true) } else { .None }
-        if step_key(w.start[f], looks[i], now, shown) is .Some(k) { out.push(k) }
+        if step_key(w.start[f], l, first, shown) is .Some(k) { out.push(k) }
         let stays = i + 1 < t.spots.len() && t.spots[i + 1].frame.to_u64() == f + 1
         let tween = w.tween[f] && stays
-        let k = moving_key(w.start[f], if tween && w.hold[f] == 1 { .Linear } else { .Hold }, looks[i], now, figure, slots)
+        let k = moving_key(w.start[f], if tween && w.hold[f] == 1 { .Linear } else { .Hold }, l, first, figure, slots)
         if moves(k) { out.push(move k) }
         if tween && w.hold[f] > 1 {
-            let e = moving_key(w.start[f] + w.hold[f] - 1, .Linear, looks[i], on, figure, slots)
+            let e = moving_key(w.start[f] + w.hold[f] - 1, .Linear, l, on, figure, slots)
             if moves(e) { out.push(move e) }
         }
         if !stays && f + 1 < frames { out.push(bm.spec.Key { t: w.start[f + 1], ease: .Hold, visible: .Some(false) }) }
@@ -641,17 +728,18 @@ priv fn keys(
     out
 }
 
-priv fn camera(p: Project, w: Times) -> Option<bm.spec.Camera> {
+priv fn camera(p: Project, w: Times, mut lost: Losses) -> Option<bm.spec.Camera> {
     let same = true
     for i in 0..w.start.len() { if p.frames[i].view != (View {}) { same = false } }
     if same { return .None }
     let out: Vec<bm.spec.CameraKey> = []
     for i in 0..w.start.len() {
         let v = p.frames[i].view
-        let zoom = if v.zoom > 0.0 { bm.num.clamp(v.zoom, 0.01, 1000.0) } else { 1.0 }
+        let zoom = if v.zoom > 0.0 { lost.hold(v.zoom, 0.01, 1000.0) } else { 1.0 }
+        if !(v.zoom > 0.0) { lost.drop("/camera", "a camera without a zoom above 0 is read as unzoomed") }
         let k = bm.spec.CameraKey {
             t: w.start[i], ease: if w.tween[i] && w.hold[i] == 1 { .Linear } else { .Hold },
-            x: .Some(coord(v.x + WIDTH / 2.0 / zoom)), y: .Some(coord(HEIGHT - v.y - HEIGHT / 2.0 / zoom)),
+            x: .Some(lost.coord(v.x + WIDTH / 2.0 / zoom)), y: .Some(lost.coord(HEIGHT - v.y - HEIGHT / 2.0 / zoom)),
             zoom: .Some(zoom), angle: .Some(turned(v.angle)),
         }
         out.push(k.clone())
@@ -663,7 +751,8 @@ priv fn camera(p: Project, w: Times) -> Option<bm.spec.Camera> {
 }
 
 /// The project as a scene. `spins` says that a figure's root angle turns the figure.
-fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec.Imported {
+fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec.Imported fails { bm.codec.CodecError } {
+    check_size(p)?
     let lost = Losses { seen: Set.new(), notes }
     let fps = std.num.clamp(p.fps.to_i64(), 1, 240)
     if fps != p.fps.to_i64() { lost.drop("/canvas/fps", "${p.fps} frames a second is out of range") }
@@ -678,25 +767,31 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
 
     let scene = bm.spec.Scene {
         canvas: bm.spec.Canvas { width: WIDTH.to_i64(), height: HEIGHT.to_i64(), fps }, duration: w.end,
-        layers: [bm.spec.Layer { id: "main" }], camera: camera(p, w),
+        layers: [bm.spec.Layer { id: "main" }], camera: camera(p, w, mut lost),
     }
     if !p.frames.is_empty() {
         let c = p.frames[0].color
         for f in p.frames { if f.color != c { lost.drop("/canvas/background", "the background keeps its first colour") } }
-        if c & 255 != 0 { scene.canvas.background = .Some(.Solid { color: hex(c) }) }
+        if c & 255 != 0 {
+            let color = hex(c)
+            // Only the background has no opacity of its own to carry the alpha.
+            if c & 255 != 255 { color.push(std.enc.hex_str([c.to_u8()])) }
+            scene.canvas.background = .Some(.Solid { color })
+        }
     }
     let ids = Ids { used: Map.new() }
     let plans: Vec<Plan> = []
     for i in 0..p.figures.len() {
         // A figure that no frame shows rests as it was defined.
         if fits[i].len() > 0 && !fits[i][0].seen { fit(mut fits[i], rest_poses(p.figures[i]), p.figures[i].color) }
-        let id = ids.make(p.figures[i].name, "figure")
+        let id = ids.make(short(p.figures[i].name, mut lost), "figure")
         let (rig, plan) = figure_rig(p.figures[i], fits[i], id, "/rigs/$i", mut lost)
         scene.rigs.push(move rig)
         plans.push(move plan)
     }
     let files: Map<str, Vec<u8>> = Map.new()
     let sprite_rigs: Vec<u64> = []
+    let groups = all_members(p)
     for i in 0..p.sprites.len() {
         if !p.sprites[i].group {
             if png(p.sprites[i]) is .Some(bytes) {
@@ -704,13 +799,13 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
                 files.insert("sprite$i", bytes)
             }
         }
-        let id = ids.make(p.sprites[i].name, "sprite")
-        let rig = sprite_rig(p, i, id, "/rigs/${scene.rigs.len()}", mut lost)
+        let id = ids.make(short(p.sprites[i].name, mut lost), "sprite")
+        let rig = sprite_rig(p, groups[i], i, id, "/rigs/${scene.rigs.len()}", mut lost)
         sprite_rigs.push(scene.rigs.len())
         scene.rigs.push(move rig)
     }
 
-    let cast = Cast { tracks: [], index: Map.new(), spots: 0, poses: 0 }
+    let cast = Cast { tracks: [], index: Map.new() }
     for f in 0..w.start.len() { cast.frame(p, plans, f, mut lost) }
     let clip_rig = scene.rigs.len()
     for t in cast.tracks {
@@ -730,7 +825,7 @@ fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec
     let names = Ids { used: Map.new() }
     for t in cast.tracks {
         let g = match t.kind { 0 => t.asset.to_u64(), 1 => clip_rig, _ => sprite_rigs[t.asset.to_u64()] }
-        let ks = keys(p, plans, t, w, spins, scene.rigs[g].slots, mut lost)
+        let ks = keys(p, plans, groups, t, w, spins, scene.rigs[g].slots, mut lost)
         let attach: Option<bm.spec.Attach> = .None
         if t.parent >= 0 {
             let o = t.parent.to_u64()

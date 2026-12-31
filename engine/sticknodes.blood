@@ -4,7 +4,8 @@
 ///
 /// Some meanings are our reading, because the spec does not state them: lower node IDs are drawn first, items of
 /// a frame are drawn in list order, sprite pivots count from the lower left corner, a movie clip's items count
-/// from the clip, and a polyfill starts at its anchor.
+/// from the clip, a polyfill starts at its anchor,
+/// and connector pairs name node IDs.
 namespace bm.sticknodes
 
 const MIB: u64 = 1048576
@@ -29,10 +30,16 @@ fn is_zlib(d: [u8]) -> bool {
 }
 
 fn unzip_gzip(d: [u8], cap: u64) -> Vec<u8> fails { bm.codec.CodecError } {
-    std.compress.gzip.decompress(d, cap) catch {
+    let out = std.compress.gzip.decompress(d, cap) catch {
         std.compress.gzip.Error.OutputTooLarge => fail refuse(.TooLarge),
         _ => fail refuse(.BadCompression),
     }
+    // The unpacker allows zeros after the stream. The stream ends with the size of what it held, and
+    // zeros after that cannot spell the same size, unless it is zero.
+    let last = std.bytes.Reader.new(d[d.len() - 4..])
+    let size = last.u32_le() ?? 0
+    if size.to_u64() != out.len() || out.is_empty() { fail refuse(.TrailingBytes) }
+    out
 }
 
 /// The bytes of a project or movie clip: raw, gzip, or nine marker bytes and then gzip.
@@ -74,7 +81,9 @@ pub fn unwrap_figure(d: [u8]) -> FigureRead fails { bm.codec.CodecError } {
         } else {
             let opts = std.compress.deflate.Options { max_out: 64 * MIB }
             match (try std.compress.deflate.inflate_zlib_consumed_into(rest, opts, mut plain)) {
-                .Ok(_) => {}
+                .Ok(r) => {
+                    if r.consumed < rest.len() { why = refuse(.TrailingBytes); continue }
+                }
                 .Err(e) => {
                     why = refuse(if e is .OutputTooLarge { .TooLarge } else { .BadCompression })
                     continue
@@ -105,7 +114,7 @@ fn decode_figure(bytes: [u8], name: str, move notes: Vec<bm.check.Note>) -> bm.c
     let spins = f.version.b >= 36
     let one = Instance { id: 1, x: WIDTH / 2.0, y: HEIGHT / 2.0, scale: f.scale, color: f.color, poses: rest_poses(f) }
     let p = Project { figures: [f], frames: [Frame { color: 0, items: [one] }] }
-    scene_of(p, spins, notes)
+    scene_of(p, spins, notes)?
 }
 
 fn decode_as(kind: FileKind, bytes: [u8], name: str, move notes: Vec<bm.check.Note>) -> bm.codec.Imported fails { bm.codec.CodecError } {
@@ -114,7 +123,7 @@ fn decode_as(kind: FileKind, bytes: [u8], name: str, move notes: Vec<bm.check.No
         .Project => {
             let p = read_project(unwrap(bytes)?)?
             newer(p.version, mut notes)
-            scene_of(p, p.version.b >= 54, notes)
+            scene_of(p, p.version.b >= 54, notes)?
         }
         .Movie => {
             let p = read_movie(unwrap(bytes)?)?
@@ -126,7 +135,7 @@ fn decode_as(kind: FileKind, bytes: [u8], name: str, move notes: Vec<bm.check.No
                     color: 0, items: [Instance { kind: 1, id: 1, x: WIDTH / 2.0, y: HEIGHT / 2.0, frame: i.to_i32() }],
                 })
             }
-            scene_of(p, p.version.b >= 54, notes)
+            scene_of(p, p.version.b >= 54, notes)?
         }
     }
 }

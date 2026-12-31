@@ -70,7 +70,15 @@ fn any_figure(mut t: std.Tape, at: bm.sticknodes.Version, name: str) -> bm.stick
             f.polyfills.push(bm.sticknodes.Polyfill { anchor, color: paint(mut t), use_color: t.bool(), ids })
         }
     }
-    if at.b >= 38 { f.connections = t.pick(3).to_u32() }
+    if at.b >= 38 {
+        // From an earlier node to a later one, so never round in a circle.
+        for _ in 0..t.pick(3) {
+            let i = t.pick(f.nodes.len())
+            if i + 1 == f.nodes.len() { continue }
+            let j = i + 1 + t.pick(f.nodes.len() - i - 1)
+            f.connections.push(bm.sticknodes.Connection { source: f.nodes[i].id, target: f.nodes[j].id })
+        }
+    }
     f
 }
 
@@ -523,6 +531,147 @@ test "every random project makes a scene that compiles" {
     }
 }
 
+test "many polyfills on many frames are refused before they are laid out" {
+    let f = arm()
+    for _ in 0..10000 { f.polyfills.push(bm.sticknodes.Polyfill { anchor: 1 }) }
+    let p = bm.sticknodes.Project { figures: [f] }
+    for _ in 0..1200 { p.frames.push(bm.sticknodes.Frame { items: [posed(1, 0.0, 0.0, 0.0)] }) }
+    let big = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.decode(big, "p.stknds")) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    // The same through a clip that every frame shows.
+    p.clips = [bm.sticknodes.Clip { frames: [p.frames[0].clone()] }]
+    for g in mut p.frames { g.items = [bm.sticknodes.Instance { kind: 1, id: 1 }] }
+    let nested = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.decode(nested, "p.stknds")) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    p.frames.truncate(3)
+    assert (try bm.sticknodes.decode(bm.sticknodes.write_project(p), "p.stknds")).is_ok()
+}
+
+test "a long name is not repeated in full by every actor" {
+    let p = bm.sticknodes.Project { figures: [arm(), arm()] }
+    // Two bytes a letter, so a cut can fall inside one.
+    p.figures[0].name = "x"
+    for _ in 0..5000 { p.figures[0].name.push("é") }
+    p.figures[1].name = p.figures[0].name.clone()
+    p.frames = [bm.sticknodes.Frame { items: [posed(1, 0.0, 0.0, 0.0), posed(2, 0.0, 0.0, 0.0)] }]
+    let i = bm.sticknodes.decode(bm.sticknodes.write_project(p), "p.stknds")?
+    assert compiles(i) && noted(i, "names are cut")
+    for r in i.scene.rigs { assert r.id.len() < 80 }
+    for a in i.scene.actors { assert a.id.len() < 90 && a.rig.len() < 80 }
+}
+
+test "bytes after a compressed figure are refused" {
+    let raw = bm.sticknodes.write_figure(arm())
+    for packed in [std.compress.deflate.deflate_zlib(raw), std.compress.gzip.compress(raw)] {
+        let d = packed.clone()
+        assert (try bm.sticknodes.decode(d, "a.nodes")).is_ok()
+        for extra in [[0u8].to_vec(), [0u8, 0, 0, 0, 0].to_vec(), b"junk".to_vec()] {
+            let long = d.clone()
+            for b in extra { long.push(b) }
+            assert (try bm.sticknodes.decode(long, "a.nodes")).is_err()
+        }
+    }
+}
+
+test "all kinds of assets share one limit" {
+    let p = bm.sticknodes.Project {}
+    for i in 0..10000 { p.sounds.push("$i") }
+    p.sprites = Vec.filled(10000, bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] })
+    assert (try bm.sticknodes.read_project(bm.sticknodes.write_project(p))).is_ok()
+    p.clips = [bm.sticknodes.Clip {}]
+    let over = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.read_project(over)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    // A movie clip file holds its clip as well.
+    let movie = bm.sticknodes.write_movie(p)
+    assert (try bm.sticknodes.read_movie(movie)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+    p.sounds.truncate(9999)
+    assert (try bm.sticknodes.read_movie(bm.sticknodes.write_movie(p))).is_ok()
+}
+
+test "the members of all groups share one limit" {
+    let p = bm.sticknodes.Project { sprites: [bm.sticknodes.Sprite { width: 1, height: 1, pixels: [1, 2, 3, 4] }] }
+    let group = bm.sticknodes.Sprite { group: true, members: Vec.filled(20000, 0) }
+    for _ in 0..50 { p.sprites.push(group.clone()) }
+    assert (try bm.sticknodes.read_project(bm.sticknodes.write_project(p))).is_ok()
+    p.sprites.push(move group)
+    let over = bm.sticknodes.write_project(p)
+    assert (try bm.sticknodes.read_project(over)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+}
+
+/// `d` with `more` put in at `from`, where a count of one takes the place of a count of zero.
+fn with_record(d: [u8], from: u64, more: str) -> Vec<u8> {
+    let out = d[..from].to_vec()
+    for b in hex("00000001 $more") { out.push(b) }
+    for b in d[from + 4..] { out.push(b) }
+    out
+}
+
+test "records that are passed over are still checked" {
+    let d = bm.sticknodes.write_project(bm.sticknodes.Project { frames: [bm.sticknodes.Frame {}] })
+    // The trailer ends the file: a count, 28 bytes, 12 flags, a mode, 7 colours and a count.
+    let trailer = d.len() - 77
+    let zeros = "0000000000000000 0000000000000000 0000000000000000 0000000000000000"
+    let cases: Vec<(u64, str, str)> = [
+        (trailer, "00000001 00000002 01 00 0000", "00000001 00000002 01 02 0000"),
+        (trailer - 4, "00000005 $zeros", "00000005 7FC00000 ${zeros[9..]}"),
+        (trailer - 8, "00000001 00000001 00000001 $zeros 3F800000 01", "00000001 00000001 00000001 $zeros 3F800000 02"),
+        (trailer - 8, "00000001 00000001 00000001 $zeros 3F800000 01", "00000001 00000001 00000001 $zeros 7F800000 01"),
+        // Version, build, two empty names, two flags, a colour, 6 numbers and 6 flags come before the fonts.
+        (52, "01", "02"),
+    ]
+    for (from, good, bad) in cases {
+        assert (try bm.sticknodes.read_project(with_record(d, from, good))).is_ok()
+        let damaged = with_record(d, from, bad)
+        assert (try bm.sticknodes.read_project(damaged)) is .Err(bm.codec.CodecError { code: .BadValue, .. })
+    }
+}
+
+/// One frame with one number out of range, by case, and none for case 0.
+fn strange(k: u64) -> bm.sticknodes.Project {
+    let i = posed(1, 0.0, 0.0, 0.0)
+    let p = bm.sticknodes.Project { figures: [arm()] }
+    let f = bm.sticknodes.Frame {}
+    match k {
+        1 => { i.x = 2000000.0 }
+        2 => { i.scale = -1.0 }
+        3 => { i.style.opacity = 1.5 }
+        4 => { i.poses[1].length = -5.0 }
+        5 => { i.poses[1].thickness = -3 }
+        6 => { f.view.zoom = 5000.0 }
+        7 => { f.view.zoom = -1.0 }
+        8 => { p.tweens = 20000 }
+        _ => {}
+    }
+    f.items = [i]
+    p.frames = [f]
+    p
+}
+
+test "numbers a scene cannot hold are noted" {
+    for k in 0..9 {
+        let i = bm.sticknodes.decode(bm.sticknodes.write_project(strange(k)), "p.stknds")?
+        assert compiles(i) && i.notes.len() == (if k == 0 { 0u64 } else { 1 })
+    }
+}
+
+fn link(source: i32, target: i32) -> bm.sticknodes.Connection { bm.sticknodes.Connection { source, target } }
+
+test "odd connectors are noted and the rest is imported" {
+    let f = arm()
+    for (pairs, missing, circle) in [
+        ([link(1, 2), link(0, 2)].to_vec(), false, false), ([link(1, 2), link(2, 1)].to_vec(), false, true),
+        ([link(1, 8)].to_vec(), true, false), ([link(8, 1), link(2, 2)].to_vec(), true, true),
+    ] {
+        f.connections = pairs.clone()
+        let d = bm.sticknodes.write_figure(f)
+        assert bm.sticknodes.read_figure(d)?.figure.connections == pairs
+        let i = bm.sticknodes.decode(d, "a.nodes")?
+        assert compiles(i) && i.scene.rigs[0].bones.len() == 2 && noted(i, "not kept")
+        assert noted(i, "points at no node") == missing && noted(i, "runs in a circle") == circle
+        for n in i.notes { assert n.code is .Dropped && n.path == "/rigs/0" }
+    }
+}
+
 /// Decodes to a scene that compiles, or is refused.
 fn sound(d: [u8], name: str) -> bool {
     match (try bm.sticknodes.decode(d, name)) { .Ok(i) => compiles(i), .Err(_) => true }
@@ -720,11 +869,40 @@ test "a scene without rigs still makes files that read back" {
     assert low.losses.is_empty() && bm.sticknodes.decode(low.bytes, "a.stknds")?.scene.duration == 2
 }
 
-test "a chain deeper than the format allows keeps its joints" {
+/// The first rig is a chain of `n` bones. Every other one starts off its parent's tip when `gaps` is set.
+fn chain(n: u64, gaps: bool, more: str) -> bm.eval.Prepared fails { std.json.Bad } {
     let bones = "{\"id\":\"b0\",\"length\":2}"
-    for i in 1..1024 { bones.push(",{\"id\":\"b$i\",\"parent\":\"b${i - 1}\",\"length\":2,\"angle\":1${if i % 2 == 0 { ",\"y\":1" } else { "" }}}") }
-    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"skins\":[{\"id\":\"default\"}],\"bones\":[$bones]}]}")?
-    let f = bm.sticknodes.unwrap_figure(bm.lower_nodes.nodes(p).bytes)?.figure
+    for i in 1..n {
+        let off = if gaps && i % 2 == 0 { ",\"y\":1" } else { "" }
+        bones.push(",{\"id\":\"b$i\",\"parent\":\"b${i - 1}\",\"length\":2,\"angle\":1$off}")
+    }
+    scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",$more,\"bones\":[$bones]}]}")?
+}
+
+const BARE: str = "\"skins\":[{\"id\":\"default\"}]"
+
+test "a chain of 1024 bones comes back whole" {
+    let p = chain(1024, false, BARE)?
+    let low = bm.lower_nodes.nodes(p)
+    let i = bm.sticknodes.decode(low.bytes, "r.nodes")?
+    assert low.losses.is_empty() && i.notes.is_empty() && i.scene.rigs[0].bones.len() == 1024
+    let q = prepared(i)
+    let end = p.rigs[0].rest[1023].tip
+    let got = at(q, 0.0).actors[0].bones[1023].tip
+    assert near(got.x, end.x, 0.01) && near(got.y, end.y, 0.01)
+}
+
+test "a chain at the depth limit leaves room for a polyfill's anchor" {
+    let fill = "\"slots\":[{\"id\":\"s\",\"bone\":\"b0\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"polygon\",\"bones\":[\"b1023\",\"b0\",\"b5\"],\"fill\":{\"type\":\"solid\",\"color\":\"#112233\"}}}]}]"
+    assert (try bm.sticknodes.unwrap_figure(bm.lower_nodes.nodes(chain(1024, false, fill)?).bytes)).is_ok()
+}
+
+test "a chain deeper than the format allows keeps its joints" {
+    let p = chain(1024, true, BARE)?
+    let low = bm.lower_nodes.nodes(p)
+    // The file holds every joint, but a rig cannot hold the gaps as well.
+    assert low.losses.len() == 1 && low.losses[0].message.contains("keeps 1024 of the 2048")
+    let f = bm.sticknodes.unwrap_figure(low.bytes)?.figure
     assert f.nodes.len() == 2049
     // Every bone hangs from the root by a gap: root, gap, bone, gap, bone.
     let ends: Vec<bm.num.Vec2> = [bm.num.vec2(0.0, 0.0)]
@@ -739,6 +917,57 @@ test "a chain deeper than the format allows keeps its joints" {
     for i in 0..1024 {
         let b = p.rigs[0].rest[i]
         assert ends[i * 2 + 2].dist(bm.num.vec2(b.tip.x, b.tip.y)) < 0.01
+    }
+}
+
+test "a polygon the format cannot hold is left out with a note" {
+    let corners = "\"b0\""
+    for i in 1..10000 { corners.push(",\"b${i % 3}\"") }
+    for (list, kept) in [(corners.clone(), true), ("$corners,\"b1\"", false)] {
+        let p = chain(3, false, "\"slots\":[{\"id\":\"s\",\"bone\":\"b0\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"polygon\",\"rule\":\"nonzero\",\"bones\":[$list],\"fill\":{\"type\":\"solid\",\"color\":\"#112233\"}}}]}]")?
+        let low = bm.lower_nodes.nodes(p)
+        let f = bm.sticknodes.unwrap_figure(low.bytes)?.figure
+        assert (f.polyfills.len() == 1) == kept && low.losses.len() == 1
+        assert low.losses[0].message.contains(if kept { "even-odd" } else { "10000 corners" })
+    }
+}
+
+test "colours and widths are written as they are drawn" {
+    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"perspective\":{\"strength\":1,\"distance\":100},\"bones\":[{\"id\":\"b\",\"length\":20,\"z\":50}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"p\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"p\",\"shape\":{\"type\":\"capsule\",\"width\":7,\"color\":\"#000000\"}}]}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"tint\":\"#ffffff80\"}]}]}")?
+    let raw = std.compress.gzip.decompress(bm.lower_nodes.stknds(p).bytes, 1000000)?
+    // Half of the distance is in the way, so all is twice the size. The mix is over 256 and rounds down.
+    let poses = bm.sticknodes.read_project(raw)?.frames[0].items[0].poses
+    let q = poses[poses.len() - 1]
+    assert q.color == 0x7f7f7fff && q.thickness == 14 && near(q.length, 40.0, 0.001)
+}
+
+test "a scene larger than a project is cut where the format ends" {
+    // One rig more than there is room for, and an actor on the first and on the last.
+    let rigs = ""
+    for i in 0..20001 {
+        if i > 0 { rigs.push(",") }
+        rigs.push("{\"id\":\"r$i\",\"bones\":[{\"id\":\"b\"}],$BARE}")
+    }
+    let actors = "{\"id\":\"a\",\"rig\":\"r0\",\"layer\":\"l\"},{\"id\":\"z\",\"rig\":\"r20000\",\"layer\":\"l\"}"
+    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rigs],\"actors\":[$actors]}")?
+    let low = bm.lower_nodes.stknds(p)
+    assert low.losses.len() == 1 && low.losses[0].message.contains("from 20000 on")
+    let back = bm.sticknodes.read_project(std.compress.gzip.decompress(low.bytes, 100000000)?)?
+    assert back.figures.len() == 20000 && back.frames[0].items.len() == 1
+}
+
+test "a project stays within the bytes it is given" {
+    let p = scene(BUSY)?
+    p.model.duration = 60
+    // The parts it does not count one by one must fit in what it sets aside for them.
+    for limit in [20000u64, 60000] {
+        let low = bm.lower_nodes.stknds_within(p, limit)
+        let raw = std.compress.gzip.decompress(low.bytes, 1000000)?
+        let n = bm.sticknodes.read_project(raw)?.frames.len()
+        assert raw.len() <= limit && raw.len() > limit / 3 && n > 0 && n < 60
+        let full = false
+        for x in low.losses { if x.message.contains("the ticks from $n on are left out") { full = true } }
+        assert full
     }
 }
 

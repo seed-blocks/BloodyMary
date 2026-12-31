@@ -17,7 +17,7 @@ pub const MAX_FRAMES: u64 = 100000
 pub const MAX_INSTANCES: u64 = 1000000
 pub const MAX_POSES: u64 = 5000000
 pub const MAX_PIXELS: u64 = 67108864
-const MAX_TEXT: u64 = 1048576
+pub const MAX_TEXT: u64 = 1048576
 
 /// One node of a figure. Colours are `0xRRGGBBAA`. The angle is in degrees, counts from the parent
 /// and turns with y up.
@@ -59,6 +59,10 @@ pub struct Node {
 @derive(std.Eq, std.Show)
 pub struct Polyfill { anchor: i32 = 0, color: u32 = 255, use_color: bool = false, ids: Vec<i32> = [] }
 
+/// A connector between two nodes, by node ID.
+@derive(Copy, std.Eq, std.Show)
+pub struct Connection { source: i32 = 0, target: i32 = 0 }
+
 @derive(std.Eq, std.Show)
 pub struct Figure {
     version: Version = LATEST
@@ -68,8 +72,7 @@ pub struct Figure {
     color: u32 = 255
     nodes: Vec<Node> = []
     polyfills: Vec<Polyfill> = []
-    /// How many connector pairs the figure lists.
-    connections: u32 = 0
+    connections: Vec<Connection> = []
 }
 
 /// What a frame says about one node.
@@ -203,6 +206,8 @@ pub struct Io {
     frames: u64
     instances: u64
     poses: u64
+    assets: u64
+    members: u64
     /// For each figure, which nodes hang by a connector. A pose record's size depends on it.
     links: Vec<Vec<bool>>
     clips: u64
@@ -213,7 +218,7 @@ pub struct Io {
 fn Io.over(bytes: [u8], reading: bool, at: Version) -> Io {
     Io {
         reading, src: std.bytes.Reader.new(bytes), out: std.bytes.Bytes.new(), little: false, v: at.v, b: at.b,
-        fault: .None, strict: true, odd_flags: 0, frames: 0, instances: 0, poses: 0, links: [], clips: 0, groups: [],
+        fault: .None, strict: true, odd_flags: 0, frames: 0, instances: 0, poses: 0, assets: 0, members: 0, links: [], clips: 0, groups: [],
     }
 }
 
@@ -315,6 +320,8 @@ fn Io.skip_int(mut c: Io, x: i32 = 0) -> i32 {
     w
 }
 
+fn Io.skip_ints(mut c: Io, n: u64) { for _ in 0..n { let _ = c.skip_int() } }
+
 fn Io.skip_short(mut c: Io) {
     let w: i32 = 0
     c.short(mut w)
@@ -354,7 +361,15 @@ fn Io.count(mut c: Io, have: u64, limit: u64, each: u64) -> u64 {
     n.to_u64()
 }
 
-/// A list of items we do not keep, `each` bytes long. Written empty.
+/// The length of a list of assets. All kinds of them share one limit.
+fn Io.asset_count(mut c: Io, have: u64, each: u64) -> u64 {
+    let n = c.count(have, MAX_ASSETS, each)
+    c.assets += n
+    if c.reading && c.assets > MAX_ASSETS { c.fail(.CountLimit); return 0 }
+    n
+}
+
+/// A list of items we do not keep, `each` bytes long, in which any bytes are good. Written empty.
 fn Io.skip_list(mut c: Io, each: u64) -> u64 {
     let n = c.count(0, 16777216, each)
     c.skip_bytes(n * each)
@@ -407,9 +422,12 @@ fn figure(mut c: Io, mut f: Figure) {
         }
     }
     if c.b >= 38 {
-        let n = c.count(f.connections.to_u64(), MAX_NODES, 8)
-        f.connections = n.to_u32()
-        for _ in 0..n * 2 { let _ = c.skip_int() }
+        let n = c.count(f.connections.len(), MAX_NODES, 8)
+        for i in 0..n {
+            if c.reading { f.connections.push(Connection {}) }
+            c.int(mut f.connections[i].source)
+            c.int(mut f.connections[i].target)
+        }
     }
     c.v = outer.v
     c.b = outer.b
@@ -813,6 +831,8 @@ fn sprite(mut c: Io, mut s: Sprite, mut library: i32, in_movie: bool) {
     if in_movie { c.int(mut library) }
     if s.group {
         let n = c.count(s.members.len(), MAX_ASSETS, 4)
+        c.members += n
+        if c.reading && c.members > MAX_INSTANCES { c.fail(.CountLimit) }
         for i in 0..n {
             if c.reading { s.members.push(0) }
             c.int(mut s.members[i])
@@ -988,8 +1008,22 @@ fn view_of(mut c: Io, mut w: View) {
         c.skip_reals(2)
     }
     if v >= 220 { let _ = c.skip_flags(if v < 244 { 2 } else { 1 }) }
-    if v >= 237 { let _ = c.skip_list(if v >= 300 { 49 } else { 45 }) }
-    if v >= 310 { let _ = c.skip_list(36) }
+    // Two lists of camera records, read field by field so that a bad flag or number shows.
+    if v >= 237 {
+        for _ in 0..c.count(0, 16777216, if v >= 300 { 49 } else { 45 }) {
+            if c.stuck() { break }
+            c.skip_ints(if v >= 300 { 3 } else { 2 })
+            c.skip_reals(9)
+            let _ = c.skip_flags(1)
+        }
+    }
+    if v >= 310 {
+        for _ in 0..c.count(0, 16777216, 36) {
+            if c.stuck() { break }
+            c.skip_ints(1)
+            c.skip_reals(8)
+        }
+    }
 }
 
 /// A list of the first `n` indexes: the order in which the library shows its items.
@@ -1022,7 +1056,10 @@ fn header(mut c: Io, mut p: Project) {
         let _ = c.skip_int()
         let _ = c.skip_int()
     }
-    if v >= 400 { let _ = c.skip_list(1) }
+    if v >= 400 {
+        let fonts = c.count(0, 16777216, 1)
+        let _ = c.skip_flags(fonts)
+    }
     if v >= 300 {
         library_order(mut c, p.figures.len())
         library_order(mut c, p.clips.len())
@@ -1054,7 +1091,14 @@ fn header(mut c: Io, mut p: Project) {
 
 fn trailer(mut c: Io) {
     let (v, b) = (c.v, c.b)
-    if v >= 237 { let _ = c.skip_list(if v >= 256 { 12 } else { 10 }) }
+    if v >= 237 {
+        for _ in 0..c.count(0, 16777216, if v >= 256 { 12 } else { 10 }) {
+            if c.stuck() { break }
+            c.skip_ints(2)
+            let _ = c.skip_flags(2)
+            if v >= 256 { c.skip_short() }
+        }
+    }
     if v >= 251 {
         let _ = c.skip_int()
         c.skip_reals(5)
@@ -1085,18 +1129,18 @@ fn project(mut c: Io, mut p: Project) {
     let v = c.v
     c.text(mut p.name)
     header(mut c, mut p)
-    let n = c.count(p.figures.len(), MAX_ASSETS, 20)
+    let n = c.asset_count(p.figures.len(), 20)
     figures(mut c, mut p, n)
     if v >= 160 {
-        let k = c.count(p.sounds.len(), MAX_ASSETS, 4)
+        let k = c.asset_count(p.sounds.len(), 4)
         sounds(mut c, mut p, k)
     }
     if v >= 400 {
-        let k = c.count(p.sprites.len(), MAX_ASSETS, 9)
+        let k = c.asset_count(p.sprites.len(), 9)
         sprites(mut c, mut p, k, false)
     }
     if v >= 300 {
-        let k = c.count(p.clips.len(), MAX_ASSETS, 26)
+        let k = c.asset_count(p.clips.len(), 26)
         c.clips = k
         for i in 0..k {
             if c.stuck() { break }
@@ -1128,8 +1172,9 @@ fn movie(mut c: Io, mut p: Project) {
     ]
     for i in 0..4 { if i != 2 || c.v >= 400 { c.int(mut counts[i]) } else { counts[i] = 0 } }
     for n in counts { if n < 0 { c.fail(.CountLimit) } }
-    let limit = MAX_ASSETS.to_i32()
-    if counts[0] > MAX_FRAMES.to_i32() || counts[1] > limit || counts[2] > limit || counts[3] > limit {
+    // The clip itself is an asset as well.
+    let assets = counts[1].to_i64() + counts[2].to_i64() + counts[3].to_i64() + 1
+    if counts[0] > MAX_FRAMES.to_i32() || assets > MAX_ASSETS.to_i64() {
         c.fail(.CountLimit)
     }
     let thumbs = c.skip_int()

@@ -31,7 +31,7 @@ priv struct Plan {
 }
 
 /// Where a rig's joints are on the canvas.
-priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, scale: f64 }
+priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, depth: Vec<f64>, scale: f64 }
 
 /// Each kind of loss once.
 priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
@@ -46,22 +46,6 @@ priv fn Losses.drop(mut l: Losses, path: str, message: str) {
 
 priv fn plain(c: bm.model.Color, palette: Vec<u32>) -> u32 {
     if c.name >= 0 && c.name.to_u64() < palette.len() { palette[c.name.to_u64()] } else { c.rgba }
-}
-
-/// `base` moved toward `tint` by the tint's alpha.
-priv fn tinted(base: u32, tint: u32) -> u32 {
-    let k = (tint & 255).to_f64() / 255.0
-    if k == 0.0 { return base }
-    let out = base & 255
-    for s in [8u32, 16, 24] {
-        let v = bm.num.lerp(((base >> s) & 255).to_f64(), ((tint >> s) & 255).to_f64(), k)
-        out = out | (v.round().to_u32() << s)
-    }
-    out
-}
-
-priv fn faded(c: u32, k: f64) -> u32 {
-    (c & 0xffffff00) | ((c & 255).to_f64() * bm.num.unit(k)).round().to_u32()
 }
 
 priv fn first_color(f: bm.model.Paint, palette: Vec<u32>) -> u32 {
@@ -106,7 +90,12 @@ priv fn holds(a: bm.model.Attachment, mut lost: Losses, at: str) -> bool {
             return true
         }
         .Disc { .. } => return true,
-        .Polygon { bones, fill, .. } => {
+        .Polygon { bones, fill, rule } => {
+            if bones.len() > bm.sticknodes.MAX_NODES {
+                lost.drop(at, "polygons with more than ${bm.sticknodes.MAX_NODES} corners are left out")
+                return false
+            }
+            if rule is .NonZero { lost.drop(at, "polygons are filled by the even-odd rule") }
             if !(fill is .Solid { .. }) { lost.drop(at, "gradients become their first colour") }
             return !bones.is_empty()
         }
@@ -128,11 +117,14 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at
     let n = rig.bones.len()
     // A chain deeper than the format allows is written with every bone on the root.
     let deep: Vec<u32> = []
+    // A polyfill's anchor is one level below its corner.
+    let floor = bm.sticknodes.MAX_DEPTH
+    for q in rig.parts { if q.attachment is .Polygon { .. } { floor = bm.sticknodes.MAX_DEPTH - 1 } }
     let flat = false
     for b in 0..n {
         let up: u32 = if rig.bones[b].parent < 0 { 0 } else { deep[rig.bones[b].parent.to_u64()] }
         deep.push(up + (if gaps[b] { 2 } else { 1 }))
-        if deep[b] >= bm.sticknodes.MAX_DEPTH { flat = true }
+        if deep[b] > floor { flat = true }
     }
     let stems: Vec<Stem> = [Stem { parent: -1, role: .Root, bone: -1, slot: -1, part: -1 }]
     let tips: Vec<u32> = []
@@ -181,6 +173,10 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at
             drawn.push((stems.len() - 1).to_u32())
         }
     }
+    if rig.id.len() > bm.sticknodes.MAX_TEXT { lost.drop(at, "the name is cut to ${bm.sticknodes.MAX_TEXT} bytes") }
+    if stems.len() > bm.check.MAX_BONES + 1 {
+        lost.drop(at, "a rig read back from the file keeps ${bm.check.MAX_BONES} of the ${stems.len() - 1} nodes it needs")
+    }
     sorted(rig, stems, drawn, tips)
 }
 
@@ -201,7 +197,9 @@ priv fn sorted(rig: bm.model.Rig, stems: Vec<Stem>, drawn: Vec<u32>, tips: Vec<u
     let kids: Vec<Vec<u32>> = Vec.filled(stems.len(), [])
     for i in 1..stems.len() { kids[stems[i].parent.to_u64()].push(i.to_u32()) }
     let place: Vec<u32> = Vec.filled(stems.len(), 0)
-    let out = Plan { stems: [], ids: [], tips: [], figure: bm.sticknodes.Figure { name: rig.id.clone() } }
+    // The format's limit on a text.
+    let name = rig.id[..rig.id.floor_char_boundary(std.num.min(rig.id.len(), bm.sticknodes.MAX_TEXT))].clone()
+    let out = Plan { stems: [], ids: [], tips: [], figure: bm.sticknodes.Figure { name } }
     let todo: Vec<u32> = [0]
     while !todo.is_empty() {
         let i = todo[todo.len() - 1].to_u64()
@@ -253,9 +251,11 @@ priv fn Plan.define(mut p: Plan, rig: bm.model.Rig, rest: Vec<bm.sticknodes.Pose
 
 priv fn body(rig: bm.model.Rig, bones: Vec<bm.pose.Frame>, world: svg.Transform, scale: f64, dx: f64, dy: f64) -> Body {
     let out = Body {
-        origin: bm.num.vec2(world.e + dx, world.f + dy), starts: [], tips: [], scale: if scale > 0.000001 { scale } else { 1.0 },
+        origin: bm.num.vec2(world.e + dx, world.f + dy), starts: [], tips: [], depth: [],
+        scale: if scale > 0.000001 { scale } else { 1.0 },
     }
     for f in bones {
+        out.depth.push(bm.pose.depth_scale(rig, f.start.z))
         let a = bm.pose.project(rig, f.start)
         let b = bm.pose.project(rig, f.tip)
         let p = world.apply(a.x, a.y)
@@ -309,6 +309,7 @@ priv fn poses(
             let k = slots[s.slot.to_u64()]
             // A node whose part is not on now is there, but clear.
             let on: f64 = if k.part == s.part { k.opacity } else { 0.0 }
+            let tone = bm.draw.Tone { slot: k.tint, actor: tint, opacity: on }
             let width: f64 = 0.0
             match rig.parts[s.part.to_u64()].attachment {
                 .Capsule { width: w, color, .. } => {
@@ -322,15 +323,17 @@ priv fn poses(
                 }
                 .Polygon { fill, .. } => {
                     q.use_fill = true
-                    q.fill = faded(tinted(tinted(first_color(fill, palette), k.tint), tint), on)
+                    q.fill = tone.apply(first_color(fill, palette))
                 }
                 _ => {}
             }
-            q.thickness = bm.num.min(width, 1000000.0).round().to_i32()
+            // Bones nearer than the actor are drawn wider.
+            if s.bone >= 0 { width *= b.depth[s.bone.to_u64()] }
+            q.thickness = width.round().to_i32()
             if on > 0.0 && bm.num.abs(q.thickness.to_f64() - width) > 0.001 {
                 lost.drop(at, "widths become whole numbers")
             }
-            q.color = faded(tinted(tinted(q.color, k.tint), tint), on)
+            q.color = tone.apply(q.color)
         }
         out.push(q)
     }
@@ -338,6 +341,21 @@ priv fn poses(
 }
 
 // ---- whole files ----
+
+/// The unpacked bytes a project may take. Its reader stops at 512 MiB.
+const MAX_BYTES: u64 = 503316480
+
+/// How much of the reader's limits a project has used.
+priv struct Room { bytes: u64, values: u64, limit: u64 }
+
+priv fn Room.full(r: Room) -> bool { r.bytes > r.limit || r.values > bm.sticknodes.MAX_VALUES }
+
+/// Counts a figure's own definition.
+priv fn Room.define(mut r: Room, f: bm.sticknodes.Figure) {
+    r.bytes += bm.sticknodes.write_figure(f).len() + f.name.len() + 4
+    r.values += bm.sticknodes.values_of(f)
+    for q in f.polyfills { r.values += q.ids.len() }
+}
 
 /// The first rig at rest, as a `.nodes` figure.
 pub fn nodes(p: bm.eval.Prepared) -> bm.codec.Lowered {
@@ -415,7 +433,10 @@ priv fn view_of(m: bm.model.Model, v: bm.camera.View) -> bm.sticknodes.View {
 }
 
 /// The scene as a `.stknds` project: a figure for each rig and a frame for each tick.
-pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
+pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered { stknds_within(p, MAX_BYTES) }
+
+/// The same in at most `bytes` unpacked bytes. Ticks that do not fit are left out with a note.
+pub fn stknds_within(p: bm.eval.Prepared, bytes: u64) -> bm.codec.Lowered {
     let lost = Losses.new()
     let m = p.model
     scene_losses(m, mut lost)
@@ -441,6 +462,7 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
         }
     }
 
+    let room = Room { bytes: 1024, values: 0, limit: bytes }
     let out = bm.sticknodes.Project { name: "scene", fps: m.fps.to_i32() }
     let plans: Vec<Plan> = []
     let orders: Vec<Vec<u32>> = []
@@ -451,6 +473,11 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
         let b = body(rig, p.rigs[r].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
         let rest = poses(q, rig, b, rest_slots(rig), rig.palette, 0, mut lost, at)
         q.define(rig, rest)
+        room.define(q.figure)
+        if r >= bm.sticknodes.MAX_ASSETS || room.full() {
+            lost.drop(at, "the project is full, so the rigs from $r on and their actors are left out")
+            break
+        }
         out.figures.push(q.figure.clone())
         plans.push(move q)
         orders.push(slot_order(rig))
@@ -459,12 +486,23 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let color: u32 = 0xffffff00
     if m.background is .Some(b) { color = first_color(b, []) }
     let (instances, records) = (0u64, 0u64)
+    let record = bm.sticknodes.pose_size(bm.sticknodes.LATEST, false)
     for t in 0..ticks {
         bm.eval.frame(p, t.to_f64(), mut f)
-        let cast: Vec<u32> = [i.to_u32() for i in 0..m.actors.len() if on_stage(m, f, i)]
+        let cast: Vec<u32> = [
+            i.to_u32() for i in 0..m.actors.len() if on_stage(m, f, i) && m.actors[i].rig.to_u64() < plans.len()
+        ]
         instances += cast.len()
-        for i in cast { records += plans[m.actors[i.to_u64()].rig.to_u64()].stems.len() }
-        if instances > bm.sticknodes.MAX_INSTANCES || records > bm.sticknodes.MAX_POSES {
+        // More than a frame and an instance take without their poses.
+        room.bytes += 512 + cast.len() * 512
+        room.values += cast.len()
+        for i in cast {
+            let g = m.actors[i.to_u64()].rig.to_u64()
+            records += plans[g].stems.len()
+            room.bytes += plans[g].stems.len() * record
+            room.values += bm.sticknodes.values_of(out.figures[g])
+        }
+        if instances > bm.sticknodes.MAX_INSTANCES || records > bm.sticknodes.MAX_POSES || room.full() {
             lost.drop("/duration", "the project is full, so the ticks from $t on are left out")
             break
         }
@@ -486,7 +524,7 @@ pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
             if m.actors[i].attach is .Some(j) {
                 let k = j.actor.to_u64()
                 // A child held at a tip can hang there. Any other place is only written down.
-                if j.bone >= 0 && on_stage(m, f, k) {
+                if j.bone >= 0 && on_stage(m, f, k) && m.actors[k].rig.to_u64() < plans.len() {
                     let e = bm.eval.corner(m.rigs[m.actors[k].rig.to_u64()], f.actors[k], j.bone)
                     if e.dist(bm.num.vec2(a.world.e, a.world.f)) < 0.0001 {
                         let host = plans[m.actors[k].rig.to_u64()].tips[j.bone.to_u64()].to_u64()
