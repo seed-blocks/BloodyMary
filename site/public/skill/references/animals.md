@@ -1,5 +1,7 @@
 # Animals
 
+Read it for dogs, cats, foxes, wolves, horses and birds: how they walk, sit, bark and look, and for an animal of your own.
+
 Contents: [Decide](#decide) · [Animals](#animals)
 
 ## Decide
@@ -15,12 +17,16 @@ Contents: [Decide](#decide) · [Animals](#animals)
 
 ## Animals
 
+<!-- stills {"of": ["beagle", "husky", "corgi", "tabby", "siamese", "fox", "wolf", "palomino", "pinto", "bird", "spider"], "frame": 12, "alt": "Some of the animals of cast."} {"canvas": {"width": 640, "height": 480, "background": {"type": "solid", "color": "#dfe9d8"}}, "duration": 13, "layers": [{"id": "m"}], "actors": [{"id": "a", "cast": "@", "layer": "m", "size": 330, "keys": [{"t": 0, "x": 320, "y": 440}]}]} -->
+
 Animals take the same `actions` by roles of their own. Every animal of `cast` has them. The rig faces right at rest and stands on its origin, and `l` is the near side.
 
 <!-- shown: the roles of an animal of yours; those of `cast` have them -->
 ```json
-"roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
-          "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+{
+  "roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
+            "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+}
 ```
 
 - **Four legs:** the trunk runs from `hip`, the croup, to `chest`, the withers. Every bone between them bends, and so does every bone between the withers and the `head`. A back with two bones or more between croup and withers is supple.

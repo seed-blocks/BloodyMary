@@ -1,5 +1,7 @@
 # Everything `bm` can do
 
+Read it when you want to know whether `bm` can do something, and how it is written.
+
 One line for each feature: what it is for, how it is written, and the file in `references/` that explains it. `bm features WORD` prints the lines that hold a word, and the fields of the part of that name. Every field with its type, default, range and unit is in `fields.md`. A tick is one frame; pixels, y down; degrees, clockwise.
 
 ## I want to ...

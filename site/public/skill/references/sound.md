@@ -1,5 +1,7 @@
 # Voice, sound, music, captions, mouths
 
+Read it when the film should be heard: voices, captions, music, sounds and mouths.
+
 Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](#mouths)
 
 ## Decide
@@ -42,16 +44,18 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 `audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with true peaks of -2 dBTP, so that the encoded sound of a video stays under -1 dBTP. `audio.volume` turns the finished mix down, peaks and all; over 1 it presses the mix harder against that ceiling, which then goes down to -3. `examples/sound.json` shows all of it.
 
-<!-- shown: names a file of yours -->
+<!-- try {"canvas":{"width":640,"height":360},"duration":240,"beats":{"impact":60},"layers":[{"id":"main"}],@} -->
 ```json
-"assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
-"audio": {
-  "volume": 1, "room": 0.5, "auto": true,
-  "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
-              "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
-              "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
-  "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
-  "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+{
+  "assets": [{"id": "song", "type": "audio", "path": "examples/assets/tone.wav"}],
+  "audio": {
+    "volume": 1, "room": 0.5, "auto": true,
+    "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
+                "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
+                "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
+    "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
+    "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+  }
 }
 ```
 
@@ -65,20 +69,24 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 `lines` are spoken by [Vois Studio](https://vois.so):
 
-<!-- shown: the actor is only hinted at -->
+<!-- try {"canvas":{"width":1280,"height":720},"duration":200,"place":"room",@} -->
 ```json
-"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
-"captions": true,
-"lines": [
-  {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
-  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
-],
-"actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+{
+  "voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
+  "captions": true,
+  "lines": [
+    {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
+    {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
+  ],
+  "actors": [{"id": "hero", "cast": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+}
 ```
 
 1. `bm voice --list` prints the voices and their engines.
 2. `bm voice scene.json --dry-run` says what it would make and how many characters that is.
 3. `bm voice scene.json` makes the recordings that are missing. It starts Vois Studio's service when it is not running, and stops it again.
+
+Write `take` as an integer from 1 to 99, not a string. Leave it out for take 1. Give a voice a nonempty name, or leave the line's `voice` out to use the scene's. `bm check` and `bm voice` point to malformed recording fields before reading the recording ledger or asking for any lines.
 
 Every line is a **beat**: `hello` is its first tick and `hello.end` the tick after its last, so keys, sounds, shots and other lines can follow the voice. A line without `start` follows the line before it after `gap` ticks. Vois Studio gives no times for single words, so make one line for each thing that something else waits for.
 
@@ -102,7 +110,9 @@ A line with an `actor` moves its mouth. Without a recording, or for a track of y
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"vo","type":"audio","path":"examples/assets/tone.wav"}],"audio":{"tracks":[{"id":"narration","asset":"vo"}]},"actors":[{"id":"a","cast":"woman","keys":[{"t":0}],@}]} -->
 ```json
-"say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+{
+  "say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+}
 ```
 
 A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. In English a text is read as it is spoken: `BM` and `API` by the names of their letters, `115` and `2027` as numbers, `%`, `$` and `&` as words, and the dot of `bloodymary.dev` as "dot". `STOP` stays a word; up to three capitals are letters unless they are a common word, such as `NOW`. With another `voice.language` every letter is a sound. `style` is `talk`, `whisper`, `shout` or `sing`.

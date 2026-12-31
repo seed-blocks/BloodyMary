@@ -1,5 +1,7 @@
 # Scene, time, keys
 
+Read it before you write keys by hand: canvas, time, eases, fonts and colours, the smallest scene, which value wins, and `bm patch`.
+
 Contents: [Decide](#decide) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Changing a scene](#changing-a-scene)
 
 ## Decide

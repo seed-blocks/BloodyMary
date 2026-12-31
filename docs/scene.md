@@ -1288,11 +1288,13 @@ The exit code says what kind of failure it was. With `--json`, it is one JSON ob
 | `not_found` | 1 | `bm features` knows no such word | take one of the words that it offers |
 | `nothing` | 1 | a file without a rig, motion, path or asset to keep | add another file |
 | `in_doubt` | 1 | the library holds something that cannot be read, so `gc` removed nothing | repair that item or take it out |
+| `duplicate_output` | 1 | two things that `bm rig` writes would go into one file | give them different ids |
 | `usage` | 2 | an argument is missing, unknown or wrong | the message says which |
 | `gif_fps` | 2 | GIF holds 50 frames a second at most | render `.apng` or `.webm`, or lower `fps` |
 | `outside_root` | 2 | a path outside the folder of `bm mcp --root` | keep all files of the scene in that folder |
 | `too_long` | 2 | an answer that would be too large | ask for fewer ticks, or for one `actor` |
 | `io` | 3 | a file or folder could not be read or written | check the path and the rights; `bm` makes no folders for you |
+| `input_is_output` | 3 | the output would write over a file that the command reads | choose another output |
 | `changed` | 3 | somebody changed the files that `bm skill --install` would replace | `--force` writes over them |
 | `linked` | 3 | a folder of the library is a link | use the real folder |
 | `mcp` | 3 | the MCP server lost its input or output | start it again |

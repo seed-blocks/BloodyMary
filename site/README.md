@@ -4,6 +4,7 @@ The page is static and made with [Astro](https://astro.build). It loads nothing 
 
 ```sh
 site/make.sh                                        # builds everything into out/site
+site/make.sh pictures                                # draws the clips of the documentation whose scene has changed
 site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new film; its captions are the lines of SCENE, its still is second 81
 examples/site/hero.sh                               # draws the first screen and the paper again
 ```
@@ -15,13 +16,15 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 | `src/pages`, `src/sections`, `src/styles`, `src/scripts` | the page |
 | `src/data/site.js` | names, links and facts of the page |
 | `src/data/measured.json` | numbers from the README of the engine. `make.py` writes it |
+| `docs.py`, `src/docs`, `src/content` | the documentation at `/docs/`, with [Starlight](https://starlight.astro.build). Its text is `skills/bloodymary/references`: change it there. `docs.py` writes the pages, their Markdown and `index.json`, and stops the build when something in them does not hold |
+| `public/docs/media` | clips and stills for it, drawn by `bm`; `made.json` knows from which scenes |
 | `public/` | what is served as it is. `make.sh` writes `llms.txt`, `llms-full.txt`, `features.md`, `evidence.md`, `schema.json`, `skill/`, `.well-known/`, the icons and the card |
 | `public/_headers` | types, caching and the security policy; its hashes are filled in after the build |
 
-To look at it while you work: `cd site && npm run dev`.
+To look at it while you work: `cd site && npm run dev`. As Cloudflare serves it, with the worker and the headers: `node site/serve.mjs`.
 
 ## Deploy
 
 1. Run `site/make.sh film ...` once: git does not keep the films. A file may weigh 25 MiB at most.
-2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https and parts of videos (`node --test worker/*.test.mjs`). Neither holds a secret.
+2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https, parts of videos and the documentation as Markdown (`Accept: text/markdown`) (`node --test worker/*.test.mjs`). Neither holds a secret.
 3. There, switch off "Block AI bots" and the managed `robots.txt`: both would shut out the only visitors that matter.

@@ -1,5 +1,7 @@
 # Choose an image model
 
+Read it before you send a picture brief to a model: what each image model takes, and how to word it there.
+
 [Asset recipes](prompts.md) · [Exact prompts](prompt-originals.md)
 
 Maker guides linked below, consulted **2027-01-01**. **TESTED** means we inspected output from the named model on that date. **ADAPTED** means maker guidance plus our proposed wording, **not run**. Settings refer to the named interface, not necessarily a third-party wrapper. Check access and cost before uploading anything. Never switch to a paid provider silently.

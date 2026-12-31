@@ -1,5 +1,7 @@
 # Figures from pictures: draw, cut, rig
 
+Read it when a figure comes from pictures: what to ask an image model for, how to cut it, layer it and rig it.
+
 Contents: [Which way](#which-way) · [The picture to ask for](#the-picture-to-ask-for) · [Layers](#layers) · [Rig it](#rig-it) · [Cutting by hand](#cutting-by-hand) · [Numbers](#numbers) · [Order](#order) · [Faces, mouths, hands](#faces-mouths-hands) · [Views](#views) · [Faults and repairs](#faults-and-repairs) · [Sources](#sources)
 
 ## Which way

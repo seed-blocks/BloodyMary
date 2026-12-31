@@ -1,5 +1,7 @@
 # Using things again, rigs, pictures, cloth
 
+Read it when you use a rig or a library again, draw a creature or a thing of your own, rig a picture, or want hair and cloth that follow.
+
 Contents: [Decide](#decide) · [Use things again](#use-things-again) · [Rigs](#rigs) · [What a slot can show](#what-a-slot-can-show) · [A rig from a picture](#a-rig-from-a-picture) · [Hair, cloth and ropes](#hair-cloth-and-ropes)
 
 ## Decide
@@ -19,6 +21,7 @@ Contents: [Decide](#decide) · [Use things again](#use-things-again) · [Rigs](#
 
 Do not copy a rig into each scene. Name it:
 
+<!-- clip: A woman and a child of the same rig walk side by side, in other colours and sizes. -->
 ```json
 {
   "use": ["lib:humanoid"],
@@ -66,7 +69,7 @@ Any rig can have a `scale`, and so can a bone: it then resizes with its art and 
 
 A **motion** is a clip for every rig that has `roles`. It names bones and ik chains by role, and counts from how the rig rests, with lengths in legs:
 
-<!-- shown: one part of a scene; put it beside `use` and `actors` -->
+<!-- try {"canvas":{"width":640,"height":360},"duration":24,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"a","rig":"humanoid","layer":"main","play":[{"clip":"dip"}],"keys":[{"t":0,"x":300,"y":330}]}],@} -->
 ```json
 {"motions": [{"id": "dip", "duration": 12, "keys": [
   {"t": 0, "bones": {"hip": {"y": 0}}},
@@ -100,6 +103,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
 - **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
+- **Handover:** `"attach": {"actor": "boy", "point": "hand_l", "transfer": {"from": "gift", "t": 18}}` starts at the other actor's world position and angle at tick 18 and settles into the hand over 0.2 seconds. Its world size stays the same unless you key `scale`. Switch visibility at that tick. Use a simple prop without contacts or springs, no `ahead` or `freeze` on the prop or holders, and no chains or cycles. The copy cannot hold other actors or be a contact target. One transfer per tick, 256 per scene, actors times transfers at most 1,000,000.
 - **`limit`** keeps a bone's angle in a range. **`stretch`** lets a bone change length, as multiples of its own. Without it a bone's length is fixed, even if a key asks for another.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
 - **`locks`** hold a bone's direction whatever its parents do. **`connectors`** stretch a bone between two other tips, in list order.
@@ -137,11 +141,13 @@ A figure that is one weighted `mesh` cannot have its arm in front of its own tru
 
 <!-- shown: the geometry of the mesh is left out -->
 ```json
-"slots": [
-  {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
-  {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
-  {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
-]
+{
+  "slots": [
+    {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
+    {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
+    {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
+  ]
+}
 ```
 
 - `of` is the slot whose default mesh it is taken from, and that slot no longer draws it. Both draw a band around the joint, the same picture in the same place, so no line shows at the shoulder. A piece can be taken from a piece: a hand from an arm. Pieces that differ only in `asset` share their triangles; all different pieces of a rig can have 4 million together.
@@ -194,7 +200,9 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"scarf_1","length":30},{"id":"scarf_2","parent":"scarf_1","length":30},{"id":"scarf_3","parent":"scarf_2","length":30}],"slots":[{"id":"s","bone":"scarf_1","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90 H0 Z","fill":{"type":"solid","color":"#ffffff"}}]}}],@}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":300}]}]} -->
 ```json
-"springs": [{"id": "scarf", "bones": ["scarf_1", "scarf_2", "scarf_3"], "stiffness": 0.15, "ground": 640}]
+{
+  "springs": [{"id": "scarf", "bones": ["scarf_1", "scarf_2", "scarf_3"], "stiffness": 0.15, "ground": 640}]
+}
 ```
 
 - `stiffness` pulls back to the keyed pose. Keep the default 0.3 for hair, use 0.15 to 0.2 for a scarf and 0 for a rope. At 1 the chain is rigid. At 0.1 and below, a short chain hangs almost straight down whatever its pose.
@@ -208,7 +216,9 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"actors":[{"id":"a","cast":"woman","keys":[{"t":0}]}],@} -->
 ```json
-"wind": {"x": -0.35, "gust": 0.6, "keys": [{"t": 48, "x": -0.35}, {"t": 72, "x": 0.5, "ease": "inout"}]}
+{
+  "wind": {"x": -0.35, "gust": 0.6, "keys": [{"t": 48, "x": -0.35}, {"t": 72, "x": 0.5, "ease": "inout"}]}
+}
 ```
 
 `gust` (0.3) makes it swell and sends ripples from root to tip; 0 is steady. Another `seed` gives other gusts. A spring's own `wind`, 0 to 4, is its share.

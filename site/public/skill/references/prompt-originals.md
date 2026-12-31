@@ -1,5 +1,7 @@
 # Original image prompts
 
+Read it when you want the exact text of a prompt that worked, to copy it.
+
 [Recipes, results and repairs](prompts.md) · [Model adaptations](prompt-models.md)
 
 **TESTED 2027-01-01** — GPT Image 2 (`gpt-image-2-codex`), except the final arm edit. Each block is the complete text, not a suffix. Inputs in upload order; the first is the edit target. The names identify pictures, not files included with the skill. Use your own references for a new cast.

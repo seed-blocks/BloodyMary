@@ -1,6 +1,8 @@
 # What `check` and `critique` say, and what to do first
 
-Contents: [Decide](#decide) · [Notes from `bm check`](#notes-from-bm-check) · [Notes from `bm critique`](#notes-from-bm-critique) · [Looking and listening: `--full`](#looking-and-listening---full)
+Read it when `bm check` or `bm critique` found something, when a command failed, or when you want to know how far the critic can be trusted.
+
+Contents: [Decide](#decide) · [Notes from `bm check`](#notes-from-bm-check) · [When a command fails](#when-a-command-fails) · [Notes from `bm critique`](#notes-from-bm-critique) · [Looking and listening: `--full`](#looking-and-listening---full)
 
 ## Decide
 
@@ -49,22 +51,81 @@ bm pose scene.json --frame 52 --actor ana                                 # numb
 
 ## Notes from `bm check`
 
-| Code | Meaning |
-|---|---|
-| `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
-| `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off |
-| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. What several assets have in common counts once, by its content, but no more than 2 GiB are read to find that out |
-| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
-| `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
-| `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
-| `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves |
-| `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
-| `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
-| `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
-| `empty_scene` | a warning: there is nothing to see |
-| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks; the hint names the actor or effect that takes most |
+Every note has a `level`, a `code`, a `path` (a JSON pointer to the place, such as `/actors/0/keys/3/bones/arm_l`), a `message` and often a `hint`. An error stops the render; a warning does not.
 
-Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
+| Code | Meaning | What to do |
+|---|---|---|
+| `unknown_ref` | a name that nothing has; for `actions`, a rig without `roles` | take the name from the hint, which gives the nearest one; declare the layer, rig, beat or asset that is missing |
+| `duplicate_id` | a name used twice, also by two packs | rename one; for packs use `as` or `override` |
+| `cycle` | something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off | break the ring at the place that `path` names: give one of the two a tick, or another parent |
+| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. What several assets have in common counts once, by its content, but no more than 2 GiB are read to find that out | take a value from the range in the message; `bm features PART.FIELD` prints it. Make pictures as large as they are shown, not larger |
+| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has | add a part of that name for the slot to the skin `default`, or correct the name |
+| `bad_path` | path data that is no SVG path; the message has the byte offset | mend the data at that byte: a command letter first, then its numbers |
+| `bad_color` | a colour that is neither `#rrggbb`, `#rrggbbaa` nor a `$name` of the palette | write all six or eight digits; names such as `red` and the short `#f00` are refused |
+| `bad_weights` | mesh weights that do not add to 1 | divide the weights of that vertex by their sum |
+| `bad_limit` | a minimum above its maximum | swap the two |
+| `ik_chain_too_long` | more bones than lead to the tip | lower `length` to the count of bones from the base to `tip` |
+| `ik_overlap` | two chains on one bone | shorten one chain, or take one out |
+| `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves | leave that bone out of `bones` of the spring |
+| `key_order` | keys not sorted by `t` | put them in the order of time |
+| `duplicate_key` | one property keyed twice at a tick | merge the two keys, or move one by a tick |
+| `bad_asset` | a file that cannot be read, is not what its `type` says or lies outside the folder of its pack | correct `path`, which counts from the scene file |
+| `unsupported_font` | a font without TrueType outlines | take a `.ttf`, or `lib:round`, `lib:serif`, `lib:sans`, `lib:poster` |
+| `empty_scene` | a warning: there is nothing to see | add an actor, `words` or an effect |
+| `no_voice` | a warning: a line has no recording, so it is silent and may have another length | `bm voice scene.json`; without Vois it can stay |
+| `dropped` | a warning: something is written that has no effect here, or that a file of another program cannot hold | take it out, or accept the loss |
+| `rasterized` | in an export: a shape or a brush stroke became a picture | nothing, if a picture will do; `--allow-lossy` writes the file |
+| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks | make the actor or effect smaller that the hint names, or draw fewer of it |
+
+## When a command fails
+
+The exit code says what kind of failure it was. With `--json`, it is one JSON object on the standard output, with a word in `error` and a `message`; for a scene, `notes` too.
+
+| Exit code | Meaning | Who can mend it |
+|---|---|---|
+| `0` | done; warnings are still possible | |
+| `1` | an invalid scene or file, or a fault or low coverage under `critique --strict` | you: read the notes, change the scene |
+| `2` | wrong usage: a flag, a format or a path that the command does not take | you: `bm COMMAND --help` |
+| `3` | reading or writing failed | you, or whoever owns the folder |
+| `4` | the encoder: `ffmpeg` is missing or stopped | whoever installs `ffmpeg`; stills, GIF and APNG go without it |
+| `5` | an export that would lose something | you: accept it with `--allow-lossy`, or change the scene |
+| `6` | the voice service | the owner of the Vois account, in most cases |
+
+| `error` | Exit | Meaning | What to do |
+|---|---|---|---|
+| `invalid_scene` | 1 | the scene has errors | `notes` lists them all: mend them in one go |
+| `invalid_figure` | 1 | `bm rig` can make no rig of the picture | compare `joints` with the picture; `notes` names the joint |
+| `bad_json` | 1 | the file is not JSON, or not UTF-8 | look at the place in the message; a comma too many is the usual cause |
+| `bad_file` | 1 | a file of another program cannot be read, for one of the [reasons below](#why-a-file-of-another-program-is-refused) | save it again in that program |
+| `bad_patch` | 1 | a step of a patch does not fit | compare its `path` with the scene; nothing was changed |
+| `bad_id` | 1 | a name that no item of the library can have | rename it, or add the file as one item with `--name` |
+| `bad_lock` | 1 | `lock.json` of the voices is damaged | mend it by hand; deleting it forgets what was paid for |
+| `no_audio` | 1 | a `.wav` was asked for, but nothing sounds | add `"audio": {"auto": true}` |
+| `not_found` | 1 | `bm features` knows no such word | take one of the words that it offers |
+| `nothing` | 1 | a file without a rig, motion, path or asset to keep | add another file |
+| `in_doubt` | 1 | the library holds something that cannot be read, so `gc` removed nothing | repair that item or take it out |
+| `duplicate_output` | 1 | two things that `bm rig` writes would go into one file | give them different ids |
+| `usage` | 2 | an argument is missing, unknown or wrong | the message says which |
+| `gif_fps` | 2 | GIF holds 50 frames a second at most | render `.apng` or `.webm`, or lower `fps` |
+| `outside_root` | 2 | a path outside the folder of `bm mcp --root` | keep all files of the scene in that folder |
+| `too_long` | 2 | an answer that would be too large | ask for fewer ticks, or for one `actor` |
+| `io` | 3 | a file or folder could not be read or written | check the path and the rights; `bm` makes no folders for you |
+| `input_is_output` | 3 | the output would write over a file that the command reads | choose another output |
+| `changed` | 3 | somebody changed the files that `bm skill --install` would replace | `--force` writes over them |
+| `linked` | 3 | a folder of the library is a link | use the real folder |
+| `mcp` | 3 | the MCP server lost its input or output | start it again |
+| `encoder` | 4 | `ffmpeg` is missing or refused | read its words in the message; `ffmpeg -version` shows whether it is there |
+| `png` | 4 | a picture could not be encoded | render a smaller size |
+| `lossy` | 5 | the other format cannot hold everything | `notes` lists the losses; `--allow-lossy` accepts them |
+| `no_vois` | 6 | Vois Studio was not found | install it, name its program in `$BM_VOIS`, or work [without it](sound.md#without-vois) |
+| `vois` | 6 | Vois Studio answered with an error | its words stand in the message |
+| `bad_take` | 6 | a recording came back that is no WAV | ask again with `--again ID` |
+| `held` | 6 | a line was asked for before and may have been charged for | the owner decides; `--again ID` asks once more |
+| `unsettled` | 6 | a charge at Vois is open | wait until it is settled, then `--settled` |
+
+### Why a file of another program is refused
+
+`bm import` names one of these, with the byte where it showed: `truncated` (it ends too early), `too_large`, `bad_magic` (not that kind of file), `unsupported` (a version that `bm` does not know), `bad_value`, `count_limit` (more parts than a file may have), `cycle` and `bad_reference` (parts that hang on themselves or on nothing), `trailing_bytes`, `bad_compression`, `bad_checksum` (damaged on the way). Save it again in its own program, or ask for another version.
 
 A command writes all its files or none. When it fails, the files that were there are as they were, and nothing is left beside them. Only `bm voice` keeps what it has, because a recording may have been paid for.
 

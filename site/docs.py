@@ -599,9 +599,8 @@ def write(bm):
 
 
 def brief(when):
-    """The line of a page without its `Read it when`, for lists."""
-    said = re.sub(r"^Read it (when |for |before |after |first )?", lambda m: {"before ": "before ", "after ": "after ", "for ": "", "first ": "first "}.get(m[1] or "", ""), when)
-    return said[0].lower() + said[1:]
+    """The line of a page without its first words, for lists."""
+    return when.removeprefix("Read it ")
 
 
 def brief_recipe(index, name):
@@ -753,12 +752,14 @@ def prove(folder, bm):
     words = lambda f: {snake(w) for w in re.findall(r"\b[A-Z]\w+", re.sub(r"//.*", "", re.search(r"pub enum Code \{(.*?)\}", (ROOT / f).read_text(), re.S)[1]))}
     known = words("engine/check.blood") | words("engine/critique.blood")
     sources = [p.read_text() for p in (ROOT / "cli").glob("*.blood") if not p.stem.endswith("_tests") and p.stem != "book"]
-    failures = {w for t in sources for w in re.findall(r'(?:failure\(\s*[\w.]+,\s*|exit: [\w.]+, error: )"([a-z_]+)"', t)}
-    need("code", known | failures)
+    failures = [m for t in sources for m in re.findall(r'(?:failure\(\s*|exit: )(?:bmcli\.)?(\w+),\s*(?:error: )?"([a-z_]+)"', t)]
+    need("code", known | {word for _, word in failures})
     notes = (REFS / "notes.md").read_text()
+    exit_of = dict(re.findall(r"pub const ([A-Z]+): u8 = (\d)", (ROOT / "cli/main.blood").read_text()))
+    told = {row[0].strip("`"): row[1] for _, head, rows in tables(notes) if head[0] == "`error`" for row in rows}
+    wrong += sorted({f"notes.md gives {word} the exit code {told[word]}, and the engine {exit_of.get(name, name)}" for name, word in failures if word in told and exit_of.get(name, name) != told[word]})
     wrong += [f"notes.md does not say what {w} means" for w in sorted(words("engine/codec.blood")) if f"`{w}`" not in notes]
-    exits = set(re.findall(r"pub const [A-Z]+: u8 = (\d)", (ROOT / "cli/main.blood").read_text()))
-    wrong += [f"notes.md has no exit code {n}" for n in exits if f"| `{n}` |" not in notes]
+    wrong += [f"notes.md has no exit code {n}" for n in exit_of.values() if f"| `{n}` |" not in notes]
     if wrong:
         sys.exit("the docs do not hold:\n  " + "\n  ".join(wrong))
     kinds = {k: sum(e["kind"] == k for e in index) for k in dict.fromkeys(e["kind"] for e in index)}

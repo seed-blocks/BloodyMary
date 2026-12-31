@@ -16,6 +16,9 @@ import shutil
 import sys
 import tarfile
 
+sys.dont_write_bytecode = True
+import docs  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = ROOT / "site/public"
 URL = "https://bloodymary.dev"
@@ -30,6 +33,12 @@ def between(text, start, end):
 
 def slug(title):
     return re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+
+
+def when(name):
+    """The line of a page that says when to read it."""
+    path = SKILL / f"references/{name}.md"
+    return docs.WHEN[name] if name in docs.WHEN else next(l for l in path.read_text().split("\n")[1:] if l.strip())
 
 
 def skill_files():
@@ -83,11 +92,10 @@ def texts():
             if line.startswith("| ") and not line.startswith(("| Feature", "| Command |")):
                 rows.append(line.split(" | ")[0].strip("| ").split(":")[0].split(";")[0].replace("`", ""))
         kinds.append(f"- [{area}]({URL}/features.md#{slug(area)}): {'; '.join(rows[:6])}" + (" and more" if len(rows) > 6 else ""))
-    refs = []
-    for path in sorted((SKILL / "references").glob("*.md")):
-        title = path.read_text().split("\n", 1)[0].lstrip("# ")
-        refs.append(f"- [{title}]({URL}/skill/references/{path.name}): {'every field with type, default, range and unit' if path.stem == 'fields' else 'what to take first, starting values, the usual mistakes, and all of it'}")
-    recipes = [f"- [{p.stem}]({URL}/skill/recipes/{p.name}): a whole scene that passes check and critique" for p in sorted((SKILL / "recipes").glob("*.json"))]
+    pages = []
+    for title, names in docs.SECTIONS:
+        pages += ["", f"### {title}", ""] + [f"- [{label}]({URL}/docs/{name}.md): {docs.brief(when(name))}" for name, label in names.items()]
+    recipes = [f"- [{p.stem}]({URL}/docs/recipes/{p.stem}.md): what it shows, what to change first, and the whole scene" for p in sorted((SKILL / "recipes").glob("*.json"))]
     (SITE / "llms.txt").write_text(f"""# BloodyMary (`bm`)
 
 > An animation engine for AI agents, written in Blood, the programming language (https://github.com/anomalyco/blood). {what}
@@ -106,7 +114,11 @@ There is no public download of `bm` yet. It is free for noncommercial use; comme
 
 - [The skill]({URL}/skill/SKILL.md): a first film in one command, the loop, what loses a film. `{INSTALL}` installs the whole folder.
 - [Everything in one file]({URL}/llms-full.txt): the skill, the map of features and all references
-{chr(10).join(refs)}
+
+## Documentation
+
+Each page is Markdown at the address below, and a page for a browser without the `.md`. [All pages]({URL}/docs.md). To find one feature, field, code or command: [index.json]({URL}/docs/index.json), with the words, the page, the anchor and an example of each.
+{chr(10).join(pages)}
 
 ## Features
 
