@@ -1,0 +1,242 @@
+/// Filters over a group's pixels (`docs/spec/timeline.md` 5.9). Pixels are premultiplied RGBA8.
+namespace bm.filter
+
+/// Part of a canvas: columns `x0..x1` and rows `y0..y1`.
+@derive(Copy, std.Eq)
+pub struct Region { x0: u64, y0: u64, x1: u64, y1: u64 }
+
+pub fn Region.none() -> Region { Region { x0: 0, y0: 0, x1: 0, y1: 0 } }
+pub fn Region.is_empty(r: Region) -> bool { r.x1 <= r.x0 || r.y1 <= r.y0 }
+
+pub fn Region.join(a: Region, b: Region) -> Region {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Region {
+        x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1),
+        y1: std.num.max(a.y1, b.y1),
+    }
+}
+
+/// The region grown by `by` pixels a side inside a `w` by `h` canvas.
+pub fn Region.grow(r: Region, by: f64, w: u64, h: u64) -> Region {
+    if r.is_empty() { return r }
+    let n = bm.num.clamp(by.ceil(), 0.0, 100000.0).to_u64()
+    Region {
+        x0: if r.x0 > n { r.x0 - n } else { 0 }, y0: if r.y0 > n { r.y0 - n } else { 0 },
+        x1: std.num.min(r.x1 + n, w), y1: std.num.min(r.y1 + n, h),
+    }
+}
+
+/// How far a filter can reach past the pixels it is given.
+pub fn margin(f: bm.model.Filter) -> f64 {
+    match f {
+        .Blur { radius } => 2.0 * radius + 2.0,
+        .Glow { radius, spread, .. } => 2.0 * radius + spread + 2.0,
+        .Shadow { radius, spread, dx, dy, .. } =>
+            2.0 * radius + spread + bm.num.max(bm.num.abs(dx), bm.num.abs(dy)) + 2.0,
+        .Outline { width, .. } => width + 2.0,
+        .Tint { .. } => 0.0,
+    }
+}
+
+// ---- blur ----
+
+/// The half widths of three box blurs that together come close to a Gaussian of `sigma`.
+pub fn boxes(sigma: f64) -> (u64, u64, u64) {
+    // Boxes of odd width whose variances add to sigma squared: some at `lo`, the rest one wider.
+    let v = 12.0 * sigma * sigma
+    let lo = ((bm.num.sqrt0(v / 3.0 + 1.0) - 1.0) / 2.0).floor()
+    let w = 2.0 * lo + 1.0
+    let narrow = ((3.0 * w * w + 12.0 * w + 9.0 - v) / (4.0 * w + 4.0)).round()
+    let a = if narrow >= 1.0 { lo } else { lo + 1.0 }
+    let b = if narrow >= 2.0 { lo } else { lo + 1.0 }
+    let c = if narrow >= 3.0 { lo } else { lo + 1.0 }
+    (a.to_u64(), b.to_u64(), c.to_u64())
+}
+
+/// One box blur of half width `r` along a line of `n` values `step` apart. Outside is zero.
+priv fn slide(src: [f32], mut dst: [f32], from: u64, n: u64, step: u64, r: u64) {
+    let width = (2 * r + 1).to_f64()
+    let sum: f64 = 0.0
+    for i in 0..std.num.min(r, n) { sum += src[from + i * step].to_f64() }
+    for i in 0..n {
+        if i + r < n { sum += src[from + (i + r) * step].to_f64() }
+        dst[from + i * step] = bm.num.max(sum / width, 0.0).to_f32()
+        if i >= r { sum -= src[from + (i - r) * step].to_f64() }
+    }
+}
+
+/// Blurs a `w` by `h` map in place with a Gaussian of `sigma` pixels.
+pub fn blur_map(mut map: Vec<f32>, w: u64, h: u64, sigma: f64) {
+    if sigma < 0.2 || w == 0 || h == 0 { return }
+    let other: Vec<f32> = Vec.filled(map.len(), 0.0)
+    let (a, b, c) = boxes(sigma)
+    for r in [a, b, c] {
+        for y in 0..h { slide(map, mut other, y * w, w, 1, r) }
+        for x in 0..w { slide(other, mut map, x, h, w, r) }
+    }
+}
+
+// ---- distance ----
+
+/// The squared distance from each place on a line to the parabolas standing on `f` (Felzenszwalb).
+priv fn envelope(f: Vec<f64>, n: u64, mut hull: Vec<u64>, mut cut: Vec<f64>, mut out: Vec<f64>) {
+    let k: u64 = 0
+    hull[0] = 0
+    cut[0] = -1.0e30
+    cut[1] = 1.0e30
+    for q in 1..n {
+        let x = q.to_f64()
+        let s: f64 = 0.0
+        while true {
+            let v = hull[k].to_f64()
+            s = ((f[q] + x * x) - (f[hull[k]] + v * v)) / (2.0 * x - 2.0 * v)
+            if s > cut[k] { break }
+            // Every meeting place is past cut[0], so k cannot pass zero.
+            k -= 1
+        }
+        k += 1
+        hull[k] = q
+        cut[k] = s
+        cut[k + 1] = 1.0e30
+    }
+    let j: u64 = 0
+    for q in 0..n {
+        let x = q.to_f64()
+        while cut[j + 1] < x { j += 1 }
+        let d = x - hull[j].to_f64()
+        out[q] = d * d + f[hull[j]]
+    }
+}
+
+/// Grows a coverage map by `by` pixels, with a soft one-pixel edge.
+pub fn dilate(mut map: Vec<f32>, w: u64, h: u64, by: f64) {
+    if by <= 0.0 || w == 0 || h == 0 { return }
+    let n = std.num.max(w, h)
+    let dist: Vec<f64> = Vec.with_capacity(map.len())
+    for m in map { dist.push(if m >= 0.5 { 0.0 } else { 1.0e12 }) }
+    let line: Vec<f64> = Vec.filled(n, 0.0)
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let hull: Vec<u64> = Vec.filled(n + 1, 0)
+    let cut: Vec<f64> = Vec.filled(n + 2, 0.0)
+    for y in 0..h {
+        for x in 0..w { line[x] = dist[y * w + x] }
+        envelope(line, w, mut hull, mut cut, mut out)
+        for x in 0..w { dist[y * w + x] = out[x] }
+    }
+    for x in 0..w {
+        for y in 0..h { line[y] = dist[y * w + x] }
+        envelope(line, h, mut hull, mut cut, mut out)
+        for y in 0..h {
+            let i = y * w + x
+            let c = bm.num.unit(by + 0.5 - bm.num.sqrt0(out[y])).to_f32()
+            if c > map[i] { map[i] = c }
+        }
+    }
+}
+
+// ---- the filters ----
+
+/// Applies `f` to the pixels of `r` in a canvas `w` wide. `r` already includes the filter's margin.
+pub fn apply(mut px: Vec<u8>, w: u64, r: Region, f: bm.model.Filter) {
+    if r.is_empty() { return }
+    let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0)
+    match f {
+        .Blur { radius } => {
+            for c in 0..4u64 {
+                let map = plane(px, w, r, c)
+                blur_map(mut map, rw, rh, 0.57735 * radius)
+                for y in 0..rh {
+                    for x in 0..rw { px[((r.y0 + y) * w + r.x0 + x) * 4 + c] = (map[y * rw + x] * 255.0 + 0.5).to_u8() }
+                }
+            }
+        }
+        .Glow { color, radius, intensity, spread, falloff, blend } =>
+            under(mut px, w, r, color, radius, spread, 0.0, 0.0, intensity, falloff, blend),
+        .Shadow { color, radius, dx, dy, opacity, spread } =>
+            under(mut px, w, r, color, radius, spread, dx, dy, opacity, 1.0, .Normal),
+        .Outline { color, width, opacity } => {
+            let map = plane(px, w, r, 3)
+            dilate(mut map, rw, rh, width)
+            let share = opacity * (color & 255).to_f64() / 255.0
+            for y in 0..rh {
+                for x in 0..rw {
+                    lay(mut px, ((r.y0 + y) * w + r.x0 + x) * 4, color, share * map[y * rw + x].to_f64(), .Normal)
+                }
+            }
+        }
+        .Tint { color, mix, blend } => {
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 { stain(mut px, (y * w + x) * 4, color, mix, blend) }
+            }
+        }
+    }
+}
+
+/// Channel `c` of a region as 0 to 1.
+priv fn plane(px: Vec<u8>, w: u64, r: Region, c: u64) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity((r.x1 - r.x0) * (r.y1 - r.y0))
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 { out.push(px[(y * w + x) * 4 + c].to_f32() / 255.0) }
+    }
+    out
+}
+
+/// Lays the art's own blurred outline under it, in one colour.
+priv fn under(
+    mut px: Vec<u8>, w: u64, r: Region, color: u32, radius: f64, spread: f64, dx: f64, dy: f64, strength: f64,
+    falloff: f64, blend: bm.spec.Blend,
+) {
+    let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0)
+    let map = plane(px, w, r, 3)
+    dilate(mut map, rw, rh, spread)
+    blur_map(mut map, rw, rh, 0.57735 * radius)
+    let share = strength * (color & 255).to_f64() / 255.0
+    let (ox, oy) = (dx.round().to_i64(), dy.round().to_i64())
+    for y in 0..rh {
+        for x in 0..rw {
+            let (sx, sy) = (x.to_i64() - ox, y.to_i64() - oy)
+            if sx < 0 || sy < 0 || sx >= rw.to_i64() || sy >= rh.to_i64() { continue }
+            let m = map[sy.to_u64() * rw + sx.to_u64()].to_f64()
+            if m <= 0.0 { continue }
+            let k = if falloff == 1.0 { m } else { std.f64.pow(m, falloff) }
+            lay(mut px, ((r.y0 + y) * w + r.x0 + x) * 4, color, bm.num.unit(k * share), blend)
+        }
+    }
+}
+
+/// Puts colour at `share` behind pixel `i`. `add` and `screen` also brighten the art itself.
+priv fn lay(mut px: Vec<u8>, i: u64, color: u32, share: f64, blend: bm.spec.Blend) {
+    if share <= 0.0 { return }
+    let a = px[i + 3].to_f64() / 255.0
+    let all = a + share * (1.0 - a)
+    for c in 0..3u64 {
+        let g = (color >> (24 - 8 * c.to_u32()) & 255).to_f64() / 255.0 * share
+        let d = px[i + c].to_f64() / 255.0
+        let v = match blend { .Add => d + g, .Screen => d + g - d * g, _ => d + g * (1.0 - a) }
+        px[i + c] = (bm.num.min(v, all) * 255.0 + 0.5).to_u8()
+    }
+    px[i + 3] = (all * 255.0 + 0.5).to_u8()
+}
+
+/// Mixes a colour into pixel `i` and keeps its alpha.
+priv fn stain(mut px: Vec<u8>, i: u64, color: u32, mix: f64, blend: bm.spec.Blend) {
+    let a = px[i + 3].to_f64()
+    if a == 0.0 { return }
+    for c in 0..3u64 {
+        let g = (color >> (24 - 8 * c.to_u32()) & 255).to_f64() / 255.0
+        let d = bm.num.unit(px[i + c].to_f64() / a)
+        px[i + c] = (bm.num.lerp(d, opaque(blend, d, g), mix) * a + 0.5).to_u8()
+    }
+}
+
+/// Colour `s` over colour `d`, both opaque and 0 to 1.
+priv fn opaque(b: bm.spec.Blend, d: f64, s: f64) -> f64 {
+    match b {
+        .Normal => s,
+        .Add => bm.num.min(1.0, d + s),
+        .Multiply => d * s,
+        .Screen => d + s - d * s,
+        .Overlay => if d <= 0.5 { 2.0 * d * s } else { 1.0 - 2.0 * (1.0 - d) * (1.0 - s) },
+    }
+}
