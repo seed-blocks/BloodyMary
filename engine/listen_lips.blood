@@ -27,7 +27,7 @@ priv fn mouth_slot(m: bm.model.Model, i: u64) -> i32 {
 }
 
 /// `voices` is all that is said, alone. What has no voice at all is not judged: its lips may move in silence.
-priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, mut cover: bm.critique.Coverage) {
+priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, spans: Vec<(u64, u64)>, mut cover: bm.critique.Coverage) {
     let m = p.model
     let fps = s.fps
     let ticks = m.duration.to_u64()
@@ -69,6 +69,7 @@ priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, mut cover: bm.
             for t in 0..ticks { if (bm.channel.sample(talk.open, t.to_f64()) ?? 0.0) > 0.12 { on[t] = true } }
         }
         let runs = stretches(on, gap, least)
+        second_lines(mut s, p, i, list, on, said, loud, top, spans)
         for q in runs {
             // A smile that comes and goes is no talk.
             let changes: u64 = 0
@@ -117,5 +118,66 @@ priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, mut cover: bm.
                     "give `say` a `duration` of ${v.b - v.a} ticks, or a `track`, which follows the voice")
             }
         }
+    }
+}
+
+/// Lines after the first one of a talk, where the pause between them is too short to part the stretches: the lips
+/// open again with each recording, or too early or too late for it.
+priv fn second_lines(
+    mut s: Sheet, p: bm.eval.Prepared, actor: u64, shown: Vec<i32>, on: Vec<bool>, said: Vec<Stretch>, loud: Vec<f64>, top: f64, spans: Vec<(u64, u64)>,
+) {
+    let fps = s.fps
+    // The shape at rest is the one that is shown the longest while nothing is said.
+    let count: Map<i32, u64> = Map.new()
+    let (rest, most) = (NONE, 0u64)
+    for t in 0..shown.len() {
+        if loud[t] > top - 32.0 || shown[t] == NONE { continue }
+        let n = (count.get_cloned(shown[t]) ?? 0) + 1
+        count.insert(shown[t], n)
+        if n > most { most = n; rest = shown[t] }
+    }
+    if rest == NONE { return }
+    let gap = std.num.max((0.1 * fps).to_u64(), 1)
+    let moves = stretches([shown[t] != NONE && (shown[t] != rest || on[t] && t + 1 < shown.len() && shown[t + 1] != rest) for t in 0..shown.len()], gap, std.num.max((0.25 * fps).to_u64(), 2))
+    let reach = (0.75 * fps).to_i64()
+    for (from, to) in spans {
+        let end = tick_at(s, to - 1) + 1
+        let at = tick_at(s, from)
+        while at < end && loud[at] <= top - 32.0 { at += 1 }
+        if at >= end { continue }
+        // The first line of a stretch is judged with the stretch.
+        if !said.any({ q => q.a + 3 < at && q.b > at }) || !spans.any({ o => o.1 <= from && o.1 + (0.8 * SR).to_u64() > from }) { continue }
+        // Lips that go on through the pause before the line have begun with it too early.
+        let shut = at
+        while shut > 0 && loud[shut - 1] <= top - 32.0 { shut -= 1 }
+        let (first, busy) = (at, 0u64)
+        for t in shut + 1..at {
+            if shown[t] == NONE { continue }
+            if shown[t] != rest || shown[t - 1] != rest && shown[t - 1] != NONE { busy += 1; if shown[t] != rest && t < first { first = t } }
+        }
+        if (at - shut).to_f64() >= 0.25 * fps && busy * 10 >= (at - shut) * 6 {
+            let ms = (first.to_f64() - at.to_f64()) * 1000.0 / fps
+            hear(mut s, ms < -200.0, .OffSync, p.model.actors[actor].id, bm.mix.sample_of(first.to_f64(), fps), to - 1, ms, -LATE,
+                "the mouth of `${p.model.actors[actor].id}` moves through the pause before this line, ${short(-ms)} ms ahead of the voice",
+                "start it at tick $at, where the voice begins: use a `lines` entry with this `actor`, or give `say` and the track the same `start`")
+            continue
+        }
+        let best: Option<i64> = .None
+        for q in moves {
+            let d = q.a.to_i64() - at.to_i64()
+            if d < -reach || d > reach { continue }
+            if best is .None || best is .Some(o) && d * d < o * o { best = .Some(d) }
+        }
+        let .Some(d) = best else { continue }
+        let ms = d.to_f64() * 1000.0 / fps
+        if bm.num.abs(ms) < 200.0 { continue }
+        // Between the two, one of them is silent all along.
+        let (x, y) = if d > 0 { (at, at + d.to_u64()) } else { (at - (-d).to_u64(), at) }
+        let clash: u64 = 0
+        for t in x..y { if (if d > 0 { shown[t] != rest } else { loud[t] > top - 32.0 }) { clash += 1 } }
+        if clash * 4 > y - x { continue }
+        hear(mut s, bm.num.abs(ms) > 260.0, .OffSync, p.model.actors[actor].id, bm.mix.sample_of(x.to_f64(), fps), to - 1, ms, LATE,
+            "the mouth of `${p.model.actors[actor].id}` starts ${short(bm.num.abs(ms))} ms ${if d > 0 { "after" } else { "before" }} the voice of this line",
+            "start it at tick $at, where the voice begins: use a `lines` entry with this `actor`, or give `say` and the track the same `start`")
     }
 }
