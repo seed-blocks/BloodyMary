@@ -98,6 +98,36 @@ fn attempt(dir: str, move again: Option<str>, settled: bool = false) -> (str, u6
 
 fn fake(dir: str) -> std.sys.EnvPatch fails { std.Malformed } { std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", "$dir/vois")? }
 
+test "malformed recording fields fail before the ledger and the service" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-invalid-voice")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path()
+        stage(dir)?
+        std.sys.Fs.make_dir_all("$dir/.bm/voice")?
+        put(dir, ".bm/voice/lock.json", "broken")?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            for (field, bad) in [("take", "\"2\""), ("take", "2.5"), ("take", "null"), ("take", "0"), ("voice", "false"), ("direction", "1"), ("text", "true")] {
+                let line = if field == "text" { "\"text\":$bad" } else { "\"text\":\"Two.\",\"$field\":$bad" }
+                put(dir, "s.json", LINES.replace("\"text\":\"Two.\"", line))?
+                for result in [try bmcli.voice.voice(ask("$dir/s.json", false)), try bmcli.voice.voice(ask("$dir/s.json", true))] {
+                    let .Err(e) = result else { assert false; return }
+                    assert e.notes.any({ n => n.path == "/lines/1/$field" })
+                }
+                let .Err(e) = try bmcli.command.load("$dir/s.json", .None) else { assert false; return }
+                assert e.notes.any({ n => n.path == "/lines/1/$field" })
+            }
+            for field in ["engine", "language", "direction", "voice"] {
+                let q = if field == "voice" { "\"voice\":23" } else { "\"voice\":\"v\",\"$field\":23" }
+                put(dir, "s.json", LINES.replace("\"voice\":\"v\"", q))?
+                let .Err(e) = try bmcli.voice.voice(ask("$dir/s.json", false)) else { assert false; return }
+                assert e.notes.any({ n => n.path == "/voice/$field" })
+            }
+            assert std.sys.Fs.read_text("$dir/log")? == ""
+        }
+    }
+}
+
 test "an answer that proves nothing holds the line until the user says so" {
     provide { std.sys.Host } {
         // A timeout, a success without a file that can be read, an unknown failure, and one that wrote half a file.

@@ -7,7 +7,7 @@ priv fn compiled(text: str) -> bm.check.Compiled fails { std.json.Bad, bm.beats.
     let got = bm.beats.read_value(e.value)?
     let .Some(s) = got.scene else { return bm.check.Compiled { model: .None, notes: got.notes } }
     let own = s.clone()
-    let (trail, more) = bm.studio.arrange(mut own, e)
+    let (trail, more) = bm.studio.arrange(mut own, e, got.clocks)
     let c = bm.check.compile(own, bm.check.Assets.none())
     for n in mut c.notes { n.path = trail.back(n.path) }
     for n in more { c.notes.push(n.clone()) }
@@ -415,6 +415,157 @@ test "what a hand takes comes along from the contact on" {
     assert told(text)?.is_empty()
     let all = expand(text)?.encode()
     assert all.contains("b_held") && all.contains("get.contact")
+}
+
+priv fn pickup(view: str, keys: str) -> str {
+    scene("\"actors\":[{\"id\":\"adult\",\"cast\":\"man\",\"view\":\"$view\",\"size\":140,\"keys\":[{\"t\":0,\"x\":155,\"y\":165}],\"actions\":[{\"type\":\"reach\",\"id\":\"get\",\"at\":{\"actor\":\"b\"},\"take\":true}]},{\"id\":\"b\",\"prop\":\"bottle\",\"size\":30,\"keys\":[$keys]}]")
+}
+
+test "a chain of simultaneous transfers is refused even with unrelated contacts" {
+    let text = scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"contacts\":[{\"ik\":\"foot_l\",\"start\":5,\"duration\":12}]},{\"id\":\"c\",\"prop\":\"cup\",\"attach\":{\"actor\":\"a\",\"transfer\":{\"from\":\"b\",\"t\":5}}},{\"id\":\"b\",\"prop\":\"cup\",\"attach\":{\"actor\":\"a\",\"transfer\":{\"from\":\"d\",\"t\":5}}},{\"id\":\"d\",\"prop\":\"cup\",\"keys\":[{\"t\":0,\"x\":35}]}]")
+    assert told(text)?.contains("out_of_range /actors/1/attach/transfer/from")
+}
+
+test "pickup samples a prop's own scale and position at contact" {
+    for keys in ["{\"t\":0,\"x\":185,\"y\":145,\"scale\":2}", "{\"t\":0,\"x\":180,\"y\":130,\"scale\":0.2,\"ease\":\"in\"},{\"t\":40,\"x\":190,\"scale\":0.6}"] {
+        let .Some(m) = compiled(pickup("side", keys))?.model else { assert false; return }
+        let t = contact(m, "get")
+        let p = bm.eval.prepare(move m)
+        let all: Vec<bm.eval.Actor> = []
+        bm.eval.actors(p, t, mut all)
+        let scale = all[1].scale
+        assert bm.num.abs(all[2].scale - scale) < 0.000001
+        assert bm.num.hypot(all[1].world.e - all[2].world.e, all[1].world.f - all[2].world.f) < 0.000001
+        for i in 0..30u64 {
+            bm.eval.actors(p, t + i.to_f64(), mut all)
+            assert bm.num.abs(all[2].scale - scale) < 0.000001
+        }
+    }
+}
+
+test "a contact cannot bake a transferred body's old position" {
+    let text = scene("\"actors\":[{\"id\":\"a\",\"prop\":\"cup\"},{\"id\":\"b\",\"cast\":\"man\",\"attach\":{\"actor\":\"a\",\"transfer\":{\"from\":\"a\",\"t\":5}},\"contacts\":[{\"ik\":\"foot_l\",\"start\":5,\"duration\":12}]}]")
+    assert told(text)?.contains("out_of_range /actors/1/attach/transfer")
+}
+
+test "a front-facing pickup hangs from the hand that reached left" {
+    let .Some(m) = compiled(pickup("front", "{\"t\":0,\"x\":119,\"y\":99}"))?.model else { assert false; return }
+    let t = contact(m, "get")
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut all)
+    let middle = bm.num.vec2(all[2].world.e, all[2].world.f - 15.0)
+    assert middle.dist(tip(p, "hand_r", t)) < 8.0
+    assert middle.dist(bm.num.vec2(119.0, 84.0)) < 8.0
+}
+
+priv fn gift(view: str, fps: i64) -> str {
+    "{\"canvas\":{\"width\":320,\"height\":180,\"fps\":$fps},\"duration\":150,\"actors\":[{\"id\":\"adult\",\"cast\":\"man\",\"view\":\"$view\",\"size\":150,\"keys\":[{\"t\":0,\"x\":130,\"y\":165}],\"holds\":\"flower\",\"actions\":[{\"type\":\"reach\",\"id\":\"offer\",\"give\":\"child\"}]},{\"id\":\"child\",\"cast\":\"boy\",\"view\":\"$view\",\"facing\":\"left\",\"size\":100,\"keys\":[{\"t\":0,\"x\":190,\"y\":165}]}]}"
+}
+
+priv fn contact(m: bm.model.Model, name: str) -> f64 {
+    for mark in m.moments { if mark.name == "$name.contact" { return mark.tick.to_f64() } }
+    assert false
+    0.0
+}
+
+test "a gift from an actor with ahead transfers on the screen clock" {
+    let text = gift("side", 24).replace("\"holds\"", "\"ahead\":5,\"holds\"").replace("\"id\":\"offer\"", "\"id\":\"offer\",\"start\":60")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let t = contact(m, "offer")
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t - 1.0, mut all)
+    assert all[2].visible && !all[3].visible
+    bm.eval.actors(p, t, mut all)
+    assert !all[2].visible && all[3].visible
+    assert p.model.actors[3].ahead == 0.0
+    assert bm.num.abs(all[2].scale - all[3].scale) < 0.000001
+    let early = text.replace("\"start\":60", "\"start\":0")
+    let .Some(first) = compiled(early)?.model else { assert false; return }
+    assert contact(first, "offer") == contact(first, "offer_receive")
+}
+
+test "a gift keeps its world size when a child takes it" {
+    for view in ["front", "side"] {
+        let .Some(m) = compiled(gift(view, 24))?.model else { assert false; return }
+        let t = contact(m, "offer")
+        let p = bm.eval.prepare(move m)
+        let all: Vec<bm.eval.Actor> = []
+        bm.eval.actors(p, t, mut all)
+        assert bm.num.abs(all[2].scale - all[3].scale) < 0.000001
+        assert bm.num.hypot(all[2].world.e - all[3].world.e, all[2].world.f - all[3].world.f) < 0.000001
+        assert bm.num.abs(all[2].world.a - all[3].world.a) < 0.000001
+        let scale = all[2].scale
+        for i in 0..12u64 {
+            bm.eval.actors(p, t + i.to_f64(), mut all)
+            assert bm.num.abs(all[3].scale - scale) < 0.000001
+        }
+    }
+}
+
+test "the receiver keeps the clock of an earlier hit-stop" {
+    let text = gift("side", 30).replace("\"id\":\"offer\"", "\"id\":\"offer\",\"start\":90").replace("\"actors\":[", "\"actors\":[{\"id\":\"third\",\"cast\":\"man\",\"actions\":[{\"type\":\"punch\",\"start\":0,\"stop\":40,\"stops\":[\"child\"]}]},")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    assert contact(m, "offer") == contact(m, "offer_receive")
+}
+
+test "a gift follows the giver's frozen screen contact" {
+    let text = gift("side", 30).replace("\"give\":\"child\"}", "\"give\":\"child\",\"start\":0},{\"type\":\"freeze\",\"start\":5,\"duration\":40}")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    assert contact(m, "offer") == contact(m, "offer_receive")
+}
+
+test "a first-frame gift changes hands on the shared contact tick" {
+    for fps in [5i64, 12, 24, 60] {
+        let c = compiled(gift("side", fps))?
+        let .Some(m) = c.model else { assert false; return }
+        let t = contact(m, "offer")
+        assert t > 0.0 && t == contact(m, "offer_receive")
+        let p = bm.eval.prepare(move m)
+        let all: Vec<bm.eval.Actor> = []
+        for tick in [t - 1.0, t, t + 1.0] {
+            bm.eval.actors(p, tick, mut all)
+            assert all[2].visible == (tick < t) && all[3].visible == (tick >= t)
+        }
+    }
+}
+
+test "a transfer removes the contact pop without moving earlier frames" {
+    for transfer in ["", ",\"transfer\":{\"from\":\"source\",\"t\":30}"] {
+        let text = "{\"canvas\":{\"width\":320,\"height\":180,\"fps\":60},\"duration\":64,\"actors\":[{\"id\":\"source\",\"prop\":\"cup\",\"keys\":[{\"t\":0,\"x\":100,\"y\":110,\"scale\":1}]},{\"id\":\"root\",\"prop\":\"cup\",\"keys\":[{\"t\":0,\"x\":100,\"y\":110,\"scale\":1}]},{\"id\":\"held\",\"prop\":\"cup\",\"attach\":{\"actor\":\"root\"$transfer},\"keys\":[{\"t\":0,\"x\":0,\"y\":0,\"scale\":1},{\"t\":29,\"x\":0},{\"t\":30,\"x\":36}]}]}"
+        let .Some(m) = compiled(text)?.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        let all: Vec<bm.eval.Actor> = []
+        for tick in [30.0f64, 51.0, 29.0, 30.0] {
+            bm.eval.actors(p, tick, mut all)
+            assert bm.num.abs(all[2].world.e - (if tick < 30.0 || (!transfer.is_empty() && tick == 30.0) { 100.0 } else { 136.0 })) < 0.000001
+        }
+        let report = bm.critique.watch(p, 0, 64, .Some(2))
+        assert report.findings.any({ f => f.code is .Pop }) == transfer.is_empty()
+    }
+}
+
+test "a gift cannot use a hand that did not pick the prop up" {
+    let text = gift("front", 24).replace("\"holds\":\"flower\",", "").replace("\"actors\":[", "\"actors\":[{\"id\":\"b\",\"prop\":\"bottle\"},").replace("\"actions\":[", "\"actions\":[{\"type\":\"reach\",\"hand\":\"f\",\"at\":{\"actor\":\"b\"},\"take\":true},").replace("\"give\":\"child\"", "\"hand\":\"b\",\"give\":\"child\"")
+    assert told(text)?.contains("out_of_range /actors/1/actions/1/hand")
+}
+
+test "a cut under the hand keeps inherited world scale" {
+    let text = pickup("side", "{\"t\":0,\"x\":10,\"y\":50,\"scale\":1}").replace("\"id\":\"adult\"", "\"id\":\"adult\",\"ahead\":1").replace("\"id\":\"b\"", "\"id\":\"base\",\"prop\":\"cup\",\"keys\":[{\"t\":0,\"x\":130,\"y\":70,\"scale\":2}]},{\"id\":\"b\",\"attach\":{\"actor\":\"base\"}")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let t = contact(m, "get")
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut all)
+    assert all[2].scale == 2.0 && all[3].scale == all[2].scale
+}
+
+test "a transfer needs an independent source" {
+    for (source, code) in [("missing", "unknown_ref"), ("gift", "cycle"), ("other", "cycle")] {
+        let text = scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\"},{\"id\":\"gift\",\"prop\":\"cup\",\"attach\":{\"actor\":\"a\",\"transfer\":{\"from\":\"$source\",\"t\":12}}},{\"id\":\"other\",\"prop\":\"cup\",\"attach\":{\"actor\":\"gift\"}}]")
+        assert told(text)?.contains("$code /actors/1/attach/transfer/from")
+    }
 }
 
 test "a gift needs somebody to get it and something to give" {
