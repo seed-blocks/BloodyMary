@@ -1,0 +1,440 @@
+/// Reads Zstandard frames (RFC 8878). There is no writer and no dictionary.
+namespace bm.zstd
+
+/// What a block may hold.
+priv const MAX_BLOCK: u64 = 131072
+
+priv fn bad(offset: u64) -> bm.codec.CodecError { bm.codec.CodecError { code: .BadCompression, offset } }
+
+priv fn full(offset: u64) -> bm.codec.CodecError { bm.codec.CodecError { code: .TooLarge, offset } }
+
+/// The place of the highest set bit. `x` is not 0.
+priv fn high_bit(x: u64) -> u64 {
+    let n: u64 = 0
+    while x >> (n + 1) != 0 { n += 1 }
+    n
+}
+
+priv fn little(b: [u8], at: u64, n: u64) -> u64 fails { bm.codec.CodecError } {
+    if b.len() < n || at > b.len() - n { fail bad(b.len()) }
+    let out: u64 = 0
+    for i in 0..n { out |= b[at + i].to_u64() << (8 * i) }
+    out
+}
+
+/// Bits read from the end of `from..to` back to its start. `left` is how many are not read yet, and
+/// goes below 0 when more were asked for than there are, which read as 0.
+@derive(Copy)
+priv struct Back { from: u64, to: u64, left: i64 }
+
+priv fn Back.new(b: [u8], from: u64, to: u64) -> Back fails { bm.codec.CodecError } {
+    if from >= to || to > b.len() || b[to - 1] == 0 { fail bad(to) }
+    Back { from, to, left: ((to - from - 1) * 8 + high_bit(b[to - 1].to_u64())).to_i64() }
+}
+
+/// The `n` bits, at most 32, that end at place `end` of the stream.
+priv fn Back.look(s: Back, b: [u8], n: u64) -> u64 {
+    let low = s.left - n.to_i64()
+    if s.left <= 0 || n == 0 { return 0 }
+    let first = if low < 0 { 0 } else { low.to_u64() }
+    let have = s.left.to_u64() - first
+    let word: u64 = 0
+    let start = s.from + first / 8
+    for i in 0..6u64 { if start + i < s.to { word |= b[start + i].to_u64() << (8 * i) } }
+    let bits = word >> (first % 8) & ((1u64 << have) - 1)
+    bits << (n - have)
+}
+
+priv fn Back.take(mut s: Back, b: [u8], n: u64) -> u64 {
+    let v = s.look(b, n)
+    s.left -= n.to_i64()
+    v
+}
+
+/// One state of an entropy table: its symbol, and how to reach the next state.
+@derive(Copy)
+priv struct Cell { symbol: u8, bits: u8, base: u16 }
+
+priv struct Table { log: u64, cells: Vec<Cell> }
+
+/// Spreads symbols over a table of `2^log` states. A share of -1 is less than one state.
+priv fn Table.build(shares: Vec<i32>, log: u64) -> Table fails { bm.codec.CodecError } {
+    let size = 1u64 << log
+    let cells = Vec.filled(size, Cell { symbol: 0, bits: 0, base: 0 })
+    let next: Vec<u64> = []
+    let top = size
+    for s in 0..shares.len() {
+        if shares[s] < 0 {
+            top -= 1
+            cells[top].symbol = s.to_u8()
+            next.push(1)
+        } else { next.push(shares[s].to_u64()) }
+    }
+    let step = (size >> 1) + (size >> 3) + 3
+    let at: u64 = 0
+    for s in 0..shares.len() {
+        if shares[s] <= 0 { continue }
+        for _ in 0..shares[s].to_u64() {
+            cells[at].symbol = s.to_u8()
+            at = (at + step) & (size - 1)
+            while at >= top { at = (at + step) & (size - 1) }
+        }
+    }
+    if at != 0 { fail bad(0) }
+    for i in 0..size {
+        let s = cells[i].symbol.to_u64()
+        let n = next[s]
+        next[s] = n + 1
+        let bits = log - high_bit(n)
+        cells[i].bits = bits.to_u8()
+        cells[i].base = ((n << bits) - size).to_u16()
+    }
+    Table { log, cells }
+}
+
+/// A table whose every state is `symbol`.
+priv fn Table.single(symbol: u8) -> Table { Table { log: 0, cells: [Cell { symbol, bits: 0, base: 0 }] } }
+
+/// Reads the shares of a table at `at`, and moves `at` past them.
+priv fn Table.read(b: [u8], mut at: u64, end: u64, max_log: u64, max_symbol: u64) -> Table fails { bm.codec.CodecError } {
+    if at >= end { fail bad(at) }
+    let bit: u64 = 4
+    let log = (b[at] & 15).to_u64() + 5
+    if log > max_log { fail bad(at) }
+    let left: i64 = 1i64 << log.to_i64()
+    let shares: Vec<i32> = []
+    while left > 0 {
+        if shares.len() > max_symbol { fail bad(at) }
+        let bits = high_bit((left + 1).to_u64()) + 1
+        let v = ahead(b, at, end, bit, bits)?.to_i64()
+        let mask = (1i64 << (bits - 1).to_i64()) - 1
+        let short = (1i64 << bits.to_i64()) - 1 - (left + 1)
+        if v & mask < short {
+            v = v & mask
+            bit += bits - 1
+        } else {
+            if v > mask { v -= short }
+            bit += bits
+        }
+        let share = v - 1
+        left -= if share < 0 { 1 } else { share }
+        shares.push(share.to_i32())
+        if share != 0 { continue }
+        while true {
+            let more = ahead(b, at, end, bit, 2)?
+            bit += 2
+            for _ in 0..more { shares.push(0) }
+            if more < 3 { break }
+            if shares.len() > max_symbol { fail bad(at) }
+        }
+    }
+    if left != 0 || shares.len() > max_symbol + 1 { fail bad(at) }
+    at += (bit + 7) / 8
+    if at > end { fail bad(end) }
+    Table.build(shares, log)?
+}
+
+/// `n` bits, at most 16, from bit `bit` after `at`. Bits past the end read as 0, because the last
+/// share can look further than it takes.
+priv fn ahead(b: [u8], at: u64, end: u64, bit: u64, n: u64) -> u64 fails { bm.codec.CodecError } {
+    let start = at + bit / 8
+    if start > end { fail bad(end) }
+    let word: u64 = 0
+    for i in 0..3u64 { if start + i < end { word |= b[start + i].to_u64() << (8 * i) } }
+    word >> (bit % 8) & ((1u64 << n) - 1)
+}
+
+/// The Huffman table of a block: `base` is the bits of the symbol, found by the next `log` bits.
+priv fn huffman(b: [u8], mut at: u64, end: u64) -> Table fails { bm.codec.CodecError } {
+    if at >= end { fail bad(at) }
+    let head = b[at].to_u64()
+    at += 1
+    let weights: Vec<u8> = []
+    if head >= 128 {
+        let n = head - 127
+        if (n + 1) / 2 > end - at { fail bad(end) }
+        for i in 0..n { weights.push(if i % 2 == 0 { b[at + i / 2] >> 4 } else { b[at + i / 2] & 15 }) }
+        at += (n + 1) / 2
+    } else {
+        let stop = at + head
+        if stop > end { fail bad(end) }
+        let t = Table.read(b, mut at, stop, 6, 255)?
+        let s = Back.new(b, at, stop)?
+        let (one, two) = (s.take(b, t.log), s.take(b, t.log))
+        if s.left < 0 { fail bad(at) }
+        while true {
+            if weights.len() > 253 { fail bad(at) }
+            let c = t.cells[one]
+            weights.push(c.symbol)
+            one = c.base.to_u64() + s.take(b, c.bits.to_u64())
+            if s.left < 0 { weights.push(t.cells[two].symbol); break }
+            let d = t.cells[two]
+            weights.push(d.symbol)
+            two = d.base.to_u64() + s.take(b, d.bits.to_u64())
+            if s.left < 0 { weights.push(t.cells[one].symbol); break }
+        }
+        at = stop
+    }
+    let sum: u64 = 0
+    for w in weights {
+        if w > 11 { fail bad(at) }
+        if w > 0 { sum += 1u64 << (w - 1).to_u64() }
+    }
+    if sum == 0 { fail bad(at) }
+    let log = high_bit(sum) + 1
+    let rest = (1u64 << log) - sum
+    // The last weight is not written: it fills the table to a power of two.
+    if log > 11 || rest & (rest - 1) != 0 { fail bad(at) }
+    weights.push((high_bit(rest) + 1).to_u8())
+    let cells: Vec<Cell> = Vec.with_capacity(1u64 << log)
+    for w in 1..=log {
+        for s in 0..weights.len() {
+            if weights[s].to_u64() != w { continue }
+            for _ in 0..1u64 << (w - 1) { cells.push(Cell { symbol: s.to_u8(), bits: (log + 1 - w).to_u8(), base: 0 }) }
+        }
+    }
+    Table { log, cells }
+}
+
+/// What later blocks can use again.
+priv struct State {
+    letters: Option<Table>
+    /// For literal lengths, offsets and match lengths.
+    tables: Vec<Option<Table>>
+    recent: [u64; 3]
+    literals: Vec<u8>
+}
+
+priv fn spell(b: [u8], t: Table, from: u64, to: u64, count: u64, mut out: Vec<u8>) fails { bm.codec.CodecError } {
+    let s = Back.new(b, from, to)?
+    for _ in 0..count {
+        let c = t.cells[s.look(b, t.log)]
+        s.left -= c.bits.to_i64()
+        if s.left < 0 { fail bad(from) }
+        out.push(c.symbol)
+    }
+    if s.left != 0 { fail bad(from) }
+}
+
+/// The literals of the block at `at..end`. Answers where they stop.
+priv fn State.read_literals(mut z: State, b: [u8], from: u64, end: u64) -> u64 fails { bm.codec.CodecError } {
+    z.literals.clear()
+    let at = from
+    if at >= end { fail bad(at) }
+    let (kind, form) = (b[at] & 3, (b[at] >> 2 & 3).to_u64())
+    if kind < 2 {
+        let n: u64 = if form == 1 { 2 } else if form == 3 { 3 } else { 1 }
+        let size = little(b[..end], at, n)? >> (if n == 1 { 3u64 } else { 4u64 })
+        at += n
+        if size > MAX_BLOCK { fail bad(from) }
+        if kind == 1 {
+            if at >= end { fail bad(end) }
+            for _ in 0..size { z.literals.push(b[at]) }
+            return at + 1
+        }
+        if size > end - at { fail bad(end) }
+        z.literals.push_bytes(b[at..at + size])
+        return at + size
+    }
+    let n: u64 = if form < 2 { 3 } else { form + 2 }
+    let width: u64 = if form < 2 { 10 } else if form == 2 { 14 } else { 18 }
+    let head = little(b[..end], at, n)? >> 4
+    let (size, packed) = (head & ((1u64 << width) - 1), head >> width)
+    at += n
+    if size > MAX_BLOCK || packed > end - at { fail bad(from) }
+    let stop = at + packed
+    if kind == 2 { z.letters = .Some(huffman(b, mut at, stop)?) }
+    let .Some(t) = z.letters else { fail bad(from) }
+    if form == 0 {
+        spell(b, t, at, stop, size, mut z.literals)?
+        return stop
+    }
+    if stop - at < 6 { fail bad(at) }
+    let share = (size + 3) / 4
+    if share * 3 > size { fail bad(at) }
+    let start = at + 6
+    for i in 0..4u64 {
+        let to = if i < 3 { start + little(b, at + i * 2, 2)? } else { stop }
+        if to > stop { fail bad(stop) }
+        spell(b, t, start, to, if i < 3 { share } else { size - share * 3 }, mut z.literals)?
+        start = to
+    }
+    stop
+}
+
+priv const LENGTHS: [i32; 36] = [
+    4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1,
+]
+priv const OFFSETS: [i32; 29] = [
+    1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1,
+]
+priv const MATCHES: [i32; 53] = [
+    1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+]
+/// Extra bits of literal lengths from code 16 on, and of match lengths from code 32 on. Each code
+/// starts where the one before it stops.
+priv const LENGTH_BITS: [u64; 20] = [1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+priv const MATCH_BITS: [u64; 21] = [1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+
+/// The first value and the extra bits of every code.
+priv fn ladder(plain: u64, first: u64, extra: [u64]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..plain { out.push((first + i, 0)) }
+    let at = first + plain
+    for i in 0..extra.len() {
+        out.push((at, extra[i]))
+        at += 1u64 << extra[i]
+    }
+    out
+}
+
+/// The table of one kind of code: 0 literal lengths, 1 offsets, 2 match lengths.
+priv fn State.read_table(mut z: State, b: [u8], kind: u64, mode: u8, mut at: u64, end: u64) fails { bm.codec.CodecError } {
+    let last: u64 = [35u64, 31u64, 52u64][kind]
+    match mode {
+        0 => {
+            let shares: Vec<i32> = []
+            if kind == 0 { for s in LENGTHS { shares.push(s) } }
+            if kind == 1 { for s in OFFSETS { shares.push(s) } }
+            if kind == 2 { for s in MATCHES { shares.push(s) } }
+            z.tables[kind] = .Some(Table.build(shares, if kind == 1 { 5 } else { 6 })?)
+        }
+        1 => {
+            if at >= end || b[at].to_u64() > last { fail bad(at) }
+            z.tables[kind] = .Some(Table.single(b[at]))
+            at += 1
+        }
+        2 => { z.tables[kind] = .Some(Table.read(b, mut at, end, if kind == 1 { 8 } else { 9 }, last)?) }
+        _ => { if z.tables[kind].is_none() { fail bad(at) } }
+    }
+}
+
+/// How far back a match starts, from its code's value and the last three.
+priv fn State.distance(mut z: State, value: u64, literals: u64, at: u64) -> u64 fails { bm.codec.CodecError } {
+    let r = z.recent
+    if value > 3 {
+        z.recent = [value - 3, r[0], r[1]]
+        return value - 3
+    }
+    let i = if literals == 0 { value } else { value - 1 }
+    if i == 0 { return r[0] }
+    let far = if i < 3 { r[i] } else { r[0] - 1 }
+    if far == 0 { fail bad(at) }
+    z.recent = [far, r[0], if i == 1 { r[2] } else { r[1] }]
+    far
+}
+
+/// A compressed block at `from..end`, laid at the end of `out`.
+priv fn State.block(
+    mut z: State, b: [u8], from: u64, end: u64, lengths: Vec<(u64, u64)>, matches: Vec<(u64, u64)>, max_out: u64,
+    mut out: Vec<u8>,
+) fails { bm.codec.CodecError } {
+    let at = z.read_literals(b, from, end)?
+    if at >= end { fail bad(end) }
+    let count = b[at].to_u64()
+    at += 1
+    if count == 255 {
+        count = little(b[..end], at, 2)? + 0x7f00
+        at += 2
+    } else if count >= 128 {
+        count = (count - 128) * 256 + little(b[..end], at, 1)?
+        at += 1
+    }
+    if count == 0 {
+        if at != end { fail bad(at) }
+        if z.literals.len() > max_out - out.len() { fail full(at) }
+        out.push_bytes(z.literals[0..])
+        return
+    }
+    if at >= end || b[at] & 3 != 0 { fail bad(at) }
+    let modes = b[at]
+    at += 1
+    for kind in 0..3u64 { z.read_table(b, kind, modes >> (6 - 2 * kind).to_u8() & 3, mut at, end)? }
+    let s = Back.new(b, at, end)?
+    let state: [u64; 3] = [0, 0, 0]
+    for k in 0..3u64 { if z.tables[k] is .Some(t) { state[k] = s.take(b, t.log) } }
+    let used: u64 = 0
+    let start = out.len()
+    for i in 0..count {
+        let code: [u64; 3] = [0, 0, 0]
+        for k in 0..3u64 { if z.tables[k] is .Some(t) { code[k] = t.cells[state[k]].symbol.to_u64() } }
+        let value = (1u64 << code[1]) + s.take(b, code[1])
+        let run = matches[code[2]].0 + s.take(b, matches[code[2]].1)
+        let plain = lengths[code[0]].0 + s.take(b, lengths[code[0]].1)
+        if i + 1 < count {
+            for k in [0u64, 2, 1] {
+                if z.tables[k] is .Some(t) {
+                    let c = t.cells[state[k]]
+                    state[k] = c.base.to_u64() + s.take(b, c.bits.to_u64())
+                }
+            }
+        }
+        if s.left < 0 || plain > z.literals.len() - used { fail bad(at) }
+        if out.len() - start + plain + run > MAX_BLOCK { fail bad(at) }
+        if plain + run > max_out - out.len() { fail full(at) }
+        out.push_bytes(z.literals[used..used + plain])
+        used += plain
+        let back = z.distance(value, plain, at)?
+        if back > out.len() { fail bad(at) }
+        let first = out.len() - back
+        for k in 0..run { out.push(out[first + k]) }
+    }
+    if s.left != 0 { fail bad(at) }
+    if z.literals.len() - used > max_out - out.len() { fail full(at) }
+    out.push_bytes(z.literals[used..])
+}
+
+/// The content of the one frame that fills all of `b`. Its checksum is not looked at.
+pub fn decode(b: [u8], max_out: u64) -> Vec<u8> fails { bm.codec.CodecError } {
+    if little(b, 0, 4)? != 0xfd2fb528 { fail bad(0) }
+    let head = little(b, 4, 1)?
+    // Bit 3 has no meaning yet, and the last two say that a dictionary is needed.
+    if head & 8 != 0 { fail bad(4) }
+    let single = head & 32 != 0
+    let at: u64 = if single { 5 } else { 6 }
+    let id: u64 = [0u64, 1, 2, 4][head & 3]
+    if little(b, at, id)? != 0 { fail bm.codec.CodecError { code: .Unsupported, offset: at } }
+    at += id
+    let form = head >> 6
+    let width: u64 = if form == 0 { if single { 1 } else { 0 } } else { 1u64 << form }
+    let size = little(b, at, width)? + if form == 1 { 256 } else { 0 }
+    at += width
+    if size > max_out { fail full(0) }
+    let lengths = ladder(16, 0, LENGTH_BITS)
+    let matches = ladder(32, 3, MATCH_BITS)
+    let z = State { letters: .None, tables: [.None, .None, .None], recent: [1, 4, 8], literals: [] }
+    let out: Vec<u8> = []
+    while true {
+        let h = little(b, at, 3)?
+        at += 3
+        let n = h >> 3
+        match h >> 1 & 3 {
+            0 => {
+                if n > b.len() - at { fail bad(at) }
+                if n > max_out - out.len() { fail full(at) }
+                out.push_bytes(b[at..at + n])
+                at += n
+            }
+            1 => {
+                let v = little(b, at, 1)?.to_u8()
+                if n > MAX_BLOCK { fail bad(at) }
+                if n > max_out - out.len() { fail full(at) }
+                for _ in 0..n { out.push(v) }
+                at += 1
+            }
+            2 => {
+                if n > b.len() - at || n > MAX_BLOCK { fail bad(at) }
+                z.block(b, at, at + n, lengths, matches, max_out, mut out)?
+                at += n
+            }
+            _ => fail bad(at),
+        }
+        if h & 1 != 0 { break }
+    }
+    if head & 4 != 0 { at += 4 }
+    if at > b.len() { fail bm.codec.CodecError { code: .Truncated, offset: b.len() } }
+    if at < b.len() { fail bm.codec.CodecError { code: .TrailingBytes, offset: at } }
+    if width > 0 && size != out.len() { fail bad(0) }
+    out
+}

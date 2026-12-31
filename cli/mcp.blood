@@ -1,0 +1,284 @@
+/// `bm mcp`: the commands as tools of the Model Context Protocol, over standard input and output. A tool
+/// runs the command itself with its output caught, so the two cannot differ.
+namespace bmcli.mcp
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SchemaArgs {
+    /// A name such as Bone, Key or Attachment.mesh; Scene is everything. Leave it out for the list of names.
+    part: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct CheckArgs { scene: str }
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct CritiqueArgs {
+    scene: str
+    /// Ticks "A:B", up to and not including B.
+    frames: Option<str>
+    /// Only this actor's id.
+    actor: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct PoseArgs {
+    scene: str
+    /// The tick.
+    frame: u64
+    /// "ACTOR/BONE": also the bone tip's place at every tick.
+    trail: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SheetArgs {
+    scene: str
+    cols: u64 = 4
+    rows: u64 = 3
+    /// Ticks "A:B" to spread over the cells, or for the trail to cover.
+    frames: Option<str>
+    /// Size of a cell or still, "WxH".
+    size: Option<str>
+    /// One still of this tick instead of a sheet. onion and trail need it.
+    frame: Option<u64>
+    /// "N[:STEP]": N earlier poses in blue and N later in orange, STEP ticks apart.
+    onion: Option<str>
+    /// "ACTOR/BONE": the path of the bone tip with a dot for each tick; wide gaps are fast.
+    trail: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct RenderArgs {
+    scene: str
+    /// .mp4, .webm, .gif, .apng, .png, .jpg or .svg; %04d in the name writes numbered stills.
+    out: str
+    /// This tick only.
+    frame: Option<u64>
+    /// Ticks "A:B", up to and not including B.
+    frames: Option<str>
+    /// "WxH"; the canvas size when left out.
+    size: Option<str>
+    /// Video CRF, 0 to 51; lower is better.
+    quality: Option<u64>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct NewArgs {
+    /// stick or humanoid.
+    kind: str
+    /// Scene file to write.
+    out: str
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ImportArgs {
+    file: str
+    /// Scene file to write.
+    out: str
+    /// Folder for its pictures.
+    assets: Option<str>
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ExportArgs {
+    scene: str
+    /// .piv, .stk, .nodes or .stknds.
+    out: str
+    /// Write it even when something is lost.
+    allow_lossy: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct PatchArgs { scene: str, patch: std.json.Value, dry_run: bool = false }
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SearchArgs {
+    /// Words that must all be there, such as "walk" or "city street"; empty for everything.
+    text: str
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ShowArgs {
+    /// hero, or hero@2 for that version.
+    id: str
+}
+
+/// By hand, because a type cannot say which steps need `value` and which `from`.
+priv const PATCH: str = r#"{"type":"object","properties":{"scene":{"type":"string"},"patch":{"type":"array","description":"JSON Patch steps by JSON pointer; /- at the end of a list appends.","items":{"type":"object","properties":{"op":{"enum":["add","remove","replace","move","copy","test"]},"path":{"type":"string"},"from":{"type":"string"},"value":{}},"required":["op","path"]}},"dry_run":{"type":"boolean","default":false,"description":"Check only."}},"required":["scene","patch"],"additionalProperties":false}"#
+
+priv const GUIDE: str = "Characters are animated by one JSON scene file. Start with new or import, change the file with patch, then check, critique and look with sheet, and render last. Before you make a character or a clip, look for one with lib_search and take it with \"use\": [\"lib:ID\"] in the scene. Ask schema for one part at a time. Times are ticks (frames), y points down, positive angles turn clockwise. Paths count from the server's folder."
+
+priv fn tool<T: std.JsonSchema>(name: str, about: str, reads: bool) -> mcp.Tool fails { mcp.Error } {
+    let t = mcp.Tool.new(name.clone(), about.clone(), mcp.Schema.from_value(std.JsonSchema.json_schema<T>())?)
+    if reads { t.with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(true) }) } else { t }
+}
+
+priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
+    [
+        tool<SchemaArgs>("schema", "JSON Schema of one part of a scene, with all that it needs. Read it before you write that part.", true)?,
+        tool<NewArgs>("new", "Write a starter scene: a rigged character to change.", false)?,
+        mcp.Tool.new("patch", "Change a scene by JSON Patch. All steps or none: the file is written only when the result passes check, otherwise you get the notes.", mcp.Schema.parse(PATCH)?),
+        tool<SearchArgs>("lib_search", "Find rigs, motions, paths and pictures to use again, with what each has.", true)?,
+        tool<ShowArgs>("lib_show", "What a library item has: bones, slots, colours, clips and roles, without its art.", true)?,
+        tool<CheckArgs>("check", "Every problem of a scene, each with a JSON pointer and a hint.", true)?,
+        tool<CritiqueArgs>("critique", "What is wrong with the motion: sliding feet, stiff holds, jumps and the like, with ticks and hints.", true)?,
+        tool<PoseArgs>("pose", "Where every bone, slot and IK target is at a tick, in canvas pixels.", true)?,
+        tool<SheetArgs>("sheet", "Look at the scene: a picture of evenly spaced frames, or one still with ghosts and a joint's path.", true)?,
+        tool<RenderArgs>("render", "Write a video, animation or still to a file.", false)?,
+        tool<ImportArgs>("import", "Turn a Pivot, Stick Nodes or StykAnimate file into a scene.", false)?,
+        tool<ExportArgs>("export", "Write a scene as a Pivot or Stick Nodes file.", false)?,
+    ]
+}
+
+/// The path of an argument as it counts from the root, or a refusal that names it as it was given. The
+/// commands see only such paths, so what they say about files needs no change afterwards.
+priv fn place(root: str, path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    std.path.relative(root, whole(root, path)?)
+}
+
+/// The same path in full, for a program that is started and does not know the root.
+priv fn whole(root: str, path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    bmcli.rooted.inside(root, path) ?? { fail bmcli.failure(bmcli.USAGE, "outside_root", "$path is outside the server's folder") }
+}
+
+priv fn args<T: std.Json>(call: mcp.Tool.Call) -> T fails { bmcli.Failure } {
+    call.decode<T>() catch { e => fail bmcli.failure(bmcli.USAGE, "usage", "arguments of ${call.name}: ${e.format_in(std.bytes.of_str(call.arguments_raw))}") }
+}
+
+/// The library folder that every tool looks in first, wherever the scene is.
+priv fn shelf() -> Option<str> { .Some(".bm/lib") }
+
+/// The environment for the tools: a library that it names outside the root is not looked in, and is
+/// named instead, so that a missing item is not taken for a misspelt one.
+priv fn walled(root: str) -> std.sys.EnvPatch needs { std.sys.Fs, std.sys.Env } {
+    let p = std.sys.EnvPatch.new()
+    let away: Vec<str> = []
+    for (name, dir) in [("BM_LIB", std.sys.Env.var_non_empty("BM_LIB")), ("HOME", bmcli.library.home())] {
+        let .Some(d) = dir else { continue }
+        if bmcli.rooted.inside(root, d).is_some() { continue }
+        p = p.unset(name)
+        if std.sys.Fs.exists(d) ?? false { away.push(d.clone()) }
+    }
+    if away.is_empty() { return p.unset(bmcli.library.OUTSIDE) }
+    p.set(bmcli.library.OUTSIDE, std.text.join(away, ":")) catch { std.Malformed { .. } => std.sys.EnvPatch.new().unset_all(["BM_LIB", "HOME"]) }
+}
+
+/// Runs one tool. Whatever it says goes to standard output, and a picture is the answer.
+priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks
+} fails { bmcli.Failure } {
+    match call.name {
+        "schema" => {
+            let a = args<SchemaArgs>(call)?
+            bmcli.command.schema(bmcli.Schema { list: a.part.is_none(), part: a.part })?
+        }
+        "new" => {
+            let a = args<NewArgs>(call)?
+            bmcli.command.create(bmcli.New { kind: a.kind, out: .Some(place(root, a.out)?) })?
+            bmcli.command.say("wrote ${a.out}")?
+        }
+        "patch" => {
+            let a = args<PatchArgs>(call)?
+            let notes = bmcli.patch.change(place(root, a.scene)?, a.patch, a.dry_run, shelf())?
+            bmcli.command.say(std.json.encode(bmcli.command.Report { ok: true, notes }))?
+        }
+        "lib_search" => bmcli.shelf.search(bmcli.LibSearch { text: args<SearchArgs>(call)?.text, json: false, lib: shelf() })?,
+        "lib_show" => bmcli.shelf.show(bmcli.LibShow { id: args<ShowArgs>(call)?.id, full: false, lib: shelf() })?,
+        "check" => bmcli.command.check(bmcli.Check { scene: place(root, args<CheckArgs>(call)?.scene)?, json: true, lib: shelf() })?,
+        "critique" => {
+            let a = args<CritiqueArgs>(call)?
+            bmcli.critique.critique(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: false, lib: shelf() })?
+        }
+        "pose" => {
+            let a = args<PoseArgs>(call)?
+            bmcli.pose.pose(bmcli.Pose { scene: place(root, a.scene)?, frame: a.frame, trail: a.trail, json: true, lib: shelf() })?
+        }
+        "sheet" => {
+            let a = args<SheetArgs>(call)?
+            if a.frame.is_none() && (a.onion.is_some() || a.trail.is_some()) {
+                fail bmcli.failure(bmcli.USAGE, "usage", "onion and trail need frame, the tick of the still they lie over")
+            }
+            let (png, about) = bmcli.render.picture(bmcli.Render {
+                scene: place(root, a.scene)?, out: "", frame: a.frame, frames: a.frames, size: a.size, quality: .None,
+                sheet: if a.frame.is_some() { .None } else { .Some("${a.cols}x${a.rows}") }, onion: a.onion, trail: a.trail,
+                jobs: .None, json: true, lib: shelf(),
+            })?
+            bmcli.command.say(about)?
+            return .Some(png)
+        }
+        "render" => {
+            let a = args<RenderArgs>(call)?
+            let low = std.text.ascii_lower_str(a.out)
+            let video = low.ends_with(".mp4") || low.ends_with(".webm")
+            bmcli.render.render(bmcli.Render {
+                scene: place(root, a.scene)?, out: if video { whole(root, a.out)? } else { place(root, a.out)? }, frame: a.frame, frames: a.frames, size: a.size,
+                quality: a.quality, sheet: .None, onion: .None, trail: .None, jobs: .None, json: true, lib: shelf(),
+            })?
+            bmcli.command.say("wrote ${a.out}")?
+        }
+        "import" => {
+            let a = args<ImportArgs>(call)?
+            let assets: Option<str> = if a.assets is .Some(d) { .Some(place(root, d)?) } else { .None }
+            bmcli.convert.read(bmcli.Import { file: place(root, a.file)?, out: place(root, a.out)?, assets, json: true })?
+        }
+        "export" => {
+            let a = args<ExportArgs>(call)?
+            bmcli.convert.write(bmcli.Export { scene: place(root, a.scene)?, out: place(root, a.out)?, allow_lossy: a.allow_lossy, json: true, lib: shelf() })?
+        }
+        _ => fail bmcli.failure(bmcli.USAGE, "usage", "there is no tool ${call.name}"),
+    }
+    .None
+}
+
+priv fn answer(root: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks
+} {
+    let env = walled(root)
+    provide { bmcli.rooted.Rooted(root), std.sys.Env.Overlay(move env), std.sys.Stdio.Capture } {
+        let done = try act(root, call)
+        let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim().clone()
+        match done {
+            .Ok(picture) => {
+                let out = mcp.Tool.Result { content: [] }
+                if picture is .Some(png) {
+                    out.content.push(.Image { data_base64: std.enc.base64_str(png, .Standard), mime_type: "image/png" })
+                }
+                out.content.push(.Text { text: said })
+                out
+            }
+            // `check` has said it all.
+            .Err(e) if e.message.is_empty() => mcp.Tool.Result.text(said),
+            .Err(e) => mcp.Tool.Result.error(std.json.encode(e)),
+        }
+    }
+}
+
+/// Answers a client until it closes standard input.
+pub fn serve(a: bmcli.Mcp) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks
+} fails { bmcli.Failure } {
+    let asked = a.root ?? "."
+    let root = std.path.resolve(asked) catch { e => fail bmcli.failure(bmcli.IO, "io", "there is no folder $asked: $e") }
+    let config = mcp.Session.Config { instructions: .Some(GUIDE), ..mcp.Session.Config.new("bm", "0.1.0") }
+    let session = try { mcp.Session.new(move config, mcp.Catalog.new(tools: tools()?)?)? } catch {
+        e => fail bmcli.failure(bmcli.IO, "mcp", e.message)
+    }
+    let runner = mcp.stdio.Runner.new()
+    while true {
+        let event = runner.next(mut session) catch { e => fail bmcli.failure(bmcli.IO, "io", e.message) }
+        let .Some(it) = move event else { break }
+        // Only tools are offered, so there is nothing else to answer.
+        if move it is .CallTool(call) { let _ = session.reply_tool(call.id, answer(root, call)) }
+    }
+}

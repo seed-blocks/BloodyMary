@@ -31,11 +31,35 @@ pub struct New {
     out: Option<str>
 }
 
+/// Print the JSON Schema of scene files, or one part of it
+@derive(cli.Command)
+pub struct Schema {
+    @cli.Command(help: "One definition with all that it needs, such as Bone or Attachment.mesh", value_name: "NAME")
+    part: Option<str>
+    @cli.Command(help: "The names that --part takes")
+    list: bool
+}
+
 /// Check a scene and print every problem
 @derive(cli.Command)
 pub struct Check {
     @cli.Command(positional: true, help: "Scene file")
     scene: str
+    @cli.Command(help: "Print JSON")
+    json: bool
+    @cli.Command(help: "Library folder to look in first", value_name: "DIR")
+    lib: Option<str>
+}
+
+/// Change a scene by a JSON Patch, which is written only when the result passes the check
+@derive(cli.Command)
+pub struct Patch {
+    @cli.Command(positional: true, help: "Scene file to change")
+    scene: str
+    @cli.Command(positional: true, help: "JSON Patch file: a list of {op, path, value or from}")
+    patch: str
+    @cli.Command(help: "Check the result and write nothing")
+    dry_run: bool
     @cli.Command(help: "Print JSON")
     json: bool
     @cli.Command(help: "Library folder to look in first", value_name: "DIR")
@@ -59,6 +83,10 @@ pub struct Render {
     quality: Option<u64>
     @cli.Command(help: "One PNG of evenly spaced frames, C across and R down", value_name: "CxR")
     sheet: Option<str>
+    @cli.Command(help: "Lay N earlier poses (blue) and N later ones (orange) over a still, STEP ticks apart", value_name: "N[:STEP]")
+    onion: Option<str>
+    @cli.Command(help: "Draw a bone tip's path over a still, with a dot for each tick", value_name: "ACTOR/BONE")
+    trail: Option<str>
     @cli.Command(short: "j", help: "Frames drawn at once (default: one for each processor)")
     jobs: Option<u64>
     @cli.Command(help: "Print errors as JSON")
@@ -99,7 +127,7 @@ pub struct Critique {
     lib: Option<str>
 }
 
-/// Turn a .piv, .stk, .nodes, .nodemc, .stknds or .zip file into a scene
+/// Turn a .piv, .stk, .nodes, .nodemc, .stknds, .zip, .styk, .stkz or .stykmov file into a scene
 @derive(cli.Command)
 pub struct Import {
     @cli.Command(positional: true, help: "File to read")
@@ -229,19 +257,27 @@ pub enum Lib {
     Gc(LibSweep)
 }
 
+/// Serve these commands to an AI agent as Model Context Protocol tools, over standard input and output
+@derive(cli.Command)
+pub struct Mcp {
+    @cli.Command(help: "The folder that every path must stay in (default: the working directory)", value_name: "DIR")
+    root: Option<str>
+}
+
 /// Headless character animation
 @derive(cli.Command)
 @cli.Command(name: "bm", version: "0.1.0")
 pub enum Command {
     New(New)
-    /// Print the JSON Schema of scene files
-    Schema
+    Schema(Schema)
     Check(Check)
+    Patch(Patch)
     Render(Render)
     Pose(Pose)
     Critique(Critique)
     Import(Import)
     Export(Export)
+    Mcp(Mcp)
     /// Write one scene file with all that it uses in it
     Bundle(Bundle)
     /// Rigs, clips and assets to use again
@@ -251,13 +287,15 @@ pub enum Command {
 priv fn run(c: Command) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     match c {
         .New(a) => bmcli.command.create(a)?,
-        .Schema => bmcli.command.say(std.json.encode_pretty(bm.spec.schema()))?,
+        .Schema(a) => bmcli.command.schema(a)?,
         .Check(a) => bmcli.command.check(a)?,
+        .Patch(a) => bmcli.patch.patch(a)?,
         .Render(a) => bmcli.render.render(a)?,
         .Pose(a) => bmcli.pose.pose(a)?,
         .Critique(a) => bmcli.critique.critique(a)?,
         .Import(a) => bmcli.convert.read(a)?,
         .Export(a) => bmcli.convert.write(a)?,
+        .Mcp(a) => bmcli.mcp.serve(a)?,
         .Bundle(a) => bmcli.shelf.bundle(a)?,
         .Lib(.List(a)) => bmcli.shelf.list(a)?,
         .Lib(.Show(a)) => bmcli.shelf.show(a)?,
@@ -271,6 +309,7 @@ priv fn run(c: Command) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sy
 priv fn wants_json(c: Command) -> bool {
     match c {
         .Check(a) => a.json,
+        .Patch(a) => a.json,
         .Render(a) => a.json,
         .Pose(a) => a.json,
         .Critique(a) => a.json,
