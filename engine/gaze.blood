@@ -1,0 +1,170 @@
+/// Which ticks have to be worked out to know how the gazes of a scene turn heads, and how much work that is.
+/// Both `bm.check` and `prepare` ask here, so what is counted is what is done.
+namespace bm.gaze
+
+/// The most steps that the gazes of a scene may take, in bones placed. That is some nine seconds.
+pub const MAX_WORK: f64 = 300000000.0
+
+/// How the neck of one actor has to be walked. `line` leads from the root of its attachments to itself.
+/// `on` is set at each tick, from the first to the last, at which a gaze has a say.
+pub struct Way { line: Vec<u64>, first: u64, on: Vec<bool>, at: Vec<u64>, work: f64 }
+
+/// What an actor hangs on, the root first, and itself.
+priv fn line_of(m: bm.model.Model, i: u64) -> Vec<u64> {
+    let out: Vec<u64> = [i]
+    while m.actors[out[out.len() - 1]].attach is .Some(j) { out.push(j.actor.to_u64()) }
+    out.reverse()
+    out
+}
+
+/// Bones that it takes to place the actors of `line` once.
+priv fn weight(m: bm.model.Model, line: Vec<u64>) -> f64 {
+    let sum = m.actors.len()
+    for i in line {
+        let r = m.rigs[m.actors[i].rig.to_u64()]
+        sum += r.bones.len() * (1 + r.iks.len()) + r.connectors.len()
+    }
+    sum.to_f64()
+}
+
+/// Counts of what is on at each tick, by where it begins and where it is over.
+priv fn mark(mut d: Vec<i32>, from: f64, to: f64) {
+    let last = (d.len() - 2).to_f64()
+    if to < 0.0 || from > last { return }
+    d[bm.num.max(from.floor(), 0.0).to_u64()] += 1
+    d[bm.num.min(to.ceil(), last).to_u64() + 1] -= 1
+}
+
+/// The marks at each tick of the scene, for an actor with its own clock.
+priv fn shown(a: bm.model.Actor, d: Vec<i32>, mut out: Vec<bool>) {
+    // A clock that is ahead goes on past the end of the scene.
+    let own: Vec<bool> = Vec.with_capacity(d.len())
+    let sum: i32 = 0
+    for i in 0..d.len() - 1 { sum += d[i]; own.push(sum > 0) }
+    for i in 0..out.len() {
+        if out[i] { continue }
+        let t = if a.freezes.is_empty() { i.to_f64() } else { a.time(i.to_f64()) }
+        out[i] = own[t.floor().to_u64()] || own[t.ceil().to_u64()]
+    }
+}
+
+/// Whether a property has nothing to do with where a head is between its keys. A goal is only read when its gaze begins.
+priv fn idle(p: bm.model.Prop) -> bool {
+    p is .GazeX | .GazeY | .GazeHead | .Feeling | .Babble | .Opacity | .Tint | .Z | .SlotZ | .SlotOpacity | .SlotTint | .SlotWidth | .SlotTrimFrom | .SlotTrimTo | .SlotTrimOffset | .SlotDash
+}
+
+/// Sets each tick at which more than the breath moves an actor.
+priv fn stirs(a: bm.model.Actor, turning: f64, mut out: Vec<bool>) {
+    let d: Vec<i32> = Vec.filled(out.len() + 1 + a.ahead.ceil().to_u64(), 0i32)
+    for p in a.plays { mark(mut d, 0.0 + p.start - 1.0, 0.0 + p.end + 1.0) }
+    for c in a.channels {
+        if idle(c.prop) { continue }
+        if c.again is .Some(r) { mark(mut d, r.start, bm.model.NO_END) }
+        // A mood sways and shakes by itself.
+        if c.prop is .Mood && c.keys.any({ k => k.v != 0.0 }) { mark(mut d, 0.0, bm.model.NO_END) }
+        for k in 0..c.keys.len() {
+            let t = 0.0 + c.keys[k].t
+            if c.prop is .Gaze { mark(mut d, t - 1.0, t + turning); continue }
+            // What switches does so at its key.
+            if k == 0 || c.prop.kind() is .Step { mark(mut d, t - 1.0, t + 1.0); continue }
+            if 0.0 + c.keys[k].v != 0.0 + c.keys[k - 1].v { mark(mut d, 0.0 + c.keys[k - 1].t - 1.0, t + 1.0) }
+        }
+    }
+    shown(a, d, mut out)
+}
+
+/// The actors that channels look at.
+priv fn goals(list: Vec<bm.model.Channel>, mut out: Vec<u64>) {
+    if !list.any({ c => c.prop is .Gaze && c.keys.any({ k => k.v == bm.model.GAZE_ACTOR }) }) { return }
+    for c in list {
+        if !(c.prop is .GazeX) { continue }
+        for x in list {
+            if !(x.prop is .Gaze) { continue }
+            for k in x.keys {
+                if k.v != bm.model.GAZE_ACTOR { continue }
+                let i = (bm.channel.sample(c, 0.0 + k.t) ?? 0.0).to_u64()
+                if !out.contains(i) { out.push(i) }
+            }
+        }
+    }
+}
+
+/// How the gaze of actor `i` has to be walked, or `.None` for one that never looks at anything.
+pub fn way(m: bm.model.Model, i: u64) -> Option<Way> {
+    let a = m.actors[i]
+    let rig = m.rigs[a.rig.to_u64()]
+    if rig.face.is_none() || (rig.roles.is_none() && rig.beast.is_none()) || !bm.face.gazes(a, rig) { return .None }
+    let n = m.duration.to_u64() + 1
+    let fps = m.fps.to_f64()
+    let turning = bm.face.TURNING * fps / 24.0
+    let line = line_of(m, i)
+    let looked: Vec<u64> = []
+    goals(a.channels, mut looked)
+    let clips = false
+    for p in a.plays {
+        let c = rig.clips[p.clip.to_u64()].channels
+        clips = clips || c.any({ x => x.prop is .Gaze })
+        goals(c, mut looked)
+    }
+    // Where a gaze is on, or the head is still on its way back from one.
+    let d: Vec<i32> = Vec.filled(n + 1 + a.ahead.ceil().to_u64(), 0i32)
+    if clips { mark(mut d, 0.0, bm.model.NO_END) }
+    for c in a.channels {
+        if !(c.prop is .Gaze) { continue }
+        if c.again.is_some() { mark(mut d, 0.0, bm.model.NO_END) }
+        for k in 0..c.keys.len() {
+            let t = 0.0 + c.keys[k].t
+            let next: f64 = if k + 1 < c.keys.len() { 0.0 + c.keys[k + 1].t } else { bm.model.NO_END }
+            if c.keys[k].v != bm.model.GAZE_NONE { mark(mut d, t, next) } else if k > 0 { mark(mut d, t, t + turning) }
+        }
+    }
+    let on: Vec<bool> = Vec.filled(n, false)
+    shown(a, d, mut on)
+    let first: u64 = 0
+    while first < n && !on[first] { first += 1 }
+    // The others that count: what it hangs on, what it looks at, and what that hangs on.
+    let movers = line.clone()
+    let far: f64 = 0.0
+    for j in looked {
+        let there = line_of(m, j)
+        far = bm.num.max(far, weight(m, there))
+        for k in there { if !movers.contains(k) { movers.push(k) } }
+    }
+    let busy: Vec<bool> = Vec.filled(n, false)
+    for j in movers { stirs(m.actors[j], turning, mut busy) }
+    // A look that is cut short is left from where it was, so up to four can count at once.
+    let turns: Vec<i32> = Vec.filled(n + 1, 0i32)
+    for c in a.channels { if c.prop is .Gaze { for k in c.keys { mark(mut turns, 0.0 + k.t, k.t + turning) } } }
+    let step = std.num.max((fps / 6.0).to_u64(), 1)
+    let at: Vec<u64> = []
+    let (since, open, heads) = (0u64, 0i32, 0.0f64)
+    for t in 0..first { open += turns[t] }
+    for t in first..n {
+        since += 1
+        open += turns[t]
+        if !on[t] { continue }
+        let edge = t == first || t + 1 == n || !on[t - 1] || !on[t + 1]
+        if edge || busy[t] || since >= step {
+            at.push(t)
+            since = 0
+            heads += if clips || !a.freezes.is_empty() { 4.0 } else { bm.num.min(4.0, 1.0 + open.to_f64()) }
+        }
+    }
+    let work = at.len().to_f64() * weight(m, line) + heads * far + counted(m)
+    .Some(Way { line, first, on, at, work })
+}
+
+/// What it takes just to go through the ticks.
+pub fn counted(m: bm.model.Model) -> f64 { 8.0 * m.duration.to_f64() }
+
+/// The work of all gazes, or more than `MAX_WORK` as soon as it is over that.
+pub fn work(m: bm.model.Model) -> f64 {
+    let sum: f64 = 0.0
+    for a in m.actors { if bm.face.gazes(a, m.rigs[a.rig.to_u64()]) { sum += counted(m) } }
+    if sum > MAX_WORK { return sum }
+    for i in 0..m.actors.len() {
+        if way(m, i) is .Some(w) { sum += w.work }
+        if sum > MAX_WORK { break }
+    }
+    sum
+}
