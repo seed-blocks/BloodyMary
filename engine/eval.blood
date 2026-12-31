@@ -56,6 +56,7 @@ pub struct Slot {
     part: i32
     mirror: bool = false
     other_mirror: bool = false
+    blend_ink: bool = false
     slide_x: f64 = 0.0
     slide_y: f64 = 0.0
     rank: i32 = -1
@@ -108,6 +109,7 @@ priv fn shaped(rig: bm.model.Rig, part: i32) -> bool { part < 0 || rig.parts[par
 pub fn Ik.pull(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_x, k.hold_y) }
 
 pub struct Actor {
+    direction: bm.face.Direction = bm.face.Direction {}
     visible: bool
     opacity: f64
     tint: u32
@@ -680,8 +682,11 @@ priv fn evaluate(
     let fps = p.model.fps.to_f64()
     let mind = bm.face.mind(a, rig, index, t, fps)
     if mind is .Some(m) { bm.face.bear(rig, m, t, fps, mut s.bones) }
-    if rig.turnaround { bm.turn.joints(rig, data.rest, s.turn, a.walking, mut s.bones) }
-    let view = bm.turn.between(rig, s.turn)
+    let direction = bm.face.direction(p, a, rig, data.rest, s.turn, world, t, tick, w.bare)
+    if rig.turnaround { bm.turn.joints(rig, data.rest, direction, a.walking, mut s.bones) }
+    let view = bm.turn.between(rig, direction.chest)
+    let head_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.head) } else { view }
+    let eyes_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.eyes) } else { view }
     if rig.atlas is .Some(atlas) { bm.turn.adjust(atlas, view, mut s.bones) }
     bm.pose.forward(rig, data.held, s.bones, world, mut frames)
     if !w.bare && mind.is_some() && bm.face.gazes(a, rig) {
@@ -769,7 +774,9 @@ priv fn evaluate(
         }
         if rig.atlas is .Some(atlas) {
             let free = s.names[i] == bm.model.NAME_AUTO.to_f64() && name == rig.slots[i].name && !faced && s.slots[i].mix == 0.0
-            bm.turn.select(atlas, view, skins.to_u64() * rig.slots.len() + i, i, free, mut s.slots[i])
+            let group = if rig.turn_head is .Some(h) { h.slots[i] } else { 0 }
+            let which = if group == 1 { head_view } else if group == 2 { eyes_view } else { view }
+            bm.turn.select(atlas, which, view, skins.to_u64() * rig.slots.len() + i, i, free, mut s.slots[i])
         }
         let side = rig.slots[i].facing
         if !(side is .Both) && (frames[rig.slots[i].bone.to_u64()].m.z.z >= 0.0) != (side is .Front) { s.slots[i].part = -1 }
@@ -779,7 +786,7 @@ priv fn evaluate(
     let slots = s.slots
     order.sort_by { x, y => before(rig, slots, frames, x.to_u64(), y.to_u64()) }
     let out = Actor {
-        visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
+        direction, visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
         expression: face, bones: frames, slots, iks: s.iks, order, marks, bounds: bm.camera.Box.empty(),
     }
     out.bounds = bounds(rig, data, out, p.model.images)

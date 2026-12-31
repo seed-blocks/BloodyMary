@@ -3,7 +3,7 @@ namespace bm.view_tests
 fn scene() -> bm.spec.Scene fails { std.json.Bad } {
     let a = "{'type':'mesh','asset':'a','vertices':[[0,0],[80,0],[0,80]],'uvs':[[0,0],[1,0],[0,1]],'triangles':[[0,1,2]]}"
     let b = a.replace("'a'", "'b'").replace("[80,0]", "[120,0]")
-    let turn = "{'views':[{'id':'front','at':0},{'id':'side','at':90}],'mirror':true,'order':{'side':['button','body']},'rest':{'side':{'base':{'y':8}}}}"
+    let turn = "{'views':[{'id':'front','at':0},{'id':'side','at':90}],'mirror':true,'blend':['body'],'order':{'side':['button','body']},'rest':{'side':{'base':{'y':8}}}}"
     let rig = "{'id':'r','bones':[{'id':'base','length':0}],'slots':[{'id':'body','bone':'base'},{'id':'button','bone':'base'}],'skins':[{'id':'default','parts':[{'slot':'body','name':'front','shape':$a},{'slot':'body','name':'side','shape':$b}]}],'turnaround':$turn}"
     let text = "{'canvas':{'width':200,'height':200},'duration':21,'assets':[{'id':'a','type':'image','path':'a.png'},{'id':'b','type':'image','path':'b.png'}],'layers':[{'id':'l'}],'rigs':[$rig],'actors':[{'id':'x','rig':'r','layer':'l','keys':[{'t':0,'turn':0,'x':100},{'t':10,'turn':90},{'t':20,'turn':-90}]}]}"
     bm.spec.parse(text.replace("'", "\""))?
@@ -29,6 +29,37 @@ test "turnaround blends two pictures on shared corners with one opaque coverage"
     // Halfway from front to left must not collapse a reflected triangle.
     bm.eval.frame(p, 17.5, mut f)
     assert f.actors[0].bounds.x0 < 0.001 && f.actors[0].bounds.x1 == 100.0
+}
+
+test "turnaround detail switches ink without doubling it or disturbing corners" {
+    let s = scene()?
+    let plain = std.json.encode(s).replace("\"blend\":[\"body\"]", "\"blend\":[]")
+    let c = bm.check.compile(bm.spec.parse(plain)?, bm.skin_tests.pictures())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    let r = bm.raster.Renderer.new(p, 200, 200)?
+    for t in [4.9f64, 5.1] {
+        bm.eval.frame(p, t, mut f)
+        let items: Vec<bm.draw.Item> = []
+        bm.draw.list(p, f, mut items)
+        let out: Vec<u8> = []
+        r.render(p, items, mut out)
+        let i: u64 = (12 * 200 + 180) * 4
+        assert out[i + 3] == 255 && out[i + 2] == (if t < 5.0 { 0 } else { 200 })
+    }
+}
+
+test "turnaround mirrored rest reflects a shoulder offset across its upright parent" {
+    let a = "{'canvas':{'width':60,'height':60},'duration':2,'layers':[{'id':'l'}],'rigs':[{'id':'r','bones':[{'id':'hip','angle':-90},{'id':'arm_l','parent':'hip'},{'id':'arm_r','parent':'hip'}],'skins':[{'id':'default'}],'turnaround':{'views':[{'id':'side','at':90}],'rest':{'side':{'arm_l':{'y':4}}},'mirror':true}}],'actors':[{'id':'a','rig':'r','layer':'l','keys':[{'t':0,'turn':90},{'t':1,'turn':-90}]}]}"
+    let c = bm.check.compile(bm.spec.parse(a.replace("'", "\""))?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    assert f.actors[0].bones[1].start.x > 3.99
+    bm.eval.frame(p, 1.0, mut f)
+    assert f.actors[0].bones[2].start.x < -3.99
 }
 
 test "turnaround diagnoses duplicate directions and unknown rest and order entries" {

@@ -4,7 +4,7 @@ Written by `tools/docs.py` from the schema and from what `bm check` answers; do 
 
 Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.
 
-Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Turnaround` `Direction` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.reach` `Action.stare` `Action.hang` `Action.climb` `Action.read` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
+Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Turnaround` `Direction` `TurnHead` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.reach` `Action.stare` `Action.hang` `Action.climb` `Action.read` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
 
 ## Pack
 
@@ -216,6 +216,8 @@ A motion path: SVG path data in canvas coordinates.
 - **depth** {name: number} [px]: depth of each joint from its parent, by bone name
 - **views** [Direction]: drawings, named by the parts in a skin; at most 32
 - **mirror** true/false `= false`: reflect missing left views, exchanging `_l` and `_r`
+- **blend** [text]: slots of plain cloth or hair whose colours can blend between views
+- **head** TurnHead: a head that turns before the body when the actor looks elsewhere
 - **rest** {name: {name: BonePose}}: offsets added to bones in each view
 - **order** {name: [text]}: back-to-front slot names by view
 
@@ -223,6 +225,13 @@ A motion path: SVG path data in canvas coordinates.
 
 - **id**! text [name]: name of this drawing in each slot
 - **at**! number, -180 to 180 [deg]: direction of the drawing from -180 to 180
+
+## TurnHead
+
+- **bone**! text [name]: pivot of the head
+- **slots**! [text] [names]: slots using the direction of the head
+- **eyes** [text] [names]: slots that turn first, before the head
+- **range** number `= 70.0` [deg]: how far the neck turns to either side before the chest follows
 
 ## Slot
 
@@ -676,6 +685,7 @@ How much of each feeling the face shows, 0 to 1. They mix. One that is not state
 
 What the actor looks at: another actor's head, a place on the canvas, or the viewer. `{}` ends it.
 
+- **turn** number, -1e6 to 1e6 [deg]: direction to look in, measured from the viewer
 - **actor** text [name]: an actor
 - **x** number, -1e6 to 1e6 [px]: place across, to the right
 - **y** number, -1e6 to 1e6 [px]: place down

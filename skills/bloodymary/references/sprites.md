@@ -137,7 +137,7 @@ A turnaround needs front, three-quarter, side, three-quarter back and back, in o
 
 - Cut **the same parts with the same names** in every view, and write the same joints for each.
 - Put `turnaround` on the rig, and `turn` in degrees on the actor's keys. `examples/turn.json` has five drawings on one skeleton. Use the same names for the parts of the `default` skin as for the views. A slot with no view parts keeps its usual drawing. A slot with some, but not all, holds its nearest drawing for a missing view; `bm check` reports it.
-- For a **smooth turn**, use one mesh layout per slot: in every view use the same vertex numbers for the same landmarks (eyes, mouth, cuff, toes), and the same triangles in the same order. Give each view its own vertices, weights, picture and UVs. The engine blends the posed corners and the two pictures. Other layouts slide and swap at the middle; `bm check` names those slots. This use of keyed views follows Rivers, Igarashi and Durand, [2.5D Cartoon Models](https://people.csail.mit.edu/alecr/cartoon/), 2010.
+- For a **smooth turn**, use one mesh layout per slot: in every view use the same vertex numbers for the same landmarks (eyes, mouth, cuff, toes), and the same triangles in the same order. Give each view its own vertices, weights, picture and UVs. The corners travel continuously. The picture switches at the halfway shape so the eyes, hands and prints never double. Only for plain areas, put e.g. `"blend":["cloth","hair_mass"]` under `turnaround` to mix their colours as well. Other layouts slide and swap at the middle; `bm check` names those slots. This use of keyed views follows Rivers, Igarashi and Durand, [2.5D Cartoon Models](https://people.csail.mit.edu/alecr/cartoon/), 2010.
 - Keying the attachment or selecting it by expression takes precedence. `views` **on a slot** still follows bone yaw, not the direction of the whole body.
 
 ```json
@@ -151,6 +151,8 @@ A turnaround needs front, three-quarter, side, three-quarter back and back, in o
 ```
 
 Angles run from -180 to 180 for the drawings. With `mirror`, negative angles reflect the right view and exchange bones and slots ending in `_l` and `_r`. Name an explicit left view at the opposite angle for a part that is different. `rest` adds bone offsets, interpolated between views. `order` names slots from back to front; it changes halfway to the next drawing. Unlisted slots come last in their usual array order.
+
+For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["head","hair"],"eyes":["pupil_l","pupil_r"],"range":65}`. List the slots that really exist. If the eyes are painted into the face, omit `eyes`: only separate eye drawings can look first. With the body at 40, try `{"t":12,"gaze":{"camera":true}}`, then `{"t":44,"gaze":{"turn":180}}`. The second number is the direction to look, not an angle to add. Eyes lead, then the head turns up to its range. The chest takes the remaining angle and the feet follow. `{"gaze":{}}` releases the look.
 
 ## Faults and repairs
 

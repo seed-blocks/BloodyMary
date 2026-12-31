@@ -38,10 +38,10 @@ pub fn adjust(atlas: bm.model.Atlas, span: Span, mut bones: Vec<bm.pose.Bone>) {
     }
 }
 
-pub fn select(atlas: bm.model.Atlas, span: Span, k: u64, slot: u64, free: bool, mut s: bm.eval.Slot) {
+pub fn select(atlas: bm.model.Atlas, span: Span, body: Span, k: u64, slot: u64, free: bool, mut s: bm.eval.Slot) {
     let w = span.w
     let near = if w < 0.5 { span.a } else { span.b }
-    let order = atlas.views[near].order
+    let order = atlas.views[if body.w < 0.5 { body.a } else { body.b }].order
     if !order.is_empty() { s.rank = order[slot].to_i32() }
     if !free { return }
     let a = atlas.views[span.a].parts[k]
@@ -49,11 +49,15 @@ pub fn select(atlas: bm.model.Atlas, span: Span, k: u64, slot: u64, free: bool, 
     if a.part < 0 { return }
     s.faced = true
     if a.blend && w > 0.0 && w < 1.0 {
-        s.part = a.part
-        s.other = b.part
-        s.mirror = a.mirror
-        s.other_mirror = b.mirror
-        s.mix = w
+        // At the shared halfway shape both drawings have travelled the
+        // same distance. Switch detail there, not over a whole interval.
+        s.blend_ink = atlas.blend[slot]
+        let swap = !s.blend_ink && w >= 0.5
+        s.part = if swap { b.part } else { a.part }
+        s.other = if swap { a.part } else { b.part }
+        s.mirror = if swap { b.mirror } else { a.mirror }
+        s.other_mirror = if swap { a.mirror } else { b.mirror }
+        s.mix = if swap { 1.0 - w } else { w }
     } else {
         let use = atlas.views[near].parts[k]
         s.part = use.part
@@ -63,7 +67,8 @@ pub fn select(atlas: bm.model.Atlas, span: Span, k: u64, slot: u64, free: bool, 
     }
 }
 
-pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, angle: f64, walking: bool, mut bones: Vec<bm.pose.Bone>) {
+pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, direction: bm.face.Direction, walking: bool, mut bones: Vec<bm.pose.Bone>) {
+    let angle = direction.chest
     let s = std.f64.sin(angle)
     let c = std.f64.cos(angle)
     for i in 0..bones.len() {
@@ -81,7 +86,7 @@ pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, angle: f64, walking: bo
         bones[i].y += m.y.x * dx + m.y.z * dz
         bones[i].z += m.z.x * dx + m.z.z * dz
     }
-    if r.face is .Some(f) { bones[f.bone.to_u64()].yaw += bm.num.wrap_pi(angle) }
+    if r.face is .Some(f) { bones[f.bone.to_u64()].yaw += bm.num.wrap_pi(direction.head) }
     if r.roles is .Some(body) && (body.front || walking) {
         for hand in [body.hand_f, body.hand_b] {
             let chain = r.iks[hand.to_u64()].chain
