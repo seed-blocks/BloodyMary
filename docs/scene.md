@@ -53,7 +53,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 
 - **Bones** are a flat list with parent names. A bone starts at its parent's tip, moved by `x, y, z` in the parent's own direction, and its `angle` counts from the parent's direction. A bone with no parent starts at the actor's origin.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
-- **Skins** say what each slot can show, by name. The skin `default` must hold **every name that can be selected**. To show nothing by default, give the name a `shape` with empty `parts`.
+- **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
 - **`limit`** keeps a bone's angle in a range. **`stretch`** lets a bone change length, as multiples of its own. Without it a bone's length is fixed, even if a key asks for another.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
@@ -153,7 +153,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one |
 | `duplicate_id`, `cycle` | a name used twice; something that hangs on itself |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
-| `missing_attachment` | a name that the `default` skin lacks |
+| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
 | `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
 | `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |

@@ -10,18 +10,56 @@ priv struct RigNames {
     clips: Names
     palette: Names
     attachments: Names
+    /// Every list of skins that an actor of this rig can wear.
+    worn: Vec<Vec<str>>
+}
+
+/// Every list of skins that an actor of `r` starts in, or takes in its own keys or those of its clips.
+/// A rig that nobody uses is worn plain.
+priv fn worn_skins(s: bm.spec.Scene, r: bm.spec.Rig) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let seen: Set<str> = Set.new()
+    for a in s.actors {
+        if a.rig != r.id { continue }
+        wear(a.skins, mut out, mut seen)
+        for k in a.keys { if k.skins is .Some(list) { wear(list, mut out, mut seen) } }
+        for c in r.clips {
+            let played = false
+            for p in a.play { played = played || p.clip == c.id }
+            if !played { continue }
+            for k in c.keys { if k.skins is .Some(list) { wear(list, mut out, mut seen) } }
+        }
+    }
+    if out.is_empty() { out.push([]) }
+    out
+}
+
+priv fn wear(list: Vec<str>, mut out: Vec<Vec<str>>, mut seen: Set<str>) {
+    if seen.insert(std.json.encode(list)) { out.push(list.clone()) }
+}
+
+/// Whether skin number `skin` has `name` on `slot`.
+priv fn skin_has(rig: bm.model.Rig, skin: u32, slot: u32, name: u32) -> bool {
+    skin.to_u64() < rig.skins.len() && rig.skins[skin.to_u64()].parts.contains(part_key(slot, name))
 }
 
 priv fn part_key(slot: u32, name: u32) -> u64 { (slot.to_u64() << 32) | name.to_u64() }
 
-/// The shape of attachment `name` on `slot` must be in the default skin, which every lookup ends at.
+/// Attachment `name` on `slot` must be in the default skin, which every lookup ends at, or in a skin of
+/// every list that an actor of the rig can wear.
 pub fn Notes.attachment(
     mut n: Notes, rig: bm.model.Rig, rn: RigNames, slot: u32, name: str, at: str, field: str,
 ) -> u32 {
     if name.is_empty() { return bm.model.NAME_NONE }
     if rn.attachments.index.lookup(name) is .Some(i) {
-        if rig.default_skin.to_u64() < rig.skins.len() &&
-            rig.skins[rig.default_skin.to_u64()].parts.contains(part_key(slot, i)) { return i }
+        if skin_has(rig, rig.default_skin, slot, i) { return i }
+        let everywhere = true
+        for list in rn.worn {
+            let here = false
+            for id in list { if rn.skins.index.lookup(id) is .Some(k) { here = here || skin_has(rig, k, slot, i) } }
+            everywhere = everywhere && here
+        }
+        if everywhere { return i }
     }
     let on = Names.new()
     if rig.default_skin.to_u64() < rig.skins.len() {
@@ -33,7 +71,7 @@ pub fn Notes.attachment(
     }
     let near = on.near(name)
     n.err(.MissingAttachment, "$at/$field",
-        "slot \"${rn.slots.list[slot.to_u64()]}\" has no attachment \"$name\" in the default skin",
+        "slot \"${rn.slots.list[slot.to_u64()]}\" has no attachment \"$name\" in the default skin, nor in a skin that every actor always wears",
         "$near (a shape with no parts shows nothing)")
     bm.model.NAME_NONE
 }
@@ -472,10 +510,12 @@ priv fn bone_add(mut n: Notes, bone: u32, p: bm.spec.BonePose, at: str) -> bm.mo
     }
 }
 
-priv fn compile_rig(mut n: Notes, r: bm.spec.Rig, scope: Scope, at: str) -> (bm.model.Rig, RigNames) {
+priv fn compile_rig(
+    mut n: Notes, r: bm.spec.Rig, scope: Scope, move worn: Vec<Vec<str>>, at: str,
+) -> (bm.model.Rig, RigNames) {
     let rn = RigNames {
         bones: Names.new(), slots: Names.new(), skins: Names.new(), expressions: Names.new(), iks: Names.new(),
-        clips: Names.new(), palette: Names.new(), attachments: Names.new(),
+        clips: Names.new(), palette: Names.new(), attachments: Names.new(), worn,
     }
     let _ = rn.attachments.intern("")
     let _ = rn.attachments.intern("@auto")

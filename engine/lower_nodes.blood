@@ -80,15 +80,17 @@ priv fn slot_order(rig: bm.model.Rig) -> Vec<u32> {
     order
 }
 
-/// What each slot of the rig shows when nothing is keyed.
-priv fn rest_slots(rig: bm.model.Rig) -> Vec<bm.eval.Slot> {
+/// No list of skins has this number, which leaves the default skin.
+const PLAIN: u32 = 4294967295
+
+/// What each slot of the rig shows when nothing is keyed, in the skins of list `skins`.
+priv fn rest_slots(rig: bm.model.Rig, skins: u32) -> Vec<bm.eval.Slot> {
     let out: Vec<bm.eval.Slot> = []
     for i in 0..rig.slots.len() {
         let s = rig.slots[i]
         let yaw = rig.bones[s.bone.to_u64()].yaw
         let (name, faced) = bm.eval.choose(bm.model.NAME_AUTO, s, i.to_u32(), .None, yaw)
-        // No skin list has this number, which leaves the default skin.
-        let part = bm.eval.lookup(rig, 4294967295, i.to_u32(), name)
+        let part = bm.eval.lookup(rig, skins, i.to_u32(), name)
         out.push(bm.eval.Slot { part, faced, z: s.z, opacity: s.opacity, tint: s.tint, width: 1.0 })
     }
     out
@@ -134,7 +136,7 @@ priv fn holds(a: bm.model.Attachment, pictures: bool, mut lost: Losses, at: str)
 /// Lays out the nodes for a rig. `gaps` marks the bones that ever start away from their parent's tip.
 /// With `all`, every part of every skin gets a node, so that frames can show any of them. The
 /// figure takes at most `room` bytes.
-priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, room: u64, mut lost: Losses, at: str) -> Plan {
+priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, skins: u32, all: bool, room: u64, mut lost: Losses, at: str) -> Plan {
     let n = rig.bones.len()
     // A chain deeper than the format allows is written with every bone on the root.
     let deep: Vec<u32> = []
@@ -161,7 +163,7 @@ priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, room: u64, mut lost:
         stems.push(Stem { parent: from, role: .Bone, bone: b.to_i32(), slot: -1, part: -1 })
     }
     let by_slot: Vec<Vec<u32>> = Vec.filled(rig.slots.len(), [])
-    let shown = rest_slots(rig)
+    let shown = rest_slots(rig, skins)
     for i in 0..rig.parts.len() {
         let s = rig.parts[i].slot.to_u64()
         if all || shown[s].part == i.to_i32() { by_slot[s].push(i.to_u32()) }
@@ -470,7 +472,7 @@ priv fn Room.define(mut r: Room, f: bm.sticknodes.Figure) {
     for q in f.polyfills { r.values += q.ids.len() }
 }
 
-/// The first rig at rest, as a `.nodes` figure.
+/// The first rig at rest in the skins of the first actor that has it, as a `.nodes` figure.
 pub fn nodes(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let lost = Losses.new()
     let m = p.model
@@ -495,9 +497,10 @@ pub fn nodes(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let b = body(rig, p.rigs[0].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
     let gaps = Vec.filled(rig.bones.len(), false)
     mark_gaps(rig, b, mut gaps)
-    let plan = plan(rig, gaps, false, bm.sticknodes.MAX_FIGURE_BYTES, mut lost, "/rigs/0")
+    let skins = if m.actors.find_index({ a => a.rig == 0 }) is .Some(i) { m.actors[i].skins } else { PLAIN }
+    let plan = plan(rig, gaps, skins, false, bm.sticknodes.MAX_FIGURE_BYTES, mut lost, "/rigs/0")
     bends(rig, p.rigs[0].rest, mut lost, "/rigs/0")
-    let rest = poses(plan, rig, b, rest_slots(rig), rig.palette, 0, mut lost, "/rigs/0")
+    let rest = poses(plan, rig, b, rest_slots(rig, skins), rig.palette, 0, mut lost, "/rigs/0")
     plan.define(rig, rest)
     bm.codec.Lowered { bytes: bm.sticknodes.write_figure(plan.figure), losses: lost.notes }
 }
@@ -590,9 +593,9 @@ pub fn stknds_within(p: bm.eval.Prepared, bytes: u64) -> bm.codec.Lowered {
     for r in 0..m.rigs.len() {
         let rig = m.rigs[r]
         let at = "/rigs/$r"
-        let q = plan(rig, gaps[r], true, MAX_BYTES, mut lost, at)
+        let q = plan(rig, gaps[r], PLAIN, true, MAX_BYTES, mut lost, at)
         let b = body(rig, p.rigs[r].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
-        let rest = poses(q, rig, b, rest_slots(rig), rig.palette, 0, mut lost, at)
+        let rest = poses(q, rig, b, rest_slots(rig, PLAIN), rig.palette, 0, mut lost, at)
         q.define(rig, rest)
         room.define(q.figure)
         if r >= bm.sticknodes.MAX_ASSETS || room.full() {
