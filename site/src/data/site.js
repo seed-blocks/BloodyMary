@@ -13,3 +13,10 @@ export const reading = [
   { path: "/llms-full.txt", text: "The skill and the whole guide in one file." },
   { path: "/schema.json", text: "Every field of a scene. It is long. You will cope." },
 ];
+
+/** What the header links to. */
+export const pages = [
+  { path: "/#film", name: "Film" },
+  { path: "/capabilities", name: "Capabilities" },
+  { path: "/docs", name: "Docs" },
+];
