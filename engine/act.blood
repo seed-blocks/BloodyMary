@@ -786,8 +786,10 @@ priv fn stands(s: Stage, r: Run, front: bool) -> Vec<Stand> {
         // A foot in the air swings on to where its speed takes it, as far as the leg goes.
         let past = if front { s.past.front } else { s.past.back }
         let fast = was.x - past.x
-        let ticks = bm.num.clamp(0.08 * bm.num.abs(fast) / unit * s.fps * s.fps, 3.0, 0.35 * s.fps)
-        was.x = bm.num.clamp(was.x + fast * (1.0 + ticks / 3.0), r.x1 - 0.45 * unit, r.x1 + 0.45 * unit)
+        // One that is almost down comes down at once.
+        let ticks = if was.lift < 0.16 * unit && was.lift < past.lift { 2.0 } else { bm.num.clamp(0.08 * bm.num.abs(fast) / unit * s.fps * s.fps, 3.0, 0.35 * s.fps) }
+        let under = if r.script.flight.is_some() { r.x0 } else { r.x1 }
+        was.x = bm.num.clamp(was.x + fast * (1.0 + ticks / 3.0), under - 0.45 * unit, under + 0.45 * unit)
     }
     let out: Vec<Stand> = [Stand { t: 0.0, air: was.lift > 0.01 * unit, x: was.x, y: was.y, ax: 0.0, ay: 0.0, pitch: was.pitch }]
     let (x, y) = (was.x, was.y)
@@ -956,7 +958,9 @@ priv fn Stage.step(s: Stage, r: Run, front: bool, t: f64, shown: Shown) -> Foot 
     let out = Foot { x: bm.num.lerp(p.x, q.x, w), y: bm.num.lerp(p.y, q.y, w), lift: bm.num.lerp(p.lift, q.lift, w), pitch }
     // A foot that was still coming down starts its step from there.
     if (!a.air || k == 1) && !b.air {
-        let high = bm.num.min(0.14, 0.06 + 0.2 * bm.num.abs(a.x - b.x) / unit)
+        // A step that catches a moving body is quicker, so it goes higher.
+        let (most, more): (f64, f64) = if k == 1 && r.v0 != 0.0 { (0.24, 0.25) } else { (0.14, 0.2) }
+        let high = bm.num.min(most, 0.06 + more * bm.num.abs(a.x - b.x) / unit)
         out.lift += unit * high * 4.0 * u * (1.0 - u)
     }
     out
@@ -1068,6 +1072,7 @@ priv fn Stage.hand_over(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f
             // A foot that is swung fast slows down over a third of a second at most.
             let fast = bm.num.hypot(now.x - past.x, now.lift - past.lift) / s.reach()
             if airborne { left = bm.num.max(left, bm.num.min(0.35 * s.fps, 0.08 * fast * s.fps * s.fps)) }
+            if r.kind is .Played && now.lift < 0.16 * s.reach() && now.lift < past.lift { left = 2.0 }
             s.feet_in[at] = if airborne { way_in(now.x, past.x, f0.x, f1.x, t, left) } else { none }
             s.feet_in[at + 1] = if airborne { way_in(now.y, past.y, f0.y, f1.y, t, left) } else { none }
             s.feet_in[at + 2] = if airborne { way_in(now.lift, past.lift, f0.lift, f1.lift, t, left) } else { none }
@@ -1124,7 +1129,7 @@ priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
         f.y += s.feet_in[at + 1].at(t)
         // A foot that still has some way to go does not touch the ground.
         let astray = bm.num.abs(s.feet_in[at].at(t)) + bm.num.abs(s.feet_in[at + 1].at(t))
-        f.lift = bm.num.max(bm.num.min(0.6 * astray, 0.14 * s.reach()), f.lift + s.feet_in[at + 2].at(t))
+        f.lift = bm.num.max(bm.num.min(astray, 0.16 * s.reach()), f.lift + s.feet_in[at + 2].at(t))
         f.pitch += s.feet_in[at + 3].at(t)
         if front { out.front = f } else { out.back = f }
     }
