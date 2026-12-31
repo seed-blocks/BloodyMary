@@ -82,13 +82,14 @@ def cat():
 
 def chart():
     """The votes of the blind judges, from docs/evidence.md."""
-    rows = [("Own code", 20, "#2f8781"), ("bm, skill", 7, RED), ("bm, guide", 1, GOLD)]
+    rows = [("Own code", 52, "#2f8781"), ("bm", 28, RED)]
+    tall = 13.8  # pixels for a vote
     word = lambda text, size, color, align="left", **k: {"type": "text", "asset": "display", "text": text, "size": size, "align": align, "fill": solid(color), **k}
     rigs, actors = [], []
     for i, (name, votes, color) in enumerate(rows):
-        x, start = 330 + 390 * i, 14 + 10 * i
-        rigs.append({"id": f"bar_{i}", "bones": [{"id": "b"}, {"id": "up", "angle": -90}, {"id": "top", "y": -36 * votes - 34}],
-                     "slots": [{"id": "bar", "bone": "up", "shape": shape({"d": f"M0 0H{36 * votes}", "stroke": solid(color), "stroke_width": 270, "cap": "butt"})},
+        x, start = 330 + 480 * i, 14 + 10 * i
+        rigs.append({"id": f"bar_{i}", "bones": [{"id": "b"}, {"id": "up", "angle": -90}, {"id": "top", "y": -tall * votes - 34}],
+                     "slots": [{"id": "bar", "bone": "up", "shape": shape({"d": f"M0 0H{tall * votes}", "stroke": solid(color), "stroke_width": 270, "cap": "butt"})},
                                {"id": "n", "bone": "b", "shape": word(name, 74, PAPER, "center", y=86)},
                                {"id": "v", "bone": "top", "shape": word(str(votes), 130, PAPER, "center")}]})
         actors.append({"id": f"bar_{i}", "rig": f"bar_{i}", "layer": "chart", "keys": [

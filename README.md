@@ -13,18 +13,19 @@ bm render scene.json -o film.mp4
 
 ## Why an agent would use it
 
-An agent can write its own canvas code, and we measured what happens when it does (`docs/evidence.md`): nine requests, the same model, blind judges.
+An agent can write its own canvas code, and we measured twice what happens when it does (`docs/evidence.md`). The newer test: ten requests, two films each, the same model, four blind judges.
 
-| | `bm` with its skill | the agent's own code |
+| | told to use `bm` | the agent's own code |
 |---|---|---|
-| Minutes | **5.1** | 7.1 |
-| Written by the agent | **25 KB** | 35 KB |
-| Cost | US$1.21 | US$1.25 |
-| Judged best, 28 votes | 7 | **20** |
+| Judged better, 80 votes | 28 | **52** |
+| Mean score, out of 10 | 6.5 | **7.1** |
+| Minutes of writing | **4.9** | 5.9 |
+| Written by the agent | **35 KB** | 44 KB |
+| Cost | US$1.54 | **US$1.50** |
 
-Minutes, size and cost are means over requests 1 to 6, with the second version of the skill. The votes cover all nine requests and both versions: 2 of the 7 went to the first and 5 to the second. The missing vote went to `bm` with its guide but without its skill.
+By the rule fixed beforehand the votes show no difference, but only just, and they lean towards code. A fifth judge, who saw each film alone, found none (6.35 and 6.45). Most `bm` films were made on a quieter machine, so the minutes are a rough guide.
 
-So on 31 December 2026 plain code still made the better looking film more often, above all for characters, animals and fights. `bm` was quicker, and most of all when a character came back in a second film (3.8 minutes against 5.4).
+So on 1 January 2027 plain code still made the better liked film more often: for people, action, jokes and stories. `bm` won with animals (7 votes of 8) and was level on type and data, and it took a fifth less writing. In the same test 20 agents that merely had `bm` and its skill at hand all chose their own code. The skill had advised it; that advice is now narrower, and the new wording is untested.
 
 Use it when
 

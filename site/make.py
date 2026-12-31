@@ -94,7 +94,7 @@ def table(readme):
     page = SITE / "index.html"
     before, rest = page.read_text().split("    <caption>", 1)
     after = rest.split("  </table>", 1)[1]
-    page.write_text(f"""{before}    <caption>Nine requests, the same model, blind judges, 31 December 2026. {text(notes)}</caption>
+    page.write_text(f"""{before}    <caption>Ten requests, two films each, the same model, four blind judges, 1 January 2027. {text(notes)}</caption>
     <thead>
       <tr><td></td>{columns}</tr>
     </thead>
