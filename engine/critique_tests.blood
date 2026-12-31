@@ -20,7 +20,7 @@ fn rig(clips: str) -> str {
         slots.push("{\"id\":\"$b\",\"bone\":\"$b\",\"attachment\":\"a\"}")
         parts.push("{\"slot\":\"$b\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"#123456\"}}")
     }
-    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\"}],\"clips\":[$clips]}"
+    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\",\"slots\":{\"b2\":\"\"}},{\"id\":\"grr\",\"slots\":{\"b2\":\"\"}}],\"clips\":[$clips]}"
 }
 
 fn foot(t: u64, k: str, x: f64, y: f64) -> str {
@@ -122,7 +122,7 @@ test "an actor faster than its walk slides, and the hint gives the right speed" 
     let p = scene(walk(), 60, across(6.0, 60))?
     std.test.assert_eq("codes", codes(p), "foot_slide")
     let f = bm.critique.watch(p, 0, 60).findings[0]
-    assert f.level is .Fault && f.hint.contains("move the actor at 4") && f.hint.contains("`ik.k")
+    assert f.level is .Fault && f.hint.contains("move the actor at 4") && f.hint.contains("`contacts`")
 }
 
 test "a slope is ground too" {
@@ -198,4 +198,120 @@ test "settling after a walk is no stride" {
     let q = bm.critique.watch(bm.eval.prepare(move m), 0, 1000).metrics[0]
     assert bm.num.abs((q.stride ?? 0.0) - 24.0 * bm.preset.WALK_SPEED / 122.0) < 0.03
     assert bm.num.abs((q.cadence ?? 0.0) - 120.0) < 3.0
+}
+
+/// An arm of 100 at each of two places. Its target is 10 px too far for `held[i]` ticks.
+fn reaching(held: Vec<u64>) -> bm.eval.Prepared fails { std.json.Bad } {
+    let actors: Vec<str> = []
+    for i in 0..held.len() {
+        let y = 60 + 100 * i
+        actors.push("{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"ease\":\"hold\",\"x\":60,\"y\":$y,\"ik\":{\"k\":{\"x\":160,\"y\":$y}}},{\"t\":5,\"ease\":\"hold\",\"ik\":{\"k\":{\"x\":170}}},{\"t\":${5 + held[i]},\"ik\":{\"k\":{\"x\":160}}}]}")
+    }
+    compiled("{\"canvas\":{\"width\":320,\"height\":320},\"duration\":20,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"u\",\"length\":50},{\"id\":\"v\",\"parent\":\"u\",\"length\":50}],\"ik\":[{\"id\":\"k\",\"tip\":\"v\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"v\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"#123456\"}}]}]}],\"actors\":[${std.text.join(actors, ",")}]}")?
+}
+
+test "a warning of one actor does not swallow the fault of another" {
+    let r = bm.critique.watch(reaching([1, 4])?, 0, 20)
+    assert r.findings.len() == 2 && r.faults() == 1 && r.findings[0].actor == "a1"
+    let twins = bm.critique.watch(reaching([4, 4])?, 0, 20)
+    assert twins.findings.len() == 1 && twins.findings[0].message.contains("a1 at 5:9")
+}
+
+test "a jump on a screen layer counts the same at any zoom" {
+    let jump = "{\"t\":0,\"x\":200,\"y\":300,\"scale\":0.25},{\"t\":40,\"x\":200},{\"t\":41,\"x\":208}"
+    for zoom in ["1", "8"] {
+        let p = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":80,\"layers\":[{\"id\":\"l\",\"space\":\"screen\"}],\"rigs\":[${rig(IDLE)}],\"camera\":{\"keys\":[{\"t\":0,\"zoom\":$zoom}]},\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$jump],\"play\":[{\"clip\":\"go\"}]}]}")?
+        std.test.assert_eq("zoom", codes(p), "pop")
+    }
+}
+
+/// A slot that shows `a`, then `b` for a tick, then `a` in a clip of 20 ticks.
+const FLASH: str = "{\"id\":\"go\",\"duration\":20,\"keys\":[{\"t\":0,\"slots\":{\"b2\":{\"attachment\":\"a\"}}},{\"t\":5,\"slots\":{\"b2\":{\"attachment\":\"\"}}},{\"t\":6,\"slots\":{\"b2\":{\"attachment\":\"a\"}}}]}"
+
+fn turning_head() -> bm.spec.Scene {
+    let s = bm.preset.humanoid()
+    let keys: Vec<bm.spec.Key> = []
+    for (t, yaw) in [(0i64, 45.0f64), (20, 45.0), (24, -45.0)] {
+        let bones: Map<str, bm.spec.BonePose> = Map.new()
+        bones.insert("face", bm.spec.BonePose { yaw: .Some(yaw) })
+        keys.push(bm.spec.Key { t, x: .Some(300.0), y: .Some(330.0), bones })
+    }
+    s.actors[0].keys = keys
+    s
+}
+
+test "only swaps that show can be too short" {
+    let own = ",{\"t\":0,\"slots\":{\"b2\":{\"attachment\":\"a\"}}}"
+    assert !codes(scene(FLASH, 80, "$HERE$own")?).contains("unread")
+    let p = scene(FLASH, 80, HERE)?
+    let found: Vec<bm.critique.Finding> = []
+    for f in bm.critique.watch(p, 40, 60).findings { if f.code is .Unread { found.push(f.clone()) } }
+    assert found.len() == 1 && found[0].part == "b2" && found[0].from == 45 && found[0].to == 46
+    // The starter's head passes through its front view when it turns from side to side.
+    let c = bm.check.compile(turning_head(), bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    for f in bm.critique.watch(bm.eval.prepare(move m), 0, 1000).findings { assert !(f.code is .Unread) }
+    // Every round of the loop has the same one.
+    let whole = bm.critique.watch(p, 0, 80)
+    let n: u64 = 0
+    for f in whole.findings { if f.code is .Unread { n += 1 } }
+    assert n == 1
+}
+
+/// A figure on a cart that goes 3 px a tick. The figure goes at `speed`, and `pins` are its contacts.
+fn riding(speed: u64, pins: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let cart = "{\"id\":\"cart\",\"bones\":[{\"id\":\"deck\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"deck\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M-60 0h120v20h-120Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#884422\"}}]}}]}]}"
+    compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(IDLE)},$cart],\"actors\":[{\"id\":\"c\",\"rig\":\"cart\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":120,\"y\":300},{\"t\":60,\"x\":300}]},{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":120,\"y\":300},{\"t\":60,\"x\":${120 + 60 * speed}}],\"play\":[{\"clip\":\"go\"}],\"contacts\":[$pins]}]}")?
+}
+
+fn pin(k: str, x: i64) -> str {
+    "{\"ik\":\"$k\",\"start\":0,\"duration\":60,\"fade_in\":0,\"fade_out\":0,\"target\":{\"actor\":\"c\",\"bone\":\"deck\",\"x\":$x,\"y\":0}}"
+}
+
+test "a foot on a moving support is judged against it" {
+    std.test.assert_eq("both on the cart", codes(riding(3, "${pin("k0", 12)},${pin("k1", -12)}")?), "")
+    // The free foot goes along with a body that is two pixels a tick faster than the cart.
+    let r = bm.critique.watch(riding(5, pin("k0", 19))?, 0, 20)
+    assert r.findings.len() == 1 && r.findings[0].code is .FootSlide && r.findings[0].part == "r4"
+    assert bm.num.abs(r.findings[0].value - 38.0) < 2.0
+}
+
+test "four legs under a level back are found, with ik or without" {
+    let legs: Vec<str> = []
+    let ik: Vec<str> = []
+    for (i, on) in [("1", "back"), ("2", "back"), ("3", "rump"), ("4", "rump")] {
+        legs.push("{\"id\":\"u$i\",\"parent\":\"$on\",\"length\":30,\"angle\":100},{\"id\":\"v$i\",\"parent\":\"u$i\",\"length\":30,\"angle\":-15}")
+        ik.push("{\"id\":\"k$i\",\"tip\":\"v$i\"}")
+    }
+    for more in ["", std.text.join(ik, ",")] {
+        let p = compiled("{\"canvas\":{\"width\":320,\"height\":200},\"duration\":10,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"rump\",\"y\":-60},{\"id\":\"back\",\"parent\":\"rump\",\"length\":80},{\"id\":\"neck\",\"parent\":\"back\",\"length\":30,\"angle\":10},${std.text.join(legs, ",")}],\"ik\":[$more],\"slots\":[{\"id\":\"s\",\"bone\":\"back\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":20,\"color\":\"#123456\"}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":100,\"y\":150}]}]}")?
+        let m = bm.critique.watch(p, 0, 10).metrics
+        assert m.len() == 1 && m[0].legs == 4 && m[0].leg_length == 60.0
+    }
+}
+
+test "a foot stands on the last thing that a contact gave it" {
+    // It rides the cart for 10 ticks. Then a contact holds it to the canvas while the first still runs.
+    let stay = "{\"ik\":\"k0\",\"start\":10,\"duration\":50,\"fade_out\":0},{\"ik\":\"k1\",\"start\":0,\"duration\":60,\"fade_out\":0}"
+    std.test.assert_eq("handed over", codes(riding(0, "${pin("k0", -15)},$stay")?), "")
+}
+
+test "findings about different things stay apart" {
+    let actors: Vec<str> = []
+    for (id, x, look) in [("a", 200u64, "wow"), ("b", 400, "grr"), ("c", 500, "grr")] {
+        actors.push("{\"id\":\"$id\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"go\"}],\"keys\":[{\"t\":0,\"x\":$x,\"y\":300,\"expression\":\"calm\"},{\"t\":10,\"expression\":\"$look\"},{\"t\":11,\"expression\":\"calm\"}]}")
+    }
+    let p = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":40,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(IDLE)}],\"actors\":[${std.text.join(actors, ",")}]}")?
+    let r = bm.critique.watch(p, 0, 40)
+    assert r.findings.len() == 2
+    assert r.findings[0].message.contains("`wow`") && !r.findings[0].message.contains("the same for")
+    assert r.findings[1].message.contains("`grr`") && r.findings[1].message.contains("c at 10:11")
+}
+
+test "jumps with different causes stay apart" {
+    // Both roots jump as far, one by its `x` key and one by its `y` key.
+    let p = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":40,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(IDLE)}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"go\"}],\"keys\":[{\"t\":0,\"x\":200,\"y\":300},{\"t\":20,\"x\":200},{\"t\":21,\"x\":300}]},{\"id\":\"b\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"go\"}],\"keys\":[{\"t\":0,\"x\":400,\"y\":200},{\"t\":20,\"y\":200},{\"t\":21,\"y\":300}]}]}")?
+    let r = bm.critique.watch(p, 0, 40)
+    assert r.findings.len() == 2
+    for f in r.findings { assert f.hint.contains(if f.actor == "a" { "`x`" } else { "`y`" }) }
 }

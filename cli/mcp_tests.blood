@@ -95,3 +95,45 @@ test "a picture outside the folder is as good as missing" {
         assert answer(lines, 2).1.contains("bad_asset") && !answer(lines, 3).1.contains("bad_asset")
     }
 }
+
+test "scenes with packs, beats and library items work, and nothing of a library outside is read" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("BM_LIB", "/other")])?
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let hero = "{\"about\":\"a tall hero\",\"rigs\":${std.json.encode(bm.preset.stick().rigs).replace("\"stick\"", "\"hero\"")}}"
+        for d in ["/work/.bm/lib/items/hero", "/home/.bm/lib/items/private", "/other/items/private2", "/work/sub"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("/work/.bm/lib/items/hero/@1.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/home/.bm/lib/items/private/@1.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/other/items/private2/@1.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/outside.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/work/sub/s.json", std.bytes.of_str(r#"{"use":["lib:hero"],"canvas":{"width":90,"height":90},"duration":20,"beats":{"hit":8},"layers":[{"id":"l"}],"actors":[{"id":"a","rig":"hero","layer":"l","keys":[{"t":"hit+2","x":40}]}]}"#))?
+        std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text(call(2, "check", "{\"scene\":\"sub/s.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(3, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"replace","path":"/beats/hit","value":5},{"op":"add","path":"/rigs","value":[{"id":"boss","extends":"hero","scale":2}]},{"op":"replace","path":"/actors/0/rig","value":"boss"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(4, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"add","path":"/use/-","value":"lib:nobody"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(5, "pose", "{\"scene\":\"sub/s.json\",\"frame\":7}"))
+        std.sys.Stdio.Capture.feed_text(call(6, "sheet", r#"{"scene":"sub/s.json","cols":1,"rows":1}"#))
+        std.sys.Stdio.Capture.feed_text(call(7, "critique", "{\"scene\":\"sub/s.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(8, "lib_search", "{\"text\":\"tall\"}"))
+        std.sys.Stdio.Capture.feed_text(call(9, "lib_show", "{\"id\":\"hero\"}"))
+        std.sys.Stdio.Capture.feed_text(call(10, "lib_search", "{\"text\":\"private\"}"))
+        std.sys.Stdio.Capture.feed_text(call(11, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"add","path":"/use/-","value":"lib:private"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(12, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"add","path":"/use/-","value":"../../outside.json"}]}"#))
+        bmcli.mcp.serve(bmcli.Mcp { root: .Some("/work") })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        for id in 2..11u64 {
+            let (failed, text, _) = answer(lines, id)
+            assert (id, failed, if failed == (id == 4) { "" } else { text }) == (id, id == 4, "")
+        }
+        assert answer(lines, 2).1.contains("\"ok\":true")
+        assert answer(lines, 8).1.contains("lib:hero@1") && answer(lines, 9).1.contains("\"bones\"")
+        assert answer(lines, 10).1.starts_with("nothing matches")
+        for id in [4u64, 11, 12] {
+            let (failed, text, _) = answer(lines, id)
+            assert failed && text.contains("/use/1")
+        }
+        // The scene still names what it uses, and holds the change to the beat.
+        let after = std.json.Value.parse(std.sys.Fs.read_text("/work/sub/s.json")?)?
+        assert after.get("use")?.len() == 1 && after.get("beats")?.get("hit")?.as_u64() == .Some(5)
+    }
+}

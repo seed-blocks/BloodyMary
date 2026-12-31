@@ -390,27 +390,110 @@ pub fn keyed(
     Keyed { anchor, basis, shown, links, leapt, far }
 }
 
-/// Turns each bone of a chain so that its link has the canvas heading `turns` gives, and places
-/// every bone from the chain's first one on.
+/// One thing to place again after the springs have moved.
+@derive(Copy)
+pub enum Act { Spring { index: u32 }, Connector { index: u32 }, Bone { index: u32 } }
+
+/// What the springs of a rig move, with everything after what it hangs from or spans, so that one
+/// pass places each bone once. Connectors that wait for each other keep some order.
+pub fn sweep(rig: bm.model.Rig, held: bm.pose.Held) -> Vec<Act> {
+    let out: Vec<Act> = []
+    if rig.springs.is_empty() { return out }
+    let n = rig.bones.len()
+    let spring: Vec<i32> = Vec.filled(n, -1)
+    for i in 0..rig.springs.len() { for b in rig.springs[i].chain { spring[b.to_u64()] = i.to_i32() } }
+    // A chain is placed as one, under the name of its first bone.
+    let seen = Vec.filled(n, false)
+    let moved = Vec.filled(n, false)
+    let open: Vec<(u64, bool)> = []
+    for i in 0..n {
+        open.push((i, false))
+        while !open.is_empty() {
+            let (at, ready) = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            let k = if spring[at] >= 0 { rig.springs[spring[at].to_u64()].chain[0].to_u64() } else { at }
+            if !ready && seen[k] { continue }
+            seen[k] = true
+            let c = held.connector[k]
+            let (first, second) = (rig.bones[k].parent, -1i32)
+            if c >= 0 {
+                first = rig.connectors[c.to_u64()].from_bone.to_i32()
+                second = rig.connectors[c.to_u64()].to_bone.to_i32()
+            }
+            if !ready {
+                open.push((k, true))
+                if second >= 0 { open.push((second.to_u64(), false)) }
+                if first >= 0 { open.push((first.to_u64(), false)) }
+                continue
+            }
+            if spring[k] >= 0 {
+                for b in rig.springs[spring[k].to_u64()].chain { moved[b.to_u64()] = true }
+                out.push(.Spring { index: spring[k].to_u32() })
+                continue
+            }
+            if (first < 0 || !moved[first.to_u64()]) && (second < 0 || !moved[second.to_u64()]) { continue }
+            moved[k] = true
+            out.push(if c >= 0 { Act.Connector { index: c.to_u32() } } else { Act.Bone { index: k.to_u32() } })
+        }
+    }
+    out
+}
+
+/// Turns each bone of a chain so that its link has the canvas heading `turns` gives, and places it.
 pub fn apply(
     rig: bm.model.Rig, held: bm.pose.Held, s: bm.model.Spring, turns: Vec<f64>, actor: svg.Transform,
     basis: svg.Transform, mut values: Vec<bm.pose.Bone>, mut frames: Vec<bm.pose.Frame>,
 ) {
-    let link: u64 = 0
-    for i in s.chain[0].to_u64()..rig.bones.len() {
-        if held.connector[i] >= 0 { continue }
-        if link < s.chain.len() && s.chain[link].to_u64() == i {
-            let rest = rig.bones[i]
-            let base = bm.pose.Mat3.identity()
-            if rest.parent >= 0 && rest.inherit { base = frames[rest.parent.to_u64()].end }
-            let plane = svg.Transform { a: base.x.x, b: base.x.y, c: base.y.x, d: base.y.y, e: 0.0, f: 0.0 }
-            let v = bm.pose.span(rig, values, s.chain, link)
-            values[i].angle = bm.pose.heading_in(svg.tf_mul(basis, plane), turns[link]) - std.f64.atan2(v.y, v.x)
-            link += 1
+    for link in 0..s.chain.len() {
+        let i = s.chain[link].to_u64()
+        let rest = rig.bones[i]
+        let base = bm.pose.Mat3.identity()
+        if rest.parent >= 0 && rest.inherit { base = frames[rest.parent.to_u64()].end }
+        let plane = svg.Transform { a: base.x.x, b: base.x.y, c: base.y.x, d: base.y.y, e: 0.0, f: 0.0 }
+        let way = svg.tf_mul(basis, plane)
+        let next: i32 = if link + 1 < s.chain.len() { s.chain[link + 1].to_i32() } else { -1 }
+        let v = values[i]
+        let flat = rig.strength == 0.0 && v.yaw == 0.0 && v.pitch == 0.0 && (next < 0 || values[next.to_u64()].z == 0.0)
+        if flat {
+            let q = bm.pose.span(rig, values, s.chain, link)
+            values[i].angle = bm.pose.heading_in(way, turns[link]) - std.f64.atan2(q.y, q.x)
+        } else {
+            aim(rig, held, i, next, turns[link], actor, basis, way, frames, mut values)
         }
         let f = bm.pose.place(rig, held, values, actor, i, frames)
         frames[i] = f
     }
+}
+
+/// Turns bone `i` until its link shows the canvas heading `turn`. Depth bends the way from angle to
+/// heading, so this goes by steps. It starts at the keyed angle, which a rigid spring then keeps.
+priv fn aim(
+    rig: bm.model.Rig, held: bm.pose.Held, i: u64, next: i32, turn: f64, actor: svg.Transform,
+    basis: svg.Transform, way: svg.Transform, frames: Vec<bm.pose.Frame>, mut values: Vec<bm.pose.Bone>,
+) {
+    let want = bm.pose.heading_in(way, turn)
+    let (best, least) = (values[i].angle, 1.0e9f64)
+    for _ in 0..12 {
+        let f = bm.pose.place(rig, held, values, actor, i, frames)
+        let end = f.tip
+        if next >= 0 {
+            let o = values[next.to_u64()]
+            let d = f.end.apply(o.x, o.y, o.z)
+            end = bm.pose.Vec3 { x: end.x + d.x, y: end.y + d.y, z: end.z + d.z }
+        }
+        let (p, q) = (bm.pose.project(rig, f.start), bm.pose.project(rig, end))
+        // Seen from the tip, the link has no heading to correct.
+        if p.dist(q) < 0.000000001 { break }
+        let v = svg.Transform { e: 0.0, f: 0.0, ..basis }.apply(q.x - p.x, q.y - p.y)
+        let off = bm.num.shortest(bm.pose.heading_in(way, std.f64.atan2(v.y, v.x)), want)
+        if bm.num.abs(off) < least {
+            best = values[i].angle
+            least = bm.num.abs(off)
+        }
+        if least < 0.000000001 { break }
+        values[i].angle = bm.pose.clamp_angle(rig.bones[i], values[i].angle + off)
+    }
+    values[i].angle = best
 }
 
 /// Takes the chain to where the limits of its bones have left it.

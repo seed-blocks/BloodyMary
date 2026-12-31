@@ -26,7 +26,7 @@ pub fn look(s: bm.model.BrushStroke, slot: bm.spec.Blend) -> Look {
     } else { own }
     Look {
         tip: s.brush.tip, hardness: s.brush.hardness, roundness: s.brush.roundness, texture: s.brush.texture,
-        grain: s.brush.grain, grain_scale: s.brush.grain_scale, seed: s.brush.seed.to_u32(), blend,
+        grain: s.brush.grain, grain_scale: s.brush.grain_scale, seed: s.brush.seed, blend,
     }
 }
 
@@ -46,20 +46,32 @@ priv fn pcg(v: u32) -> u32 {
 // ---- points to dabs ----
 
 @derive(Copy)
-priv struct Sample { x: f64, y: f64, p: f64 }
+priv struct Sample { x: f64, y: f64, p: f64, tilt: f64 }
+
+/// Steps in the table of a pressure curve.
+const STEPS: u64 = 256
+
+/// The curve as a table, and straight lines between its entries. Empty for the identity.
+priv fn pressure_table(curve: Option<bm.model.Curve>) -> Vec<f64> {
+    let .Some(c) = curve else { return [] }
+    [bm.num.unit(bm.ease.bezier(c.x1, c.y1, c.x2, c.y2, i.to_f64() / STEPS.to_f64())) for i in 0..=STEPS]
+}
+
+priv fn pressed(table: Vec<f64>, p: f64) -> f64 {
+    if table.is_empty() { return p }
+    let at = bm.num.unit(p) * STEPS.to_f64()
+    let i = std.num.min(at.floor().to_u64(), STEPS - 1)
+    bm.num.lerp(table[i], table[i + 1], at - i.to_f64())
+}
 
 priv fn steady(s: bm.model.BrushStroke) -> Vec<Sample> {
     let b = s.brush
     let raw: Vec<Sample> = []
+    let table = pressure_table(b.pressure_curve)
     for i in 0..s.points.len() {
-        let p: f64 = s.pressure[i]
-        if b.pressure_curve.len() == 4 {
-            let c = b.pressure_curve
-            p = bm.num.unit(bm.ease.bezier(c[0], c[1], c[2], c[3], p))
-        }
-        raw.push(Sample { x: s.points[i].x, y: s.points[i].y, p })
+        raw.push(Sample { x: s.points[i].x, y: s.points[i].y, p: pressed(table, s.pressure[i]), tilt: s.tilt[i] })
     }
-    if b.stabilization <= 0.0 || raw.len() < 3 { return raw }
+    if b.stabilization <= 0.0 || raw.len() < 2 { return raw }
     let out: Vec<Sample> = [raw[0]]
     if b.stabilizer is .String {
         let rope = b.stabilization * 64.0
@@ -69,7 +81,7 @@ priv fn steady(s: bm.model.BrushStroke) -> Vec<Sample> {
             let d = bm.num.hypot(q.x - at.x, q.y - at.y)
             if d > rope {
                 let k = (d - rope) / d
-                at = Sample { x: at.x + (q.x - at.x) * k, y: at.y + (q.y - at.y) * k, p: q.p }
+                at = Sample { x: at.x + (q.x - at.x) * k, y: at.y + (q.y - at.y) * k, p: q.p, tilt: q.tilt }
                 out.push(at)
             }
         }
@@ -89,13 +101,13 @@ priv fn steady(s: bm.model.BrushStroke) -> Vec<Sample> {
             y += raw[j].y * w
             total += w
         }
-        out.push(Sample { x: x / total, y: y / total, p: raw[i].p })
+        out.push(Sample { x: x / total, y: y / total, p: raw[i].p, tilt: raw[i].tilt })
     }
     out
 }
 
 priv fn mid(a: Sample, b: Sample) -> Sample {
-    Sample { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, p: (a.p + b.p) / 2.0 }
+    Sample { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, p: (a.p + b.p) / 2.0, tilt: a.tilt + bm.num.shortest(a.tilt, b.tilt) / 2.0 }
 }
 
 /// Short straight pieces along curves through the middles of the samples.
@@ -115,6 +127,7 @@ priv fn trace(s: Vec<Sample>) -> Vec<Sample> {
             out.push(Sample {
                 x: u * u * from.x + 2.0 * u * t * c.x + t * t * to.x,
                 y: u * u * from.y + 2.0 * u * t * c.y + t * t * to.y, p: u * u * from.p + 2.0 * u * t * c.p + t * t * to.p,
+                tilt: from.tilt + 2.0 * u * t * bm.num.shortest(from.tilt, c.tilt) + t * t * bm.num.shortest(from.tilt, to.tilt),
             })
         }
         from = to
@@ -140,7 +153,7 @@ pub fn dabs(s: bm.model.BrushStroke) -> Vec<Dab> {
     if path.is_empty() { return out }
     let total: f64 = 0.0
     for i in 1..path.len() { total += bm.num.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y) }
-    let seed = b.seed.to_u32()
+    let seed = b.seed
     // How far along the stroke the piece starts, and where the next mark falls.
     let done: f64 = 0.0
     let next: f64 = 0.0
@@ -157,7 +170,11 @@ pub fn dabs(s: bm.model.BrushStroke) -> Vec<Dab> {
             let thin = taper(next, b.taper_in) * taper(total - next, b.taper_out)
             let grow = if b.pressure_size { bm.num.max(0.05, std.f64.pow(p, b.size_curve)) } else { 1.0 }
             let off = (rand(n, 1, seed) * 2.0 - 1.0) * b.scatter * b.size
-            let turn = bm.num.rad(b.angle) + (if b.angle_mode is .Direction { way } else { 0.0 }) +
+            let turn = b.angle + (match b.angle_mode {
+                    .Fixed => 0.0,
+                    .Direction => way,
+                    .Tilt => a.tilt + bm.num.shortest(a.tilt, c.tilt) * k,
+                }) +
                 (rand(n, 2, seed) * 2.0 - 1.0) * b.angle_jitter * bm.num.PI
             let cap = b.opacity * (if b.pressure_opacity { std.f64.pow(p, b.opacity_curve) } else { 1.0 }) *
                 (1.0 - b.opacity_jitter * rand(n, 3, seed))
@@ -210,7 +227,9 @@ priv fn tip_share(l: Look, u: f64, v: f64, n: u32) -> f64 {
 }
 
 /// Adds every mark to `cov`, a `w` by `h` map of 0 to 1. `tf` maps stroke units to pixels.
-/// Marks build up to their cap and no further, so a stroke never passes its own opacity.
+/// Marks build up to their cap and no further, so a stroke never passes its own opacity. Caps differ
+/// from mark to mark with pressure and jitter, and marks overlap, so a lighter one must not take away
+/// what is there. For one cap this is the reference's formula.
 pub fn accumulate(mut cov: Vec<f32>, w: u64, h: u64, tf: svg.Transform, l: Look, dabs: Vec<Dab>) {
     let .Some(inv) = tf.invert() else { return }
     let px = bm.num.sqrt0(bm.num.abs(tf.a * tf.d - tf.b * tf.c))
@@ -231,7 +250,7 @@ pub fn accumulate(mut cov: Vec<f32>, w: u64, h: u64, tf: svg.Transform, l: Look,
                 let (dx, dy) = (p.x - d.x, p.y - d.y)
                 let (u, v) = (c * dx + s * dy, (c * dy - s * dx) / l.roundness)
                 let dist = bm.num.hypot(u, v) * px
-                let edge = if l.hardness >= 1.0 { bm.num.unit(r - dist + 0.5) } else {
+                let edge = if l.hardness >= 1.0 { bm.num.unit(r - dist) } else {
                     bm.num.smooth((1.0 - bm.num.div_or(dist, r, 1.0)) / (1.0 - l.hardness))
                 }
                 if edge <= 0.0 { continue }

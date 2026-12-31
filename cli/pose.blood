@@ -34,12 +34,31 @@ pub struct Actor {
 @derive(std.Json)
 pub struct Camera { x: f64, y: f64, zoom: f64, angle: f64 }
 
+/// One thing in the drawing order: an actor's slot, or an effect.
+@derive(std.Json)
+pub struct Drawn {
+    layer: str
+    @std.Json(omit_empty)
+    actor: Option<str>
+    @std.Json(omit_empty)
+    slot: Option<str>
+    @std.Json(omit_empty)
+    effect: Option<str>
+}
+
 @derive(std.Json)
 pub struct Step { tick: u64, x: f64, y: f64 }
 
 /// Positions are canvas pixels as they appear on screen, after the camera.
 @derive(std.Json)
-pub struct Report { tick: u64, camera: Camera, actors: Vec<Actor>, trail: Option<Vec<Step>> }
+pub struct Report {
+    tick: u64
+    camera: Camera
+    actors: Vec<Actor>
+    /// All that the frame draws, from back to front.
+    order: Vec<Drawn>
+    trail: Option<Vec<Step>>
+}
 
 /// Two decimals, which is finer than a pixel can show.
 priv fn short(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
@@ -118,7 +137,18 @@ pub fn report(p: bm.eval.Prepared, tick: u64) -> Report {
     let camera = Camera {
         x: short(v.x), y: short(v.y), zoom: short(bm.num.div_or(1.0, v.span, 1.0)), angle: short(bm.num.deg(v.angle)),
     }
-    Report { tick, camera, actors, trail: .None }
+    let order: Vec<Drawn> = []
+    for d in bm.draw.order(p, f) {
+        let layer = p.model.layers[d.layer.to_u64()].id.clone()
+        order.push(if d.effect >= 0 {
+            Drawn { layer, actor: .None, slot: .None, effect: .Some(p.model.effects[d.effect.to_u64()].id.clone()) }
+        } else {
+            let a = p.model.actors[d.actor.to_u64()]
+            let slot = p.model.rigs[a.rig.to_u64()].slot_names[d.slot.to_u64()].clone()
+            Drawn { layer, actor: .Some(a.id.clone()), slot: .Some(slot), effect: .None }
+        })
+    }
+    Report { tick, camera, actors, order, trail: .None }
 }
 
 /// The actor and the bone that `ACTOR/BONE` names.
@@ -147,8 +177,8 @@ priv fn trail(p: bm.eval.Prepared, spec: str) -> Vec<Step> fails { bmcli.Failure
     out
 }
 
-pub fn pose(a: bmcli.Pose) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
-    let p = bmcli.command.load(a.scene)?
+pub fn pose(a: bmcli.Pose) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
+    let p = bmcli.command.load(a.scene, a.lib)?
     if a.frame >= p.model.duration.to_u64() {
         fail bmcli.failure(bmcli.USAGE, "usage", "tick ${a.frame} is not in the scene, which has ticks 0 to ${p.model.duration - 1}")
     }

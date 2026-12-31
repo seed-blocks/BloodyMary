@@ -100,10 +100,24 @@ pub struct ExportArgs {
 @std.Json(deny_unknown_fields)
 pub struct PatchArgs { scene: str, patch: std.json.Value, dry_run: bool = false }
 
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SearchArgs {
+    /// Words that must all be there, such as "walk" or "city street"; empty for everything.
+    text: str
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ShowArgs {
+    /// hero, or hero@2 for that version.
+    id: str
+}
+
 /// By hand, because a type cannot say which steps need `value` and which `from`.
 priv const PATCH: str = r#"{"type":"object","properties":{"scene":{"type":"string"},"patch":{"type":"array","description":"JSON Patch steps by JSON pointer; /- at the end of a list appends.","items":{"type":"object","properties":{"op":{"enum":["add","remove","replace","move","copy","test"]},"path":{"type":"string"},"from":{"type":"string"},"value":{}},"required":["op","path"]}},"dry_run":{"type":"boolean","default":false,"description":"Check only."}},"required":["scene","patch"],"additionalProperties":false}"#
 
-priv const GUIDE: str = "Characters are animated by one JSON scene file. Start with new or import, change the file with patch, then check, critique and look with sheet, and render last. Ask schema for one part at a time. Times are ticks (frames), y points down, positive angles turn clockwise. Paths count from the server's folder."
+priv const GUIDE: str = "Characters are animated by one JSON scene file. Start with new or import, change the file with patch, then check, critique and look with sheet, and render last. Before you make a character or a clip, look for one with lib_search and take it with \"use\": [\"lib:ID\"] in the scene. Ask schema for one part at a time. Times are ticks (frames), y points down, positive angles turn clockwise. Paths count from the server's folder."
 
 priv fn tool<T: std.JsonSchema>(name: str, about: str, reads: bool) -> mcp.Tool fails { mcp.Error } {
     let t = mcp.Tool.new(name.clone(), about.clone(), mcp.Schema.from_value(std.JsonSchema.json_schema<T>())?)
@@ -115,6 +129,8 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
         tool<SchemaArgs>("schema", "JSON Schema of one part of a scene, with all that it needs. Read it before you write that part.", true)?,
         tool<NewArgs>("new", "Write a starter scene: a rigged character to change.", false)?,
         mcp.Tool.new("patch", "Change a scene by JSON Patch. All steps or none: the file is written only when the result passes check, otherwise you get the notes.", mcp.Schema.parse(PATCH)?),
+        tool<SearchArgs>("lib_search", "Find rigs, motions, paths and pictures to use again, with what each has.", true)?,
+        tool<ShowArgs>("lib_show", "What a library item has: bones, slots, colours, clips and roles, without its art.", true)?,
         tool<CheckArgs>("check", "Every problem of a scene, each with a JSON pointer and a hint.", true)?,
         tool<CritiqueArgs>("critique", "What is wrong with the motion: sliding feet, stiff holds, jumps and the like, with ticks and hints.", true)?,
         tool<PoseArgs>("pose", "Where every bone, slot and IK target is at a tick, in canvas pixels.", true)?,
@@ -134,6 +150,17 @@ priv fn args<T: std.Json>(call: mcp.Tool.Call) -> T fails { bmcli.Failure } {
     call.decode<T>() catch { e => fail bmcli.failure(bmcli.USAGE, "usage", "arguments of ${call.name}: ${e.format_in(std.bytes.of_str(call.arguments_raw))}") }
 }
 
+/// The library folder that every tool looks in first, wherever the scene is.
+priv fn shelf(root: str) -> Option<str> { .Some(std.path.join(root, ".bm/lib")) }
+
+/// The environment for the tools: a library that it names outside the root is not looked in.
+priv fn walled(root: str) -> std.sys.EnvPatch needs { std.sys.Fs, std.sys.Env } {
+    let p = std.sys.EnvPatch.new()
+    if bmcli.library.home() is .Some(d) && bmcli.rooted.inside(root, d).is_none() { p = p.unset("HOME") }
+    if std.sys.Env.var_non_empty("BM_LIB") is .Some(d) && bmcli.rooted.inside(root, d).is_none() { p = p.unset("BM_LIB") }
+    p
+}
+
 /// Runs one tool. Whatever it says goes to standard output, and a picture is the answer.
 priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
     std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks
@@ -150,17 +177,19 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
         }
         "patch" => {
             let a = args<PatchArgs>(call)?
-            let notes = bmcli.patch.change(place(root, a.scene)?, a.patch, a.dry_run)?
+            let notes = bmcli.patch.change(place(root, a.scene)?, a.patch, a.dry_run, shelf(root))?
             bmcli.command.say(std.json.encode(bmcli.command.Report { ok: true, notes }))?
         }
-        "check" => bmcli.command.check(bmcli.Check { scene: place(root, args<CheckArgs>(call)?.scene)?, json: true })?,
+        "lib_search" => bmcli.shelf.search(bmcli.LibSearch { text: args<SearchArgs>(call)?.text, json: false, lib: shelf(root) })?,
+        "lib_show" => bmcli.shelf.show(bmcli.LibShow { id: args<ShowArgs>(call)?.id, full: false, lib: shelf(root) })?,
+        "check" => bmcli.command.check(bmcli.Check { scene: place(root, args<CheckArgs>(call)?.scene)?, json: true, lib: shelf(root) })?,
         "critique" => {
             let a = args<CritiqueArgs>(call)?
-            bmcli.critique.critique(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: false })?
+            bmcli.critique.critique(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: false, lib: shelf(root) })?
         }
         "pose" => {
             let a = args<PoseArgs>(call)?
-            bmcli.pose.pose(bmcli.Pose { scene: place(root, a.scene)?, frame: a.frame, trail: a.trail, json: true })?
+            bmcli.pose.pose(bmcli.Pose { scene: place(root, a.scene)?, frame: a.frame, trail: a.trail, json: true, lib: shelf(root) })?
         }
         "sheet" => {
             let a = args<SheetArgs>(call)?
@@ -170,7 +199,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
             let (png, about) = bmcli.render.picture(bmcli.Render {
                 scene: place(root, a.scene)?, out: "", frame: a.frame, frames: a.frames, size: a.size, quality: .None,
                 sheet: if a.frame.is_some() { .None } else { .Some("${a.cols}x${a.rows}") }, onion: a.onion, trail: a.trail,
-                jobs: .None, json: true,
+                jobs: .None, json: true, lib: shelf(root),
             })?
             bmcli.command.say(about)?
             return .Some(png)
@@ -179,7 +208,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
             let a = args<RenderArgs>(call)?
             bmcli.render.render(bmcli.Render {
                 scene: place(root, a.scene)?, out: place(root, a.out)?, frame: a.frame, frames: a.frames, size: a.size,
-                quality: a.quality, sheet: .None, onion: .None, trail: .None, jobs: .None, json: true,
+                quality: a.quality, sheet: .None, onion: .None, trail: .None, jobs: .None, json: true, lib: shelf(root),
             })?
             bmcli.command.say("wrote ${a.out}")?
         }
@@ -190,7 +219,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
         }
         "export" => {
             let a = args<ExportArgs>(call)?
-            bmcli.convert.write(bmcli.Export { scene: place(root, a.scene)?, out: place(root, a.out)?, allow_lossy: a.allow_lossy, json: true })?
+            bmcli.convert.write(bmcli.Export { scene: place(root, a.scene)?, out: place(root, a.out)?, allow_lossy: a.allow_lossy, json: true, lib: shelf(root) })?
         }
         _ => fail bmcli.failure(bmcli.USAGE, "usage", "there is no tool ${call.name}"),
     }
@@ -202,7 +231,8 @@ priv fn answer(root: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
 } {
     // Paths come back as they were given: without the folder.
     let wall = if root.ends_with("/") { root.clone() } else { "$root/" }
-    provide { bmcli.rooted.Rooted(root), std.sys.Stdio.Capture } {
+    let env = walled(root)
+    provide { bmcli.rooted.Rooted(root), std.sys.Env.Overlay(move env), std.sys.Stdio.Capture } {
         let done = try act(root, call)
         let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim().replace(wall, "")
         match done {

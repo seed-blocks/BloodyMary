@@ -111,3 +111,49 @@ test "no description of the whole schema is lost in the parts" {
     assert want.len() > 10
     for d in want.items_view() { assert (d.clone(), have.contains(d)) == (d.clone(), true) }
 }
+
+/// The fields of the first object that stands in `v` itself although it could be a definition.
+fn unnamed(v: std.json.Value, form: bool) -> Option<str> {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() { if unnamed(items[i], form) is .Some(x) { return .Some(x) } }
+            .None
+        }
+        .Object { keys, values } => {
+            if !form && v.get_view("properties") is .Some(.Object { keys: fields, .. }) && fields.len() > 1 {
+                return .Some(std.text.join([fields[i].clone() for i in 0..fields.len()], " "))
+            }
+            for i in 0..keys.len() { if unnamed(values[i], keys[i] == "oneOf") is .Some(x) { return .Some(x) } }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+test "every definition has a name, so that a new one is not forgotten" {
+    assert names().len() > 30
+    let .Some(scene) = part("Scene") else { assert false; return }
+    let .Some(defs) = scene.get_view("$$defs") else { assert false; return }
+    let .Some(top) = scene.get_view("properties") else { assert false; return }
+    let .Object { keys, values } = top else { assert false; return }
+    for i in 0..keys.len() {
+        // A pack is asked for in one place, and `Use` is that place.
+        if keys[i] != "use" { assert "${keys[i]}: ${unnamed(values[i], false) ?? ""}" == "${keys[i]}: " }
+    }
+    let .Object { keys: names, values: bodies } = defs else { assert false; return }
+    for i in 0..names.len() {
+        for part in ["properties", "oneOf"] {
+            if bodies[i].get_view(part) is .Some(b) { assert "${names[i]}: ${unnamed(b, part == "oneOf") ?? ""}" == "${names[i]}: " }
+        }
+    }
+}
+
+test "a variant and a pack take what a file can say" {
+    let (.Some(v), .Some(p)) = (part("Variant"), part("Pack")) else { assert false; return }
+    let .Some(f) = v.get_view("properties") else { assert false; return }
+    for name in ["id", "extends", "palette", "bones", "skins"] { assert (name.clone(), f.get_view(name).is_some()) == (name.clone(), true) }
+    assert v.encode().len() < 3000
+    let .Some(g) = p.get_view("properties") else { assert false; return }
+    for name in ["about", "use", "rigs", "motions"] { assert (name.clone(), g.get_view(name).is_some()) == (name.clone(), true) }
+    assert g.get_view("actors").is_none()
+}

@@ -8,12 +8,59 @@ priv fn one<T: std.JsonSchema>(name: str) -> Type {
     Type { name: name.clone(), schema: bm.beats.describe(std.JsonSchema.json_schema<T>()) }
 }
 
+priv fn field(v: std.json.Value, name: str) -> std.json.Value {
+    if v.get_view(name) is .Some(x) { x.to_owned() } else { .Null }
+}
+
+/// An object schema with the properties `kept` picks, as it changes them.
+priv fn picked(schema: std.json.Value, about: str, needs: str, kept: (str, std.json.Value) -> Option<std.json.Value>) -> std.json.Value {
+    let fields: Vec<(str, std.json.Value)> = []
+    if field(schema, "properties") is .Object { keys, values } {
+        for i in 0..keys.len() { if kept(keys[i], values[i]) is .Some(v) { fields.push((keys[i].clone(), v.clone())) } }
+    }
+    let must = std.buf.new<std.json.Value>()
+    for w in needs.split(" ") { if !w.is_empty() { must.push(.Str(w.clone())) } }
+    object([
+        ("type", .Str("object")), ("description", .Str(about.clone())), ("properties", object(move fields)),
+        ("required", .List { items: move must }), ("additionalProperties", .Bool(false)),
+    ])
+}
+
+/// A pack holds lists of a scene, and a line on what it is.
+priv fn pack(scene: std.json.Value) -> std.json.Value {
+    let lists: Vec<str> = ["use", "beats", "assets", "rigs", "folders", "layers", "paths", "motions"]
+    let p = picked(scene, "A file that scenes and other packs use: any of the lists of a scene", "", { name, v =>
+        if lists.contains(name) { .Some(v.clone()) } else { .None }
+    })
+    let .Object { keys, values } = field(p, "properties") else { return p }
+    let fields: Vec<(str, std.json.Value)> = [("about", object([("type", .Str("string"))]))]
+    for i in 0..keys.len() { fields.push((keys[i].clone(), values[i].clone())) }
+    let .Object { keys: names, values: parts } = p else { return p }
+    let out: Vec<(str, std.json.Value)> = []
+    for i in 0..names.len() { out.push((names[i].clone(), if names[i] == "properties" { object(fields.clone()) } else { parts[i].clone() })) }
+    object(move out)
+}
+
+/// A rig that starts as another one, with the short form of what it changes.
+priv fn variant(rig: std.json.Value) -> std.json.Value {
+    picked(rig, "A rig that starts as another one and says what differs. New members of a list are written as in Rig.", "id extends", { name, v =>
+        if name == "id" || name == "extends" || name == "scale" || name == "palette" { return .Some(v.clone()) }
+        let .Some(.List { items }) = v.get_view("anyOf") else { return .None }
+        if items.len() == 2 && items[1].get_view("additionalProperties").is_some() { .Some(items[1].clone()) } else { .None }
+    })
+}
+
 /// Every definition that a scene is made of. The plain word lists stay where they are used.
 priv fn types() -> Vec<Type> {
+    // A scene and a rig have more fields in a file than after the merge of what they use.
+    let whole = bm.spec.schema()
+    let rig = field(field(field(whole, "properties"), "rigs"), "items")
     [
-        one<bm.spec.Scene>("Scene"), one<bm.spec.Canvas>("Canvas"), one<bm.spec.Asset>("Asset"),
+        Type { name: "Pack", schema: pack(whole) }, Type { name: "Variant", schema: variant(rig) },
+        Type { name: "Use", schema: field(field(whole, "properties"), "use") }, Type { name: "Rig", schema: rig },
+        Type { name: "Scene", schema: whole }, one<bm.spec.Canvas>("Canvas"), one<bm.spec.Asset>("Asset"),
         one<bm.spec.Folder>("Folder"), one<bm.spec.Layer>("Layer"), one<bm.spec.Parallax>("Parallax"),
-        one<bm.spec.Path>("Path"), one<bm.spec.Paint>("Paint"), one<bm.spec.Stop>("Stop"), one<bm.spec.Rig>("Rig"),
+        one<bm.spec.Path>("Path"), one<bm.spec.Paint>("Paint"), one<bm.spec.Stop>("Stop"),
         one<bm.spec.Perspective>("Perspective"), one<bm.spec.Bone>("Bone"), one<bm.spec.Range>("Range"),
         one<bm.spec.Slot>("Slot"), one<bm.spec.View>("View"), one<bm.spec.Skin>("Skin"), one<bm.spec.Part>("Part"),
         one<bm.spec.Attachment>("Attachment"), one<bm.spec.ShapePart>("ShapePart"), one<bm.spec.Crop>("Crop"),
@@ -22,7 +69,7 @@ priv fn types() -> Vec<Type> {
         one<bm.spec.Connector>("Connector"), one<bm.spec.Spring>("Spring"), one<bm.spec.Clip>("Clip"),
         one<bm.spec.Actor>("Actor"), one<bm.spec.Attach>("Attach"), one<bm.spec.Key>("Key"),
         one<bm.spec.BonePose>("BonePose"), one<bm.spec.SlotPose>("SlotPose"), one<bm.spec.IkPose>("IkPose"),
-        one<bm.spec.PathPose>("PathPose"), one<bm.spec.Play>("Play"), one<bm.spec.Contact>("Contact"),
+        one<bm.spec.PathPose>("PathPose"), one<bm.spec.Roles>("Roles"), one<bm.spec.Action>("Action"), one<bm.spec.Ground>("Ground"), one<bm.spec.Play>("Play"), one<bm.spec.Contact>("Contact"),
         one<bm.spec.Camera>("Camera"), one<bm.spec.CameraKey>("CameraKey"), one<bm.spec.Follow>("Follow"),
         one<bm.spec.FollowTarget>("FollowTarget"), one<bm.spec.Motion>("Motion"), one<bm.spec.ShotEnd>("ShotEnd"),
         one<bm.spec.ShotTrack>("ShotTrack"), one<bm.spec.Shot>("Shot"), one<bm.spec.Wind>("Wind"),

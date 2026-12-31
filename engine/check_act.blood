@@ -1,0 +1,117 @@
+/// Checks `roles` and `actions`, and lays the keys that `bm.act` writes under the actor's own.
+namespace bm.check
+
+priv fn roles(mut n: Notes, r: bm.spec.Roles, rn: RigNames, at: str) -> Option<bm.model.Roles> {
+    let bones: Vec<u32> = []
+    for (id, field) in [(r.hip.clone(), "hip"), (r.spine.clone(), "spine"), (r.chest.clone(), "chest"), (r.head.clone(), "head")] {
+        bones.push(n.find(rn.bones, id, "bone", at, field) ?? 0)
+    }
+    let neck: i32 = -1
+    if r.neck is .Some(id) { neck = (n.find(rn.bones, id, "bone", at, "neck") ?? 0).to_i32() }
+    let weapon: i32 = -1
+    if r.weapon is .Some(id) { weapon = (n.find(rn.bones, id, "bone", at, "weapon") ?? 0).to_i32() }
+    let limbs: Vec<u32> = []
+    for (id, field) in [(r.hand_f.clone(), "hand_f"), (r.hand_b.clone(), "hand_b"), (r.foot_f.clone(), "foot_f"), (r.foot_b.clone(), "foot_b")] {
+        let k = n.find(rn.iks, id, "ik chain", at, field) ?? 0
+        if limbs.contains(k) && n.errors == 0 {
+            n.err(.OutOfRange, "$at/$field", "ik chain \"$id\" already has another role")
+        }
+        limbs.push(k)
+    }
+    let sole: f64 = -1.0
+    if r.sole is .Some(v) { sole = n.range(v, 0.0, 100000.0, at, "sole") }
+    .Some(bm.model.Roles {
+        hip: bones[0], spine: bones[1], chest: bones[2], neck, head: bones[3], hand_f: limbs[0], hand_b: limbs[1],
+        foot_f: limbs[2], foot_b: limbs[3], weapon, sole,
+    })
+}
+
+const ROLES_HINT: str = "give the rig \"roles\": {\"hip\", \"spine\", \"chest\", \"head\": bones, \"hand_f\", \"hand_b\", \"foot_f\", \"foot_b\": ik chains}"
+
+/// Checks the values of one actor's actions.
+priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
+    let last: i64 = 0
+    for i in 0..a.actions.len() {
+        let here = "$at/$i"
+        let c = bm.act.Common.of(a.actions[i])
+        if c.start is .Some(t) {
+            let _ = n.tick(t, here, "start")
+            if t < last { n.err(.KeyOrder, "$here/start", "tick $t comes before tick $last", "sort the actions by start") }
+            last = t
+        }
+        if c.duration is .Some(d) { let _ = n.range(d.to_f64(), 1.0, 100000.0, here, "duration") }
+        let _ = n.range(c.intensity, 0.0, 2.0, here, "intensity")
+        match a.actions[i] {
+            .Move { origin, to, speed, lean, energy, path, .. } => {
+                let _ = n.coord(to, here, "to")
+                if origin is .Some(x) { let _ = n.coord(x, here, "from") }
+                let _ = n.range(speed, 0.1, 5.0, here, "speed")
+                let _ = n.range(lean, -60.0, 60.0, here, "lean")
+                let _ = n.range(energy, 0.0, 2.0, here, "energy")
+                for k in 0..path.len() {
+                    let there = "$here/path/$k"
+                    let _ = n.coord(path[k].x, there, "x")
+                    let _ = n.coord(path[k].y, there, "y")
+                    if k > 0 && !(path[k].x > path[k - 1].x) {
+                        n.err(.KeyOrder, "$there/x", "x must grow from one ground point to the next")
+                    }
+                }
+            }
+            .Dash { to, .. } => { let _ = n.coord(to, here, "to") }
+            .Jump { to_x, to_y, height, .. } => {
+                if to_x is .Some(x) { let _ = n.coord(x, here, "to_x") }
+                if to_y is .Some(y) { let _ = n.coord(y, here, "to_y") }
+                if height is .Some(h) { let _ = n.len(h, here, "height") }
+            }
+            .Hit { force, .. } => { let _ = n.range(force, 0.0, 2.0, here, "force") }
+            _ => {}
+        }
+    }
+}
+
+/// Puts the written keys of one property between the actor's own.
+priv fn lay(mut own: Vec<bm.model.Channel>, move written: Vec<bm.model.Channel>) {
+    for w in move written {
+        let found = -1i64
+        for i in 0..own.len() { if own[i].prop == w.prop && own[i].target == w.target { found = i.to_i64() } }
+        if found < 0 { own.push(w); continue }
+        let mine = own[found.to_u64()].keys.clone()
+        let out: Vec<bm.model.ChannelKey> = []
+        let i: u64 = 0
+        for k in w.keys {
+            while i < mine.len() && mine[i].t < k.t {
+                // The property is handed over here, so its own key holds until then.
+                let hand = i + 1 == mine.len() || mine[i + 1].t >= k.t
+                out.push(if hand { bm.model.ChannelKey { ease: .Hold, ..mine[i] } } else { mine[i] })
+                i += 1
+            }
+            if i < mine.len() && mine[i].t == k.t { i += 1 }
+            out.push(k)
+        }
+        while i < mine.len() { out.push(mine[i]); i += 1 }
+        own[found.to_u64()].keys = out
+    }
+}
+
+/// Writes the keys of every actor's actions.
+priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>) {
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        if a.actions.is_empty() { continue }
+        let at = "/actors/$i/actions"
+        actions(mut n, a, scope, at)
+        if scope.rigs.index.lookup(a.rig) is .Some(g) {
+            if rigs[g.to_u64()].roles.is_none() {
+                n.err(.UnknownRef, at, "rig \"${a.rig}\" has no roles, so an action cannot tell its limbs apart", ROLES_HINT.clone())
+            }
+        }
+    }
+    if n.errors > 0 { return }
+    for i in 0..actors.len() {
+        if s.actors[i].actions.is_empty() { continue }
+        let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, "/actors/$i/actions")
+        lay(mut actors[i].channels, w.channels)
+        actors[i].freezes = w.freezes
+        actors[i].sneaks = w.sneaks
+    }
+}

@@ -4,7 +4,8 @@ namespace bmcli.command
 pub fn line(n: bm.check.Note) -> str {
     let level = if n.level is .Error { "error" } else { "warning" }
     let hint = if n.hint.is_empty() { "" } else { "\n  hint: ${n.hint}" }
-    "$level ${n.code.text()} ${n.path}: ${n.message}$hint"
+    let file = if n.file.is_empty() { "" } else { "${n.file} " }
+    "$level ${n.code.text()} $file${n.path}: ${n.message}$hint"
 }
 
 /// Prints text with a line end.
@@ -27,63 +28,62 @@ pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { bmcli.Failure 
 pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
     let bytes = read(path)?
     let text = std.text.from_utf8_slice(bytes) catch {
-        std.Malformed { at } => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path is not UTF-8 at byte $at")
+        std.Malformed { at } => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path: not UTF-8 at byte $at")
     }
     text.clone()
 }
 
-/// Parses and compiles a scene file, with the assets it names next to it.
-pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
-    compile_text(path, read_text(path)?)?
-}
-
-/// The same for the text that `path` holds or is about to hold.
-pub fn compile_text(path: str, text: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
-    let got = bm.beats.read(text) catch { e => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path: ${e.message}") }
-    let notes = got.notes.clone()
-    let .Some(scene) = move got.scene else { return bm.check.Compiled { model: .None, notes } }
-    let files = bm.check.Assets.none()
-    let folder = std.path.parent(path) ?? "."
-    for a in scene.assets {
-        // A file that cannot be read is a note on the asset, with every other problem.
-        let full = std.path.join(if folder.is_empty() { "." } else { folder }, a.path)
-        if (try std.sys.Fs.read(full)) is .Ok(b) { files.files.insert(a.id.clone(), b.clone()) }
+/// Compiles a scene that has been read. Its notes say in which file each part was written.
+pub fn checked(o: bmcli.library.Opened) -> bm.check.Compiled {
+    let .Some(scene) = o.scene else { return bm.check.Compiled { model: .None, notes: o.notes.clone() } }
+    let c = bm.check.compile(scene, o.files)
+    let notes = o.notes.clone()
+    for x in c.notes {
+        let y = x.clone()
+        if o.merged is .Some(m) { m.trace(mut y) }
+        notes.push(y)
     }
-    bm.check.compile(scene, files)
+    bm.check.Compiled { model: c.model, notes }
 }
 
-/// A scene that is ready to evaluate, or a failure with every note.
-pub fn load(path: str) -> bm.eval.Prepared needs { std.sys.Fs } fails { bmcli.Failure } {
-    let c = compile(path)?
-    let notes = c.notes.clone()
-    let .Some(m) = move c.model else { fail invalid("$path has", move notes) }
-    bm.eval.prepare(move m)
-}
-
-/// `what` says who has the errors, as in "a.json has".
-pub fn invalid(what: str, move notes: Vec<bm.check.Note>) -> bmcli.Failure {
+pub fn invalid(path: str, notes: Vec<bm.check.Note>) -> bmcli.Failure {
     let n: u64 = 0
     for x in notes { if x.level is .Error { n += 1 } }
     bmcli.Failure {
-        exit: bmcli.INVALID, error: "invalid_scene", message: "$what $n error${if n == 1 { "" } else { "s" }}", notes,
+        exit: bmcli.INVALID, error: "invalid_scene", message: "$path has $n error${if n == 1 { "" } else { "s" }}", notes: notes.clone(),
     }
 }
 
-@derive(std.Json)
-pub struct Report { ok: bool, notes: Vec<bm.check.Note> }
+/// A scene that is ready to evaluate, or a failure with every note.
+pub fn load(path: str, lib: Option<str>) -> bm.eval.Prepared needs { std.sys.Fs, std.sys.Env } fails { bmcli.Failure } {
+    let c = checked(bmcli.library.open(path, lib)?)
+    let notes = c.notes.clone()
+    let .Some(m) = move c.model else { fail invalid(path, notes) }
+    bm.eval.prepare(move m)
+}
 
-pub fn check(a: bmcli.Check) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
-    let c = compile(a.scene)?
+@derive(std.Json)
+pub struct Report {
+    ok: bool
+    notes: Vec<bm.check.Note>
+    /// What the scene takes from the library, and need not hold itself.
+    @std.Json(omit_empty)
+    library_bytes: Option<u64> = .None
+}
+
+pub fn check(a: bmcli.Check) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
+    let o = bmcli.library.open(a.scene, a.lib)?
+    let c = checked(o)
     let ok = c.model.is_some()
     if a.json {
-        say(std.json.encode(Report { ok, notes: c.notes.clone() }))?
+        say(std.json.encode(Report { ok, notes: c.notes.clone(), library_bytes: if o.bytes > 0 { .Some(o.bytes) } else { .None } }))?
         // The report has said it all, so main must not print a second object.
         if !ok { fail bmcli.Failure { exit: bmcli.INVALID, error: "", message: "" } }
         return
     }
     for n in c.notes { say(line(n))? }
     if !ok { fail bmcli.failure(bmcli.INVALID, "invalid_scene", "${a.scene} has errors") }
-    say("${a.scene} is ok")?
+    say(if o.bytes > 0 { "${a.scene} is ok; ${o.bytes} bytes come from the library" } else { "${a.scene} is ok" })?
 }
 
 /// Two whole numbers around `mark`, as in `640x480` or `10:20`.

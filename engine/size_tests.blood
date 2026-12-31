@@ -1,0 +1,98 @@
+namespace bm.size_tests
+
+fn ready(s: bm.spec.Scene) -> Option<bm.eval.Prepared> {
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    if move c.model is .Some(m) { return .Some(bm.eval.prepare(move m)) }
+    .None
+}
+
+fn shot(p: bm.eval.Prepared, t: f64, w: u32, h: u32) -> Vec<u8> fails { svg.Error } {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, w, h)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+/// The share of bytes that differ by more than a rounding.
+fn apart(a: Vec<u8>, b: Vec<u8>) -> f64 {
+    let n: u64 = 0
+    for i in 0..a.len() { if std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) > 3 { n += 1 } }
+    n.to_f64() / a.len().to_f64()
+}
+
+fn top(px: Vec<u8>) -> u64 { px.find_index({ c => c != 0 }) ?? 0 }
+
+fn walker() -> bm.spec.Scene {
+    let s = bm.preset.humanoid()
+    s.canvas.width = 200
+    s.canvas.height = 320
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(100.0), y: .Some(310.0), pose: .Some("reach"), expression: .Some("surprised") }]
+    s
+}
+
+test "a rig at a scale looks as an actor at that scale" {
+    for k in [0.6f64, 1.1] {
+        let one = walker()
+        one.rigs[0].scale = .Some(k)
+        let other = walker()
+        other.actors[0].keys[0].scale = .Some(k)
+        let (.Some(a), .Some(b)) = (ready(one), ready(other)) else { assert false; return }
+        for t in [0.0f64, 9.0] { assert apart(shot(a, t, 200, 320)?, shot(b, t, 200, 320)?) < 0.0005 }
+    }
+}
+
+test "a larger head carries its face, and leaves the body alone" {
+    let s = walker()
+    let plain = ready(s)
+    for i in 0..s.rigs[0].bones.len() { if s.rigs[0].bones[i].id == "head" { s.rigs[0].bones[i].scale = .Some(1.5) } }
+    let (.Some(a), .Some(b)) = (plain, ready(s)) else { assert false; return }
+    let (x, y) = (bm.eval.Frame.new(), bm.eval.Frame.new())
+    bm.eval.frame(a, 0.0, mut x)
+    bm.eval.frame(b, 0.0, mut y)
+    let names = a.model.rigs[0].bone_names.clone()
+    for i in 0..names.len() {
+        let (p, q) = (x.actors[0].bones[i], y.actors[0].bones[i])
+        if names[i] == "head" { assert bm.num.abs(q.length - 1.5 * p.length) < 0.000001 }
+        if names[i] == "neck" || names[i].starts_with("shin") {
+            assert bm.num.abs(p.tip.x - q.tip.x) + bm.num.abs(p.tip.y - q.tip.y) < 0.000001
+        }
+    }
+    // The hair is higher than before, and the shoes are where they were.
+    let (u, v) = (shot(a, 0.0, 200, 320)?, shot(b, 0.0, 200, 320)?)
+    assert top(v) + 200 * 4 * 5 < top(u)
+    assert u[200 * 800..320 * 800] == v[200 * 800..320 * 800]
+}
+
+test "art stretches to a bone that is longer than it was drawn for" {
+    let art = bm.spec.Attachment.Shape { parts: [bm.spec.ShapePart { d: "M0 -5H20V5H0Z", fill: .Some(bm.spec.Paint.Solid { color: "#000000" }) }] }
+    let weights: Vec<Vec<bm.spec.Weight>> = [[] for _ in 0..4]
+    let mesh = bm.spec.Attachment.Mesh {
+        asset: .None, fill: .Some(bm.spec.Paint.Solid { color: "#000000" }), vertices: [[0.0, 20.0], [20.0, 20.0], [20.0, 30.0], [0.0, 30.0]],
+        triangles: [[0, 1, 2], [0, 2, 3]], weights,
+    }
+    let rig = bm.spec.Rig {
+        id: "r", bones: [bm.spec.Bone { id: "a", length: 40.0, drawn: .Some(20.0) }],
+        slots: [bm.spec.Slot { id: "s", bone: "a", shape: .Some(art) }, bm.spec.Slot { id: "m", bone: "a", shape: .Some(mesh) }],
+    }
+    let s = bm.spec.Scene {
+        canvas: bm.spec.Canvas { width: 60, height: 40 }, duration: 1, rigs: [rig], layers: [bm.spec.Layer { id: "l" }],
+        actors: [bm.spec.Actor { id: "a", rig: "r", layer: "l", keys: [bm.spec.Key { t: 0, x: .Some(10.0), y: .Some(8.0) }] }],
+    }
+    let .Some(p) = ready(s) else { assert false; return }
+    let px = shot(p, 0.0, 60, 40)?
+    for (x, y, ink) in [(45u64, 8u64, true), (52, 8, false), (45, 33, true), (52, 33, false), (45, 15, false)] {
+        assert (px[(y * 60 + x) * 4 + 3] == 255) == ink
+    }
+}
+
+test "a size out of range is found where it is written" {
+    let s = walker()
+    s.rigs[0].bones[1].scale = .Some(50.0)
+    s.rigs[0].bones[2].scale = .Some(50.0)
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert c.model.is_none() && c.notes[0].code == .OutOfRange && c.notes[0].path == "/rigs/0/bones/2/scale"
+}
