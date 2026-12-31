@@ -65,17 +65,35 @@ priv fn entry(id: str, version: u64, f: bmcli.library.Found, folder: str) -> Ent
     e
 }
 
+// The library, with what the disk refuses as a failure of the command.
+
+priv fn catalog_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { bmcli.Failure } {
+    bmcli.library.catalog(folder) catch { e => fail io("read the library", e) }
+}
+priv fn versions_in(folder: str, id: str) -> Vec<u64> needs { std.sys.Fs } fails { bmcli.Failure } {
+    bmcli.library.versions(folder, id) catch { e => fail io("read the library", e) }
+}
+priv fn version_in(folder: str, id: str, v: u64) -> bmcli.library.Found needs { std.sys.Fs } fails { bmcli.Failure } {
+    bmcli.library.read_version(folder, id, v) catch { e => fail io("read the library", e) }
+}
+priv fn find_in(folders: Vec<str>, r: bmcli.library.Ref) -> Option<bmcli.library.Found> needs { std.sys.Fs } fails { bmcli.Failure } {
+    bmcli.library.find(folders, r) catch { e => fail io("read the library", e) }
+}
+priv fn listing_in(dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { bmcli.Failure } {
+    bmcli.library.listing(dir) catch { e => fail io("read the library", e) }
+}
+
 /// The newest version of every item, from the first folder that has it.
-priv fn all(lib: Option<str>) -> Vec<Entry> needs { std.sys.Fs, std.sys.Env } {
+priv fn all(lib: Option<str>) -> Vec<Entry> needs { std.sys.Fs, std.sys.Env } fails { bmcli.Failure } {
     let out: Vec<Entry> = []
     let seen: Set<str> = Set.new()
     for d in bmcli.library.folders(lib, ".") {
-        for id in bmcli.library.catalog(d) {
+        for id in catalog_in(d)? {
             if !seen.insert(id.clone()) { continue }
-            let list = bmcli.library.versions(d, id)
+            let list = versions_in(d, id)?
             if list.is_empty() { continue }
             let v = list[list.len() - 1]
-            if bmcli.library.read_version(d, id, v) is .Some(f) { out.push(entry(id, v, f, d)) }
+            out.push(entry(id, v, version_in(d, id, v)?, d))
         }
     }
     for id in ["humanoid", "stick"] {
@@ -117,7 +135,7 @@ pub fn list(a: bmcli.LibList) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } f
     if !kinds.contains(want) {
         fail bmcli.failure(bmcli.USAGE, "usage", "there is no kind \"$want\"; use rig, motion, path, asset or pack")
     }
-    tell([e.clone() for e in all(a.lib) if want.is_empty() || e.kind == want], a.json, "nothing of that kind")?
+    tell([e.clone() for e in all(a.lib)? if want.is_empty() || e.kind == want], a.json, "nothing of that kind")?
 }
 
 pub fn search(a: bmcli.LibSearch) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
@@ -125,7 +143,7 @@ pub fn search(a: bmcli.LibSearch) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     // Those with every word in the id come first.
     let named: Vec<Entry> = []
     let rest: Vec<Entry> = []
-    for e in all(a.lib) {
+    for e in all(a.lib)? {
         let hay = std.text.ascii_lower_str("${e.id} ${std.json.encode(e.gives)} ${line(e)}")
         if words.all({ w => e.id.contains(w) }) { named.push(e.clone()) } else if words.all({ w => hay.contains(w) }) { rest.push(e.clone()) }
     }
@@ -204,14 +222,14 @@ priv fn missing(text: str) -> bmcli.Failure { bmcli.failure(bmcli.INVALID, "unkn
 pub fn show(a: bmcli.LibShow) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let r = wanted(a.id)?
     let folders = bmcli.library.folders(a.lib, ".")
-    let .Some(f) = bmcli.library.find(folders, r) else { fail missing(a.id) }
+    let .Some(f) = find_in(folders, r)? else { fail missing(a.id) }
     if a.full { return bmcli.command.say(f.text.trim())? }
     // The name ends in the version that was found.
     let version = (bmcli.library.parse_ref(f.name[4..].clone()) ?? r).version
     let v = std.json.Value.parse(f.text) ?? std.json.Value.Null
     let c = Card {
         item: entry(r.id, version, f, if version == 0 { "built in" } else { f.root }),
-        versions: if version == 0 { [] } else { bmcli.library.versions(f.root, r.id) }, rigs: [card(x) for x in members(v, "rigs")],
+        versions: if version == 0 { [] } else { versions_in(f.root, r.id)? }, rigs: [card(x) for x in members(v, "rigs")],
     }
     bmcli.command.say(std.json.encode(c))?
 }
@@ -323,8 +341,9 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
             fail bmcli.failure(bmcli.INVALID, "duplicate_id", "two things in ${a.file} are named \"${p.id}\"; keep the file as one item with --name")
         }
         let kind = bm.pack.kind(p.value)
-        let old = bmcli.library.versions(folder, p.id)
-        if a.name.is_none() && !old.is_empty() && bmcli.library.read_version(folder, p.id, old[old.len() - 1]) is .Some(f) {
+        let old = versions_in(folder, p.id)?
+        if a.name.is_none() && !old.is_empty() {
+            let f = version_in(folder, p.id, old[old.len() - 1])?
             let had = bm.pack.kind(std.json.Value.parse(f.text) ?? std.json.Value.Null)
             if had != kind { fail bmcli.failure(bmcli.INVALID, "duplicate_id", "\"${p.id}\" is a $kind here and a $had in the library; choose a name with --name") }
         }
@@ -350,9 +369,9 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fai
     for (id, kind, body, blobs) in ready {
         let total = body.len()
         for b in blobs { keep(folder, b)?; total += b.len() }
-        let old = bmcli.library.versions(folder, id)
+        let old = versions_in(folder, id)?
         let last = if old.is_empty() { 0 } else { old[old.len() - 1] }
-        if last > 0 && bmcli.library.read_version(folder, id, last) is .Some(f) && f.text == body {
+        if last > 0 && version_in(folder, id, last)?.text == body {
             out.push(Stored { id: id.clone(), version: last, kind: kind.clone(), bytes: total, new: false })
             continue
         }
@@ -403,7 +422,7 @@ priv fn keep(folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Fai
 pub fn remove(a: bmcli.LibRemove) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let r = wanted(a.id)?
     let folder = target(a.lib, a.global, ".")?
-    let gone = [v for v in bmcli.library.versions(folder, r.id) if r.version == 0 || v == r.version]
+    let gone = [v for v in versions_in(folder, r.id)? if r.version == 0 || v == r.version]
     if gone.is_empty() { fail bmcli.failure(bmcli.INVALID, "unknown_ref", "$folder has no \"${a.id}\"") }
     let lock = alone(folder)?
     defer std.sys.Fs.Lock.release(move lock)
@@ -416,7 +435,7 @@ pub fn remove(a: bmcli.LibRemove) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio
     let parts = r.id.split("/")
     while !parts.is_empty() {
         let up = bmcli.library.item_dir(folder, std.text.join(parts, "/"))
-        if (try std.sys.Fs.list(up)) is .Ok(rest) && !rest.is_empty() { break }
+        if !listing_in(up)?.is_empty() { break }
         std.sys.Fs.remove_tree(up) catch { e => fail io("remove $up", e) }
         parts.truncate(parts.len() - 1)
     }
@@ -435,13 +454,13 @@ priv struct Swept { ok: bool, removed: u64, bytes: u64 }
 pub fn sweep(a: bmcli.LibSweep) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let folder = target(a.lib, a.global, ".")?
     let (removed, bytes) = (0u64, 0u64)
-    if (try std.sys.Fs.exists(folder)) == .Ok(true) {
+    if std.sys.Fs.exists(folder) catch { e => fail io("read $folder", e) } {
         let lock = alone(folder)?
         defer std.sys.Fs.Lock.release(move lock)
         let named: Set<str> = Set.new()
-        for id in bmcli.library.catalog(folder) {
-            for v in bmcli.library.versions(folder, id) {
-                let text = if bmcli.library.read_version(folder, id, v) is .Some(f) { f.text.clone() } else { "" }
+        for id in catalog_in(folder)? {
+            for v in versions_in(folder, id)? {
+                let text = version_in(folder, id, v)?.text
                 // What an unreadable item names is not known, so nothing can go.
                 let pack = std.json.Value.parse(text) catch {
                     _ => fail bmcli.failure(bmcli.INVALID, "bad_json", "lib:$id@$v cannot be read, so nothing was removed; repair or remove it first")
@@ -450,7 +469,7 @@ pub fn sweep(a: bmcli.LibSweep) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
             }
         }
         let dir = std.path.join(folder, "blobs")
-        for e in std.sys.Fs.list(dir) ?? [] {
+        for e in listing_in(dir)? {
             if !(e.kind is .File) || !is_hash(e.name) || named.contains(e.name) { continue }
             let path = std.path.join(dir, e.name)
             let len: u64 = if (try std.sys.Fs.stat(path)) is .Ok(s) { s.len } else { 0 }
