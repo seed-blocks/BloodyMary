@@ -72,7 +72,7 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `freeze` stops the actor for `duration` ticks, with its keys and clips, and everything after it comes that much later. Write every other `start` as if there were no freeze.
 - Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
 - A stated `start` is never moved. One that comes before the action ahead of it in the list, when that has no `start` of its own, is refused with the tick it could have. After a `fall` the figure gets up by itself in the time there is. If that is less than about a second, the next action starts from the ground, and a warning says when the figure would have been up.
-- One actor can act for 60,000 ticks and a scene for 240,000. Actions that others cut off count too.
+- The acting budget is 60,000 ticks per actor and 240,000 per scene. Each pose generated for a gesture also counts as a tick. Long busy reaches and trembling use more of the budget than holding still. Actions that others cut off count too.
 - Let a trip end before something else takes the legs: another trip, a fall, a kick, sitting down. About one cut in a hundred still jolts a knee or slides a foot; `bm critique` finds it, and moving the cut by a tick or two helps. A jump goes over from a trip almost anywhere.
 
 Ticks from the start of each action to its moments, at 24 frames a second, without `duration`. A dash changes with its distance and a jump with its height.
