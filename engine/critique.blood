@@ -86,7 +86,7 @@ pub fn Report.faults(r: Report) -> u64 { r.count(.Fault) }
 
 pub fn Report.count(r: Report, level: Level) -> u64 {
     let n: u64 = 0
-    for f in r.findings { if f.level is .Fault { n += 1 } }
+    for f in r.findings { if f.level == level { n += 1 } }
     n
 }
 
@@ -333,6 +333,9 @@ priv struct Tick {
     zoom: f64
     scale: f64
     root: bm.num.Vec2
+    /// The box of what it shows, on the canvas and on the screen.
+    box: bm.camera.Box
+    on: bm.camera.Box
     hip: bm.num.Vec2
     /// How far along the support has carried the figure since the first tick.
     drift: f64
@@ -510,7 +513,7 @@ priv fn record(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) 
     k.ticks.push(Tick {
         visible, seen: visible && on.x1 > 0.0 && on.y1 > 0.0 && on.x0 < w && on.y0 < h, cut_head: head_out,
         cut_feet: feet_out, share: (on.y1 - on.y0) / h, size: bm.num.max(b.x1 - b.x0, b.y1 - b.y0), zoom,
-        scale: a.scale, screen: view, root: bm.num.vec2(a.world.e, a.world.f), hip, drift, lean,
+        scale: a.scale, screen: view, box: b, on, root: bm.num.vec2(a.world.e, a.world.f), hip, drift, lean,
         expression: a.expression, skins: a.skins, look,
     })
 
@@ -605,6 +608,11 @@ priv fn List.add(mut l: List, p: bm.eval.Prepared, actor: u64, part: str, about:
             message: message.clone(), hint: hint.clone(),
         },
     })
+}
+
+/// The same for the other files of this namespace.
+priv fn note(mut l: List, p: bm.eval.Prepared, actor: u64, part: str, about: str, m: Mark, message: str, hint: str) {
+    l.add(p, actor, part, about, m, message, hint)
 }
 
 /// Actors that share a rig and its motion, such as a crowd or the afterimages of one figure, share
@@ -861,6 +869,28 @@ priv fn swings(k: Track, g: Gait, i: u64, l: u64) -> bool {
     bm.num.abs(v.y - u.y) > bm.num.abs(v.x - u.x)
 }
 
+/// Whether the figure is on its way up or down through the air: its feet go up or down a line that no foot ever
+/// stood on. On a slope one foot rests while the other goes, and what glides along a floor stays level.
+priv fn aloft(k: Track, g: Gait, i: u64, fps: f64) -> bool {
+    let w = std.num.max((fps / 3.0).to_u64(), 3)
+    let (from, to) = (if i > w { i - w } else { 0 }, std.num.min(i + w, g.b - g.a - 1))
+    let (rise, run) = (0.0f64, 0.0f64)
+    for l in 0..g.legs {
+        let (u, v) = (k.feet[(g.a + from) * g.legs + l], k.feet[(g.a + to) * g.legs + l])
+        rise += bm.num.abs(bm.num.max(v.ankle.y, v.toe.y) - bm.num.max(u.ankle.y, u.toe.y)) / g.legs.to_f64()
+        run += bm.num.abs(v.ankle.x - u.ankle.x) / g.legs.to_f64()
+    }
+    if rise < 0.12 * g.size || rise < 0.15 * run { return false }
+    let still = 0.35 * bm.num.max(run, rise) / bm.num.max((to - from).to_f64(), 1.0)
+    let (on, seen) = (0u64, 0u64)
+    for t in std.num.max(from, 1)..to + 1 {
+        seen += 1
+        for l in 0..g.legs { if g.slip[t * g.legs + l] < still { on += 1; break } }
+    }
+    // While it climbs on foot, some foot rests most of the time.
+    on * 2 < seen
+}
+
 priv fn slides(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, jumped: Vec<bool>, fps: f64, mut out: List) {
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
     let n = g.b - g.a
@@ -869,7 +899,7 @@ priv fn slides(p: bm.eval.Prepared, index: u64, k: Track, g: Gait, jumped: Vec<b
         let from: u64 = 0
         let run: f64 = 0.0
         for i in 1..=n {
-            let on = i < n && {
+            let on = i < n && !aloft(k, g, i, fps) && {
                 let j = i * g.legs + l
                 g.down[j] && g.down[j - g.legs] && g.slip[j] > 0.25 * g.size / fps && k.ticks[g.a + i].seen && !g.stiff[i] && !swings(k, g, i, l) && !jumped[g.a + i]
                     && bm.num.abs(g.height[j] - g.height[j - g.legs]) <= 0.3 * g.size / fps
@@ -1627,6 +1657,7 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
     if end > start {
         let cut = cuts(m, views)
         let jumped: Vec<Vec<bool>> = [Vec.filled(end - start, false) for _ in m.actors]
+        let others = stirring(tracks, end - start)
         for o in m.order {
             let i = o.to_u64()
             if !wanted[i] { continue }
@@ -1638,7 +1669,12 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
                 pops(p, i, k, a, b, mut out, mut jumped)
                 overreach(p, i, k, a, b, mut out)
                 backwards(p, i, k, a, b, fps, mut out)
-                if !k.body.character { continue }
+                if !k.body.character {
+                    turns_over(p, i, k, a, b, mut out, jumped[i])
+                    stuck(p, i, k, a, b, others, fps, mut out)
+                    ran_down(p, i, k, a, b, others, fps, mut out)
+                    continue
+                }
                 frozen(p, i, k, a, b, mut out)
                 linear(p, i, k, a, b, fps, mut out)
                 // Someone who is carried stands on what carries them.
@@ -1653,6 +1689,7 @@ pub fn watch(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None)
                 gaits.push(move g)
             }
             unread(p, i, k, list, mut out)
+            cut_off(p, i, k, list, tracks, fps, mut out)
             if !k.body.character { continue }
             if only.is_none() || only is .Some(w) && w == i { cover_motion(mut coverage, p, i, k, list, gaits, jumped[i], out) }
             framing(p, i, k, start == 0 && end == m.duration.to_u64(), mut out)
