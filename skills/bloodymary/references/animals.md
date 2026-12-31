@@ -10,7 +10,7 @@ Contents: [Where to start](#where-to-start) · [Animal actions](#animal-actions)
 - **Arriving:** two or three moves in a row, fast to slow, then the posture: `gallop`, `trot` for the last 2 body lengths, `sit`. A gallop straight into `sit` brakes too hard.
 - **Which pace:** `walk` for calm, `trot` for busy, `gallop` for joy or danger, `stalk` for a hunter, `bound` for a small or snowy one.
 - **Looking at us:** dogs, cats, foxes and wolves take `"gaze": {"camera": true}` and `face`. Horses, birds and spiders have no face for that: `look` at a point, or a closer shot.
-- **Barks and howls are silent.** Bring a sound file as a `track` at `bark.start`, or tell the owner that it is missing.
+- **Barks and howls are silent.** Bring a sound file as a `track` at `bark.start`, or tell your user that it is missing.
 - **What wins:** big readable faces, small thefts and tricks that a child can follow, and a last picture that is held. Animals are where `bm` films won 7 of 8 votes.
 - Colours of dogs, cats, foxes, wolves and horses: `coat dark light muzzle ear inner paw`. A name that the animal does not have changes nothing and gives no note: look at a still.
 - Do not cut to a close shot during a gallop: half of the horse was out of the picture, and the judges called it a serious fault.

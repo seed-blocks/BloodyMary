@@ -25,7 +25,7 @@ Contents: [Where to start](#where-to-start) Â· [Animated text](#animated-text) Â
 | second line | 60 to 90 px | 60 to 80 px | 56 to 76 px |
 | the smallest | 36 px | 44 px | 40 px |
 
-The sizes are *taste*, tried in the recipes. The limits are measured: critique reports letters under 1.6% of the frame's height, a contrast under 3 to 1, and texts that stand shorter than **0.25 s plus 1 s for each 25 characters**, counted from when all letters are there. So 3 words need about 1 s, a line of 50 characters 2.25 s.
+The sizes are *our preference*, tried in the recipes. The limits are measured: critique reports letters under 1.6% of the frame's height, a contrast under 3 to 1, and texts that stand shorter than **0.25 s plus 1 s for each 25 characters**, counted from when all letters are there. So 3 words need about 1 s, a line of 50 characters 2.25 s.
 
 - `lib:poster` at size 230 is about 97 px wide for each letter, spaces counted; `lib:sans` at 120 about 72. Check with one still.
 - **In:** `by` `char` for up to 3 words, `word` for a sentence, `line` for a list. `each` 1 to 1.5 for letters, 3 for words, 8 to 10 for lines, `duration` 14, `expo`, `mask` true, `from` `y` about the size of the text.
@@ -35,7 +35,7 @@ The sizes are *taste*, tried in the recipes. The limits are measured: critique r
 
 ### A promo
 
-What hurts, the product doing its one thing, the name. The product is on screen, with its real words in it, for a third of the time or more. One picture carries the idea through the cut into the logo. Names are written as the owner writes them, capitals too. No word stands longer than 1.5 s without something moving. The name is held for 1.5 to 2 s.
+What hurts, the product doing its one thing, the name. The product is on screen, with its real words in it, for a third of the time or more. One picture carries the idea through the cut into the logo. Names are written as your user writes them, capitals too. No word stands longer than 1.5 s without something moving. The name is held for 1.5 to 2 s.
 
 ### A chart
 

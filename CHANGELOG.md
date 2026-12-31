@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **New licence, by Seed Blocks Pty Ltd:** MIT with one added condition. Using `bm` is free, and the films made with it are yours for any purpose. A commercial product built on `bm` needs a licence: hello@seedblocks.com.
+- **New licence, by Seed Blocks Pty Ltd:** a Modified MIT License. Making films with `bm` is free, for commercial purposes too. A commercial application built on `bm` needs a licence. `LICENSING.md` explains it with examples.
 - **Documentation** at bloodymary.dev/docs: guides by task, every recipe with its clip, every field, command, code and MCP tool, and each page also as Markdown. The skill has the same guides.
 - **People of `cast` look different:** larger heads, fuller trunks and limbs, calmer eyes. A seed gives the same clothes and hair as before, on the new body. The starter's trunk now bends at the waist, which it did not. Keep a copy of the `bm` that made a film.
 - `cast` takes an `age`: `child`, `teen`, `adult` or `old`, with its own proportions, face, posture and pace. New are the hair `plait`, the clothes `overcoat`, `apron` and `pyjamas`, and the extras `beanie`, `nightcap`, `big_beard`, `backpack` and `peg_leg`.

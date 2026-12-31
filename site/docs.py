@@ -846,6 +846,11 @@ def prove(folder, bm):
         own = {slug(h) for h in re.findall(r"(?m)^#+ (.+)$", text)}
         wrong += [f"{path.name}: dead anchor #{a}" for a in re.findall(r"\]\(#([^)]+)\)", text) if a not in own]
 
+    # the page on the licence is LICENSING.md to the letter, but for its links
+    plain = lambda t: re.sub(r"\]\([^)]*\)", "]", t)
+    if plain((ROOT / "LICENSING.md").read_text().split("\n", 1)[1]).strip() not in plain((REFS / "licence.md").read_text()):
+        wrong.append("licence.md is older than LICENSING.md: run tools/docs.py --book")
+
     # everything of the engine has a place, and every entry of the index leads there
     for e in index:
         if e["page"] not in sites or e["anchor"] and e["anchor"] not in sites[e["page"]][0]:

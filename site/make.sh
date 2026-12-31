@@ -31,6 +31,7 @@ python3 -B tools/docs.py --book
 python3 -B site/make.py
 python3 -B site/docs_test.py
 python3 -B site/docs.py "$BM"
+cp LICENSE "$to/LICENSE.txt"
 cp brand/favicon.svg brand/favicon.ico brand/wordmark.svg "$to/"
 cp brand/png/icon-180.png "$to/apple-touch-icon.png"
 cp brand/png/card-1200.png "$to/card.png"
