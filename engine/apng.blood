@@ -1,0 +1,156 @@
+/// Animated PNG: every frame whole, in RGBA with full alpha.
+namespace bm.apng
+
+/// Writes one file. The frame count leads the file, so it must be known at the start.
+pub struct Writer {
+    priv w: u32,
+    priv h: u32,
+    priv fps: u32,
+    priv frames: u32,
+    priv count: u32,
+    /// Shared by the `fcTL` and `fdAT` chunks.
+    priv sequence: u32,
+    priv out: Vec<u8>,
+    /// The rows of one frame, each after its filter type.
+    priv rows: Vec<u8>,
+    /// The row above the first.
+    priv blank: Vec<u8>,
+}
+
+pub fn Writer.new(w: u32, h: u32, fps: u32, frames: u32) -> Writer
+    requires w >= 1 && w <= 0x7fff_ffff && h >= 1 && h <= 0x7fff_ffff
+    requires fps >= 1 && fps <= 65535 && frames >= 1
+{
+    let out: Vec<u8> = Vec.new()
+    out.push_bytes(b"\x89PNG\x0d\x0a\x1a\x0a")
+    let header = open(mut out, b"IHDR")
+    out.push_u32_be(w)
+    out.push_u32_be(h)
+    // 8 bits, colour type 6, then the only compression, filter and interlace methods in use.
+    out.push_bytes([8, 6, 0, 0, 0])
+    close(mut out, header)
+    let control = open(mut out, b"acTL")
+    out.push_u32_be(frames)
+    // Zero plays repeat for ever.
+    out.push_u32_be(0)
+    close(mut out, control)
+    Writer { w, h, fps, frames, count: 0, sequence: 0, out, rows: Vec.new(), blank: Vec.filled(w.to_u64() * 4, 0u8) }
+}
+
+pub fn Writer.frame(mut writer: Writer, rgba: [u8])
+    requires rgba.len() == writer.w.to_u64() * writer.h.to_u64() * 4 && writer.count < writer.frames
+{
+    let control = open(mut writer.out, b"fcTL")
+    writer.out.push_u32_be(writer.sequence)
+    writer.out.push_u32_be(writer.w)
+    writer.out.push_u32_be(writer.h)
+    writer.out.push_u32_be(0)
+    writer.out.push_u32_be(0)
+    writer.out.push_u16_be(1)
+    writer.out.push_u16_be(writer.fps.to_u16())
+    // Leave the frame in place, and let the next replace every pixel of it.
+    writer.out.push_bytes([0, 0])
+    close(mut writer.out, control)
+    writer.sequence += 1
+
+    let stride = writer.w.to_u64() * 4
+    writer.rows.clear()
+    writer.rows.reserve(writer.h.to_u64() * (stride + 1))
+    for y in 0..writer.h.to_u64() {
+        let from = y * stride
+        let row = rgba[from..from + stride]
+        if y == 0 {
+            filter_row(row, writer.blank, mut writer.rows)
+        } else {
+            filter_row(row, rgba[from - stride..from], mut writer.rows)
+        }
+    }
+
+    // The first frame doubles as the still image that plain PNG readers show.
+    let data = if writer.count == 0 { open(mut writer.out, b"IDAT") } else { open(mut writer.out, b"fdAT") }
+    if writer.count > 0 {
+        writer.out.push_u32_be(writer.sequence)
+        writer.sequence += 1
+    }
+    let _ = std.compress.deflate.deflate_zlib_level_into(writer.rows, 6, mut writer.out)
+    close(mut writer.out, data)
+    writer.count += 1
+}
+
+pub fn Writer.finish(move writer: Writer) -> Vec<u8>
+    requires writer.count == writer.frames
+{
+    let end = open(mut writer.out, b"IEND")
+    close(mut writer.out, end)
+    writer.out
+}
+
+/// Starts a chunk and returns where its name lies. `close` fills in the length before it.
+priv fn open(mut out: Vec<u8>, name: [u8]) -> u64 {
+    out.push_u32_be(0)
+    let at = out.len()
+    out.push_bytes(name)
+    at
+}
+
+priv fn close(mut out: Vec<u8>, at: u64) {
+    out.put_u32_be(at - 4, (out.len() - at - 4).to_u32())
+    out.push_u32_be(std.hash.crc32(out[at..out.len()]))
+}
+
+/// PNG's predictor: whichever of left, up and up-left is nearest to `left + up - corner`.
+priv fn paeth(left: i32, up: i32, corner: i32) -> i32 {
+    let a = (up - corner).abs()
+    let b = (left - corner).abs()
+    let c = (left + up - 2 * corner).abs()
+    if a <= b && a <= c { left } else if b <= c { up } else { corner }
+}
+
+/// What a filter guesses for a byte from its three known neighbours.
+priv fn guess(kind: u8, left: i32, up: i32, corner: i32) -> i32 {
+    match kind {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => (left + up) / 2,
+        _ => paeth(left, up, corner),
+    }
+}
+
+/// The distance from 0 of a difference stored as one wrapped byte.
+priv fn cost(d: i32) -> u64 {
+    let b = d & 255
+    (if b < 128 { b } else { 256 - b }).to_u64()
+}
+
+/// Appends the row under the filter with the smallest sum of absolute differences.
+priv fn filter_row(row: [u8], above: [u8], mut out: Vec<u8>) {
+    let none: u64 = 0
+    let sub: u64 = 0
+    let up_only: u64 = 0
+    let average: u64 = 0
+    let predicted: u64 = 0
+    for i in 0..row.len() {
+        let x = row[i].to_i32()
+        let up = above[i].to_i32()
+        let left = if i < 4 { 0i32 } else { row[i - 4].to_i32() }
+        let corner = if i < 4 { 0i32 } else { above[i - 4].to_i32() }
+        none += cost(x)
+        sub += cost(x - left)
+        up_only += cost(x - up)
+        average += cost(x - (left + up) / 2)
+        predicted += cost(x - paeth(left, up, corner))
+    }
+    let kind: u8 = 0
+    let least = none
+    if sub < least { kind = 1; least = sub }
+    if up_only < least { kind = 2; least = up_only }
+    if average < least { kind = 3; least = average }
+    if predicted < least { kind = 4 }
+    out.push(kind)
+    for i in 0..row.len() {
+        let left = if i < 4 { 0i32 } else { row[i - 4].to_i32() }
+        let corner = if i < 4 { 0i32 } else { above[i - 4].to_i32() }
+        out.push(((row[i].to_i32() - guess(kind, left, above[i].to_i32(), corner)) & 255).to_u8())
+    }
+}

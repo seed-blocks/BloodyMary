@@ -1,0 +1,208 @@
+namespace bm.gif_tests
+
+fn palette_of(frames: [Vec<u8>]) -> bm.gif.Palette {
+    let c = bm.gif.Counter.new()
+    for f in frames { c.add(f) }
+    c.palette()
+}
+
+fn encode(w: u32, h: u32, fps: u32, frames: [Vec<u8>], dither: bool) -> Vec<u8> {
+    let out = bm.gif.Writer.new(w, h, fps, palette_of(frames), dither)
+    for f in frames { out.frame(f) }
+    out.finish()
+}
+
+/// What a player shows, one picture per frame, and each frame's time in milliseconds.
+fn decode(file: Vec<u8>) -> (Vec<Vec<u8>>, Vec<u32>) fails { image.Error } {
+    let r = image.gif_open(file, image.Caps.default())?
+    let frames: Vec<Vec<u8>> = Vec.new()
+    let times: Vec<u32> = Vec.new()
+    while image.gif_next(file, mut r)? is .Some(f) {
+        assert f.disposal == .Background
+        times.push(f.delay_ms)
+        frames.push(r.frame().pixels.clone())
+    }
+    assert r.loop_count() == .Some(0)
+    (frames, times)
+}
+
+/// Hidden pixels carry no colour in a GIF, so only their alpha is compared.
+fn same(got: [u8], want: [u8]) -> bool {
+    if got.len() != want.len() { return false }
+    let i: u64 = 0
+    while i < want.len() {
+        if want[i + 3] == 0 {
+            if got[i + 3] != 0 { return false }
+        } else if got[i..i + 4] != want[i..i + 4] {
+            return false
+        }
+        i += 4
+    }
+    true
+}
+
+fn all_same(got: [Vec<u8>], want: [Vec<u8>]) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..want.len() {
+        if !same(got[i], want[i]) { return false }
+    }
+    true
+}
+
+/// Noise over `colors` colours. The last of them is transparent if `holes`.
+fn noise(w: u64, h: u64, colors: u64, holes: bool, seed: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let s = seed
+    for _ in 0..w * h {
+        s = (s * 1103515245 + 12345) % 2147483648
+        let k = (s >> 8) % colors
+        if holes && k == colors - 1 {
+            out.push_bytes([0, 0, 0, 0])
+        } else {
+            out.push_bytes([k.to_u8(), ((k * 7) % 256).to_u8(), (255 - k).to_u8(), 255])
+        }
+    }
+    out
+}
+
+test "delays follow the running total" {
+    assert bm.gif.delay(0, 24) == 4 && bm.gif.delay(1, 24) == 4 && bm.gif.delay(2, 24) == 5
+    for n in 0u64..100 { assert bm.gif.delay(n, 50) == 2 }
+    for fps in 1u32..51 {
+        let total: u64 = 0
+        for n in 0..fps.to_u64() * 3 { total += bm.gif.delay(n, fps) }
+        assert total == 300
+    }
+    assert bm.gif.delay(0xffff_ffff_ffff_ffff, 24) >= 4
+}
+
+test "the file states its delays" {
+    let frames = [noise(2, 2, 4, false, 1), noise(2, 2, 4, false, 2), noise(2, 2, 4, false, 3)]
+    assert decode(encode(2, 2, 24, frames, false))?.1 == [40, 40, 50]
+    assert decode(encode(2, 2, 50, frames, false))?.1 == [20, 20, 20]
+}
+
+test "small and wide pictures come back" {
+    for pixel in [[9u8, 8, 7, 255], [0, 0, 0, 255], [0, 0, 0, 0]] {
+        let one = [pixel.to_vec()]
+        assert all_same(decode(encode(1, 1, 10, one, false))?.0, one)
+    }
+    let wide = [noise(300, 3, 17, true, 5), noise(300, 3, 17, true, 6)]
+    assert all_same(decode(encode(300, 3, 10, wide, false))?.0, wide)
+}
+
+test "255 colours with holes survive a full code table, dithered or not" {
+    let frames = [noise(320, 200, 256, true, 7), noise(320, 200, 256, true, 8)]
+    assert palette_of(frames).colors.len() == 255
+    assert all_same(decode(encode(320, 200, 25, frames, false))?.0, frames)
+    assert all_same(decode(encode(320, 200, 25, frames, true))?.0, frames)
+}
+
+test "every picture length ends cleanly" {
+    // Each length stops the code table at another size, and so covers every change of code width.
+    for n in 1u64..700 {
+        let frames = [noise(n, 1, 3, false, n)]
+        assert all_same(decode(encode(n.to_u32(), 1, 10, frames, false))?.0, frames)
+    }
+}
+
+test "partial alpha is cut at 128 and matted over white" {
+    let got = decode(encode(3, 1, 10, [[10, 20, 30, 127, 0, 100, 255, 128, 1, 2, 3, 255]], false))?.0
+    assert same(got[0], [0, 0, 0, 0, 127, 177, 255, 255, 1, 2, 3, 255])
+}
+
+/// The largest channel error between two opaque pictures.
+fn worst(a: [u8], b: [u8]) -> i32 {
+    let out: i32 = 0
+    for i in 0..a.len() { out = std.num.max(out, (a[i].to_i32() - b[i].to_i32()).abs()) }
+    out
+}
+
+fn gradient(w: u64, h: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        for x in 0..w { out.push_bytes([(x * 255 / (w - 1)).to_u8(), (y * 255 / (h - 1)).to_u8(), 128, 255]) }
+    }
+    out
+}
+
+test "a gradient is reduced with a small error" {
+    let frames = [gradient(128, 128)]
+    assert palette_of(frames).colors.len() == 255
+    assert worst(decode(encode(128, 128, 10, frames, false))?.0[0], frames[0]) <= 16
+}
+
+test "the histogram takes over past 65,536 colours" {
+    let c = bm.gif.Counter.new()
+    c.add(gradient(256, 256))
+    assert c.bins.len() == 0
+    c.add([1, 2, 3, 255])
+    assert c.bins.len() == 32768
+    let total: u64 = 0
+    for b in c.bins { total += b.count }
+    assert total == 65537
+    let p = c.palette()
+    assert p.colors.len() == 255
+    let w = bm.gif.Writer.new(256, 256, 10, p, false)
+    w.frame(gradient(256, 256))
+    assert worst(decode(w.finish())?.0[0], gradient(256, 256)) <= 20
+}
+
+test "dither keeps the mean and skips holes" {
+    // Grey 100 between black and white, with a transparent last column.
+    let picture: Vec<u8> = Vec.new()
+    for _ in 0u64..64 {
+        for _ in 0u64..64 { picture.push_bytes([100, 100, 100, 255]) }
+        picture.push_bytes([100, 100, 100, 0])
+    }
+    let c = bm.gif.Counter.new()
+    c.add([0, 0, 0, 255, 255, 255, 255, 255])
+    let w = bm.gif.Writer.new(65, 64, 10, c.palette(), true)
+    w.frame(picture)
+    w.frame(picture)
+    let got = decode(w.finish())?.0
+    // No error may leak from one frame into the next.
+    assert got[0] == got[1]
+    let sum: u64 = 0
+    for y in 0u64..64 {
+        for x in 0u64..64 { sum += got[0][(y * 65 + x) * 4].to_u64() }
+        assert got[0][(y * 65 + 64) * 4 + 3] == 0
+    }
+    let mean = sum / 4096
+    assert mean >= 95 && mean <= 105
+}
+
+test "the nearest entry is found, the lowest on a tie" {
+    verify.property(seed: 3, trials: 100) { mut t =>
+        let c = bm.gif.Counter.new()
+        for _ in 0..1 + t.pick(40) { c.add([t.draw<u8>(), t.draw<u8>(), t.draw<u8>(), 255]) }
+        let p = c.palette()
+        let pixel = [t.draw<u8>(), t.draw<u8>(), t.draw<u8>(), 255u8]
+        let best: u32 = 0
+        let least: i32 = 1000000
+        for color in p.colors {
+            let dr = (color >> 16).to_i32() - pixel[0].to_i32()
+            let dg = ((color >> 8) & 255).to_i32() - pixel[1].to_i32()
+            let db = (color & 255).to_i32() - pixel[2].to_i32()
+            let d = dr * dr + dg * dg + db * db
+            if d < least { least = d; best = color }
+        }
+        let w = bm.gif.Writer.new(1, 1, 10, p, false)
+        w.frame(pixel)
+        let got = decode(w.finish()) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return false }
+        got.0[0][0..3] == [(best >> 16).to_u8(), ((best >> 8) & 255).to_u8(), (best & 255).to_u8()]
+    }
+}
+
+test "random clips come back" {
+    verify.property(seed: 1, trials: 200) { mut t =>
+        let w = 1 + t.pick(20)
+        let h = 1 + t.pick(12)
+        let colors = 1 + t.pick(255)
+        let frames: Vec<Vec<u8>> = Vec.new()
+        for _ in 0..1 + t.pick(3) { frames.push(noise(w, h, colors, t.pick(2) == 1, t.pick(100000))) }
+        let file = encode(w.to_u32(), h.to_u32(), 1 + t.pick(50).to_u32(), frames, t.pick(2) == 1)
+        let got = decode(file) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => return false }
+        all_same(got.0, frames)
+    }
+}

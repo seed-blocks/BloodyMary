@@ -1,0 +1,153 @@
+namespace bm.apng_tests
+
+struct Chunk { name: str, data: Vec<u8> }
+
+/// The chunks of a file, after checking its signature, lengths and checksums.
+fn chunks(file: [u8]) -> Vec<Chunk> {
+    assert file[0..8] == b"\x89PNG\x0d\x0a\x1a\x0a"
+    let out: Vec<Chunk> = Vec.new()
+    let at: u64 = 8
+    while at < file.len() {
+        let n = u32_at(file, at).to_u64()
+        assert u32_at(file, at + 8 + n) == std.hash.crc32(file[at + 4..at + 8 + n])
+        out.push(Chunk { name: std.text.from_utf8_lossy(file[at + 4..at + 8]), data: file[at + 8..at + 8 + n].to_vec() })
+        at += 12 + n
+    }
+    out
+}
+
+fn u32_at(d: [u8], at: u64) -> u32 {
+    (d[at].to_u32() << 24) | (d[at + 1].to_u32() << 16) | (d[at + 2].to_u32() << 8) | d[at + 3].to_u32()
+}
+
+/// Undoes the row filters, straight from the PNG specification.
+fn unfilter(rows: [u8], w: u64, h: u64) -> Vec<u8> {
+    let stride = w * 4
+    assert rows.len() == h * (stride + 1)
+    let out: Vec<u8> = Vec.with_capacity(h * stride)
+    for y in 0..h {
+        let kind = rows[y * (stride + 1)]
+        for i in 0..stride {
+            let a = if i < 4 { 0i32 } else { out[y * stride + i - 4].to_i32() }
+            let b = if y == 0 { 0i32 } else { out[(y - 1) * stride + i].to_i32() }
+            let c = if y == 0 || i < 4 { 0i32 } else { out[(y - 1) * stride + i - 4].to_i32() }
+            let p = a + b - c
+            let pa = (p - a).abs()
+            let pb = (p - b).abs()
+            let pc = (p - c).abs()
+            let add = match kind {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                4 => if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c },
+                _ => { assert false; 0i32 }
+            }
+            out.push(((rows[y * (stride + 1) + 1 + i].to_i32() + add) & 255).to_u8())
+        }
+    }
+    out
+}
+
+fn encode(w: u32, h: u32, fps: u32, frames: [Vec<u8>]) -> Vec<u8> {
+    let out = bm.apng.Writer.new(w, h, fps, frames.len().to_u32())
+    for f in frames { out.frame(f) }
+    out.finish()
+}
+
+fn inflate(z: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } {
+    std.compress.deflate.inflate_zlib(z, std.compress.deflate.Options.default())?
+}
+
+/// Reads the whole file by hand and compares every field and pixel.
+fn holds(file: [u8], w: u32, h: u32, fps: u32, frames: [Vec<u8>]) -> bool fails { std.compress.deflate.Error } {
+    let all = chunks(file)
+    assert all.len() == 3 + 2 * frames.len()
+    assert all[0].name == "IHDR" && all[1].name == "acTL" && all[all.len() - 1].name == "IEND"
+    assert u32_at(all[0].data, 0) == w && u32_at(all[0].data, 4) == h
+    assert all[0].data[8..13] == [8, 6, 0, 0, 0]
+    assert all[1].data.len() == 8 && all[all.len() - 1].data.len() == 0
+    assert u32_at(all[1].data, 0).to_u64() == frames.len() && u32_at(all[1].data, 4) == 0
+    let sequence: u32 = 0
+    for i in 0..frames.len() {
+        let control = all[2 + i * 2].data.clone()
+        assert all[2 + i * 2].name == "fcTL" && control.len() == 26
+        assert u32_at(control, 0) == sequence
+        sequence += 1
+        assert u32_at(control, 4) == w && u32_at(control, 8) == h
+        assert u32_at(control, 12) == 0 && u32_at(control, 16) == 0
+        assert u32_at(control, 20) == (1u32 << 16) | fps
+        assert control[24] == 0 && control[25] == 0
+        let data = all[3 + i * 2].data.clone()
+        let from: u64 = 0
+        if i == 0 {
+            assert all[3].name == "IDAT"
+        } else {
+            assert all[3 + i * 2].name == "fdAT" && u32_at(data, 0) == sequence
+            sequence += 1
+            from = 4
+        }
+        if unfilter(inflate(data[from..data.len()])?, w.to_u64(), h.to_u64()) != frames[i] { return false }
+    }
+    true
+}
+
+/// Smooth colour with varied alpha, so that different rows want different filters.
+fn picture(w: u64, h: u64, shift: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            out.push_bytes([((x * 3 + shift) % 256).to_u8(), ((y * 5) % 256).to_u8(), ((x * y + shift) % 256).to_u8(), ((x + y) % 256).to_u8()])
+        }
+    }
+    out
+}
+
+test "every frame, field and checksum is right" {
+    let frames = [picture(300, 40, 0), picture(300, 40, 9), picture(300, 40, 18)]
+    let file = encode(300, 40, 24, frames)
+    assert holds(file, 300, 40, 24, frames)?
+    let first = image.decode(file, image.Caps.default())?
+    assert first.w == 300 && first.h == 40 && first.pixels == frames[0]
+}
+
+test "opaque frames and single pixels stay RGBA" {
+    for pixel in [[1u8, 2, 3, 255], [0, 0, 0, 0], [255, 255, 255, 1]] {
+        let one = [pixel.to_vec()]
+        let file = encode(1, 1, 240, one)
+        assert holds(file, 1, 1, 240, one)?
+        assert image.decode(file, image.Caps.default())?.pixels == one[0]
+    }
+}
+
+test "each row takes the cheapest filter" {
+    // Row 0 is flat (left predicts it), row 1 repeats row 0, row 2 is black.
+    let rows: Vec<u8> = Vec.new()
+    for _ in 0u64..16 { rows.push(100) }
+    for _ in 0u64..16 { rows.push(100) }
+    for _ in 0u64..16 { rows.push(0) }
+    let all = chunks(encode(4, 3, 10, [rows]))
+    let packed = inflate(all[3].data)?
+    assert packed[0] == 1 && packed[17] == 2 && packed[34] == 0
+}
+
+test "random clips come back" {
+    verify.property(seed: 1, trials: 200) { mut t =>
+        let w = 1 + t.pick(12)
+        let h = 1 + t.pick(8)
+        let fps = 1 + t.pick(240).to_u32()
+        // Few distinct values give long runs, many give noise.
+        let values = 1 + t.pick(256)
+        let frames: Vec<Vec<u8>> = Vec.new()
+        for _ in 0..1 + t.pick(4) {
+            let f: Vec<u8> = Vec.new()
+            for _ in 0..w * h * 4 { f.push(t.pick(values).to_u8()) }
+            frames.push(f)
+        }
+        holds(encode(w.to_u32(), h.to_u32(), fps, frames), w.to_u32(), h.to_u32(), fps, frames) catch {
+            std.compress.deflate.Error.Malformed | std.compress.deflate.Error.Truncated => false,
+            std.compress.deflate.Error.OutputTooLarge | std.compress.deflate.Error.ChecksumMismatch => false,
+            std.compress.deflate.Error.BlockLimit | std.compress.deflate.Error.UnsupportedDictionary => false,
+        }
+    }
+}
