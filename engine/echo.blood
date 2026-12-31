@@ -1,0 +1,58 @@
+/// Echoes: the earlier poses of an actor below itself. A pose follows from its tick, so nothing is kept.
+namespace bm.draw
+
+/// The actor that effect `index` echoes in this frame.
+priv fn echoing(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> Option<u64> {
+    let e = p.model.effects[index]
+    if frame.echo || e.echo is .None || e.target.actor < 0 || !running(e, frame.tick) { return .None }
+    let a = e.target.actor.to_u64()
+    if !frame.actors[a].visible || !(frame.actors[a].opacity > 0.0) { return .None }
+    .Some(a)
+}
+
+/// Whether `actor` is `holder`, or is attached to it through any number of others.
+priv fn hangs_on(m: bm.model.Model, actor: u64, holder: u64) -> bool {
+    let i = actor
+    while i != holder {
+        let .Some(a) = m.actors[i].attach else { return false }
+        i = a.actor.to_u64()
+    }
+    true
+}
+
+/// Draws the copies of one effect, the oldest first. `inside` is as for `draw_actor`.
+priv fn echo(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
+) {
+    let m = p.model
+    let e = m.effects[index]
+    let .Some(k) = e.echo else { return }
+    let actor = e.target.actor.to_u32()
+    let past = bm.eval.Frame { tick: 0.0, view: frame.view, calm: frame.calm, actors: [], echo: true }
+    let members: Vec<u32> = []
+    for back in 0..k.copies {
+        let n = (k.copies - back).to_f64()
+        let tick = frame.tick - n * k.every
+        // The trail grows from the start of the effect, so it never shows what was before a cut.
+        if tick < e.start { continue }
+        past.tick = tick
+        bm.eval.family(p, actor, tick, mut past.actors, mut members)
+        let cast: Vec<u32> = [i for i in members if past.actors[i.to_u64()].visible && !(i != actor && tucked(p, past, i.to_u64()))]
+        if cast.is_empty() { continue }
+        let seen = past.actors
+        cast.sort_by { a, b =>
+            let (x, y) = (seen[a.to_u64()].z, seen[b.to_u64()].z)
+            let (l, o) = (m.actors[a.to_u64()].layer, m.actors[b.to_u64()].layer)
+            if l != o { l.cmp(o) } else if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+        }
+        let group = plain_group()
+        group.opacity = if k.fade { k.opacity * (1.0 - (n - 1.0) / k.copies.to_f64()) } else { 0.0 + k.opacity }
+        if k.tint & 255 != 0 {
+            let mix = bm.num.Unit.check((k.tint & 255).to_f64() / 255.0) ?? 1.0
+            group.filters.push(.Tint { color: k.tint | 255, mix, blend: .Normal })
+        }
+        out.push(.Push(move group))
+        for c in cast { draw_tucked(p, past, c.to_u64(), inside, screen, mut out) }
+        out.push(.Pop)
+    }
+}
