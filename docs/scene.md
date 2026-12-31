@@ -619,7 +619,7 @@ How often it is right was measured with faults planted in scenes that were not u
 | `off_sync` | 5/20 | 20/20 | 20/20 | 0/80 |
 | `unheard` | 20/20 | 20/20 | 20/20 | 0/80 |
 
-These scenes come from the authors of the checks and are simple, so expect less in a crowded film. The rest is not caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker of sparks and bolts; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
+These scenes come from the authors of the checks and are simple, so expect less in a crowded film. The rest is not caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
 
 ## Rendering
 

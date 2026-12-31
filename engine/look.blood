@@ -49,8 +49,9 @@ priv struct State {
     box: bm.camera.Box
 }
 
+/// `dust` marks the blocks that sparks, bolts, puffs or a beam lie on, and is empty when none do.
 /// `tips` holds the start and tip of every bone on the screen, one actor after the other.
-priv struct Shot { pixels: Vec<u8>, view: bm.camera.View, states: Vec<State>, tips: Vec<bm.num.Vec2>, busy: bool }
+priv struct Shot { pixels: Vec<u8>, view: bm.camera.View, states: Vec<State>, tips: Vec<bm.num.Vec2>, dust: Vec<bool> }
 
 /// Something that came and went. The box is in blocks.
 priv struct Event { a: u64, b: u64, share: f64, times: u64, x0: u64, y0: u64, x1: u64, y1: u64, who: i32, what: str }
@@ -73,24 +74,51 @@ pub struct Film {
     /// How much of the picture each tick changed, from 0 to 1, for finding fast moments.
     pub change: Vec<f64>
     busy: u64
+    /// Whole frames' worth of blocks under them.
+    hidden: f64
 }
 
 /// `ground` is the picture of the background alone at the same size.
 pub fn Film.new(w: u32, h: u32, from: u64, move ground: Vec<u8>) -> Film {
-    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0 }
+    Film { w, h, from, ticks: 0, ground, last: [], events: [], blank: [], still: [], change: [], busy: 0, hidden: 0.0 }
 }
 
 priv fn grow(mut list: Vec<Run>, t: u64) {
     if !list.is_empty() && list[list.len() - 1].to == t { list[list.len() - 1].to = t + 1 } else { list.push(Run { from: t, to: t + 1 }) }
 }
 
-/// Whether an effect that makes its own flicker runs at `t`: sparks, bolts, beams.
-priv fn sparkles(m: bm.model.Model, t: f64) -> bool {
-    for e in m.effects {
-        if t < e.start || t > e.start + e.duration + 48.0 { continue }
-        if e.beam.is_some() || (!e.emitters.is_empty() && e.liquid.is_none()) { return true }
+/// The blocks that effects lie on which flicker by themselves: sparks, bolts, puffs, beams.
+priv fn Film.dusty(f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<bool> {
+    let m = p.model
+    let (bw, bh) = ((f.w.to_u64() + BLOCK - 1) / BLOCK, (f.h.to_u64() + BLOCK - 1) / BLOCK)
+    let k = f.w.to_f64() / m.width.to_f64() / BLOCK.to_f64()
+    let out: Vec<bool> = []
+    let items: Vec<bm.draw.Item> = []
+    for e in 0..m.effects.len() {
+        let fx = m.effects[e]
+        if fx.liquid.is_some() || (fx.beam.is_none() && fx.emitters.is_empty()) { continue }
+        items.clear()
+        bm.fx.draw(p, frame.tick, e, bm.eval.layer_transform(p, frame, fx.layer), mut items)
+        for it in items {
+            let (box, tf, edge) = match it {
+                .Fill { path, tf, .. } => (svg.path_bbox(path), tf, 0.0f64),
+                .Stroke { path, tf, style, .. } => (svg.path_bbox(path), tf, style.width),
+                _ => continue,
+            }
+            if !box.valid { continue }
+            let on = bm.camera.Box.empty()
+            for (x, y) in [(box.min_x - edge, box.min_y - edge), (box.max_x + edge, box.min_y - edge), (box.max_x + edge, box.max_y + edge), (box.min_x - edge, box.max_y + edge)] {
+                let q = tf.apply(x, y)
+                on = on.add(q.x * k, q.y * k, 0.0)
+            }
+            if on.x1 < 0.0 || on.y1 < 0.0 || on.x0 >= bw.to_f64() || on.y0 >= bh.to_f64() { continue }
+            if out.is_empty() { out = Vec.filled(bw * bh, false) }
+            for y in bm.num.max(on.y0, 0.0).to_u64()..std.num.min(on.y1.to_u64() + 1, bh) {
+                for x in bm.num.max(on.x0, 0.0).to_u64()..std.num.min(on.x1.to_u64() + 1, bw) { out[y * bw + x] = true }
+            }
+        }
     }
-    false
+    out
 }
 
 /// Takes the next tick: its evaluated frame and its pixels, straight RGBA. The two must belong together.
@@ -125,8 +153,13 @@ pub fn Film.add(mut f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame, pixels: 
         }
         states.push(State { on: a.visible && a.opacity > 0.02, opacity: a.opacity, tint: a.tint, z: a.z, art, lively, box })
     }
-    let busy = sparkles(m, frame.tick)
-    if busy { f.busy += 1 }
+    let dust = f.dusty(p, frame)
+    if !dust.is_empty() {
+        let under: u64 = 0
+        for b in dust { if b { under += 1 } }
+        f.busy += 1
+        f.hidden += under.to_f64() / dust.len().to_f64()
+    }
     let n = f.w.to_u64() * f.h.to_u64()
 
     // One colour over the whole frame.
@@ -157,7 +190,7 @@ pub fn Film.add(mut f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame, pixels: 
         f.change.push(moved.to_f64() / n.to_f64())
         if !any { grow(mut f.still, t) }
     }
-    f.last.push(Shot { pixels: pixels.clone(), view: frame.view, states, tips, busy })
+    f.last.push(Shot { pixels: pixels.clone(), view: frame.view, states, tips, dust })
     if f.last.len() > 5 { let _ = std.Vec.try_remove(mut f.last, 0) }
     f.ticks += 1
     // The frame that differs for one to three ticks, between two that are the same.
@@ -168,9 +201,6 @@ pub fn Film.add(mut f: Film, p: bm.eval.Prepared, frame: bm.eval.Frame, pixels: 
 priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
     let z = f.last.len() - 1
     let y = z - k - 1
-    // Sparks come and go by themselves, so while they fly only a change of an actor itself counts.
-    let sparks = false
-    for i in y..=z { if f.last[i].busy { sparks = true } }
     let (u, v) = (f.last[y].view, f.last[z].view)
     for i in y + 1..z {
         let q = f.last[i].view
@@ -228,6 +258,13 @@ priv fn Film.returns(mut f: Film, m: bm.model.Model, t: u64, k: u64) {
             for r in (if x0 > mx { x0 - mx } else { 0 })..std.num.min(x1 + mx + 1, bw) { gone += other[q * bw + r].to_u64() }
         }
         let (who, what, explained) = f.blame(m, y, z, x0, y0, x1, y1)
+        // Sparks come and go by themselves, so under them only a change of an actor itself counts.
+        let sparks = false
+        for q in y0..=y1 {
+            for g in x0..=x1 {
+                for i in y..=z { if flick[q * bw + g] >= 8 && !f.last[i].dust.is_empty() && f.last[i].dust[q * bw + g] { sparks = true } }
+            }
+        }
         // An actor that was switched off and on is no passer-by, however fast it goes.
         if who < 0 && (explained || sparks || gone * 3 > area) { continue }
         f.note(Event { a: t - k, b: t, share: area.to_f64() / (w * h).to_f64(), times: 1, x0, y0, x1: x1 + 1, y1: y1 + 1, who, what })
@@ -306,9 +343,9 @@ pub fn Film.judge(f: Film, p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding
     let m = p.model
     let fps = m.fps.to_f64()
     let k = m.width.to_f64() / f.w.to_f64() * BLOCK.to_f64()
-    cover.count(code(.Flicker), f.ticks - f.busy, f.ticks)
+    cover.count(code(.Flicker), f.ticks - std.num.min(f.hidden.ceil().to_u64(), f.ticks), f.ticks)
     cover.count(code(.Blank), f.ticks, f.ticks)
-    if f.busy > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.busy} of these ticks sparks, bolts or a beam run, which flicker by themselves, so only actors that go off and on were judged: look at the strips" }) }
+    if f.busy > 0 { cover.skip(bm.critique.Skip { check: code(.Flicker), actor: "", from: f.from, to: f.from + f.ticks, why: "on ${f.busy} of these ticks sparks, puffs, bolts or a beam cover ${short(100.0 * f.hidden / f.busy.to_f64())}% of the picture, and flicker by themselves; there only actors that go off and on were judged" }) }
     for e in f.events {
         let whole = e.share > 0.5
         let name = if e.who >= 0 { m.actors[e.who.to_u64()].id.clone() } else { "" }
