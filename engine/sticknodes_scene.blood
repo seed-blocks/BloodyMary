@@ -1,0 +1,749 @@
+/// Stick Nodes projects as scenes (`docs/spec/codecs.md` 8). Every figure and sprite is a rig, and
+/// everything on a frame is an actor. A thing that changes what it hangs from is a new actor there,
+/// because an attachment has no keys.
+namespace bm.sticknodes
+
+pub const WIDTH: f64 = 1920.0
+pub const HEIGHT: f64 = 1080.0
+/// What a sprite's bone is long at rest. Only its stretch means something: it is the width over the height.
+const SPRITE_BONE: f64 = 100.0
+const MAX_ASPECT: f64 = 10.0
+
+/// The notes of one import, each kind of loss once.
+priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
+
+priv fn Losses.drop(mut l: Losses, path: str, message: str) {
+    if !l.seen.insert(message.clone()) { return }
+    l.notes.push(dropped(path, message))
+}
+
+pub fn dropped(path: str, message: str) -> bm.check.Note {
+    bm.check.Note { level: .Warning, code: .Dropped, path: path.clone(), message: message.clone(), hint: "" }
+}
+
+/// Hands out ids that no one else has.
+priv struct Ids { used: Map<str, u32> }
+
+priv fn Ids.make(mut s: Ids, name: str, fallback: str) -> str {
+    let base = if name.is_empty() { fallback.clone() } else { name.clone() }
+    let n: u32 = s.used.lookup(base) ?? 0
+    let id = base.clone()
+    while s.used.contains(id) {
+        n += 1
+        id = "$base ${n + 1}"
+    }
+    s.used.insert(base, n)
+    s.used.insert(id.clone(), 0)
+    id
+}
+
+// ---- values in range ----
+
+priv fn coord(x: f64) -> f64 { bm.num.clamp(x, -1000000.0, 1000000.0) }
+
+/// Our angles turn the other way round.
+priv fn turned(x: f64) -> f64 {
+    if x > 100000.0 || x < -100000.0 { return 360.0 * (x / 360.0).floor() - x }
+    0.0 - x
+}
+
+priv fn hex(rgba: u32) -> str {
+    let digits = "0123456789abcdef"
+    let s = "#"
+    for i in 0u32..6 { s.push_byte(digits.byte(((rgba >> (28 - i * 4)) & 15).to_u64())) }
+    s
+}
+
+priv fn alpha(rgba: u32) -> f64 { (rgba & 255).to_f64() / 255.0 }
+
+/// Three decimals are finer than anything drawn, and keep path data free of exponents.
+priv fn dec(x: f64) -> str { std.text.show((x * 1000.0).round() / 1000.0) }
+
+// ---- what a thing looks like on a frame ----
+
+@derive(Copy, std.Eq)
+priv struct BoneLook { angle: f64 = 0.0, length: f64 = 0.0, x: f64 = 0.0, y: f64 = 0.0 }
+
+@derive(Copy, std.Eq)
+priv struct SlotLook { width: f64 = 1.0, color: u32 = 255 }
+
+priv struct Look {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    rotation: f64 = 0.0
+    scale: f64 = 1.0
+    opacity: f64 = 1.0
+    flip_x: bool = false
+    flip_y: bool = false
+    z: f64 = 0.0
+    /// The sprite of a group, or -1.
+    member: i32 = -1
+    bones: Vec<BoneLook> = []
+    slots: Vec<SlotLook> = []
+}
+
+/// Which parts of a look differ from another one.
+priv struct Diff { top: u32, bones: Vec<u32>, slots: Vec<u32> }
+
+priv fn bit(differs: bool, i: u32) -> u32 { if differs { 1u32 << i } else { 0 } }
+
+priv fn Diff.add(mut d: Diff, a: Look, b: Look) {
+    d.top = d.top | bit(a.x != b.x, 0) | bit(a.y != b.y, 1) | bit(a.rotation != b.rotation, 2) |
+        bit(a.scale != b.scale, 3) | bit(a.opacity != b.opacity, 4) | bit(a.flip_x != b.flip_x, 5) |
+        bit(a.flip_y != b.flip_y, 6) | bit(a.z != b.z, 7) | bit(a.member != b.member, 8)
+    for i in 0..d.bones.len() {
+        let (p, q) = (a.bones[i], b.bones[i])
+        d.bones[i] = d.bones[i] | bit(p.angle != q.angle, 0) | bit(p.length != q.length, 1) | bit(p.x != q.x, 2) |
+            bit(p.y != q.y, 3)
+    }
+    for i in 0..d.slots.len() {
+        let (p, q) = (a.slots[i], b.slots[i])
+        d.slots[i] = d.slots[i] | bit(p.width != q.width, 0) | bit((p.color >> 8) != (q.color >> 8), 1) |
+            bit((p.color & 255) != (q.color & 255), 2)
+    }
+}
+
+priv fn want<T>(on: u32, i: u32, move x: T) -> Option<T> { if (on >> i) & 1 == 1 { .Some(x) } else { .None } }
+
+// ---- rigs ----
+
+/// A slot of a figure: node `node`, or polyfill `fill` when that is not -1.
+@derive(Copy)
+priv struct Entry { node: u32, fill: i32 }
+
+/// The largest length and thickness a node has on any frame, and the pose it has first.
+@derive(Copy)
+priv struct Fit { seen: bool, low: f64, high: f64, width: f64, first: Pose, color: u32, fill: u32 }
+
+priv struct Plan {
+    rig: str
+    /// Nodes past this one do not fit in a rig.
+    keep: u64
+    /// Node indexes by node ID.
+    index: Map<i32, u32>
+    entries: Vec<Entry>
+    fits: Vec<Fit>
+    rest: Look
+}
+
+priv fn reach(p: Pose) -> f64 { bm.num.clamp(if p.use_scale { p.length * p.scale } else { p.length }, 0.0, 100000.0) }
+priv fn thick(p: Pose) -> f64 { bm.num.clamp(p.thickness.to_f64(), 0.0, 100000.0) }
+priv fn shade(p: Pose, body: u32) -> u32 { if p.use_color { p.color } else { body } }
+priv fn filled(p: Pose, body: u32) -> u32 { if p.use_fill { p.fill } else { shade(p, body) } }
+
+/// The poses that a figure's own definition gives.
+pub fn rest_poses(f: Figure) -> Vec<Pose> {
+    let out: Vec<Pose> = [Pose {
+        use_color: n.use_color, hollow: n.hollow, use_scale: n.use_scale, scale: n.scale, length: n.length,
+        thickness: n.thickness, angle: n.angle, color: n.color,
+    } for n in f.nodes]
+    for p in f.polyfills {
+        if !p.use_color { continue }
+        for i in 0..f.nodes.len() {
+            if f.nodes[i].id == p.anchor {
+                out[i].use_fill = true
+                out[i].fill = p.color
+            }
+        }
+    }
+    out
+}
+
+priv fn fit(mut fits: Vec<Fit>, poses: Vec<Pose>, body: u32) {
+    for i in 0..std.num.min(fits.len(), poses.len()) {
+        let p = poses[i]
+        let (l, w) = (reach(p), thick(p))
+        if !fits[i].seen {
+            fits[i] = Fit { seen: true, low: l, high: l, width: w, first: p, color: shade(p, body), fill: filled(p, body) }
+            continue
+        }
+        fits[i].low = bm.num.min(fits[i].low, l)
+        fits[i].high = bm.num.max(fits[i].high, l)
+        fits[i].width = bm.num.max(fits[i].width, w)
+    }
+}
+
+priv fn bone_id(id: i32) -> str { "n$id" }
+
+/// The art of a node whose bone is `l` long.
+priv fn art(n: Node, f: Fit, mut lost: Losses, at: str) -> bm.spec.Attachment {
+    let color = hex(f.color)
+    let (l, w) = (f.high, f.width)
+    if n.outline { lost.drop(at, "node outlines are not drawn") }
+    if n.gradient { lost.drop(at, "node gradients are drawn in their first colour") }
+    if n.curve != 0 { lost.drop(at, "curved nodes are drawn straight, because the curve's unit is not known") }
+    if n.linked { lost.drop(at, "connector nodes move as plain nodes") }
+    if n.half_arc { lost.drop(at, "half circles are drawn whole") }
+    let r = w / 2.0
+    let d = match n.kind {
+        0 => return .Capsule { width: w, color, cap: .Round },
+        1 => return .Capsule { width: w, color, cap: .Butt },
+        2 => return .Disc { mode: if f.first.hollow { .Ring } else { .White }, width: w, color },
+        4 => return .Disc { mode: .Fill, width: w, color },
+        3 => {
+            if n.right != 0 { lost.drop(at, "right triangles are drawn as even ones") }
+            if n.upside_down {
+                "M0 0L${dec(l)} ${dec(-r)}L${dec(l)} ${dec(r)}Z"
+            } else {
+                "M${dec(l)} 0L0 ${dec(r)}L0 ${dec(-r)}Z"
+            }
+        }
+        5 => {
+            let (rx, ry) = (dec(l / 2.0), dec(r))
+            "M0 0A$rx $ry 0 0 1 ${dec(l)} 0A$rx $ry 0 0 1 0 0Z"
+        }
+        6 => {
+            if n.round_start || n.round_end { lost.drop(at, "round trapezoid ends are drawn flat") }
+            // Without two widths of its own, the far end is the near one times the ratio.
+            let (a, b) = if n.start != 0.0 || n.end != 0.0 { (n.start, n.end) } else { (w, w * n.ratio) }
+            let (p, q) = (bm.num.clamp(a, 0.0, 100000.0) / 2.0, bm.num.clamp(b, 0.0, 100000.0) / 2.0)
+            "M0 ${dec(-p)}L${dec(l)} ${dec(-q)}L${dec(l)} ${dec(q)}L0 ${dec(p)}Z"
+        }
+        7 => {
+            let corners = std.num.clamp(n.vertices, 3, 64)
+            let s = ""
+            for i in 0..corners.to_u64() {
+                let a = bm.num.TAU * i.to_f64() / corners.to_f64()
+                let (x, y) = (l / 2.0 * (1.0 + std.f64.cos(a)), l / 2.0 * std.f64.sin(a))
+                s.push("${if i == 0 { "M" } else { "L" }}${dec(x)} ${dec(y)}")
+            }
+            "${s}Z"
+        }
+        _ => {
+            lost.drop(at, "nodes of type ${n.kind} are not known and are drawn as round segments")
+            return .Capsule { width: w, color, cap: .Round }
+        }
+    }
+    .Shape { parts: [bm.spec.ShapePart { d, fill: .Some(.Solid { color }) }] }
+}
+
+priv fn figure_rig(f: Figure, fits: Vec<Fit>, id: str, at: str, mut lost: Losses) -> (bm.spec.Rig, Plan) {
+    let keep = std.num.min(f.nodes.len(), bm.check.MAX_BONES)
+    if keep < f.nodes.len() { lost.drop(at, "a rig holds ${bm.check.MAX_BONES} bones, so the nodes after them are left out") }
+    if f.connections > 0 { lost.drop(at, "connector pairs are not kept") }
+    let plan = Plan { rig: id.clone(), keep, index: Map.new(), entries: [], fits: fits.clone(), rest: Look {} }
+    let rig = bm.spec.Rig { id: id.clone() }
+    for i in 0..keep {
+        let n = f.nodes[i]
+        plan.index.insert(n.id, i.to_u32())
+        plan.rest.bones.push(BoneLook { angle: turned(fits[i].first.angle), length: fits[i].high })
+        if i == 0 { continue }
+        let moves = fits[i].low != fits[i].high
+        rig.bones.push(bm.spec.Bone {
+            id: bone_id(n.id), parent: if n.parent > 0 { .Some(bone_id(f.nodes[n.parent.to_u64()].id)) } else { .None },
+            length: fits[i].high, angle: turned(fits[i].first.angle), fixed: n.fixed,
+            stretch: if moves { .Some(bm.spec.Range { min: 0.0, max: 1.0 }) } else { .None },
+        })
+        plan.entries.push(Entry { node: i.to_u32(), fill: -1 })
+    }
+    // A rig needs a bone, and a figure may be only a root.
+    if rig.bones.is_empty() { rig.bones.push(bm.spec.Bone { id: "still" }) }
+    for k in 0..f.polyfills.len() {
+        match plan.index.lookup(f.polyfills[k].anchor) {
+            .Some(i) => plan.entries.push(Entry { node: i, fill: k.to_i32() })
+            .None => lost.drop(at, "polyfills whose anchor is missing are left out")
+        }
+    }
+    // Low IDs are at the back, and a polyfill is right under its anchor.
+    plan.entries.sort_by { a, b =>
+        let (p, q) = (f.nodes[a.node.to_u64()].id, f.nodes[b.node.to_u64()].id)
+        if p != q { p.cmp(q) } else { b.fill.cmp(a.fill) }
+    }
+    let parts: Vec<bm.spec.Part> = []
+    for e in plan.entries {
+        let i = e.node.to_u64()
+        let bone = if i == 0 { rig.bones[0].id.clone() } else { bone_id(f.nodes[i].id) }
+        let slot = if e.fill < 0 { bone.clone() } else { "fill${e.fill}" }
+        let color = if e.fill < 0 { fits[i].color } else { fits[i].fill }
+        let shape = if e.fill < 0 { art(f.nodes[i], fits[i], mut lost, at) } else {
+            polygon(f, plan, e.fill.to_u64(), color, mut lost, at)
+        }
+        rig.slots.push(bm.spec.Slot { id: slot.clone(), bone, attachment: .Some("main"), opacity: alpha(color) })
+        parts.push(bm.spec.Part { slot, name: "main", shape: move shape })
+        plan.rest.slots.push(SlotLook { width: 1.0, color })
+    }
+    rig.skins.push(bm.spec.Skin { id: "default", parts })
+    (rig, plan)
+}
+
+priv fn polygon(f: Figure, plan: Plan, k: u64, color: u32, mut lost: Losses, at: str) -> bm.spec.Attachment {
+    let p = f.polyfills[k]
+    let ids: Vec<i32> = []
+    // The outline starts at the anchor. The spec does not say whether the list repeats it.
+    if !p.ids.contains(p.anchor) { ids.push(p.anchor) }
+    for i in p.ids { ids.push(i) }
+    let bones: Vec<str> = []
+    for i in ids {
+        match plan.index.lookup(i) {
+            .Some(n) => bones.push(if n == 0 { "root" } else { bone_id(i) })
+            .None => lost.drop(at, "polyfill corners on missing nodes are left out")
+        }
+    }
+    .Polygon { bones, fill: .Solid { color: hex(color) } }
+}
+
+/// One bone, one slot, and one picture for each sprite it can show.
+priv fn sprite_rig(p: Project, i: u64, id: str, at: str, mut lost: Losses) -> bm.spec.Rig {
+    let parts: Vec<bm.spec.Part> = []
+    let shown = members(p, i)
+    if shown.len() < p.sprites[i].members.len() { lost.drop(at, "sprite groups inside groups are left out") }
+    let seen: Set<i32> = Set.new()
+    for m in shown {
+        if !seen.insert(m) { continue }
+        let art = bm.spec.Attachment.Sprite { asset: "sprite$m", pivot_x: 0.0, pivot_y: 0.0 }
+        parts.push(bm.spec.Part { slot: "sprite", name: "sprite$m", shape: move art })
+    }
+    let first: Option<str> = if parts.is_empty() { .None } else { .Some(parts[0].name.clone()) }
+    bm.spec.Rig {
+        id: id.clone(),
+        bones: [bm.spec.Bone {
+            id: "sprite", length: SPRITE_BONE, stretch: .Some(bm.spec.Range { min: 0.0, max: MAX_ASPECT }),
+        }],
+        slots: [bm.spec.Slot { id: "sprite", bone: "sprite", attachment: first }],
+        skins: [bm.spec.Skin { id: "default", parts }],
+    }
+}
+
+/// The pictures that sprite `i` can show: itself, or the plain sprites of its group.
+priv fn members(p: Project, i: u64) -> Vec<i32> {
+    if !p.sprites[i].group { return [i.to_i32()] }
+    let n = p.sprites.len()
+    [m for m in p.sprites[i].members if m >= 0 && m.to_u64() < n && !p.sprites[m.to_u64()].group]
+}
+
+priv fn png(s: Sprite) -> Option<Vec<u8>> {
+    let px: Vec<u8> = if s.alpha { s.pixels.clone() } else {
+        let out: Vec<u8> = Vec.with_capacity(s.pixels.len() / 3 * 4)
+        for i in 0..s.pixels.len() / 3 {
+            for k in 0..3 { out.push(s.pixels[i * 3 + k]) }
+            out.push(255)
+        }
+        out
+    }
+    (try image.png_encode(image.Image { w: s.width.to_u32(), h: s.height.to_u32(), pixels: px })).ok()
+}
+
+// ---- who is on which frame ----
+
+/// Where an instance is written: item `item` of frame `shot`, in clip `clip` or in the project for -1.
+@derive(Copy)
+priv struct Spot { frame: u32, z: u32, clip: i32, shot: u32, item: u32, dim: f64 }
+
+/// One actor to be.
+priv struct Track {
+    kind: i32
+    asset: i32
+    id: i32
+    /// The track this hangs from, or -1, and the node of its figure.
+    parent: i32
+    node: i32
+    in_clip: bool
+    spots: Vec<Spot>
+}
+
+priv struct Cast { tracks: Vec<Track>, index: Map<str, u32>, spots: u64, poses: u64 }
+
+priv fn Cast.put(mut c: Cast, i: Instance, parent: i32, node: i32, in_clip: bool, s: Spot) -> i32 {
+    let key = "$parent/$node/$in_clip/${i.kind}/${i.asset}/${i.id}"
+    let k: u32 = c.index.lookup(key) ?? c.tracks.len().to_u32()
+    if k.to_u64() == c.tracks.len() {
+        c.index.insert(move key, k)
+        c.tracks.push(Track { kind: i.kind, asset: i.asset, id: i.id, parent, node, in_clip, spots: [] })
+    }
+    c.tracks[k.to_u64()].spots.push(s)
+    c.spots += 1
+    c.poses += i.poses.len()
+    k.to_i32()
+}
+
+/// Adds everything on frame `f` of the project.
+priv fn Cast.frame(mut c: Cast, p: Project, plans: Vec<Plan>, f: u64, mut lost: Losses) {
+    let fr = p.frames[f]
+    let n = fr.items.len()
+    let parents: Vec<i32> = Vec.filled(n, -1)
+    let nodes: Vec<i32> = Vec.filled(n, -1)
+    if !fr.joins.is_empty() {
+        let by_id: Map<i32, u32> = Map.new()
+        for i in 0..n { by_id.insert(fr.items[i].id, i.to_u32()) }
+        for j in fr.joins {
+            let owner = by_id.lookup(j.parent)
+            if j.child < 0 || j.child.to_u64() >= n || owner is .None {
+                lost.drop("/actors", "joins to missing things are left out")
+                continue
+            }
+            let o = owner ?? 0
+            let on: Option<u32> = if fr.items[o.to_u64()].kind != 0 { .None } else {
+                plans[fr.items[o.to_u64()].asset.to_u64()].index.lookup(j.node)
+            }
+            if on is .Some(k) {
+                parents[j.child.to_u64()] = o.to_i32()
+                nodes[j.child.to_u64()] = k.to_i32()
+            } else {
+                lost.drop("/actors", "joins to missing nodes are left out")
+            }
+        }
+    }
+    let order: Vec<u32> = []
+    match bm.check.parents_first(parents) {
+        .Ok(o) => { order = o.clone() }
+        .Err(_) => {
+            lost.drop("/actors", "joins that lead back to themselves are left out")
+            order = [i.to_u32() for i in 0..n]
+            parents = Vec.filled(n, -1)
+            nodes = Vec.filled(n, -1)
+        }
+    }
+    // Clip items count too, so that they are drawn where their clip is.
+    let z: Vec<u32> = []
+    let top: u32 = 0
+    for i in fr.items {
+        z.push(top)
+        let more: u32 = 1
+        if clip_shot(p, i) is .Some(k) { more += p.clips[i.asset.to_u64()].frames[k].items.len().to_u32() }
+        top = std.num.min(top + more, 1000000)
+    }
+    let tracks: Vec<i32> = Vec.filled(n, -1)
+    for o in order {
+        let i = o.to_u64()
+        let parent = if parents[i] < 0 { -1 } else { tracks[parents[i].to_u64()] }
+        let s = Spot { frame: f.to_u32(), z: z[i], clip: -1, shot: f.to_u32(), item: o, dim: 1.0 }
+        let t = c.put(fr.items[i], parent, nodes[i], false, s)
+        tracks[i] = t
+        let .Some(shot) = clip_shot(p, fr.items[i]) else { continue }
+        let k = fr.items[i].asset
+        let inner = p.clips[k.to_u64()].frames[shot]
+        if c.spots + inner.items.len() > MAX_INSTANCES || c.poses > MAX_POSES {
+            lost.drop("/actors", "the movie clips after the first $MAX_INSTANCES things are left out")
+            continue
+        }
+        if !inner.joins.is_empty() { lost.drop("/actors", "joins inside movie clips are left out") }
+        for m in 0..inner.items.len() {
+            let _ = c.put(inner.items[m], t, -1, true, Spot {
+                frame: f.to_u32(), z: z[i] + 1 + m.to_u32(), clip: k, shot: shot.to_u32(), item: m.to_u32(),
+                dim: bm.num.unit(fr.items[i].style.opacity),
+            })
+        }
+    }
+}
+
+/// The clip frame that an instance shows, when it is a clip with any frames.
+priv fn clip_shot(p: Project, i: Instance) -> Option<u64> {
+    if i.kind != 1 || p.clips[i.asset.to_u64()].frames.is_empty() { return .None }
+    .Some(std.num.clamp(i.frame.to_i64(), 0, p.clips[i.asset.to_u64()].frames.len().to_i64() - 1).to_u64())
+}
+
+// ---- looks ----
+
+/// A pivot is a share of the picture up to 1, and pixels beyond. It counts from the bottom, as y does.
+priv fn pivot(x: f64, size: f64) -> f64 { if x >= -1.0 && x <= 1.0 { x * size } else { x } }
+
+/// How instance `i`, written at `s`, looks.
+priv fn look(p: Project, plans: Vec<Plan>, t: Track, s: Spot, i: Instance, spins: bool, mut lost: Losses) -> Look {
+    let out = Look { opacity: bm.num.unit(i.style.opacity) * s.dim, z: coord(s.z.to_f64()) }
+    for k in 0..STYLE_FILTERS.len() {
+        if (i.style.filters >> k.to_u32()) & 1 == 1 { lost.drop("/actors", "the ${STYLE_FILTERS[k]} style is left out") }
+    }
+    if t.in_clip {
+        // A clip's items count from the clip.
+        out.x = coord(i.x)
+        out.y = coord(0.0 - i.y)
+    } else if t.parent < 0 {
+        out.x = coord(i.x)
+        out.y = coord(HEIGHT - i.y)
+    }
+    if i.kind == 0 {
+        let plan = plans[i.asset.to_u64()]
+        out.scale = bm.num.clamp(i.scale, 0.0, 1000.0)
+        if i.scale < 0.0 { lost.drop("/actors", "figures with a scale below 0 are not drawn") }
+        if spins && !i.poses.is_empty() { out.rotation = turned(i.poses[0].angle) }
+        for k in 0..plan.keep {
+            out.bones.push(BoneLook { angle: turned(i.poses[k].angle), length: reach(i.poses[k]) })
+        }
+        for e in plan.entries {
+            let q = i.poses[e.node.to_u64()]
+            if e.fill >= 0 { out.slots.push(SlotLook { width: 1.0, color: filled(q, i.color) }); continue }
+            let n = p.figures[i.asset.to_u64()].nodes[e.node.to_u64()]
+            let f = plan.fits[e.node.to_u64()]
+            let w = bm.num.unit(bm.num.div_or(thick(q), f.width, 1.0))
+            // Drawn shapes have no keyed width.
+            if w != 1.0 && !(n.kind is 0 | 1 | 2 | 4) && n.kind <= 7 {
+                lost.drop("/actors", "shapes keep one thickness")
+            }
+            if n.kind == 2 && q.hollow != f.first.hollow { lost.drop("/actors", "circles stay hollow or filled") }
+            out.slots.push(SlotLook { width: w, color: shade(q, i.color) })
+        }
+        return out
+    }
+    out.rotation = turned(i.rotation)
+    out.flip_x = i.flip_x
+    out.flip_y = i.flip_y
+    if i.kind == 1 {
+        out.scale = bm.num.clamp(i.scale, 0.0, 1000.0)
+        out.bones.push(BoneLook {})
+        return out
+    }
+    if i.warped { lost.drop("/actors", "sprite corners are not pulled out of place") }
+    let (sx, sy) = (bm.num.abs(i.scale_x), bm.num.abs(i.scale_y))
+    if i.scale_x < 0.0 { out.flip_x = !out.flip_x }
+    if i.scale_y < 0.0 { out.flip_y = !out.flip_y }
+    out.scale = bm.num.min(sy, 1000.0)
+    let aspect = bm.num.div_or(sx, sy, 1.0)
+    if aspect > MAX_ASPECT {
+        lost.drop("/actors", "sprites more than $MAX_ASPECT times as wide as high are narrowed")
+        aspect = MAX_ASPECT
+    }
+    let shown = members(p, i.asset.to_u64())
+    let bone = BoneLook { length: SPRITE_BONE * aspect }
+    if !shown.is_empty() {
+        let m = shown[std.num.clamp(i.frame.to_i64(), 0, shown.len().to_i64() - 1).to_u64()]
+        let pic = p.sprites[m.to_u64()]
+        let (w, h) = (pic.width.to_f64(), pic.height.to_f64())
+        if i.kind == 3 { out.member = m }
+        bone.x = coord(0.0 - pivot(i.pivot_x, w) * aspect)
+        bone.y = coord(pivot(i.pivot_y, h) - h)
+    }
+    out.bones.push(bone)
+    out
+}
+
+/// The look of an untouched rig, which a first key need not repeat.
+priv fn rest_look(plans: Vec<Plan>, t: Track) -> Look {
+    match t.kind {
+        0 => plans[t.asset.to_u64()].rest.clone(),
+        1 => Look { bones: [BoneLook {}] },
+        _ => Look { bones: [BoneLook { length: SPRITE_BONE }] },
+    }
+}
+
+// ---- keys ----
+
+/// Ticks at which each frame starts, how long it holds, and whether it then moves to the next one.
+priv struct Times { start: Vec<i64>, hold: Vec<i64>, tween: Vec<bool>, end: i64 }
+
+priv fn times(p: Project, fps: i64, mut lost: Losses) -> Times {
+    let out = Times { start: [], hold: [], tween: [], end: 0 }
+    let tweens = std.num.clamp(p.tweens.to_i64(), 0, 10000)
+    let limit = bm.check.MAX_TICKS.to_i64()
+    for i in 0..p.frames.len() {
+        let f = p.frames[i]
+        let hold: i64 = 1
+        if f.delayed {
+            let ticks = (f.seconds * fps.to_f64() - 0.00001).ceil()
+            hold = std.num.max(1, bm.num.clamp(ticks, 1.0, bm.check.MAX_TICKS).to_i64())
+        }
+        // The last frame has nothing to move to.
+        let tween = f.tweened && i + 1 < p.frames.len()
+        let next = out.end + hold + (if tween { tweens } else { 0 })
+        if next > limit {
+            lost.drop("/duration", "a scene has $limit ticks, so the frames after them are left out")
+            if !out.tween.is_empty() { out.tween[out.tween.len() - 1] = false }
+            break
+        }
+        out.start.push(out.end)
+        out.hold.push(hold)
+        out.tween.push(tween)
+        out.end = next
+        for k in 0..FRAME_EXTRAS.len() {
+            if (f.extras >> k.to_u32()) & 1 == 1 { lost.drop("", "${FRAME_EXTRAS[k]} on frames are left out") }
+        }
+    }
+    if out.end == 0 { out.end = 1 }
+    out
+}
+
+/// The key for the parts of a look that `on` marks.
+priv fn moving_key(t: i64, ease: bm.spec.Ease, l: Look, on: Diff, figure: Option<view Figure>, slots: Vec<bm.spec.Slot>) -> bm.spec.Key {
+    let k = bm.spec.Key {
+        t, ease, x: want(on.top, 0, l.x), y: want(on.top, 1, l.y), rotation: want(on.top, 2, l.rotation),
+        scale: want(on.top, 3, l.scale), opacity: want(on.top, 4, l.opacity),
+    }
+    for i in 0..on.bones.len() {
+        // The root of a figure is the actor itself.
+        if on.bones[i] == 0 || (i == 0 && figure is .Some(_)) { continue }
+        let b = l.bones[i]
+        let id = if figure is .Some(f) { bone_id(f.nodes[i].id) } else { "sprite" }
+        k.bones.insert(id, bm.spec.BonePose {
+            angle: want(on.bones[i], 0, b.angle), length: want(on.bones[i], 1, b.length), x: want(on.bones[i], 2, b.x),
+            y: want(on.bones[i], 3, b.y),
+        })
+    }
+    for i in 0..on.slots.len() {
+        if on.slots[i] == 0 { continue }
+        let s = l.slots[i]
+        k.slots.insert(slots[i].id.clone(), bm.spec.SlotPose {
+            width: want(on.slots[i], 0, s.width), tint: want(on.slots[i], 1, hex(s.color)),
+            opacity: want(on.slots[i], 2, alpha(s.color)),
+        })
+    }
+    k
+}
+
+priv fn moves(k: bm.spec.Key) -> bool {
+    k.x.is_some() || k.y.is_some() || k.rotation.is_some() || k.scale.is_some() || k.opacity.is_some() ||
+        k.bones.len() > 0 || k.slots.len() > 0
+}
+
+/// The key for what never blends.
+priv fn step_key(t: i64, l: Look, on: Diff, visible: Option<bool>) -> Option<bm.spec.Key> {
+    let k = bm.spec.Key {
+        t, ease: .Hold, visible, flip_x: want(on.top, 5, l.flip_x), flip_y: want(on.top, 6, l.flip_y),
+        z: want(on.top, 7, l.z),
+    }
+    if (on.top >> 8) & 1 == 1 && l.member >= 0 {
+        k.slots.insert("sprite", bm.spec.SlotPose { attachment: .Some("sprite${l.member}") })
+    }
+    if visible.is_none() && k.flip_x.is_none() && k.flip_y.is_none() && k.z.is_none() && k.slots.len() == 0 {
+        return .None
+    }
+    .Some(k)
+}
+
+priv fn keys(
+    p: Project, plans: Vec<Plan>, t: Track, w: Times, spins: bool, slots: Vec<bm.spec.Slot>, mut lost: Losses,
+) -> Vec<bm.spec.Key> {
+    let looks: Vec<Look> = []
+    for s in t.spots {
+        let (shot, item) = (s.shot.to_u64(), s.item.to_u64())
+        let l = if s.clip < 0 {
+            look(p, plans, t, s, p.frames[shot].items[item], spins, mut lost)
+        } else {
+            look(p, plans, t, s, p.clips[s.clip.to_u64()].frames[shot].items[item], spins, mut lost)
+        }
+        looks.push(move l)
+    }
+    let on = Diff { top: 0, bones: Vec.filled(looks[0].bones.len(), 0), slots: Vec.filled(looks[0].slots.len(), 0) }
+    for l in looks { on.add(l, looks[0]) }
+    // The first key also says what the rig does not.
+    let first = on.clone()
+    first.add(looks[0], rest_look(plans, t))
+    let figure: Option<view Figure> = if t.kind == 0 { p.figures.get_view(t.asset.to_u64()) } else { .None }
+    let out: Vec<bm.spec.Key> = []
+    let last: i64 = -1
+    let frames = w.start.len()
+    for i in 0..t.spots.len() {
+        let f = t.spots[i].frame.to_u64()
+        let here = f.to_i64()
+        let now: Diff = if i == 0 { first.clone() } else { on.clone() }
+        if i == 0 && f > 0 { out.push(bm.spec.Key { t: 0, ease: .Hold, visible: .Some(false) }) }
+        let shown: Option<bool> = if f > 0 && last != here - 1 { .Some(true) } else { .None }
+        if step_key(w.start[f], looks[i], now, shown) is .Some(k) { out.push(k) }
+        let stays = i + 1 < t.spots.len() && t.spots[i + 1].frame.to_u64() == f + 1
+        let tween = w.tween[f] && stays
+        let k = moving_key(w.start[f], if tween && w.hold[f] == 1 { .Linear } else { .Hold }, looks[i], now, figure, slots)
+        if moves(k) { out.push(move k) }
+        if tween && w.hold[f] > 1 {
+            let e = moving_key(w.start[f] + w.hold[f] - 1, .Linear, looks[i], on, figure, slots)
+            if moves(e) { out.push(move e) }
+        }
+        if !stays && f + 1 < frames { out.push(bm.spec.Key { t: w.start[f + 1], ease: .Hold, visible: .Some(false) }) }
+        last = here
+    }
+    out
+}
+
+priv fn camera(p: Project, w: Times) -> Option<bm.spec.Camera> {
+    let same = true
+    for i in 0..w.start.len() { if p.frames[i].view != (View {}) { same = false } }
+    if same { return .None }
+    let out: Vec<bm.spec.CameraKey> = []
+    for i in 0..w.start.len() {
+        let v = p.frames[i].view
+        let zoom = if v.zoom > 0.0 { bm.num.clamp(v.zoom, 0.01, 1000.0) } else { 1.0 }
+        let k = bm.spec.CameraKey {
+            t: w.start[i], ease: if w.tween[i] && w.hold[i] == 1 { .Linear } else { .Hold },
+            x: .Some(coord(v.x + WIDTH / 2.0 / zoom)), y: .Some(coord(HEIGHT - v.y - HEIGHT / 2.0 / zoom)),
+            zoom: .Some(zoom), angle: .Some(turned(v.angle)),
+        }
+        out.push(k.clone())
+        if w.tween[i] && w.hold[i] > 1 {
+            out.push(bm.spec.CameraKey { t: w.start[i] + w.hold[i] - 1, ease: .Linear, ..k.clone() })
+        }
+    }
+    .Some(bm.spec.Camera { keys: out })
+}
+
+/// The project as a scene. `spins` says that a figure's root angle turns the figure.
+fn scene_of(p: Project, spins: bool, move notes: Vec<bm.check.Note>) -> bm.codec.Imported {
+    let lost = Losses { seen: Set.new(), notes }
+    let fps = std.num.clamp(p.fps.to_i64(), 1, 240)
+    if fps != p.fps.to_i64() { lost.drop("/canvas/fps", "${p.fps} frames a second is out of range") }
+    let w = times(p, fps, mut lost)
+
+    let fits: Vec<Vec<Fit>> = [
+        Vec.filled(f.nodes.len(), Fit { seen: false, low: 0.0, high: 0.0, width: 0.0, first: Pose {}, color: 255, fill: 255 })
+        for f in p.figures
+    ]
+    for f in p.frames { for i in f.items { if i.kind == 0 { fit(mut fits[i.asset.to_u64()], i.poses, i.color) } } }
+    for c in p.clips { for f in c.frames { for i in f.items { if i.kind == 0 { fit(mut fits[i.asset.to_u64()], i.poses, i.color) } } } }
+
+    let scene = bm.spec.Scene {
+        canvas: bm.spec.Canvas { width: WIDTH.to_i64(), height: HEIGHT.to_i64(), fps }, duration: w.end,
+        layers: [bm.spec.Layer { id: "main" }], camera: camera(p, w),
+    }
+    if !p.frames.is_empty() {
+        let c = p.frames[0].color
+        for f in p.frames { if f.color != c { lost.drop("/canvas/background", "the background keeps its first colour") } }
+        if c & 255 != 0 { scene.canvas.background = .Some(.Solid { color: hex(c) }) }
+    }
+    let ids = Ids { used: Map.new() }
+    let plans: Vec<Plan> = []
+    for i in 0..p.figures.len() {
+        // A figure that no frame shows rests as it was defined.
+        if fits[i].len() > 0 && !fits[i][0].seen { fit(mut fits[i], rest_poses(p.figures[i]), p.figures[i].color) }
+        let id = ids.make(p.figures[i].name, "figure")
+        let (rig, plan) = figure_rig(p.figures[i], fits[i], id, "/rigs/$i", mut lost)
+        scene.rigs.push(move rig)
+        plans.push(move plan)
+    }
+    let files: Map<str, Vec<u8>> = Map.new()
+    let sprite_rigs: Vec<u64> = []
+    for i in 0..p.sprites.len() {
+        if !p.sprites[i].group {
+            if png(p.sprites[i]) is .Some(bytes) {
+                scene.assets.push(bm.spec.Asset { id: "sprite$i", kind: .Image, path: "sprite$i.png" })
+                files.insert("sprite$i", bytes)
+            }
+        }
+        let id = ids.make(p.sprites[i].name, "sprite")
+        let rig = sprite_rig(p, i, id, "/rigs/${scene.rigs.len()}", mut lost)
+        sprite_rigs.push(scene.rigs.len())
+        scene.rigs.push(move rig)
+    }
+
+    let cast = Cast { tracks: [], index: Map.new(), spots: 0, poses: 0 }
+    for f in 0..w.start.len() { cast.frame(p, plans, f, mut lost) }
+    let clip_rig = scene.rigs.len()
+    for t in cast.tracks {
+        if t.kind != 1 { continue }
+        // A clip is a rig that shows nothing and carries what is in it.
+        let id = ids.make("clip", "clip")
+        scene.rigs.push(bm.spec.Rig {
+            id, bones: [bm.spec.Bone { id: "sprite" }], skins: [bm.spec.Skin { id: "default" }],
+        })
+        for c in p.clips {
+            if c.frames.len() > 1 { lost.drop("/actors", "a movie clip shows one of its frames for as long as the frame it is on") }
+        }
+        break
+    }
+    if !p.sounds.is_empty() { lost.drop("", "sounds are left out") }
+
+    let names = Ids { used: Map.new() }
+    for t in cast.tracks {
+        let g = match t.kind { 0 => t.asset.to_u64(), 1 => clip_rig, _ => sprite_rigs[t.asset.to_u64()] }
+        let ks = keys(p, plans, t, w, spins, scene.rigs[g].slots, mut lost)
+        let attach: Option<bm.spec.Attach> = .None
+        if t.parent >= 0 {
+            let o = t.parent.to_u64()
+            let bone: Option<str> = .None
+            if t.node > 0 {
+                bone = .Some(bone_id(p.figures[cast.tracks[o].asset.to_u64()].nodes[t.node.to_u64()].id))
+            }
+            attach = .Some(bm.spec.Attach {
+                actor: scene.actors[o].id.clone(), bone, inherit_rotation: t.in_clip, inherit_scale: t.in_clip,
+            })
+        }
+        let id = names.make("${scene.rigs[g].id} ${t.id}", "thing")
+        scene.actors.push(bm.spec.Actor { id, rig: scene.rigs[g].id.clone(), layer: "main", attach, keys: ks })
+    }
+    bm.codec.Imported { scene, assets: bm.check.Assets { files }, notes: lost.notes }
+}
