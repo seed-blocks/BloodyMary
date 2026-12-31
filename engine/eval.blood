@@ -201,7 +201,7 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         for i in 0..n + f.p.look_ahead.round().to_u64() {
             let t = f.start + i.to_f64()
             actors(p, t, mut scratch)
-            subjects.push(subject(f, scratch))
+            subjects.push(subject(p, f, scratch, t))
             if i < n { views.push(keyed_view(p.model, t)) }
         }
         steps.push(bm.camera.follow(f.p, subjects, views, p.model.width.to_f64(), p.model.height.to_f64()))
@@ -249,16 +249,18 @@ priv fn shot_view(p: Prepared, t: f64) -> Option<bm.camera.View> {
     .Some(v)
 }
 
-priv fn subject(f: bm.model.Follow, actors: Vec<Actor>) -> bm.camera.Subject {
+priv fn subject(p: Prepared, f: bm.model.Follow, actors: Vec<Actor>, now: f64) -> bm.camera.Subject {
     let (x, y, total) = (0.0f64, 0.0f64, 0.0f64)
     let all = bm.camera.Box.empty()
     for t in f.targets {
         let a = actors[t.actor.to_u64()]
-        if !a.visible || !a.bounds.valid || !(t.weight > 0.0) { continue }
-        x += t.weight * (a.bounds.x0 + a.bounds.x1) / 2.0
-        y += t.weight * (a.bounds.y0 + a.bounds.y1) / 2.0
+        if !a.visible || !(t.weight > 0.0) { continue }
+        let b = reach(p, a, t.actor.to_u64(), now)
+        if !b.valid { continue }
+        x += t.weight * (b.x0 + b.x1) / 2.0
+        y += t.weight * (b.y0 + b.y1) / 2.0
         total += t.weight
-        all = all.join(a.bounds)
+        all = all.join(b)
     }
     if total == 0.0 { return bm.camera.Subject { valid: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
     bm.camera.Subject { valid: true, x: x / total, y: y / total, w: all.x1 - all.x0, h: all.y1 - all.y0 }
@@ -848,8 +850,73 @@ priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, 
 
 /// The box around everything the actor shows, in canvas space before the camera.
 priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>) -> bm.camera.Box {
+    slot_bounds(rig, data, a, images, 0, rig.slots.len())
+}
+
+/// The box around the four corners of `b` as `tf` moves them.
+priv fn moved(b: bm.camera.Box, tf: svg.Transform) -> bm.camera.Box {
     let out = bm.camera.Box.empty()
+    if !b.valid { return out }
+    for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
+        let q = tf.apply(x, y)
+        out = out.add(q.x, q.y, 0.0)
+    }
+    out
+}
+
+/// The box around an actor with all of its copies. `a` is the actor at `t`. Drawing needs no bounds,
+/// so this is worked out only for those who ask: copies with a delay pose their actor again.
+pub fn reach(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
+    let list = p.model.actors[index].repeat
+    if list.is_empty() { return reach_once(p, a, index, t) }
+    let out = bm.camera.Box.empty()
+    let past: Vec<Actor> = []
+    let (box, root, seen) = (reach_once(p, a, index, t), a.world, 0.0f64)
+    for c in list {
+        if c.delay != seen {
+            let tick = bm.num.max(0.0, t - c.delay)
+            one(p, index, tick, mut past)
+            box = if past[index].visible { reach_once(p, past[index], index, tick) } else { bm.camera.Box.empty() }
+            root = past[index].world
+            seen = c.delay
+        }
+        let place = svg.tf_mul(svg.tf_translate(root.e, root.f), svg.tf_mul(c.tf, svg.tf_translate(-root.e, -root.f)))
+        out = out.join(moved(box, place))
+    }
+    out
+}
+
+/// The same for one copy of the actor, with the copies of its slots.
+priv fn reach_once(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let data = p.rigs[p.model.actors[index].rig.to_u64()]
+    let out = a.bounds
+    let past: Vec<Actor> = []
     for i in 0..rig.slots.len() {
+        if rig.slots[i].repeat.is_empty() { continue }
+        let plane = svg.tf_mul(a.world, a.bones[rig.slots[i].bone.to_u64()].plane(rig, false))
+        let .Some(back) = plane.invert() else { continue }
+        let (box, seen) = (slot_bounds(rig, data, a, p.model.images, i, i + 1), 0.0f64)
+        for c in rig.slots[i].repeat {
+            if c.delay != seen {
+                one(p, index, bm.num.max(0.0, t - c.delay), mut past)
+                past[index].world = a.world
+                past[index].scale = a.scale
+                box = slot_bounds(rig, data, past[index], p.model.images, i, i + 1)
+                seen = c.delay
+            }
+            out = out.join(moved(box, svg.tf_mul(plane, svg.tf_mul(c.tf, back))))
+        }
+    }
+    out
+}
+
+/// The box around what the slots from `from` up to `to` show.
+priv fn slot_bounds(
+    rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>, from: u64, to: u64,
+) -> bm.camera.Box {
+    let out = bm.camera.Box.empty()
+    for i in from..to {
         if a.slots[i].part < 0 { continue }
         let n = a.slots[i].part.to_u64()
         let f = a.bones[rig.slots[i].bone.to_u64()]
