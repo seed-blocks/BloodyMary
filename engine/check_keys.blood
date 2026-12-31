@@ -437,3 +437,81 @@ priv fn motion(mut n: Notes, m: bm.spec.Motion, at: str) -> bm.model.Motion {
         seed: n.seed(m.seed, at),
     }
 }
+
+// ---- shots ----
+
+/// Ticks that shots can track actors for, all together: each is worked out before the first frame.
+const MAX_TRACKED: f64 = 100000.0
+
+priv fn compile_shots(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, rigs: Vec<bm.model.Rig>, names: Vec<RigNames>,
+    mut camera: bm.model.Camera,
+) {
+    let .Some(c) = s.camera else { return }
+    let tracked: f64 = 0.0
+    let last: i64 = -1
+    let whole = std.num.min(std.num.max(s.duration, 1), 1000000)
+    for i in 0..c.shots.len() {
+        let q = c.shots[i]
+        let at = "/camera/shots/$i"
+        if q.start < last { n.err(.KeyOrder, "$at/start", "tick ${q.start} comes after tick $last", "sort the shots by start") }
+        if q.start == last { n.err(.DuplicateKey, "$at/start", "a shot already starts at tick $last") }
+        last = q.start
+        let start = n.tick(q.start, at, "start")
+        let next = if i + 1 < c.shots.len() { std.num.min(c.shots[i + 1].start, whole) } else { whole }
+        // One that starts after the scene is never seen, but still has to be a shot.
+        let end = bm.num.max(next.to_f64(), start + 1.0)
+        let length = n.ticks(q.duration ?? (end - start).to_i64(), at, "duration")
+        let track: Option<bm.model.Track> = .None
+        if q.track is .Some(k) {
+            let there = "$at/track"
+            if q.x.is_some() || q.y.is_some() || (q.to is .Some(e) && (e.x.is_some() || e.y.is_some())) {
+                n.err(.OutOfRange, there.clone(), "a tracked shot has no x and y of its own", "put the offset from the actor in track")
+            }
+            let place = bm.spec.Target { actor: .Some(k.actor.clone()), bone: k.bone.clone(), point: k.point.clone(), x: k.x, y: k.y }
+            let lag = bm.num.Len.check(n.range(k.lag, 0.0, 240.0, there, "lag")) ?? 0.0
+            track = .Some(bm.model.Track { target: target(mut n, place, s, scope, rigs, names, there), lag })
+            tracked += end - start
+        }
+        camera.shots.push(bm.model.Shot { start, end: bm.num.Val.check(end) ?? 0.0, channels: shot_channels(mut n, q, s.canvas, start, length, at), track })
+        let sway = n.range(q.handheld, 0.0, 10.0, at, "handheld")
+        if sway > 0.0 {
+            // A sway of its own for each shot, which starts and ends with it.
+            let m = bm.spec.Motion { kind: .Handheld, fade_in: .Some(0.0), fade_out: .Some(0.0), seed: 1000 + i.to_i64() }
+            camera.motions.push(bm.model.Motion {
+                start, duration: bm.num.Coord.check(end - start) ?? 1.0, strength: bm.num.Gain.check(sway) ?? 0.0,
+                ..motion(mut n, m, at)
+            })
+        }
+    }
+    if tracked > MAX_TRACKED { n.err(.OutOfRange, "/camera/shots", "shots can track actors for $MAX_TRACKED ticks together") }
+}
+
+/// The frame a shot starts with and the one it moves to, as channels that know no other shot.
+priv fn shot_channels(
+    mut n: Notes, q: bm.spec.Shot, canvas: bm.spec.Canvas, start: bm.num.Coord, length: bm.num.Coord, at: str,
+) -> Vec<bm.model.Channel> {
+    let e = q.to ?? bm.spec.ShotEnd {}
+    let w = n.timing(0, q.ease, q.curve, .Exact, at)
+    let from = Timing { t: start, ..w }
+    let last = n.range(start + length, start + 1.0, MAX_TICKS, at, "duration")
+    let end = Timing { t: bm.num.Coord.check(last) ?? start, ..w }
+    let there = "$at/to"
+    let k = Track.new()
+    let zoom = n.range(q.zoom, 0.01, 1000.0, at, "zoom")
+    let pairs: Vec<(bm.model.Prop, f64, Option<f64>, Unit, str)> = [
+        (.CameraX, q.x ?? canvas.width.to_f64() / 2.0, e.x, .Coord, "x"),
+        (.CameraY, q.y ?? canvas.height.to_f64() / 2.0, e.y, .Coord, "y"),
+        (.CameraAngle, q.angle, e.angle, .Angle, "angle"),
+    ]
+    for (prop, a, b, unit, field) in pairs {
+        k.opt(mut n, prop, 0, from, .Some(a), unit, at, field)
+        k.opt(mut n, prop, 0, end, b, unit, there, field)
+    }
+    k.put(mut n, .CameraSpan, 0, from, 1.0 / zoom, at, "zoom")
+    if e.zoom is .Some(z) {
+        let span = 1.0 / n.range(z, 0.01, 1000.0, there, "zoom")
+        k.put(mut n, .CameraSpan, 0, end, span, there, "zoom")
+    }
+    k.channels
+}

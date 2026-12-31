@@ -17,6 +17,8 @@ pub struct Prepared {
     rigs: Vec<RigData>
     paths: Vec<bm.path.Table>
     follows: Vec<Vec<bm.camera.Step>>
+    /// The centre at each tick of each shot that tracks an actor. Empty for the others.
+    tracks: Vec<Vec<bm.num.Vec2>>
 }
 
 @derive(Copy)
@@ -141,7 +143,7 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         rigs.push(RigData { held, rest, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
-    let p = Prepared { model: m, rigs, paths, follows: [] }
+    let p = Prepared { model: m, rigs, paths, follows: [], tracks: [] }
     // Each follow sees the keyed camera and the actors, never the other follows.
     let steps: Vec<Vec<bm.camera.Step>> = []
     let scratch: Vec<Actor> = []
@@ -158,7 +160,46 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         steps.push(bm.camera.follow(f.p, subjects, views, p.model.width.to_f64(), p.model.height.to_f64()))
     }
     p.follows = steps
+    let tracks: Vec<Vec<bm.num.Vec2>> = []
+    for s in p.model.camera.shots { tracks.push(track(p, s, mut scratch)) }
+    p.tracks = tracks
     p
+}
+
+/// Walks the actor of one shot, from its cut to the next one and no further either way.
+priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> Vec<bm.num.Vec2> {
+    let .Some(k) = s.track else { return [] }
+    let places: Vec<bm.num.Vec2> = []
+    let a = k.target.actor.to_u64()
+    let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
+    let l = p.model.layers[root_layer(p.model, a.to_u32()).to_u64()]
+    let (w, h) = (p.model.width.to_f64() / 2.0, p.model.height.to_f64() / 2.0)
+    for i in 0..bm.num.max(1.0, bm.num.min(s.end, p.model.duration.to_f64()) - s.start).to_u64() {
+        one(p, a, s.start + i.to_f64(), mut scratch)
+        let q = place_of(rig, scratch[a], k.target.bone, k.target.slot, k.target.name)
+        places.push(bm.num.vec2(
+            bm.camera.facing(q.e + k.target.x, l.parallax_x, w), bm.camera.facing(q.f + k.target.y, l.parallax_y, h),
+        ))
+    }
+    bm.camera.trail(places, k.lag)
+}
+
+/// The camera of the shot that runs at `t`, or `.None` before the first cut. It looks at no other shot.
+priv fn shot_view(p: Prepared, t: f64) -> Option<bm.camera.View> {
+    let shots = p.model.camera.shots
+    let n = shots.len()
+    while n > 0 && shots[n - 1].start > t { n -= 1 }
+    if n == 0 { return .None }
+    let v = view_at(shots[n - 1].channels, p.model, t)
+    let places = p.tracks[n - 1]
+    if !places.is_empty() {
+        let age = t - shots[n - 1].start
+        let i = std.num.min(age.floor().to_u64(), places.len() - 1)
+        let c = places[i].lerp(places[std.num.min(i + 1, places.len() - 1)], age - age.floor())
+        v.x = c.x
+        v.y = c.y
+    }
+    .Some(v)
 }
 
 priv fn subject(f: bm.model.Follow, actors: Vec<Actor>) -> bm.camera.Subject {
@@ -176,9 +217,11 @@ priv fn subject(f: bm.model.Follow, actors: Vec<Actor>) -> bm.camera.Subject {
     bm.camera.Subject { valid: true, x: x / total, y: y / total, w: all.x1 - all.x0, h: all.y1 - all.y0 }
 }
 
-priv fn keyed_view(m: bm.model.Model, t: f64) -> bm.camera.View {
+priv fn keyed_view(m: bm.model.Model, t: f64) -> bm.camera.View { view_at(m.camera.channels, m, t) }
+
+priv fn view_at(channels: Vec<bm.model.Channel>, m: bm.model.Model, t: f64) -> bm.camera.View {
     let v = bm.camera.View { x: m.width.to_f64() / 2.0, y: m.height.to_f64() / 2.0, span: 1.0, angle: 0.0 }
-    for c in m.camera.channels {
+    for c in channels {
         let .Some(x) = bm.channel.sample(c, t) else { continue }
         match c.prop {
             .CameraX => { v.x = x }
@@ -692,7 +735,7 @@ pub fn frame(p: Prepared, t: f64, mut out: Frame) {
 
 /// The camera at `t`, before and after its shakes.
 priv fn views(p: Prepared, t: f64) -> (bm.camera.View, bm.camera.View) {
-    let calm = bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
+    let calm = shot_view(p, t) ?? bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
     (calm, bm.camera.shake(calm, p.model.camera.motions, p.model.fps.to_f64(), t))
 }
 
