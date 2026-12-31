@@ -71,8 +71,43 @@ test "a mix too short to be measured still has a volume and a ceiling" {
     for (volume, top) in [(0.0f64, 0.0f64), (0.5, 0.25), (2.0, 0.8)] {
         // 0.45 seconds with sound in the last 0.05.
         let s = bm.wav.Stereo.new(21600)
-        for i in 19200..21600u64 { s.l[i] = 0.5f32 }
+        for i in 19200..21600u64 { let x = std.f64.sin(bm.num.PI * (i - 19200).to_f64() / 2400.0); s.l[i] = (0.5 * x * x).to_f32() }
         let _ = bm.loudness.master(mut s, -14.0, volume, 0.8, 10.0)
         assert near(bm.loudness.peak(s), top, 0.001)
     }
+}
+
+/// Two seconds of a quiet tone with loud knocks in it, which the limiter has to hold.
+fn knocks() -> bm.wav.Stereo {
+    let s = bm.wav.Stereo.new(96000)
+    for i in 0..96000u64 {
+        let since = (i % 12000).to_f64() / 48000.0
+        s.l[i] = (0.05 * std.f64.sin(i.to_f64() * 0.06) + 0.9 * std.f64.exp(-90.0 * since) * std.f64.sin(since * 14000.0)).to_f32()
+        s.r[i] = s.l[i]
+    }
+    s
+}
+
+test "volume takes the peaks of a mix down with its loudness" {
+    let full = knocks()
+    let loud = bm.loudness.master(mut full, -14.0, 1.0, 0.8, 10.0)
+    for volume in [0.77f64, 0.5] {
+        let s = knocks()
+        let l = bm.loudness.master(mut s, -14.0, volume, 0.8, 10.0)
+        assert near(bm.loudness.peak(s), volume * bm.loudness.peak(full), 0.0001)
+        assert near(l, loud + 20.0 * std.f64.log10(volume), 0.1)
+    }
+}
+
+test "the wave between the samples stays under the ceiling too" {
+    // A quarter of the rate, met at its flanks: the samples say 0.71 of what the wave reaches.
+    let s = bm.wav.Stereo.new(48000)
+    for i in 0..48000u64 {
+        let fade = bm.num.min(1.0, std.num.min(i, 47999 - i).to_f64() / 4800.0)
+        s.l[i] = (0.9 * fade * std.f64.sin(bm.num.PI * (0.5 * i.to_f64() + 0.25))).to_f32()
+        s.r[i] = s.l[i]
+    }
+    assert near(bm.loudness.true_peak(s), 0.9, 0.01)
+    let _ = bm.loudness.master(mut s, -3.0, 4.0, 0.8, 10.0)
+    assert near(bm.loudness.true_peak(s), 0.8, 0.005)
 }
