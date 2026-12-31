@@ -85,6 +85,9 @@ pub fn Lit.toward(l: Lit, yaw: f64, pitch: f64) -> Lit {
 /// The same look for things that are not figures, such as hills and houses: lines and sheets, but no volume.
 pub fn Lit.still(l: Lit) -> Lit { Lit { shade: 0.0, glow: 0.0, bounce: 0.0, rim: 0.0, under: 0.0, cast: 0.0, contact: 0.0, grade: 0, line: l.line * 0.5, ..l } }
 
+/// The same look for a liquid, which stands on nothing: no shadow, and no light from the ground.
+pub fn Lit.wet(l: Lit) -> Lit { Lit { bounce: 0.0, under: 0.0, cast: 0.0, contact: 0.0, ..l } }
+
 /// Whether limbs are lit apart from the whole.
 pub fn Lit.parted(l: Lit) -> bool { l.shade > 0.0 || l.glow > 0.0 || l.under > 0.0 || l.sheet > 0.0 }
 
@@ -191,8 +194,27 @@ priv fn slope(px: Vec<u8>, w: u64, r: bm.filter.Region, widths: [(f64, f64)]) ->
     let least = widths[0].0
     for (s, _) in widths { least = bm.num.min(least, s) }
     let q = bm.num.clamp((least / 1.6).floor(), 1.0, 16.0).to_u64()
-    let a = shrunk(px, w, r, q)
-    let n = a.v.len()
+    let widest = least
+    for (s, _) in widths { widest = bm.num.max(widest, s) }
+    let small = shrunk(px, w, r, q)
+    // Art that runs out of the picture goes on there, and does not end at its edge.
+    let far = (widest * 3.0 / q.to_f64()).ceil().to_u64()
+    let h = px.len() / (w * 4)
+    let (left, top): (u64, u64) = (if r.x0 == 0 { far } else { 0 }, if r.y0 == 0 { far } else { 0 })
+    let (right, low): (u64, u64) = (if r.x1 == w { far } else { 0 }, if r.y1 == h { far } else { 0 })
+    // A last cell that is not whole holds too little.
+    let cols = if right > 0 && small.w > 1 && (r.x1 - r.x0) % q != 0 { small.w - 1 } else { small.w }
+    let rows = if low > 0 && small.h > 1 && (r.y1 - r.y0) % q != 0 { small.h - 1 } else { small.h }
+    let a = if left + top + right + low == 0 { small.clone() } else {
+        let (wide, high) = (left + small.w + right, top + small.h + low)
+        let v: Vec<f32> = Vec.with_capacity(wide * high)
+        for y in 0..high {
+            let j = std.num.min(if y > top { y - top } else { 0 }, rows - 1)
+            for x in 0..wide { v.push(small.v[j * small.w + std.num.min(if x > left { x - left } else { 0 }, cols - 1)]) }
+        }
+        Map2 { w: wide, h: high, q, v }
+    }
+    let n = small.v.len()
     let (gx, gy): (Vec<f32>, Vec<f32>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
     for (sigma, share) in widths {
         let s = sigma / q.to_f64()
@@ -200,17 +222,18 @@ priv fn slope(px: Vec<u8>, w: u64, r: bm.filter.Region, widths: [(f64, f64)]) ->
         bm.filter.blur_map(mut map, a.w, a.h, s)
         // At a straight edge a blurred step rises by 0.4 / s a cell, which counts as facing fully sideways.
         let k = (share * s * 2.5 / 2.0).to_f32()
-        for y in 0..a.h {
-            let (up, down) = (if y > 0 { a.w } else { 0 }, if y + 1 < a.h { a.w } else { 0 })
-            for x in 0..a.w {
-                let i = y * a.w + x
-                let (left, right): (u64, u64) = (if x > 0 { 1 } else { 0 }, if x + 1 < a.w { 1 } else { 0 })
-                gx[i] += (map[i - left] - map[i + right]) * k
-                gy[i] += (map[i - up] - map[i + down]) * k
+        for y in 0..small.h {
+            let m = y + top
+            let (up, down) = (if m > 0 { a.w } else { 0 }, if m + 1 < a.h { a.w } else { 0 })
+            for x in 0..small.w {
+                let (i, o) = (m * a.w + x + left, y * small.w + x)
+                let (before, after): (u64, u64) = (if x + left > 0 { 1 } else { 0 }, if x + left + 1 < a.w { 1 } else { 0 })
+                gx[o] += (map[i - before] - map[i + after]) * k
+                gy[o] += (map[i - up] - map[i + down]) * k
             }
         }
     }
-    Slope { x: Map2 { w: a.w, h: a.h, q, v: gx }, y: Map2 { w: a.w, h: a.h, q, v: gy } }
+    Slope { x: Map2 { w: small.w, h: small.h, q, v: gx }, y: Map2 { w: small.w, h: small.h, q, v: gy } }
 }
 
 priv fn part_of(c: u32, k: u64) -> f64 { (c >> (24 - 8 * k.to_u32()) & 255).to_f64() / 255.0 }
