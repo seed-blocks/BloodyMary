@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `bm rig` takes limbs, hair and cloth from pictures of their own (`layers`), puts them back in place on the whole figure (`whole`), and lets a ponytail or a scarf hang on a person (`more`, `springs`, `order`).
+- `bm key` takes the flat colour behind a picture away without a rim of it, and `bm rig` does so by itself.
+- `bm rig` moves a joint that lies at the side of its limb to the middle, and a picture whose limbs touch shows no holes any more.
+
 ## 0.1.1
 
 - `bm --help` and the readme name bloodymary.dev, which is coming soon.

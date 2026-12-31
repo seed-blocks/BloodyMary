@@ -52,6 +52,12 @@ pub struct Joints {
     /// Pictures of the same size that hold only one group, whole, with what the rest of the figure hides of it: by slot.
     /// The first picture then shows the figure without these.
     layers: Map<str, str> = Map.new()
+    /// The picture of the whole figure that the others were made from. Each of them is put back on it, because an
+    /// image model hardly ever gives a part back in its size and place. The joints are places in this picture.
+    @std.Json(omit_empty)
+    whole: Option<str> = .None
+    /// How much of the round end of a limb fades when `whole` makes it narrower, as a part of half the limb's width.
+    soft: f64 = 0.3
     /// All slots from back to front, with "body" for the figure itself, where the usual order does not fit the view.
     order: Vec<str> = []
 }
@@ -140,6 +146,9 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
     let (ik, groups): (Vec<bm.spec.Ik>, Vec<Group>) = ([], [])
     for s in ["l", "r"] {
         let k = bones.len().to_i32()
+        // A shoe reaches back past its ankle, and the heel has to go with the toes and not with the shin.
+        let (ankle, toe) = (spot(at, "ankle_$s"), spot(at, "toe_$s"))
+        let heel = bm.num.vec2(ankle.x - (toe.x - ankle.x) * 0.25, toe.y)
         // An arm swings forward and over the head, or a third of a turn back. The skin of a joint turns the way that
         // its limit allows, so the limit ends where an arm hardly ever is.
         bones.push(Bone { id: "upper_arm_$s", parent: 2, a: spot(at, "shoulder_$s"), b: spot(at, "elbow_$s"), limit: .None, swing: .Some(bm.spec.Range { min: -230.0, max: 125.0 }), limb: true })
@@ -147,7 +156,7 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
         bones.push(Bone { id: "hand_$s", parent: k + 1, a: spot(at, "wrist_$s"), b: spot(at, "fingers_$s"), limit: .None, free: true, limb: true })
         bones.push(Bone { id: "thigh_$s", parent: 0, a: spot(at, "thigh_$s"), b: spot(at, "knee_$s"), limit: .None, swing: .Some(bm.spec.Range { min: -195.0, max: 160.0 }), limb: true })
         bones.push(Bone { id: "shin_$s", parent: k + 3, a: spot(at, "knee_$s"), b: spot(at, "ankle_$s"), limit: .Some(bm.spec.Range { min: 0.0, max: 150.0 }), free: true, limb: true })
-        bones.push(Bone { id: "foot_$s", parent: k + 4, a: spot(at, "ankle_$s"), b: spot(at, "toe_$s"), limit: .None, free: true, limb: true })
+        bones.push(Bone { id: "foot_$s", parent: k + 4, a: spot(at, "ankle_$s"), b: spot(at, "toe_$s"), limit: .None, also: [(spot(at, "ankle_$s"), heel)], free: true, limb: true })
         ik.push(bm.spec.Ik { id: "hand_$s", tip: "forearm_$s", bend: 1, foot: .Some("hand_$s") })
         ik.push(bm.spec.Ik { id: "foot_$s", tip: "shin_$s", bend: -1, foot: .Some("foot_$s") })
     }
@@ -161,7 +170,7 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
         hip: "hip", spine: "spine", chest: "chest", neck: .Some("neck"), head: "head", hand_f: "hand_l", hand_b: "hand_r",
         foot_f: "foot_l", foot_b: "foot_r",
     }
-    let first = bones.len()
+    // Hair and cloth are soft: where a lock lies on another, they stay joined.
     for i in 0..j.more.len() {
         let b = j.more[i]
         let up: i32 = -1
@@ -177,7 +186,7 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
             if p is .None { n.say(.Error, .UnknownRef, "/more/$i/$field", "there is no joint \"$name\"") }
             ends.push(p ?? bm.num.vec2(0.0, 0.0))
         }
-        bones.push(Bone { id: b.id.clone(), parent: up, a: ends[0], b: ends[1], limit: b.limit, free: up >= first.to_i32(), limb: up >= first.to_i32() })
+        bones.push(Bone { id: b.id.clone(), parent: up, a: ends[0], b: ends[1], limit: b.limit })
     }
     // What the caller draws before or behind the rest is outermost.
     let mine: Vec<Group> = [g.clone() for g in j.groups if g.behind]
@@ -891,6 +900,89 @@ priv fn Ground.place(g: Ground, p: bm.num.Vec2) -> bm.num.Vec2 { bm.num.vec2((p.
 
 /// Three decimals of a scene pixel.
 priv fn r3(v: f64) -> f64 { (v * 1000.0).round() / 1000.0 }
+
+/// How far the fit looks at each side of a bone, as a part of its length.
+const BESIDE: f64 = 0.3
+/// Colours further off than this, on average, do not show the same part.
+const ALIKE: f64 = 45.0
+
+/// How much wider than the limb its round end may be.
+const BALL: f64 = 1.5
+
+/// Puts every picture back on the whole figure, and makes the round end of a limb no wider than the limb.
+pub fn fitted(j: Joints, whole: Picture, mut pictures: Vec<Picture>, extra: Vec<(str, str)>, mut layers: Vec<(str, Picture)>) -> Made {
+    let n = Log { notes: [], errors: 0 }
+    let (w, h) = (whole.width.to_u64(), whole.height.to_u64())
+    let plan = if j.bones.is_empty() { person(j, mut n) } else { written(j, mut n) }
+    let .Some(plan) = plan else { return Made { scene: .None, notes: n.notes } }
+    for k in 0..pictures.len() + layers.len() {
+        let layer = k >= pictures.len()
+        // The group that the picture shows, or the figure without the groups that have pictures.
+        let group: Vec<str> = []
+        for g in plan.groups {
+            let own = if layer { g.slot == layers[k - pictures.len()].0 } else { k > 0 && g.bones.contains(extra[k - 1].0) && layers.any({ l => l.0 == g.slot }) }
+            if own { group = g.bones.clone() }
+        }
+        let rest = group.is_empty()
+        if rest { for b in plan.bones { if !plan.groups.any({ g => g.bones.contains(b.id) && layers.any({ l => l.0 == g.slot }) }) { group.push(b.id.clone()) } } }
+        let (seen, first): (Vec<bm.fit.Seen>, i32) = ([], -1)
+        for i in 0..plan.bones.len() {
+            let b = plan.bones[i]
+            if !group.contains(b.id) { continue }
+            let root = b.parent < 0 || !group.contains(plan.bones[b.parent.to_u64()].id)
+            if root && first < 0 { first = i.to_i32() }
+            if b.a.dist(b.b) < 1.0 { continue }
+            // The start of a part is what others hide.
+            let a = if root && !rest && group.len() > 1 { b.a.lerp(b.b, 0.6) } else { b.a }
+            seen.push(bm.fit.Seen { a, b: b.b, half: b.a.dist(b.b) * BESIDE })
+        }
+        let at = if layer { "/layers/${layers[k - pictures.len()].0}" } else if k > 0 { "/pictures/${extra[k - 1].0}/${extra[k - 1].1}" } else { "" }
+        let p = if layer { layers[k - pictures.len()].1.clone() } else { pictures[k].clone() }
+        if p.width != whole.width || p.height != whole.height {
+            n.say(.Error, .BadAsset, at, "the picture is ${p.width} by ${p.height}, and the whole figure $w by $h", "ask for the same canvas")
+            continue
+        }
+        let .Some(f) = bm.fit.place(whole.pixels, p.pixels, w, h, seen) else { n.say(.Error, .BadAsset, at, "no bone of this picture can be found on the whole figure"); continue }
+        if f.error > ALIKE {
+            n.say(.Warning, .BadAsset, at.clone(), "the picture does not look like that part of the whole figure (${f.error.round()} of 255 off), so it was left where it is",
+                "cut the part out of the whole figure if nothing hides it, or ask for the picture again")
+        } else {
+            let bent = bm.num.abs(f.scale - 1.0) > 0.001 || f.shift.dist(bm.num.vec2(0.0, 0.0)) > 0.5
+            if bent { p.pixels = bm.fit.moved(p.pixels, w, h, f) }
+            if bm.num.abs(f.scale - 1.0) > 0.015 || f.shift.dist(bm.num.vec2(0.0, 0.0)) > 4.0 {
+                n.say(.Warning, .BadAsset, at, "the picture came back ${((1.0 / f.scale - 1.0) * 1000.0).round() / 10.0}% off in size and ${f.shift.dist(bm.num.vec2(0.0, 0.0)).round()} pixels out of place, and was put back on the whole figure", "look at the first frame")
+            }
+        }
+        if !rest && first >= 0 && plan.bones[first.to_u64()].limb {
+            let (a, b) = (plan.bones[first.to_u64()].a, plan.bones[first.to_u64()].b)
+            // A round end that is about as wide as the limb is left as it was drawn.
+            let half = wide(p, a, b, 0.35)
+            if half > 1.0 && wide(p, a, b, 0.0) > half * BALL { bm.fit.rounded(mut p.pixels, w, h, a, b, half * BALL, half * j.soft) }
+        }
+        // Colour that nobody sees makes the file large.
+        for i in 0..w * h { if p.pixels[i * 4 + 3] == 0 { for c in 0..3u64 { p.pixels[i * 4 + c] = 0 } } }
+        if layer { layers[k - pictures.len()].1 = p } else { pictures[k] = p }
+    }
+    Made { scene: .None, notes: n.notes }
+}
+
+/// Half the width of a limb at a part of its first bone, on its wider side at the joint.
+priv fn wide(p: Picture, a: bm.num.Vec2, b: bm.num.Vec2, share: f64) -> f64 {
+    let long = a.dist(b)
+    if long < 1.0 { return 0.0 }
+    let at = a.lerp(b, share)
+    let sum: f64 = 0.0
+    for way in [bm.num.vec2(-(b.y - a.y) / long, (b.x - a.x) / long), bm.num.vec2((b.y - a.y) / long, -(b.x - a.x) / long)] {
+        let d: f64 = 0.0
+        while true {
+            let (x, y) = (at.x + way.x * d, at.y + way.y * d)
+            if !(x >= 0.0 && y >= 0.0 && x < p.width.to_f64() && y < p.height.to_f64()) || p.pixels[(y.to_u64() * p.width.to_u64() + x.to_u64()) * 4 + 3] < 128 { break }
+            d += 0.5
+        }
+        sum += d
+    }
+    sum / 2.0
+}
 
 /// The names that a picture has in the scene.
 pub fn asset_of(j: Joints, bone: str, name: str) -> str { "${j.id}_${bone}_$name" }

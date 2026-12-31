@@ -62,6 +62,14 @@ priv fn room(paths: Vec<str>) needs { std.sys.Fs } fails { bmcli.Failure } {
     if sum > bm.check.ALL_PIXELS { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the ${paths.len()} pictures have $sum pixels together, and a figure can have ${bm.check.ALL_PIXELS}; make them smaller") }
 }
 
+/// Keeps a picture that was put back on the whole figure, to be written beside the scene. Gives its name.
+priv fn kept(out: str, name: str, p: bm.figure.Picture, mut pngs: Vec<(str, Vec<u8>)>) -> str fails { bmcli.Failure } {
+    let file = "${name.replace("/", "_")}_fit.png"
+    let png = image.png_encode(image.Image { w: p.width, h: p.height, pixels: p.pixels.clone() }) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not write $file: $e") }
+    pngs.push((std.path.join(out, file), png))
+    file
+}
+
 pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
     let text = bmcli.command.read_text(a.joints)?
     let j = std.json.decode<bm.figure.Joints>(text) catch {
@@ -86,7 +94,9 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
         own.push(slot.clone())
         paths.push(std.path.join(std.path.parent(a.joints) ?? "", j.layers.lookup(slot) ?? ""))
     }
-    room(paths)?
+    let all = paths.clone()
+    if j.whole is .Some(file) { all.push(std.path.join(std.path.parent(a.joints) ?? "", file)) }
+    room(all)?
     let (pictures, layers): (Vec<bm.figure.Picture>, Vec<(str, bm.figure.Picture)>) = ([], [])
     let (pngs, said): (Vec<(str, Vec<u8>)>, Vec<str>) = ([], [])
     for i in 0..paths.len() {
@@ -99,7 +109,21 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
             layers.push((slot, p))
         }
     }
+    let told: Vec<bm.check.Note> = []
+    if j.whole is .Some(file) {
+        // Its joints are in the whole figure, and every other picture is put back on that.
+        let img = decoded(std.path.join(std.path.parent(a.joints) ?? "", file))?
+        let _ = keyed(file, mut img)?
+        let f = bm.figure.fitted(j, bm.figure.Picture { file: file.clone(), width: img.w, height: img.h, pixels: img.pixels.clone() }, mut pictures, extra, mut layers)
+        told = f.notes.clone()
+        if told.any({ x => x.level is .Error }) { fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: told.clone() } }
+        pngs.clear()
+        for i in 0..pictures.len() { pictures[i].file = kept(out, if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }, pictures[i], mut pngs)? }
+        for i in 0..layers.len() { layers[i].1.file = kept(out, bm.figure.layer_asset(j, layers[i].0), layers[i].1, mut pngs)? }
+    }
     let made = bm.figure.make(j, pictures, extra, layers)
+    for x in made.notes { told.push(x.clone()) }
+    made.notes = told
     let .Some(scene) = made.scene else {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: made.notes.clone() }
     }

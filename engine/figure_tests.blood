@@ -335,3 +335,29 @@ test "a tail that hangs on a person gets its own slot, spring and place in the o
     assert [x.id.clone() for x in s.rigs[0].slots] == ["tail", "arm_r", "leg_r", "leg_l", "body", "arm_l"]
     assert s.rigs[0].springs.len() == 1 && s.rigs[0].bones.any({ b => b.id == "tail" && b.parent == Option<str>.Some("head") })
 }
+
+test "a layer that came back larger and out of place is put back on the whole figure" {
+    let trunk = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 40.0)])
+    let whole = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 40.0), (150.0, 170.0, 225.0, 230.0, 16.0), (225.0, 230.0, 250.0, 320.0, 12.0)])
+    // The same arm, a twentieth larger, and moved by 9 to the left and 12 down.
+    let arm = drawn([(148.5, 190.5, 227.25, 253.5, 16.8), (227.25, 253.5, 253.5, 348.0, 12.6)])
+    let text = r#"{"id":"m","height":400,"points":800,"whole":"w.png","joints":{"a":[150,400],"b":[150,170],"e":[225,230],"h":[250,320]},
+      "bones":[{"id":"trunk","from":"a","to":"b"},{"id":"upper","parent":"trunk","from":"b","to":"e"},{"id":"lower","parent":"upper","from":"e","to":"h"}],
+      "ik":[{"id":"hand","tip":"lower"}],"groups":[{"slot":"arm","bones":["upper","lower"]}],"layers":{"arm":"arm.png"}}"#
+    let j = std.json.decode<bm.figure.Joints>(text)?
+    let (pictures, layers): (Vec<bm.figure.Picture>, Vec<(str, bm.figure.Picture)>) = ([trunk], [("arm", arm)])
+    let f = bm.figure.fitted(j, whole, mut pictures, [], mut layers)
+    assert f.notes.len() == 1 && f.notes[0].path == "/layers/arm" && f.notes[0].level is .Warning
+    let wrong: u64 = 0
+    for y in 230..330u64 { for x in 200..300u64 { if (layers[0].1.pixels[(y * 300 + x) * 4 + 3] > 127) != (drawn_at(x, y)) { wrong += 1 } } }
+    assert wrong < 260
+}
+
+fn drawn_at(x: u64, y: u64) -> bool {
+    let p = bm.num.vec2(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let ends: Vec<(f64, f64, f64, f64, f64)> = [(150.0, 170.0, 225.0, 230.0, 16.0), (225.0, 230.0, 250.0, 320.0, 12.0)]
+    ends.any({ l =>
+        let u = bm.num.unit(((p.x - l.0) * (l.2 - l.0) + (p.y - l.1) * (l.3 - l.1)) / ((l.2 - l.0) * (l.2 - l.0) + (l.3 - l.1) * (l.3 - l.1)))
+        p.dist(bm.num.vec2(l.0 + (l.2 - l.0) * u, l.1 + (l.3 - l.1) * u)) <= l.4
+    })
+}
