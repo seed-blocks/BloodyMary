@@ -138,6 +138,50 @@ test "a rigid spring is the keyed pose, and limits hold" {
     }
 }
 
+/// The ropes of `scene`, in a wind.
+fn windy(wind: str, spring: str, actors: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    ready(scene(12, spring, "", actors).replace("\"duration\":200", "\"duration\":200,\"wind\":{$wind}"))?
+}
+
+test "a steady wind leans a rope, by its share, and its keys turn it" {
+    let free = ",\"stiffness\":0,\"bend\":0"
+    let p = windy("\"x\":0.25,\"gust\":0,\"keys\":[{\"t\":20,\"x\":0.25},{\"t\":40,\"x\":-0.25}]", free, actor(""))?
+    let f = shot(p, 0.0)
+    // As strong as gravity, so it hangs at 45 degrees.
+    for b in 1..13u64 { assert bm.num.abs(f.actors[0].bones[b].m.heading() - bm.num.rad(45.0)) < 0.0001 }
+    let g = shot(p, 199.0)
+    assert tip(p, g, 0, 12).x < tip(p, g, 0, 0).x - 50.0
+    let lee = shot(windy("\"x\":0.25,\"gust\":0", "$free,\"wind\":0", actor(""))?, 9.0)
+    assert bm.num.abs(lee.actors[0].bones[12].m.heading() - bm.num.rad(90.0)) < 0.0001
+}
+
+test "gusts ripple from the root of a rope to its tip" {
+    let both = "${actor("")},{\"id\":\"b\",\"rig\":\"r\",\"layer\":\"l\"}"
+    let loose = ",\"stiffness\":0.03,\"bend\":0.1"
+    let p = windy("\"x\":0.8,\"gust\":0.8", loose, both)?
+    let near: Vec<f64> = []
+    let far: Vec<f64> = []
+    let apart: f64 = 0.0
+    for t in 0..200 {
+        let f = shot(p, t.to_f64())
+        near.push(f.actors[0].bones[3].m.heading())
+        far.push(f.actors[0].bones[11].m.heading())
+        apart = bm.num.max(apart, bm.num.abs(f.actors[0].bones[11].m.heading() - f.actors[1].bones[11].m.heading()))
+    }
+    // Two ropes in one wind do not move as one.
+    assert apart > 0.1
+    let best: f64 = -1.0e9
+    let lag: i64 = 0
+    for d in -12..=12i64 {
+        let sum: f64 = 0.0
+        let mean_a = near.fold(0.0, { s, v => s + v }) / 200.0
+        let mean_b = far.fold(0.0, { s, v => s + v }) / 200.0
+        for t in 12..188i64 { sum += (near[t.to_u64()] - mean_a) * (far[(t + d).to_u64()] - mean_b) }
+        if sum > best { best = sum; lag = d }
+    }
+    assert lag > 0
+}
+
 test "wrong springs are named" {
     let shared = scene(3, "},{\"id\":\"two\",\"bones\":[\"r2\"]", "", actor(""))
     assert notes(shared)?[0].code is .SpringOverlap
