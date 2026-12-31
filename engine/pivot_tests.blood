@@ -1005,3 +1005,45 @@ test "tints of many polygons count towards the limit of keyed values" {
     for _ in 0..401 { d.keys.push(bm.pivot.Keyframe { objects: [o.clone()], order: [0] }) }
     match (try bm.pivot.to_scene(d)) { .Ok(_) => { assert false }, .Err(e) => { assert e.code is .CountLimit } }
 }
+
+/// Three arms that hold still but for one easing Pivot lacks, so all 21 ticks are keys.
+fn crowd() -> bm.eval.Prepared {
+    let one = "'rig': 'arm', 'layer': 'l', 'keys': [{'t': 0, 'ease': 'in', 'x': 9}, {'t': 20, 'x': 90}]"
+    arm_scene("", "{'id': 'a', $one}, {'id': 'b', $one}, {'id': 'c', $one}", "")
+}
+
+fn lost(out: bm.codec.Lowered, path: str) -> bool { out.losses.find_index { n => n.path == path && n.code is .Dropped }.is_some() }
+
+test "an export stops before a limit and says so" {
+    let p = crowd()
+    let all = bm.lower.piv(p)
+    assert keys_in(all.bytes) == 21 && all.losses.is_empty()
+    // 63 figures in all.
+    let exact = bm.lower.piv_within(p, bm.lower.Limits { objects: 63, baked: 21, crowd: 3, kinds: 1 })
+    assert exact.bytes == all.bytes && exact.losses.is_empty()
+    let fewer = bm.lower.piv_within(p, bm.lower.Limits { objects: 62 })
+    assert keys_in(fewer.bytes) == 20 && lost(fewer, "/duration")
+    let shorter = bm.lower.piv_within(p, bm.lower.Limits { baked: 20 })
+    assert keys_in(shorter.bytes) == 20 && lost(shorter, "/duration")
+    let thin = bm.lower.piv_within(p, bm.lower.Limits { crowd: 2 })
+    assert bm.pivot.read(thin.bytes)?.keys[0].objects.len() == 2 && lost(thin, "/actors/2") && thin.losses.len() == 1
+    assert lost(bm.lower.piv_within(p, bm.lower.Limits { bytes: 100 }), "")
+}
+
+test "a file with every figure type there is room for can be read" {
+    // Each tick has its own line width, which makes 65534 looks.
+    let p = scene("{'canvas': {'width': 64, 'height': 48}, 'duration': 65534, 'layers': [{'id': 'l'}], 'rigs': [{'id': 'r', 'bones': [{'id': 'a', 'length': 9}], 'slots': [{'id': 's', 'bone': 'a', 'attachment': 'x'}], 'skins': [{'id': 'default', 'parts': [{'slot': 's', 'name': 'x', 'shape': {'type': 'capsule', 'width': 1, 'color': '#000000'}}]}]}], 'actors': [{'id': 'x', 'rig': 'r', 'layer': 'l', 'keys': [{'t': 0, 'slots': {'s': {'width': 1}}}, {'t': 65533, 'slots': {'s': {'width': 900}}}]}]}")
+    let out = bm.lower.piv(p)
+    let d = bm.pivot.read(out.bytes)?
+    assert d.figures.len() == 65534 && d.keys.len() == 65534
+    assert d.keys[65532].objects.len() == 1 && d.keys[65533].objects.is_empty() && lost(out, "/actors/0")
+}
+
+test "figures under others go below them, nested ones too" {
+    let p = arm_scene("", "{'id': 'a', 'rig': 'arm', 'layer': 'l'}, ${under("b", "a")}, ${under("c", "a")}, ${under("d", "b")}, {'id': 'e', 'rig': 'arm', 'layer': 'l'}", "")
+    assert bm.pivot.read(bm.lower.piv(p).bytes)?.keys[0].order == [3, 1, 2, 0, 4]
+}
+
+fn under(id: str, on: str) -> str {
+    "{'id': '$id', 'rig': 'arm', 'layer': 'l', 'attach': {'actor': '$on', 'bone': 'b', 'under': 's1'}}"
+}

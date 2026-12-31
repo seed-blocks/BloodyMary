@@ -4,9 +4,20 @@ namespace bm.lower
 
 /// Pixels per unit of the parts that become images.
 const PER_UNIT: f64 = 2.0
-const MAX_BAKED: u64 = 100000
-const MAX_OBJECTS: u64 = 2000000
-const MAX_KINDS: u64 = 65534
+/// How much one file may hold.
+@derive(Copy)
+pub struct Limits {
+    /// Figure types. Their count is a `u16` that also counts an empty one and the built-in one.
+    kinds: u64 = 65533
+    /// Figures in one key.
+    crowd: u64 = 65535
+    /// Figures in all keys.
+    objects: u64 = 2000000
+    /// Keys, when every tick has one.
+    baked: u64 = 100000
+    /// Unpacked bytes.
+    bytes: u64 = bm.pivot.MAX_FILE
+}
 /// The longest key of a Pivot file.
 const MAX_SPAN: f64 = 65535.0
 
@@ -63,6 +74,9 @@ priv struct Work {
     /// Parts already drawn as images, by actor and part.
     drawn: Map<u64, Option<bm.pivot.Picture>>
     objects: u64
+    limits: Limits
+    /// By rig, the bones that can start away from their parent's tip.
+    apart: Vec<Vec<bool>>
 }
 
 priv fn transparency(alpha: u32, opacity: f64) -> u8 {
@@ -154,8 +168,8 @@ priv fn Work.kind(mut w: Work, p: bm.eval.Prepared, index: u64, a: bm.eval.Actor
         key.push("|$i ${s.part} ${transparency(255, s.opacity)} ${s.width}")
     }
     if w.known.lookup(key) is .Some(k) { return .Some(k.to_u64()) }
-    if w.kinds.len() >= MAX_KINDS {
-        w.losses.add(.Dropped, "/actors/$index", "a Pivot file has room for $MAX_KINDS different looks")
+    if w.kinds.len() >= w.limits.kinds {
+        w.losses.add(.Dropped, "/actors/$index", "a Pivot file has room for ${w.limits.kinds} different looks")
         return .None
     }
     let (f, kind) = w.figure(p, .Some(index), r, palette, a)
@@ -176,11 +190,10 @@ priv fn Work.figure(
     let f = bm.pivot.Figure.new(rig.id.clone(), [])
     let kind = Kind { number: 0, bones: [], follows: [], tips: Vec.filled(rig.bones.len(), 0) }
     let start: Vec<u16> = Vec.filled(rig.bones.len(), 0)
-    let apart = gaps(m, r)
     let clear = bm.pivot.Segment { joint: 0, length: 0.0, ink: bm.pivot.Ink { transparency: 255 } }
     for b in 0..rig.bones.len() {
         let up = if rig.bones[b].parent < 0 { 0u16 } else { kind.tips[rig.bones[b].parent.to_u64()] }
-        if apart[b] {
+        if w.apart[r][b] {
             up = add(mut f, mut kind, clear, up, b, .Gap)
         }
         start[b] = up
@@ -398,33 +411,54 @@ priv fn stacked(m: bm.model.Model, f: bm.eval.Frame) -> Vec<u64> {
         }
     }
     // Pivot cannot put a figure between the parts of another, so it goes below all of it.
+    let there: Set<u64> = Set.new()
+    for i in out { let _ = there.insert(i) }
+    let below: Map<u64, Vec<u64>> = Map.new()
+    let moved: Set<u64> = Set.new()
     for i in m.order {
         let c = i.to_u64()
         let .Some(j) = m.actors[c].attach else { continue }
-        if j.under < 0 { continue }
-        if !out.contains(c) || !out.contains(j.actor.to_u64()) { continue }
-        out.retain { x => x != c }
-        let next: Vec<u64> = []
-        for x in out {
-            if x == j.actor.to_u64() { next.push(c) }
-            next.push(x)
+        let holder = j.actor.to_u64()
+        if j.under < 0 || !there.contains(c) || !there.contains(holder) { continue }
+        let list = below.remove(holder) ?? []
+        list.push(c)
+        below.insert(holder, move list)
+        let _ = moved.insert(c)
+    }
+    if moved.len() == 0 { return out }
+    let free: Vec<u64> = [i for i in out if !moved.contains(i)]
+    out.clear()
+    free.reverse()
+    // An actor waits here until all that goes below it is out.
+    while !free.is_empty() {
+        let i = free[free.len() - 1]
+        if below.remove(i) is .Some(list) {
+            list.reverse()
+            free.append_move(move list)
+            continue
         }
-        out = next
+        free.truncate(free.len() - 1)
+        out.push(i)
     }
     out
 }
 
-/// The scene at a tick as a key of the document.
-priv fn Work.key(mut w: Work, p: bm.eval.Prepared, f: bm.eval.Frame, duration: u16) -> bm.pivot.Keyframe {
+/// The scene at a tick as a key of the document, with the actors in `back` from back to front.
+priv fn Work.key(
+    mut w: Work, p: bm.eval.Prepared, f: bm.eval.Frame, back: Vec<u64>, duration: u16,
+) -> bm.pivot.Keyframe {
     let m = p.model
     let k = bm.pivot.Keyframe { duration, background: w.doc.backgrounds.len().to_u16() }
     let slot_of: Vec<i32> = Vec.filled(m.actors.len(), -1)
     let kind_of: Vec<u64> = Vec.filled(m.actors.len(), 0)
-    let back = stacked(m, f)
     let there = Vec.filled(m.actors.len(), false)
     for i in back { there[i] = true }
     for i in 0..m.actors.len() {
-        if !there[i] || k.objects.len() >= 65535 { continue }
+        if !there[i] { continue }
+        if k.objects.len() >= w.limits.crowd {
+            w.losses.add(.Dropped, "/actors/$i", "a Pivot key has room for ${w.limits.crowd} figures")
+            continue
+        }
         let a = f.actors[i]
         let .Some(n) = w.kind(p, i, a) else { continue }
         slot_of[i] = k.objects.len().to_i32()
@@ -598,18 +632,20 @@ priv fn Work.backdrop(mut w: Work, m: bm.model.Model) {
     w.doc.backgrounds.push(bm.pivot.Background { name: "Background", fill })
 }
 
-priv fn Work.new(m: bm.model.Model) -> Work {
+priv fn Work.new(m: bm.model.Model, limits: Limits) -> Work {
     Work {
         doc: bm.pivot.Document.new(m.width, m.height), losses: Losses { notes: [], seen: Set.new() }, kinds: [],
-        known: Map.new(), drawn: Map.new(), objects: 0,
+        known: Map.new(), drawn: Map.new(), objects: 0, limits, apart: [gaps(m, r) for r in 0..m.rigs.len()],
     }
 }
 
 /// The scene as a Pivot 5 file. Keys are kept where Pivot moves between them in the same way, and
 /// otherwise every tick is a key.
-pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered {
+pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered { piv_within(p, Limits {}) }
+
+pub fn piv_within(p: bm.eval.Prepared, limits: Limits) -> bm.codec.Lowered {
     let m = p.model
-    let w = Work.new(m)
+    let w = Work.new(m, limits)
     w.doc.fps = m.fps
     w.doc.easing = false
     w.backdrop(m)
@@ -630,32 +666,41 @@ pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered {
         }
     }
     let f = bm.eval.Frame.new()
-    if native_ticks(p) is .Some(s) {
+    let native = native_ticks(p)
+    let ticks: Vec<f64> = []
+    if native is .Some(s) {
         w.doc.easing = s.ease is .Pivot
-        for i in 0..s.ticks.len() {
-            let length = if i + 1 < s.ticks.len() { s.ticks[i + 1] - s.ticks[i] } else { 1.0 }
-            bm.eval.frame(p, s.ticks[i], mut f)
-            let k = w.key(p, f, length.to_u16())
-            w.doc.keys.push(move k)
-        }
+        ticks = s.ticks.clone()
     } else {
-        for t in 0..m.duration.to_u64() {
-            if t >= MAX_BAKED || w.objects > MAX_OBJECTS {
-                w.losses.add(.Dropped, "/duration", "the file ends at tick $t, because it has a key for every tick")
-                break
-            }
-            bm.eval.frame(p, t.to_f64(), mut f)
-            let k = w.key(p, f, 1)
-            w.doc.keys.push(move k)
-        }
+        for t in 0..std.num.min(m.duration.to_u64(), limits.baked) { ticks.push(t.to_f64()) }
+        if m.duration.to_u64() > limits.baked { w.cut(limits.baked.to_f64()) }
     }
-    bm.codec.Lowered { bytes: bm.pivot.write(w.doc), losses: w.losses.notes }
+    for i in 0..ticks.len() {
+        bm.eval.frame(p, ticks[i], mut f)
+        let back = stacked(m, f)
+        if w.objects + back.len() > limits.objects {
+            w.cut(ticks[i])
+            break
+        }
+        let length = if i + 1 < ticks.len() { ticks[i + 1] - ticks[i] } else { 1.0 }
+        let k = w.key(p, f, back, length.to_u16())
+        w.doc.keys.push(move k)
+    }
+    let body = bm.pivot.payload(w.doc)
+    if body.len() > limits.bytes {
+        w.losses.add(.Dropped, "", "the file is larger than ${limits.bytes} bytes, which is too large to be read again")
+    }
+    bm.codec.Lowered { bytes: bm.pivot.pack(body), losses: w.losses.notes }
+}
+
+priv fn Work.cut(mut w: Work, t: f64) {
+    w.losses.add(.Dropped, "/duration", "the file ends at tick $t, because it has no room for more keys")
 }
 
 /// The first rig at rest, in the skins and colours of the first actor that has it.
 pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let m = p.model
-    let w = Work.new(m)
+    let w = Work.new(m, Limits {})
     for r in 1..m.rigs.len() { w.losses.add(.Dropped, "/rigs/$r", "a stk file holds one figure") }
     for i in 0..m.actors.len() {
         if !m.actors[i].channels.is_empty() || !m.actors[i].plays.is_empty() {
