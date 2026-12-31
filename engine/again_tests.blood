@@ -1,0 +1,110 @@
+/// Things that are drawn again by other things that are drawn again.
+namespace bm.again_tests
+
+const WHITE: str = "\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}"
+
+/// A box of 8 by 8 on a slot "s", and "none" that shows nothing.
+fn scene(actors: str, rest: str = "") -> str {
+    let box = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M-4 -4H4V4H-4Z\",$WHITE}]}"
+    let bare = "\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\""
+    "{\"canvas\":{\"width\":240,\"height\":80},\"duration\":100,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"box\",$bare,\"shape\":$box}]},{\"id\":\"none\",$bare}],\"skins\":[{\"id\":\"default\"}]}],\"actors\":[$actors]$rest}"
+}
+
+fn echo(on: str, id: str = "e", copies: i64 = 1, every: i64 = 10) -> str {
+    "{\"id\":\"$id\",\"start\":0,\"duration\":99,\"layer\":\"l\",\"target\":{\"actor\":\"$on\"},\"kind\":{\"type\":\"echo\",\"copies\":$copies,\"every\":$every,\"opacity\":1,\"fade\":false}}"
+}
+
+/// How much is drawn in the box of 8 by 8 around a place, 0 to 255.
+fn at(px: Vec<u8>, x: u64, y: u64) -> u8 { px[(y * 240 + x) * 4 + 3] }
+
+const PARENT: str = "{\"id\":\"p\",\"rig\":\"none\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":20,\"y\":20}],\"repeat\":{\"count\":2,\"x\":100,\"scale\":2}}"
+const RISES: str = "\"keys\":[{\"t\":0,\"y\":0},{\"t\":10,\"y\":20}]"
+
+test "the trail of a child goes along with every copy of its parent" {
+    let child = "{\"id\":\"c\",\"rig\":\"box\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\",\"under\":\"s\"},$RISES}"
+    let px = bm.stage_tests.shot(scene("$PARENT,$child", ",\"effects\":[${echo("c")}]"), 10.0)?
+    // The first copy: the child is at 40 and was at 20. The second is twice as large, from 120, 20 on.
+    assert at(px, 20, 40) == 255 && at(px, 20, 20) == 255
+    assert at(px, 120, 60) == 255 && at(px, 120, 20) == 255 && at(px, 126, 26) == 255
+}
+
+test "a matte that hangs on a copied actor goes along, and one that stands alone stays" {
+    let child = "{\"id\":\"c\",\"rig\":\"box\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\",\"under\":\"s\"},\"matte\":{\"by\":\"m\"}}"
+    let along = "{\"id\":\"m\",\"rig\":\"box\",\"layer\":\"l\",\"attach\":{\"actor\":\"p\"}}"
+    let px = bm.stage_tests.shot(scene("$PARENT,$child,$along"), 0.0)?
+    assert at(px, 20, 20) == 255 && at(px, 120, 20) == 255 && at(px, 126, 26) == 255
+    let alone = "{\"id\":\"m\",\"rig\":\"box\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":20,\"y\":20}]}"
+    let still = bm.stage_tests.shot(scene("$PARENT,$child,$alone"), 0.0)?
+    assert at(still, 20, 20) == 255 && at(still, 120, 20) == 0
+}
+
+/// The widths of the lines that a look draws around the art in a frame.
+fn lines(list: Vec<bm.draw.Item>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in list {
+        if i is .Push { group } { for f in group.filters { if f.look is .Body { size, .. } { out.push(size) } } }
+    }
+    out
+}
+
+test "lines and shadows of a look grow with copies inside copies" {
+    let tall = "\"bones\":[{\"id\":\"b\",\"length\":10}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":4,\"color\":\"#ffffff\"}}]"
+    let lit = "\"rig\":\"r\",\"layer\":\"l\",\"look\":{\"style\":\"ink\"}"
+    let s = "{\"canvas\":{\"width\":240,\"height\":80},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",$tall}],\"actors\":[{\"id\":\"p\",$lit,\"repeat\":{\"count\":2,\"x\":100,\"scale\":2}},{\"id\":\"c\",$lit,\"attach\":{\"actor\":\"p\",\"under\":\"s\"},\"repeat\":{\"count\":2,\"x\":30,\"scale\":3}}],\"effects\":[${echo("c", "e", 1, 1)}]}"
+    let got = lines(bm.stage_tests.items(bm.stage_tests.ready(s)?, 5.0))
+    // The parent, then in it the trail of the child and the child, each with its two copies; then all of it twice as large.
+    let want: Vec<f64> = [1.0, 1.0, 3.0, 1.0, 3.0, 2.0, 2.0, 6.0, 2.0, 6.0]
+    assert got.len() == want.len()
+    for i in 0..got.len() { assert bm.num.abs(got[i] / got[0] - want[i]) < 0.0001 }
+}
+
+/// A family below the actor "p": a matte "m" and what it cuts, things inside of both, each perhaps with copies,
+/// echoes and keys. `root` holds the fields of "p", and `more` other actors.
+fn kin(mut t: std.Tape, root: str, more: str, d: str) -> str {
+    let look = ["none", "soft3d", "ink", "paper"][t.pick(4)].clone()
+    let list: Vec<str> = ["{\"id\":\"p\",\"rig\":\"r\",\"layer\":\"l\",\"look\":{\"style\":\"$look\"},$root}"]
+    let ups = ["p", "p", "m", "c", ["p", "c", "e"][t.pick(3)].clone()]
+    let ids = ["m", "c", "d", "e", "f"]
+    for i in 0..5u64 {
+        let under = if i == 0 && t.pick(2) == 0 { "" } else { ",\"under\":\"s\"" }
+        let cut = if i == 1 { ",\"matte\":{\"by\":\"m\",\"mode\":\"${["alpha", "luma", "invert"][t.pick(3)].clone()}\"}" } else { "" }
+        let row = if t.pick(3) == 0 { ",\"repeat\":{\"count\":2,\"x\":${t.pick(9)},\"y\":${t.pick(9)},\"scale\":${1 + t.pick(2)},\"rotation\":${t.pick(4) * 30},\"delay\":${t.pick(3)}}" } else { "" }
+        list.push("{\"id\":\"${ids[i]}\",\"rig\":\"r\",\"layer\":\"l\",\"attach\":{\"actor\":\"${ups[i]}\"$under}$cut$row,\"keys\":[{\"t\":0,\"x\":${t.pick(7)},\"y\":${t.pick(7)}},{\"t\":10,\"x\":${t.pick(20)}}]}")
+    }
+    let trails: Vec<str> = []
+    for i in 0..t.pick(4) { trails.push(echo(["p", "m", "c", "d", "e", "f"][t.pick(6)].clone(), "e$i", 1 + t.pick(3).to_i64(), 1 + t.pick(3).to_i64())) }
+    let slot = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"opacity\":0.8,\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",$WHITE}]}}]"
+    "{\"canvas\":{\"width\":240,\"height\":80},\"duration\":40,\"look\":{\"style\":\"$look\",\"grain\":0,\"vignette\":0},\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":10}],$slot}],\"actors\":[${std.text.join(list, ",")}$more],\"effects\":[${std.text.join(trails, ",")}]}"
+}
+
+const BOX: str = "M-6 -6H6V6H-6Z"
+
+test "sampled: a copy of a family looks as the family does when it stands there" {
+    verify.property(seed: 12, trials: 80) { mut t =>
+        let (large, y) = (1 + t.pick(3), 30 + t.pick(20))
+        let tick = t.pick(30).to_f64()
+        let s = kin(mut t, "@", "", BOX)
+        // A larger copy is a larger picture, with longer steps between the copies in it and longer trails. A larger
+        // parent leaves those as they are, so the two are alike only without them.
+        let size = if s.contains("\"repeat\"") || s.contains("\"echo\"") { 1 } else { large }
+        // In the first scene the family itself is far outside of the picture, and its copy inside.
+        let far = s.replace("@", "\"keys\":[{\"t\":0,\"x\":-5000,\"y\":$y},{\"t\":20,\"x\":-4960}],\"repeat\":{\"count\":2,\"x\":5080,\"scale\":$size}")
+        let near = s.replace("@", "\"keys\":[{\"t\":0,\"x\":80,\"y\":$y,\"scale\":$size},{\"t\":20,\"x\":120}]")
+        let (a, b) = ((try bm.stage_tests.shot(far, tick)).ok() ?? [], (try bm.stage_tests.shot(near, tick)).ok() ?? [])
+        !a.is_empty() && bm.stage_tests.apart(a, b) <= 2
+    }
+}
+
+test "sampled: things drawn again in things drawn again are never more than was counted" {
+    verify.property(seed: 8, trials: 80) { mut t =>
+        let users = std.text.join([",{\"id\":\"u$i\",\"rig\":\"r\",\"layer\":\"l\",\"matte\":{\"by\":\"m\"}}" for i in 0..t.pick(30)], "")
+        let d = "M0 0"
+        for i in 0..200u64 { d = "${d}H${i % 9}" }
+        let s = kin(mut t, "\"repeat\":{\"count\":${1 + t.pick(3)},\"x\":20,\"delay\":${t.pick(2)}}", users, d)
+        let c = bm.stage_tests.compiled(s) catch { std.json.Bad { .. } => return false }
+        let .Some(m) = move c.model else { return c.notes.any({ n => n.message.contains("million steps") }) }
+        let p = bm.eval.prepare(move m)
+        let list = bm.stage_tests.items(p, t.pick(40).to_f64())
+        bm.cost_tests.steps(list) <= bm.cost.frame(p.model).steps && bm.cost_tests.open(list) <= bm.cost.sheets(p.model)
+    }
+}

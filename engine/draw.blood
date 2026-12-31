@@ -501,6 +501,29 @@ priv fn slot_copies(
     }
 }
 
+/// The moves of a frame that `actor` goes along with: those of the copies that it hangs on.
+priv fn carried_with(m: bm.model.Model, frame: bm.eval.Frame, actor: u64) -> Vec<bm.eval.Carry> {
+    [c for c in frame.carried if hangs_on(m, actor, c.root.to_u64())]
+}
+
+/// Where a list of moves leads. Each holds those before it.
+priv fn carried(list: Vec<bm.eval.Carry>) -> bm.eval.Carry {
+    if list.is_empty() { bm.eval.Carry { root: 0, tf: svg.tf_identity(), grown: 1.0 } } else { list[list.len() - 1] }
+}
+
+/// Moves `members`, just posed where they would stand by themselves, to where the copies around them are.
+priv fn carry(mut f: bm.eval.Frame, members: Vec<u32>) {
+    if f.carried.is_empty() { return }
+    let c = carried(f.carried)
+    let turn = svg.Transform { e: 0.0, f: 0.0, ..c.tf }
+    for m in members {
+        let i = m.to_u64()
+        f.actors[i].world = svg.tf_mul(c.tf, f.actors[i].world)
+        f.actors[i].basis = svg.tf_mul(turn, f.actors[i].basis)
+        f.actors[i].scale = f.actors[i].scale * c.grown
+    }
+}
+
 /// The copies of an actor, each as the actor was `delay` ticks ago, set about its own origin there.
 priv fn copies(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
@@ -510,8 +533,11 @@ priv fn copies(
     around.filters = filters_on(p, frame, index, screen)
     let grouped = !around.filters.is_empty()
     if grouped { out.push(.Push(move around)) }
-    let one = bm.eval.Frame { tick: -1.0, view: frame.view, calm: frame.calm, actors: [], echo: frame.echo, copy_of: index.to_i32() }
+    let one = bm.eval.Frame { tick: -1.0, view: frame.view, calm: frame.calm, actors: [], echo: frame.echo, copy_of: index.to_i32(), placed: index.to_i32() }
     let members: Vec<u32> = []
+    // Only copies of what this one hangs on can be around it.
+    let around_us = carried_with(p.model, frame, index)
+    let outer = carried(around_us)
     // The copies show the same slots, which count once.
     let first = seen.len()
     // The places before they are moved, by member.
@@ -530,15 +556,15 @@ priv fn copies(
         let root = homes[0].0
         let place = svg.tf_mul(svg.tf_translate(root.e, root.f), svg.tf_mul(c.tf, svg.tf_translate(-root.e, -root.f)))
         // A child inside a copy of its parent is posed anew, so it has to go where that copy went.
-        one.carry = svg.tf_mul(frame.carry, place)
-        one.grown = frame.grown * c.scale
-        let turn = svg.Transform { e: 0.0, f: 0.0, ..one.carry }
+        one.carried = around_us.clone()
+        one.carried.push(bm.eval.Carry { root: index.to_u32(), tf: svg.tf_mul(outer.tf, place), grown: outer.grown * c.scale })
         for k in 0..members.len() {
             let i = members[k].to_u64()
-            one.actors[i].world = svg.tf_mul(one.carry, homes[k].0)
-            one.actors[i].basis = svg.tf_mul(turn, homes[k].1)
-            one.actors[i].scale = homes[k].2 * one.grown
+            one.actors[i].world = homes[k].0
+            one.actors[i].basis = homes[k].1
+            one.actors[i].scale = homes[k].2
         }
+        carry(mut one, members)
         if c.opacity >= 1.0 { bare_actor(p, one, index, inside, screen, mut out, mut seen); continue }
         if !(c.opacity > 0.0) { continue }
         let faint = plain_group()
@@ -673,7 +699,9 @@ priv fn drawn_now(rig: bm.model.Rig, a: bm.eval.Actor, i: u64) -> bool {
 priv fn height_of(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> f64 {
     let i = index
     while p.model.actors[i].attach is .Some(a) { i = a.actor.to_u64() }
-    frame.actors[i].scale * p.rigs[p.model.actors[i].rig.to_u64()].limbs.tall
+    // One that stands outside of what was moved is not larger itself, but what it holds is.
+    let grown = if frame.placed < 0 || frame.placed.to_u64() == i { 1.0 } else { carried(frame.carried).grown }
+    frame.actors[i].scale * grown * p.rigs[p.model.actors[i].rig.to_u64()].limbs.tall
 }
 
 priv fn clipped(clips: Vec<Clip>) -> Group { Group { opacity: 1.0, blend: .Normal, clips: clips.clone(), filters: [] } }
