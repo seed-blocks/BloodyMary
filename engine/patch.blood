@@ -4,6 +4,8 @@ namespace bm.patch
 pub const MAX_STEPS: u64 = 10000
 /// Values in the document after any step. A list of copies could double it each time.
 pub const MAX_VALUES: u64 = 4000000
+/// Bytes of text and names that all steps together may add, also those that a later step takes away.
+pub const MAX_ADDED: u64 = 134217728
 
 /// What is wrong with step `step`, or with the patch as a whole when it is `.None`.
 @derive(std.Eq, std.Show)
@@ -16,7 +18,7 @@ priv enum Shape { Leaf, List, Object }
 priv struct Node { shape: Shape, value: std.json.Value, keys: Vec<str>, kids: Vec<u32> }
 
 /// The document as a table, so that a step touches only the places it names.
-priv struct Tree { nodes: Vec<Node>, root: u32 }
+priv struct Tree { nodes: Vec<Node>, root: u32, added: u64 }
 
 /// Somewhere in the document: child `at` of `parent`, or the root itself.
 @derive(Copy)
@@ -25,6 +27,25 @@ priv enum Spot { Root, Kid { parent: u32, at: u64 } }
 priv fn no(message: str) -> Refused { Refused { step: .None, message: message.clone() } }
 
 priv fn gone(pointer: str) -> Refused { no("$pointer is not in the document") }
+
+/// Counts `n` more bytes, before they are copied.
+priv fn Tree.pay(mut t: Tree, n: u64) fails { Refused } {
+    if n > MAX_ADDED - t.added { fail no("the steps add more than $MAX_ADDED bytes") }
+    t.added += n
+}
+
+/// A copy of what stands at `id`.
+priv fn Tree.twin(mut t: Tree, id: u32) -> u32 fails { Refused } {
+    let k = id.to_u64()
+    if t.nodes.len() >= MAX_VALUES { fail no("the document grows beyond $MAX_VALUES values") }
+    let size: u64 = if t.nodes[k].value is .Str { value } { value.len() } else { 0 }
+    for name in t.nodes[k].keys { size += name.len() }
+    t.pay(size)?
+    let node = Node { shape: t.nodes[k].shape, value: t.nodes[k].value.clone(), keys: t.nodes[k].keys.clone(), kids: [] }
+    for i in 0..t.nodes[k].kids.len() { node.kids.push(t.twin(t.nodes[k].kids[i])?) }
+    t.nodes.push(move node)
+    (t.nodes.len() - 1).to_u32()
+}
 
 priv fn Tree.plant(mut t: Tree, v: std.json.Value) -> u32 fails { Refused } {
     if t.nodes.len() >= MAX_VALUES { fail no("the document grows beyond $MAX_VALUES values") }
@@ -114,6 +135,7 @@ priv fn Tree.add(mut t: Tree, pointer: str, id: u32) fails { Refused } {
             let i = parent.to_u64()
             if t.nodes[i].shape is .List { t.nodes[i].kids.insert(at, id) catch { std.NotFound { .. } => fail gone(pointer) }; return }
             if at < t.nodes[i].kids.len() { t.nodes[i].kids[at] = id; return }
+            t.pay(path[path.len() - 1].len())?
             t.nodes[i].keys.push(path[path.len() - 1].clone())
             t.nodes[i].kids.push(id)
         }
@@ -188,8 +210,8 @@ priv fn Tree.run(mut t: Tree, step: std.json.Value) fails { Refused } {
             t.add(path, id)?
         }
         "copy" => {
-            let v = t.value(t.at(t.find(text(step, "from")?, false)?))
-            t.add(path, t.plant(v)?)?
+            let id = t.twin(t.at(t.find(text(step, "from")?, false)?))?
+            t.add(path, id)?
         }
         _ => fail no("there is no op \"$op\"; use add, remove, replace, move, copy or test"),
     }
@@ -199,7 +221,7 @@ priv fn Tree.run(mut t: Tree, step: std.json.Value) fails { Refused } {
 pub fn apply(document: std.json.Value, patch: std.json.Value) -> std.json.Value fails { Refused } {
     let .List { items } = patch else { fail no("a patch is a list of steps") }
     if items.len() > MAX_STEPS { fail no("a patch has at most $MAX_STEPS steps") }
-    let t = Tree { nodes: [], root: 0 }
+    let t = Tree { nodes: [], root: 0, added: 0 }
     t.root = t.plant(document)?
     for i in 0..items.len() {
         t.run(items[i]) catch { Refused { message, .. } => fail Refused { step: .Some(i), message } }
