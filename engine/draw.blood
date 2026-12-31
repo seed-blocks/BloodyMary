@@ -406,9 +406,26 @@ pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
         .Outline { color, width, opacity, mode, rounded, only, softness } => bm.model.FilterLook.Outline {
             color, width: len(width, k), opacity, mode, rounded, only, softness: len(softness, k),
         },
-        .Tint { .. } => f.look,
+        .Tint { .. } | .Finish { .. } => f.look,
+        .Drag { across } => bm.model.FilterLook.Drag { across: across * k },
+        .Form { lit, size, joint } => bm.model.FilterLook.Form { lit, size: size * k, joint: bm.light.Joint { r: joint.r * k, ..joint } },
+        .Body { lit, size, ground } => bm.model.FilterLook.Body { lit, size: size * k, ground },
     }
     bm.model.Filter { look, ..f }
+}
+
+/// A filter on its way to an output that `fit` leads to, with its sizes and places there.
+pub fn fitted(f: bm.model.Filter, fit: svg.Transform) -> bm.model.Filter {
+    let g = sized(f, scale_of(fit))
+    let look = match g.look {
+        .Form { lit, size, joint } => {
+            let q = fit.apply(joint.x, joint.y)
+            bm.model.FilterLook.Form { lit, size, joint: bm.light.Joint { x: q.x, y: q.y, r: joint.r } }
+        }
+        .Body { lit, size, ground } => bm.model.FilterLook.Body { lit, size, ground: fit.apply(0.0, ground).y },
+        _ => return g,
+    }
+    bm.model.Filter { look, ..g }
 }
 
 /// Adds the filter of an effect at a tick, with its sizes times `k`. One that does nothing now is left
@@ -563,7 +580,18 @@ priv fn bare_actor(
     let group = plain_group()
     group.opacity = a.opacity
     // The filters of a repeated actor are around all of its copies.
-    if !own_copy { group.filters = filters_on(p, frame, index, screen) }
+    let limbs = p.rigs[p.model.actors[index].rig.to_u64()].limbs
+    let lit = p.model.actors[index].lit
+    let size = scale_of(screen) * height_of(p, frame, index)
+    if lit is .Some(l) {
+        // What is held is lit alone, and the one who holds it lights all of itself.
+        let q = screen.apply(a.world.e, a.world.f)
+        group.filters.push(bm.model.Filter { look: .Body { lit: l, size, ground: q.y }, strength: bm.num.Unit(1.0) })
+    }
+    if !own_copy { group.filters.append_move(filters_on(p, frame, index, screen)) }
+    let parted = (lit ?? bm.light.Lit {}).parted()
+    // The limb whose slots are being drawn into a group of their own.
+    let limb: i32 = -1
     let grouped = group.opacity < 1.0 || !group.filters.is_empty()
     if grouped { out.push(.Push(move group)) }
     // The clips in force and the slots they end at. Clips may cross, so they cut one group together.
@@ -574,6 +602,17 @@ priv fn bare_actor(
     let cutting = false
     for o in a.order {
         let i = o.to_u64()
+        // Limbs do not cross clips: one that opens inside a limb stays in it.
+        if parted && clips.is_empty() && drawn_now(rig, a, i) {
+            let to = limbs.of[rig.slots[i].bone.to_u64()].to_i32()
+            if to != limb {
+                if limb >= 0 { out.push(.Pop) }
+                limb = to
+                let g = plain_group()
+                g.filters.push(bm.model.Filter { look: .Form { lit: lit ?? bm.light.Lit {}, size, joint: limbs.joint(to.to_u32(), rig, a, screen, size) }, strength: bm.num.Unit(1.0) })
+                out.push(.Push(move g))
+            }
+        }
         for c in p.tucked[index] {
             if p.model.actors[c.to_u64()].attach is .Some(j) && j.under == i.to_i32() {
                 if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
@@ -618,7 +657,21 @@ priv fn bare_actor(
         }
     }
     if cutting { out.push(.Pop) }
+    if limb >= 0 { out.push(.Pop) }
     if grouped { out.push(.Pop) }
+}
+
+/// Whether a slot shows anything, so that it can open a limb.
+priv fn drawn_now(rig: bm.model.Rig, a: bm.eval.Actor, i: u64) -> bool {
+    let s = a.slots[i]
+    !rig.slots[i].hidden && s.opacity > 0.0 && (s.part >= 0 || s.mix != 0.0 || !rig.slots[i].repeat.is_empty())
+}
+
+/// How tall an actor is on the canvas at rest. What another holds counts as part of that one.
+priv fn height_of(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> f64 {
+    let i = index
+    while p.model.actors[i].attach is .Some(a) { i = a.actor.to_u64() }
+    frame.actors[i].scale * p.rigs[p.model.actors[i].rig.to_u64()].limbs.tall
 }
 
 priv fn clipped(clips: Vec<Clip>) -> Group { Group { opacity: 1.0, blend: .Normal, clips: clips.clone(), filters: [] } }
@@ -674,6 +727,12 @@ pub fn order(p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<Drawn> {
 priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, whole: bool, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
     out.clear()
     let m = p.model
+    let finished = whole && m.finish.any()
+    if finished {
+        let all = plain_group()
+        all.filters.push(bm.model.Filter { look: .Finish { finish: m.finish, tick: frame.tick } })
+        out.push(.Push(move all))
+    }
     if whole && m.background is .Some(b) {
         let path = svg.path_buf_new(5)
         svg.build_rect_path(mut path, 0.0, 0.0, m.width.to_f64(), m.height.to_f64(), 0.0, 0.0)
@@ -702,6 +761,7 @@ priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, whole: bool, mut out: Ve
             out.push(.Pop)
         } else { layer(p, frame, k, whole, roots, mut echoed, mut out, mut seen) }
     }
+    if finished { out.push(.Pop) }
 }
 
 /// Draws one layer. `roots` are the actors that no other holds, by their z, and `echoed` the effects
@@ -723,6 +783,11 @@ priv fn layer(
         if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
         if e.filter is .Some(f) { add_filter(mut group, e, f, frame.tick, scale_of(here)) }
     }
+    if whole && l.shutter > 0.0 {
+        let across = bm.eval.passing(p, frame.tick, k.to_u32()) * l.shutter / 2.0
+        if across >= 1.5 { group.filters.push(bm.model.Filter { look: .Drag { across } }) }
+    }
+    if whole && l.haze > 0.0 { group.filters.push(bm.model.Filter { look: .Tint { color: l.air, mix: l.haze, blend: .Normal } }) }
     let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
     if grouped { out.push(.Push(move group)) }
     for e in 0..effects {

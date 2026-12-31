@@ -56,6 +56,7 @@ struct Body {
     down: (f64, f64)
 }
 
+fn below_face(rig: bm.model.Rig, bone: i32) -> bool { rig.face is .Some(f) && rig.bones[bone.to_u64()].parent == f.bone.to_i32() }
 fn cosd(a: f64) -> f64 { std.f64.cos(bm.num.rad(a)) }
 fn sind(a: f64) -> f64 { std.f64.sin(bm.num.rad(a)) }
 fn turn(a: f64, b: f64) -> f64 { bm.num.deg(bm.num.wrap_pi(bm.num.rad(b - a))) }
@@ -208,8 +209,15 @@ fn Body.trunk(b: Body, rig: bm.model.Rig, p: Pose, floor: bm.num.Vec2) -> Vec<bm
         v[m.head.to_u64()].angle += bm.num.rad(last + p.head - above)
         v[m.head.to_u64()].pitch += bm.num.rad(p.roll)
     }
-    if m.jaw >= 0 { v[m.jaw.to_u64()].angle += bm.num.rad(p.jaw) }
-    for i in m.ears { v[i.to_u64()].angle -= bm.num.rad(p.ear) }
+    if m.jaw >= 0 {
+        // A jaw below a face that can turn to the viewer drops about the line between the ears.
+        if below_face(rig, m.jaw) { v[m.jaw.to_u64()].pitch -= bm.num.rad(p.jaw) } else { v[m.jaw.to_u64()].angle += bm.num.rad(p.jaw) }
+    }
+    for i in m.ears {
+        // Ears on both sides of a face swing out alike.
+        let way: f64 = if below_face(rig, i.to_i32()) && b.rest[i.to_u64()].x > 0.0 { -1.0 } else { 1.0 }
+        v[i.to_u64()].angle -= way * bm.num.rad(p.ear)
+    }
     for i in 0..m.tail.len() {
         let more = if i == 0 { 0.75 * p.tail - 0.6 * bm.num.deg(theta) } else { 0.25 * p.tail / bm.num.max(1.0, (m.tail.len() - 1).to_f64()) + p.curl }
         v[m.tail[i].to_u64()].angle += bm.num.rad(more)
@@ -543,7 +551,8 @@ fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
     let turned: Vec<u32> = [hip]
     for list in [m.spine.clone(), m.neck.clone(), m.tail.clone(), m.ears.clone()] { for b in list { turned.push(b) } }
     if m.head >= 0 { turned.push(m.head.to_u32()) }
-    if m.jaw >= 0 { turned.push(m.jaw.to_u32()) }
+    let hung = m.jaw >= 0 && below_face(rig, m.jaw)
+    if m.jaw >= 0 && !hung { turned.push(m.jaw.to_u32()) }
     let wings: Vec<u32> = []
     for w in m.wings {
         for b in w { turned.push(b) }
@@ -551,6 +560,7 @@ fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
     }
     for b in turned { s.write(t, .BoneAngle, b, v[b.to_u64()].angle, mut i) }
     for b in wings { s.write(t, .BoneYaw, b, v[b.to_u64()].yaw, mut i) }
+    if hung { s.write(t, .BonePitch, m.jaw.to_u32(), v[m.jaw.to_u64()].pitch, mut i) }
     if m.head >= 0 { s.write(t, .BonePitch, m.head.to_u32(), v[m.head.to_u64()].pitch, mut i) }
     for k in 0..s.body.legs.len() {
         let foot = s.feet[k]

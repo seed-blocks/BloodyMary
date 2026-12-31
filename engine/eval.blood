@@ -14,6 +14,8 @@ pub struct RigData {
     iks: Vec<u32>
     /// What to place after the springs, in order.
     sweep: Vec<bm.spring.Act>
+    /// What of it is lit as one.
+    limbs: bm.light.Limbs
 }
 
 pub struct Prepared {
@@ -27,6 +29,8 @@ pub struct Prepared {
     holds: Vec<Vec<Option<Hold>>>
     /// The centre at each tick of each shot that tracks an actor. Empty for the others.
     framed: Vec<Vec<bm.num.Vec2>>
+    /// How far apart the two actors of a shot for two are, at each of these ticks.
+    apart: Vec<Vec<bm.num.Vec2>> = []
     /// How the gaze has turned the head of each actor at each tick. Empty for one that never gazes.
     turns: Vec<Vec<bm.face.Turn>>
     /// The actors that each actor holds under its slots.
@@ -190,7 +194,7 @@ pub fn part_box(a: bm.model.Attachment) -> bm.camera.Box {
 priv fn gaze_turns(p: Prepared, i: u64) -> Vec<bm.face.Turn> {
     let a = p.model.actors[i]
     let rig = p.model.rigs[a.rig.to_u64()]
-    if rig.face.is_none() || rig.roles.is_none() || !bm.face.gazes(a, rig) { return [] }
+    if rig.face.is_none() || (rig.roles.is_none() && rig.beast.is_none()) || !bm.face.gazes(a, rig) { return [] }
     let line: Vec<u64> = [i]
     while p.model.actors[line[line.len() - 1]].attach is .Some(j) { line.push(j.actor.to_u64()) }
     line.reverse()
@@ -232,7 +236,8 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         iks.sort_by { a, b => r.iks[a.to_u64()].chain[0].cmp(r.iks[b.to_u64()].chain[0]) }
         let centres: Vec<Vec<bm.num.Vec2>> = []
         for mesh in r.meshes { centres.push(if mesh.volume { bm.pose.centres(r, rest, mesh) } else { [] }) }
-        rigs.push(RigData { sweep: bm.spring.sweep(r, held), held, rest, centres, boxes, iks })
+        let limbs = bm.light.limbs(r, rest)
+        rigs.push(RigData { limbs, sweep: bm.spring.sweep(r, held), held, rest, centres, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
     let tucked: Vec<Vec<u32>> = [[] for _ in m.actors]
@@ -260,14 +265,21 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     }
     p.follows = steps
     let tracks: Vec<Vec<bm.num.Vec2>> = []
-    for s in p.model.camera.shots { tracks.push(track(p, s, mut scratch)) }
+    let apart: Vec<Vec<bm.num.Vec2>> = []
+    for s in p.model.camera.shots {
+        let (centres, gaps) = track(p, s, mut scratch)
+        tracks.push(centres)
+        apart.push(gaps)
+    }
     p.framed = tracks
+    p.apart = apart
     p
 }
 
 /// Walks the actor of one shot, from its cut to the next one and no further either way.
-priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> Vec<bm.num.Vec2> {
-    let .Some(k) = s.track else { return [] }
+priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) {
+    let .Some(k) = s.track else { return ([], []) }
+    let gaps: Vec<bm.num.Vec2> = []
     let places: Vec<bm.num.Vec2> = []
     let a = k.target.actor.to_u64()
     let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
@@ -276,11 +288,21 @@ priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> Vec<bm.
     for i in 0..bm.num.max(1.0, bm.num.min(s.end, p.model.duration.to_f64()) - s.start).to_u64() {
         one(p, a, s.start + i.to_f64(), mut scratch)
         let q = place_of(rig, scratch[a], k.target.bone, k.target.slot, k.target.name)
+        let (x, y) = (q.e, q.f)
+        if k.other >= 0 {
+            // The other one counts by where it stands, at the height of the first.
+            let b = k.other.to_u64()
+            let from = scratch[a].world.e
+            one(p, b, s.start + i.to_f64(), mut scratch)
+            let gap = scratch[b].world.e - from
+            x = from + gap / 2.0
+            gaps.push(bm.num.vec2(bm.num.abs(gap), 0.0))
+        }
         places.push(bm.num.vec2(
-            bm.camera.facing(q.e + k.target.x, l.parallax_x, w), bm.camera.facing(q.f + k.target.y, l.parallax_y, h),
+            bm.camera.facing(x + k.target.x, l.parallax_x, w), bm.camera.facing(y + k.target.y, l.parallax_y, h),
         ))
     }
-    bm.camera.trail(places, k.lag)
+    (bm.camera.trail(places, k.lag), bm.camera.trail(gaps, k.lag))
 }
 
 /// The camera of the shot that runs at `t`, or `.None` before the first cut. It looks at no other shot.
@@ -295,8 +317,17 @@ priv fn shot_view(p: Prepared, t: f64) -> Option<bm.camera.View> {
         let age = t - shots[n - 1].start
         let i = std.num.min(age.floor().to_u64(), places.len() - 1)
         let c = places[i].lerp(places[std.num.min(i + 1, places.len() - 1)], age - age.floor())
-        v.x = c.x
-        v.y = c.y
+        let w: f64 = 1.0
+        if shots[n - 1].track is .Some(k) {
+            if k.settle > 0.0 { w = bm.num.smooth(bm.num.unit(age / k.settle)) }
+            if k.release > 0.0 { w *= 1.0 - bm.num.smooth(bm.num.unit(age / k.release)) }
+        }
+        v.x = bm.num.lerp(v.x, c.x, w)
+        v.y = bm.num.lerp(v.y, c.y, w)
+        if !p.apart[n - 1].is_empty() && shots[n - 1].track is .Some(k) {
+            let gap = p.apart[n - 1][i].x
+            v.span = bm.num.lerp(v.span, bm.num.max(v.span, gap / (k.room * p.model.width.to_f64())), w)
+        }
     }
     .Some(v)
 }
@@ -685,12 +716,14 @@ priv fn evaluate(
         if s.slots[i].mix != 0.0 { s.slots[i].turn_into(rig, lookup(rig, skins, i.to_u32(), s.slots[i].other.to_u32())) }
         s.slots[i].faced = faced
         if !rig.slots[i].turns.is_empty() && name == rig.slots[i].name {
-            let (from, to, k) = bm.face.between(rig.slots[i], yaw)
+            // What sits on a face turns with it.
+            let around = yaw + carried_yaw(rig, s.bones, rig.slots[i].bone)
+            let (from, to, k) = bm.face.between(rig.slots[i], around)
             let part = lookup(rig, skins, i.to_u32(), from)
             let next = lookup(rig, skins, i.to_u32(), to)
             s.slots[i].part = part
             s.slots[i].faced = true
-            let tf = if bm.num.wrap_pi(yaw) < 0.0 { svg.tf_scale(-1.0, 1.0) } else { svg.tf_identity() }
+            let tf = if bm.num.wrap_pi(around) < 0.0 { svg.tf_scale(-1.0, 1.0) } else { svg.tf_identity() }
             let mix: Vec<bm.face.Share> = if k > 0.0 && part >= 0 && next >= 0 { [bm.face.Share { base: part.to_u32(), to: next.to_u32(), w: k }] } else { [] }
             marks.push(bm.face.Mark { slot: i.to_u32(), tf, mix })
         }
@@ -707,6 +740,17 @@ priv fn evaluate(
     }
     out.bounds = bounds(rig, data, out, p.model.images)
     out
+}
+
+/// How far the face below a bone has turned, for a bone that is not the face itself.
+priv fn carried_yaw(rig: bm.model.Rig, bones: Vec<bm.pose.Bone>, bone: u32) -> f64 {
+    let .Some(f) = rig.face else { return 0.0 }
+    let i = rig.bones[bone.to_u64()].parent
+    while i >= 0 {
+        if i.to_u32() == f.bone { return bones[i.to_u64()].yaw }
+        i = rig.bones[i.to_u64()].parent
+    }
+    0.0
 }
 
 // ---- contacts ----
@@ -1139,7 +1183,10 @@ pub fn head_of(p: Prepared, actor: u64, t: f64) -> bm.num.Vec2 {
 
 /// The drawing plane of part `n` on slot `i`, stretched with its bone when it follows.
 pub fn part_plane(rig: bm.model.Rig, f: bm.pose.Frame, i: u64, n: u64, faced: bool) -> svg.Transform {
-    let tf = f.plane(rig, faced)
+    let g = f
+    // Forms that turn with the face above them are drawn as they look, whatever that face does.
+    if faced && !rig.slots[i].turns.is_empty() { g.flat = f.level }
+    let tf = g.plane(rig, faced)
     if !rig.parts[n].follow { return tf }
     let k = bm.num.div_or(f.length, rig.bones[rig.slots[i].bone.to_u64()].length, 1.0)
     svg.Transform { a: tf.a * k, b: tf.b * k, ..tf }
@@ -1264,6 +1311,18 @@ priv fn seen_by(p: Prepared, calm: bm.camera.View, shaken: bm.camera.View, layer
     let dy = bm.camera.parallax(l.parallax_y, calm.y, h / 2.0)
     let v = if l.depth == 1.0 { shaken } else { bm.camera.distant(calm, shaken, l.depth) }
     svg.tf_mul(v.transform(w, h), svg.tf_translate(dx, dy))
+}
+
+/// How many pixels a layer goes across the screen in the tick around `t`, by the camera alone. A cut moves nothing.
+pub fn passing(p: Prepared, t: f64, layer: u32) -> f64 {
+    let (a, b) = (bm.num.max(0.0, t - 0.5), t + 0.5)
+    for s in p.model.camera.shots { if s.start > a && s.start <= b { return 0.0 } }
+    let (calm, view) = views(p, a)
+    let (calm2, view2) = views(p, b)
+    let _ = (view, view2)
+    let (w, h) = (p.model.width.to_f64() / 2.0, p.model.height.to_f64() / 2.0)
+    let (q, u) = (seen_by(p, calm, calm, layer).apply(w, h), seen_by(p, calm2, calm2, layer).apply(w, h))
+    bm.num.abs(u.x - q.x)
 }
 
 /// Canvas space of layer `from` to canvas space of layer `to` at `t`, or `.None` when they are one.
