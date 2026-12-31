@@ -176,6 +176,7 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 - For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
 
 - `layers` are pictures of the same size that each hold one group whole, with what the rest of the figure hides of it: `"layers": {"arm_l": "arm_l.png"}`. The picture of the command then shows the figure without them. An arm can so cross the chest, and a leg pass the other.
+- Give each group a distinct slot other than `body` and at least one bone. Name each bone in at most one group, counting a person's built-in arm and leg groups. Leave at least one bone outside the layers for the main picture.
 - `whole` is the picture that the layers were made from. Every layer is put back on it in size and place, by the part that both show, and is written beside the scene.
 - `more` are bones that hang on a person's, such as a ponytail, written like `bones`; `groups` give them slots, and `springs` are as in a rig. `order` names all slots from back to front, with `body` for the picture of the command.
 - An elbow, knee, wrist or ankle that lies more than a fifth of the limb's width off its middle is moved there, with a warning.
