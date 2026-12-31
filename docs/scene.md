@@ -312,6 +312,8 @@ Animals take the same `actions` by roles of their own. `bm new dog`, `cat`, `hor
 
 `{"type": "move", "to": 900, "style": "trot"}` takes `speed`, `duration`, `lean`, `energy`, `face` and `path` as above. On a `path` the body pitches with the ground. Moves that follow each other the same way run into each other, so walk, trot, canter and gallop in a row speed up.
 
+A stated `start` always holds: whatever still runs then, even a flight or a leap, ends there and goes on from where the animal is. A key for `x` or `y` at the tick a move starts is where it starts.
+
 | `style` | Feet | Leg lengths a second |
 |---|---|---|
 | `walk` | four beats: a hind foot, then the fore one of its side | 1.75 |

@@ -498,3 +498,86 @@ test "an animal that has grown moves with the legs it has now" {
     assert r.short < 0.5 && r.back < 1.0
     assert bm.num.abs(toes(p, 15.0) - toes(p, 0.0)) < 6.0 && r.ends == 1500.0
 }
+
+/// A random run of actions for one kind of figure. About half of them state when they start, often in the middle
+/// of the one before.
+struct Plan { text: str, starts: Vec<(u64, i64)>, to: f64, last_moves: bool }
+
+fn schedule(mut t: std.Tape, kind: str) -> Plan {
+    let out = Plan { text: "", starts: [], to: 0.0, last_moves: false }
+    let list: Vec<str> = []
+    let (at, x) = (0i64, 300.0f64)
+    let n = 3 + t.pick(4)
+    for i in 0..n {
+        let head = "\"id\":\"a$i\""
+        if i > 0 && t.pick(2) == 0 {
+            at += 1 + t.pick(60).to_i64()
+            head.push(",\"start\":$at")
+            out.starts.push((i, at))
+        } else { at += 4 }
+        let what = t.pick(8)
+        let near = if t.pick(8) == 0 { 0.4 } else { 20.0 + t.pick(500).to_f64() }
+        let to = x + (if t.pick(3) == 0 { -1.0 } else { 1.0 }) * near
+        out.last_moves = false
+        let line = if kind == "bird" && what < 4 {
+            x = to
+            "\"type\":\"fly\",\"to\":$to,\"height\":${[0i64, 0, 90, 160][t.pick(4)]}"
+        } else if what < 5 || kind == "spider" && what < 7 {
+            x = to
+            out.last_moves = true
+            out.to = to
+            let style = if kind == "bird" { ["walk", "hop"][t.pick(2)] } else if kind == "spider" { ["walk", "run"][t.pick(2)] } else { ["walk", "trot", "canter", "gallop", "bound"][t.pick(5)] }
+            "\"type\":\"move\",\"to\":$to,\"style\":\"$style\""
+        } else if kind == "bird" { "\"type\":\"${["peck", "idle", "eat"][t.pick(3)]}\"" }
+        else if kind == "spider" { "\"type\":\"idle\"" }
+        else { "\"type\":\"${["jump", "pounce", "sit", "lie", "bark", "shake", "stretch", "eat", "scratch", "howl"][t.pick(10)]}\"" }
+        // Where a leap or a cut trip ends is not known here, so only a long way from the last one says left from right.
+        list.push("{$head,$line}")
+    }
+    out.text = std.text.join(list, ",")
+    out
+}
+
+/// What is wrong with a schedule, or nothing: a start that was moved, a part that jumps, a last move that never arrives.
+fn trouble(kind: str, plan: Plan, fps: i64) -> str fails { std.json.Bad } {
+    let rig = bm.preset.animal_rig(kind) ?? plain_rig()
+    rig.id = "beast"
+    let c = bm.check.compile(stage(rig, plan.text, START, 700, fps)?, bm.check.Assets.none())
+    if errors(c) != "" { return errors(c) }
+    let .Some(m) = c.model else { return "no model" }
+    for (i, at) in plan.starts { for k in m.moments { if k.name == "a$i.start" && k.tick != at { return "a$i starts at ${k.tick}, not at $at" } } }
+    let p = bm.eval.prepare(m.clone())
+    let r = bm.critique.watch(p, 0, 700)
+    for f in r.findings { if f.code is .Pop { return "${f.part} at ${f.from}: ${f.message}" } }
+    if plan.last_moves && shown(p, 699.0).world.e != plan.to && shown(p, 640.0).world.e == shown(p, 699.0).world.e { return "ends at ${shown(p, 699.0).world.e}, not at ${plan.to}" }
+    ""
+}
+
+@timeout(ms: 280000)
+test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing" {
+    verify.property(seed: 45, trials: 150) { mut t =>
+        let kind = ["dog", "bird", "horse", "spider", "cat", "bird"][t.pick(6)]
+        let fps = [24i64, 30, 60][t.pick(3)]
+        let plan = schedule(mut t, kind)
+        let bad = trouble(kind, plan, fps) catch { e => "$e" }
+        if bad != "" { let _ = dbg("$kind $fps $bad [${plan.text}]") }
+        bad == ""
+    }
+}
+
+test "a stated start cuts a flight and a leap short where they are" {
+    let bird = bm.preset.animal_rig("bird") ?? plain_rig()
+    let fly = "{\"type\":\"fly\",\"to\":1100,\"height\":200,\"duration\":100}"
+    let .Some(whole) = play(bird.clone(), fly, START, 200, 24)? else { assert false; return }
+    let .Some(p) = play(bird.clone(), "$fly,{\"type\":\"peck\",\"start\":40}", START, 200, 24)? else { assert false; return }
+    // The same way up to there, then down near that place and not at the end of the flight.
+    assert shown(p, 39.0).world.e == shown(whole, 39.0).world.e && shown(p, 39.0).world.f < 390.0
+    let (x, y) = (shown(p, 39.0).world.e, shown(p, 39.0).world.f)
+    assert bm.num.abs(shown(p, 41.0).world.e - x) < 32.0 && bm.num.abs(shown(p, 41.0).world.f - y) < 32.0
+    assert shown(p, 199.0).world.e < 900.0 && shown(p, 199.0).world.f == 400.0
+    let .Some(q) = play(figure("dog"), "{\"type\":\"jump\",\"to_x\":700},{\"type\":\"move\",\"start\":18,\"to\":100}", START, 260, 24)? else { assert false; return }
+    let high = shown(q, 17.0).world.f
+    assert high < 380.0 && bm.num.abs(shown(q, 18.0).world.f - high) < 25.0
+    let r = follow(q, 259, toes(q, 0.0))
+    assert shown(q, 259.0).world.e == 100.0 && shown(q, 40.0).world.f == 400.0 && r.back < 1.0
+}
