@@ -35,7 +35,7 @@ pub fn id_of(a: bm.spec.Action) -> Option<str> {
 pub fn phases(a: bm.spec.Action) -> Vec<str> {
     match a {
         .Move { .. } => ["start", "settle", "arrive", "end"],
-        .Idle { .. } | .Freeze { .. } | .Look { .. } | .Sit { .. } | .Lie { .. } | .Pounce { .. } | .Shake { .. } | .Sniff { .. } | .Bark { .. } |
+        .Idle { .. } | .Freeze { .. } | .Lie { .. } | .Pounce { .. } | .Shake { .. } | .Sniff { .. } | .Bark { .. } |
             .Howl { .. } | .Scratch { .. } | .Eat { .. } | .Stretch { .. } | .Peck { .. } | .Fly { .. } => ["start", "end"],
         .Jump { .. } => ["start", "wind", "takeoff", "apex", "land", "contact", "settle", "end"],
         .Dash { .. } => ["start", "wind", "takeoff", "land", "contact", "settle", "end"],
@@ -763,7 +763,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
             if ticks > 6000.0 { n.err(.OutOfRange, at.clone(), "this jump is ${ticks.round()} ticks in the air", "jump less high"); return t }
             run.launch = v_up * unit
             run.pull = pull * unit
-            run.script = jump(still, air, ticks, going, s.face * (s.now.front.x - s.now.back.x) < 0.0)
+            run.script = jump(still, air, ticks, going, bm.num.abs(v) > 0.09 * s.reach() * 30.0 / s.fps, s.face * (s.now.front.x - s.now.back.x) < 0.0)
             run.x1 = to_x ?? (s.now.x + (if going { v * run.pace * (ticks + 4.0) } else { 0.0 }))
         }
         .Land { .. } => { run.script = land(still) }
@@ -1139,6 +1139,9 @@ priv fn Stage.seat(s: Stage, mut out: Shown) {
     }
 }
 
+/// The nearest that a swinging ankle comes to its hip, in leg lengths.
+const CLOSE: f64 = 0.4
+
 /// Keeps a lifted foot a little inside the reach of its leg, so the knee never snaps straight.
 priv fn Stage.soften(s: Stage, mut f: Foot, front: bool, out: Shown) {
     let unit = s.reach()
@@ -1147,6 +1150,12 @@ priv fn Stage.soften(s: Stage, mut f: Foot, front: bool, out: Shown) {
     let o = s.body.roll(f.pitch)
     let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
     let far = h.dist(ankle) / unit
+    // A foot that swings through under a standing body does not come so near the hip that the thigh whips round.
+    let (dx, dy) = ((ankle.x - h.x) / unit, (ankle.y - h.y) / unit)
+    if f.lift > 0.0 && out.pose[1] > 0.7 && bm.num.abs(out.pose[TILT]) < 20.0 && dy > -0.2 && bm.num.abs(dx) < CLOSE {
+        let least = bm.num.sqrt0(CLOSE * CLOSE - dx * dx)
+        if dy < least { f.lift = bm.num.max(0.0, f.lift - unit * (least - dy)) }
+    }
     if far <= SOFT { return }
     let give = 1.0 - SOFT
     let near = 1.0 - give * std.f64.exp((SOFT - far) / give)
@@ -1434,6 +1443,10 @@ pub struct Scribe {
     /// The rest comes after the end of the scene.
     over: bool = false
 }
+
+/// What tells the gestures of one actor from another's. They take longer or shorter by it, so all who ask when something
+/// happens have to use the same.
+pub fn seed_of(actor: u64) -> u32 { actor.to_u32() * 977 + 11 }
 
 /// `placed` is where every actor goes, for whoever points or looks at one, and `index` finds them by name.
 pub fn Scribe.new(

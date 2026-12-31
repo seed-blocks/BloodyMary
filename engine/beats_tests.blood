@@ -94,7 +94,18 @@ test "beats too far away are refused, not bent" {
 
 /// Two starters, whose actions and first keys are given, with `extra` after them.
 fn fight(first: str, second: str, extra: str) -> bm.beats.Read fails { bm.beats.Malformed } {
-    let whole = std.json.Value.parse(bm.spec.write(bm.preset.humanoid())) catch { _ => fail bm.beats.Malformed { message: "" } }
+    let start = bm.preset.humanoid()
+    // Lines will do for its art, which has no say in when things happen.
+    for r in mut start.rigs {
+        for k in mut r.skins {
+            for x in mut k.parts {
+                if x.shape is .Shape { .. } | .Mesh { .. } {
+                    x.shape = bm.spec.Attachment.Shape { parts: [bm.spec.ShapePart { d: "M0 0L9 0", stroke: .Some(bm.spec.Paint.Solid { color: "#336699" }) }] }
+                }
+            }
+        }
+    }
+    let whole = std.json.Value.parse(bm.spec.write(start)) catch { _ => fail bm.beats.Malformed { message: "" } }
     let .Some(rigs) = whole.get_view("rigs") else { fail bm.beats.Malformed { message: "" } }
     bm.beats.read("{\"canvas\":{\"width\":900,\"height\":600,\"fps\":24},\"duration\":200,\"layers\":[{\"id\":\"l\"}],\"rigs\":${rigs.encode()},\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",$first},{\"id\":\"b\",\"rig\":\"humanoid\",\"layer\":\"l\",$second}]$extra}")?
 }
@@ -218,23 +229,27 @@ test "a stated start is known before what comes ahead of it" {
 fn woven(mut t: std.Tape) -> (Vec<Vec<str>>, Vec<(str, str)>) {
     let lists: Vec<Vec<str>> = [[], []]
     let refs: Vec<(str, str)> = []
-    let (known, count): (Vec<str>, u64) = ([], 0)
+    let (known, soft, count): (Vec<str>, Vec<str>, u64) = ([], [], 0)
     for _ in 0..4 + t.pick(8) {
         let k = t.pick(2)
         let id = "m$count"
         count += 1
-        let kinds = ["punch", "slash", "kick", "block", "slam", "crouch", "fall", "idle"]
-        let kind = kinds[t.pick(8)]
+        let kinds = ["punch", "slash", "kick", "block", "slam", "crouch", "fall", "idle", "wave", "nod", "shrug", "clap", "sit", "bow", "talk", "cheer"]
+        let which = t.pick(16)
+        let kind = kinds[which]
         let start = ""
         if !known.is_empty() && t.pick(3) > 0 {
-            let sum = "${known[known.len() - 1 - t.pick(std.num.min(known.len(), 3))]}.${["start", "end", "contact"][t.pick(3)]}+${t.pick(40)}"
+            let what = known[known.len() - 1 - t.pick(std.num.min(known.len(), 3))].clone()
+            // A gesture lands on nothing, so it has no contact.
+            let sum = "$what.${["start", "end", if soft.contains(what) { "settle" } else { "contact" }][t.pick(3)]}+${t.pick(40)}"
             start = ",\"start\":\"$sum\""
             refs.push((id.clone(), sum))
         }
-        let stop = if t.pick(2) == 0 && kind != "block" && kind != "crouch" && kind != "fall" && kind != "idle" { ",\"stop\":${1 + t.pick(6)},\"stops\":[\"${["a", "b"][t.pick(2)]}\"]" } else { "" }
+        let stop = if t.pick(2) == 0 && (which < 3 || which == 4) { ",\"stop\":${1 + t.pick(6)},\"stops\":[\"${["a", "b"][t.pick(2)]}\"]" } else { "" }
         lists[k].push("{\"id\":\"$id\",\"type\":\"$kind\"$start$stop}")
         // One without a name is passed over by whatever names another.
         if t.pick(5) == 0 { lists[k].push("{\"type\":\"${["hit", "slam", "fall"][t.pick(3)]}\"}") }
+        if which >= 8 { soft.push(id.clone()) }
         if kind != "idle" { known.push(id) }
     }
     (lists, refs)
@@ -298,4 +313,21 @@ test "an action that starts as a blow lands does not undo it" {
     let c = bm.check.compile(s, bm.check.Assets.none())
     let .Some(m) = c.model else { assert false; return }
     assert bm.act.Common.of(s.actors[1].actions[1]).start == .Some(30) && m.actors[1].freezes.len() == 1
+}
+
+test "a mood that comes with a moment changes the walk that others wait for" {
+    let ends: Vec<i64> = []
+    for mood in ["", ",{\"t\":\"cut.end\",\"mood\":{\"type\":\"tired\"}}"] {
+        let first = "\"keys\":[{\"t\":0,\"x\":300,\"y\":500}$mood],\"actions\":[{\"type\":\"punch\",\"id\":\"cut\"},{\"type\":\"move\",\"id\":\"go\",\"start\":\"cut.end+20\",\"to\":600}]"
+        let got = fight(first, "$PLACE,\"actions\":[{\"type\":\"kick\",\"start\":\"go.end\"}]", "")?
+        assert got.notes.is_empty()
+        let .Some(s) = got.scene else { assert false; return }
+        let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+        let end: i64 = -1
+        for x in m.moments { if x.name == "go.end" { end = x.tick } }
+        assert bm.act.Common.of(s.actors[1].actions[0]).start == .Some(end)
+        ends.push(end)
+    }
+    // Who is tired takes longer.
+    assert ends[1] > ends[0]
 }
