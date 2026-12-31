@@ -1,0 +1,159 @@
+namespace bm.schema
+
+/// `v` with every `$ref` replaced by what `defs` holds for it, or `.None` when one is missing.
+fn whole(v: std.json.Value, defs: std.json.Value) -> Option<std.json.Value> {
+    match v {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(whole(items[i], defs)?) }
+            .Some(.List { items: move out })
+        }
+        .Object { keys, values } => {
+            let names = std.buf.new<str>()
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if keys[i] == "$$ref" {
+                    let path = values[i].as_str()?
+                    let .Some(d) = defs.get_view(path[8..]) else { return .None }
+                    let .Some(.Object { keys: k, values: x }) = whole(d, defs) else { return .None }
+                    for j in 0..k.len() { names.push(k[j].clone()); out.push(x[j].clone()) }
+                    continue
+                }
+                names.push(keys[i].clone())
+                out.push(whole(values[i], defs)?)
+            }
+            .Some(.Object { keys: move names, values: move out })
+        }
+        _ => .Some(v.clone()),
+    }
+}
+
+/// Undoes the way a reference says "or null", which the whole schema says in one word, and leaves out
+/// the descriptions, of which the parts have more.
+fn nullable(v: std.json.Value) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(nullable(items[i])) }
+            .List { items: move out }
+        }
+        .Object { keys, values } => {
+            let names = std.buf.new<str>()
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if keys[i] == "description" && values[i].is_str() { continue }
+                if keys[i] == "anyOf" && values[i] is .List { items } && items[0].get_view("properties").is_some() {
+                    let .Object { keys: k, values: x } = nullable(items[0]) else { continue }
+                    for j in 0..k.len() {
+                        names.push(k[j].clone())
+                        if k[j] != "type" { out.push(x[j].clone()); continue }
+                        let both = std.buf.new<std.json.Value>()
+                        both.push(x[j].clone())
+                        both.push(.Str("null"))
+                        out.push(.List { items: move both })
+                    }
+                    continue
+                }
+                names.push(keys[i].clone())
+                out.push(nullable(values[i]))
+            }
+            .Object { keys: move names, values: move out }
+        }
+        _ => v.clone(),
+    }
+}
+
+test "the parts of a scene say together what the whole schema says" {
+    let .Some(scene) = part("Scene") else { assert false; return }
+    let .Some(defs) = scene.get_view("$$defs") else { assert false; return }
+    let .Some(got) = scene.get_view("properties") else { assert false; return }
+    let .Some(full) = whole(got, defs) else { assert false; return }
+    let want = bm.spec.schema()
+    assert nullable(full) == nullable(want.get("properties")?)
+}
+
+test "every listed part is there and names nothing that it does not bring" {
+    let list = names()
+    assert list.contains("Attachment.mesh") && list.contains("EffectKind.explosion")
+    for n in list {
+        let .Some(p) = part(n) else { assert n == "is missing"; return }
+        let none: std.json.Value = .Null
+        assert whole(p, p.get_view("$$defs") ?? none).is_some()
+    }
+    assert part("Bones").is_none() && part("Attachment.nothing").is_none() && part("Bone.mesh").is_none()
+}
+
+test "a part is a small share of the whole" {
+    let all = std.json.encode(bm.spec.schema()).len()
+    let .Some(bone) = part("Bone") else { assert false; return }
+    let .Some(key) = part("Key") else { assert false; return }
+    assert std.json.encode(bone).len() * 20 < all && std.json.encode(key).len() * 10 < all
+}
+
+fn descriptions(v: std.json.Value, mut out: Set<str>) {
+    match v {
+        .List { items } => { for i in 0..items.len() { descriptions(items[i], mut out) } }
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "description" && values[i] is .Str { value } { let _ = out.insert(value.clone()) }
+                descriptions(values[i], mut out)
+            }
+        }
+        _ => {}
+    }
+}
+
+test "no description of the whole schema is lost in the parts" {
+    let (want, have): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    descriptions(bm.spec.schema(), mut want)
+    let .Some(scene) = part("Scene") else { assert false; return }
+    descriptions(scene, mut have)
+    assert want.len() > 10
+    for d in want.items_view() { assert (d.clone(), have.contains(d)) == (d.clone(), true) }
+}
+
+/// The fields of the first object that stands in `v` itself although it could be a definition.
+fn unnamed(v: std.json.Value, form: bool) -> Option<str> {
+    match v {
+        .List { items } => {
+            for i in 0..items.len() { if unnamed(items[i], form) is .Some(x) { return .Some(x) } }
+            .None
+        }
+        .Object { keys, values } => {
+            if !form && v.get_view("properties") is .Some(.Object { keys: fields, .. }) && fields.len() > 1 {
+                return .Some(std.text.join([fields[i].clone() for i in 0..fields.len()], " "))
+            }
+            for i in 0..keys.len() { if unnamed(values[i], keys[i] == "oneOf") is .Some(x) { return .Some(x) } }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+test "every definition has a name, so that a new one is not forgotten" {
+    assert names().len() > 30
+    let .Some(scene) = part("Scene") else { assert false; return }
+    let .Some(defs) = scene.get_view("$$defs") else { assert false; return }
+    let .Some(top) = scene.get_view("properties") else { assert false; return }
+    let .Object { keys, values } = top else { assert false; return }
+    for i in 0..keys.len() {
+        // A pack is asked for in one place, and `Use` is that place.
+        if keys[i] != "use" { assert "${keys[i]}: ${unnamed(values[i], false) ?? ""}" == "${keys[i]}: " }
+    }
+    let .Object { keys: names, values: bodies } = defs else { assert false; return }
+    for i in 0..names.len() {
+        for part in ["properties", "oneOf"] {
+            if bodies[i].get_view(part) is .Some(b) { assert "${names[i]}: ${unnamed(b, part == "oneOf") ?? ""}" == "${names[i]}: " }
+        }
+    }
+}
+
+test "a variant and a pack take what a file can say" {
+    let (.Some(v), .Some(p)) = (part("Variant"), part("Pack")) else { assert false; return }
+    let .Some(f) = v.get_view("properties") else { assert false; return }
+    for name in ["id", "extends", "palette", "bones", "skins"] { assert (name.clone(), f.get_view(name).is_some()) == (name.clone(), true) }
+    assert v.encode().len() < 3000
+    let .Some(g) = p.get_view("properties") else { assert false; return }
+    for name in ["about", "use", "rigs", "motions"] { assert (name.clone(), g.get_view(name).is_some()) == (name.clone(), true) }
+    assert g.get_view("actors").is_none()
+}

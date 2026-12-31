@@ -117,7 +117,7 @@ test "removing an item leaves the items below its name" {
         bmcli.shelf.remove(bmcli.LibRemove { id: "city", lib: .Some("/lib"), global: false })?
         assert bmcli.library.catalog("/lib")? == ["city/street"]
         bmcli.shelf.remove(bmcli.LibRemove { id: "city/street@1", lib: .Some("/lib"), global: false })?
-        assert !std.sys.Fs.exists("/lib/items/city")?
+        assert bmcli.library.catalog("/lib")?.is_empty()
     }
 }
 
@@ -172,5 +172,122 @@ test "gc removes nothing when it cannot see what the items name" {
         let got: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false })
         let .Err(e) = got else { assert false; return }
         assert e.exit == bmcli.IO && blobs() == 1
+    }
+}
+
+test "a pack with layers and motions has its rigs and motions checked too" {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let good = "{\"id\":\"cat\",\"bones\":[{\"id\":\"a\",\"length\":9}],\"skins\":[{\"id\":\"default\"}]}"
+        for (rig, limb, ok) in [("{\"id\":\"cat\",\"bones\":[]}", "foot_f", false), (good.clone(), "paw", false), (good, "foot_f", true)] {
+            let motion = "{\"id\":\"dip\",\"duration\":4,\"keys\":[{\"t\":0,\"ik\":{\"$limb\":{\"x\":0,\"y\":0}}}]}"
+            put("/work/city.json", "{\"layers\":[{\"id\":\"sky\"}],\"rigs\":[$rig],\"motions\":[$motion]}")?
+            let got: Result<(), bmcli.Failure> = try add("/work/city.json", .Some("city"))
+            assert got.is_ok() == ok
+        }
+    }
+}
+
+test "a link does not take a pack out of its folder, and a scene can name a file anywhere" {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/far/cat.json", rig("cat", "p.png"))?
+        std.sys.Fs.write("/far/p.png", picture(9))?
+        put("/work/art/near.json", rig("cat", "p.png"))?
+        std.sys.Fs.write("/work/art/p.png", picture(9))?
+        std.sys.Fs.write("/work/p.png", picture(9))?
+        std.sys.Fs.symlink("/far", "/work/linked")?
+        put("/work/art/out.json", rig("cat", "../linked/p.png"))?
+        put("/work/in.json", rig("cat", "linked/p.png"))?
+        put("/work/art/up.json", rig("cat", "../p.png"))?
+        put("/lib/items/sly/@1.json", rig("cat", "../../blobs/p.png"))?
+        std.sys.Fs.symlink("/far", "/lib/blobs")?
+        put("/far/hid/@1.json", rig("cat", "p.png"))?
+        std.sys.Fs.symlink("/far/hid", "/lib/items/hid")?
+        let whole = rig("cat", "../far/p.png")
+        for (from, ok) in [("art/near.json", true), ("linked/cat.json", false), ("in.json", false), ("art/out.json", false), ("art/up.json", false), ("lib:sly", false), ("lib:hid", false)] {
+            put("/work/s.json", using("\"$from\"", "cat"))?
+            let c = check("/work/s.json")?
+            assert c.model.is_some() == ok
+            if !ok { assert c.notes.len() == 1 && c.notes[0].code == .BadAsset }
+        }
+        put("/work/s.json", "{$REST,\"actors\":[{\"id\":\"x\",\"rig\":\"cat\",\"layer\":\"l\"}],${whole[1..]}")?
+        assert check("/work/s.json")?.model.is_some()
+    }
+}
+
+test "nothing is written or removed through a link in the library" {
+    for link in ["items/cat", "items", "items/a", "blobs"] {
+        provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+            // What the link leads to looks like a part of a library.
+            let spare = "00000000000000000000000000000000000000000000000000000000000000ff"
+            for f in ["/far/@1.json", "/far/cat/@1.json", "/far/$spare"] { put(f, "{}")? }
+            std.sys.Fs.make_dir_all(bmcli.library.folder_of("/lib/$link"))?
+            std.sys.Fs.symlink("/far", "/lib/$link")?
+            put("/work/cat.json", rig("cat", "p.png"))?
+            std.sys.Fs.write("/work/p.png", picture(9))?
+            let id = if link == "items/a" { "a/cat" } else { "cat" }
+            let one: Result<(), bmcli.Failure> = try add("/work/cat.json", .Some(id.clone()))
+            assert one is .Err(_)
+            if link != "blobs" {
+                let two: Result<(), bmcli.Failure> = try bmcli.shelf.remove(bmcli.LibRemove { id, lib: .Some("/lib"), global: false })
+                assert two is .Err(_)
+            }
+            let three: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false })
+            assert three is .Err(_)
+            assert std.sys.Fs.list("/far")?.len() == 3 && std.sys.Fs.list("/far/cat")?.len() == 1
+        }
+    }
+}
+
+test "a version that was removed never comes back as something else" {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/work")?
+        put("/work/cat.json", rig("cat", "a.png"))?
+        let shade: u8 = 0
+        for (gone, now) in [("", 1u64), ("", 2), ("cat@2", 3), ("cat@1", 4), ("cat", 5), ("cat", 6)] {
+            if !gone.is_empty() { bmcli.shelf.remove(bmcli.LibRemove { id: gone.clone(), lib: .Some("/lib"), global: false })? }
+            shade += 1
+            std.sys.Fs.write("/work/a.png", picture(shade))?
+            add("/work/cat.json", .None)?
+            let list = bmcli.library.versions("/lib", "cat")?
+            assert list[list.len() - 1] == now
+        }
+    }
+}
+
+test "add and rm look at the library only when they have its lock" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Env.Test, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.new()?
+        let dir = t.path().clone()
+        defer std.r#test.TempDir.close(move t) ?? ()
+        let lib = "$dir/lib"
+        put("$dir/dip.json", "{\"motions\":[{\"id\":\"dip\",\"duration\":4,\"keys\":[]}]}")?
+        // A lock file that a dead process left behind locks nothing.
+        put("$lib/.lib.lock", "")?
+        for removing in [false, true] {
+            if removing { put("$lib/items/dip/@1.json", "{}")? }
+            let lock = std.sys.Fs.lock_path("$lib/lib")?
+            scope {
+                let work = fork {
+                    provide { std.sys.SystemProcess, std.sys.Env.Test, std.sys.Stdio.Capture } {
+                        let got: Result<(), bmcli.Failure> = if removing {
+                            try bmcli.shelf.remove(bmcli.LibRemove { id: "dip", lib: .Some(lib.clone()), global: false })
+                        } else {
+                            try bmcli.shelf.add(bmcli.LibAdd { file: "$dir/dip.json", name: .None, about: .None, json: false, lib: .Some(lib.clone()), global: false })
+                        }
+                        got.is_ok()
+                    }
+                }
+                // Nobody else gets the lock meanwhile. This also gives the other thread time to get to it.
+                let second: Result<std.sys.Fs.Lock, std.sys.IoError> = try std.sys.Fs.lock_path_within("$lib/lib", std.time.millis(300))
+                let shared = match move second { .Ok(l) => { std.sys.Fs.Lock.release(move l); true }, .Err(_) => false }
+                // Another process puts something there while this one waits.
+                let (name, text) = if removing { ("@2", "{}") } else { ("@1", "{\"paths\":[{\"id\":\"dip\",\"d\":\"M0 0\"}]}") }
+                let wrote: Result<(), std.sys.IoError> = try put("$lib/items/dip/$name.json", text)
+                std.sys.Fs.Lock.release(move lock)
+                let worked = work.join_ok()
+                assert !shared && wrote.is_ok() && worked == removing
+            }
+            assert bmcli.library.versions(lib, "dip")?.len() == (if removing { 0 } else { 1 })
+        }
     }
 }

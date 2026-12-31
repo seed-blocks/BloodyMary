@@ -1,0 +1,34 @@
+namespace bmcli.rooted
+
+/// On the real file system, whose working directory is not the root.
+test "every path is taken from the root, and neither links nor dots lead out of it" {
+    provide { std.sys.SystemFs, std.sys.Env.Snapshot } {
+        let (process, count) = std.sys.Fs.temp_seed("root")
+        let base = "${std.path.resolve(std.sys.temp_dir())?}/bm-rooted-$process-$count"
+        defer std.sys.Fs.remove_tree(base)?
+        let root = "$base/in/root"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("$base/other")?
+        std.sys.Fs.write("$base/other/secret", [1])?
+        std.sys.Fs.symlink("$base/other", "$root/link")?
+        std.sys.Fs.symlink("$base/other/none", "$root/dangling")?
+        provide { Rooted(root) } {
+            std.sys.Fs.write_atomic("a", [2])?
+            // The kernel would follow the link before the dots, to `$base/b`.
+            std.sys.Fs.write_atomic("link/../b", [3])?
+            std.sys.Fs.write_atomic("$root/link/../c", [4])?
+            for path in ["link/secret", "$base/other/secret", "../../other/secret", "$root/../../other/secret"] {
+                assert (try std.sys.Fs.read(path)) is .Err(e) && e.kind is .Denied
+            }
+            for path in ["link/new", "../new", "dangling/new", "$base/new", "link"] {
+                if path != "link" { assert (try std.sys.Fs.write_atomic(path, [5])).is_err() }
+                assert (try std.sys.Fs.write(path, [5])).is_err()
+            }
+            assert (try std.sys.Fs.make_dir_all("link/more")).is_err()
+        }
+        assert std.sys.Fs.read("$root/a")? == [2] && std.sys.Fs.read("$root/b")? == [3] && std.sys.Fs.read("$root/c")? == [4]
+        assert !std.sys.Fs.exists("a")? && !std.sys.Fs.exists("$base/b")? && !std.sys.Fs.exists("$base/c")?
+        assert std.sys.Fs.list("$base/other")?.len() == 1 && std.sys.Fs.read("$base/other/secret")? == [1]
+        assert !std.sys.Fs.exists("$base/new")? && !std.sys.Fs.exists("$base/in/new")?
+    }
+}

@@ -1,0 +1,208 @@
+/// JSON Patch (RFC 6902): a list of small changes to a scene file, applied all or not at all.
+namespace bm.patch
+
+pub const MAX_STEPS: u64 = 10000
+/// Values in the document after any step. A list of copies could double it each time.
+pub const MAX_VALUES: u64 = 4000000
+
+/// What is wrong with step `step`, or with the patch as a whole when it is `.None`.
+@derive(std.Eq, std.Show)
+pub struct Refused { step: Option<u64>, message: str }
+
+@derive(Copy)
+priv enum Shape { Leaf, List, Object }
+
+/// `value` holds a leaf. `keys` names the `kids` of an object.
+priv struct Node { shape: Shape, value: std.json.Value, keys: Vec<str>, kids: Vec<u32> }
+
+/// The document as a table, so that a step touches only the places it names.
+priv struct Tree { nodes: Vec<Node>, root: u32 }
+
+/// Somewhere in the document: child `at` of `parent`, or the root itself.
+@derive(Copy)
+priv enum Spot { Root, Kid { parent: u32, at: u64 } }
+
+priv fn no(message: str) -> Refused { Refused { step: .None, message: message.clone() } }
+
+priv fn gone(pointer: str) -> Refused { no("$pointer is not in the document") }
+
+priv fn Tree.plant(mut t: Tree, v: std.json.Value) -> u32 fails { Refused } {
+    if t.nodes.len() >= MAX_VALUES { fail no("the document grows beyond $MAX_VALUES values") }
+    let node = Node { shape: .Leaf, value: .Null, keys: [], kids: [] }
+    match v {
+        .List { items } => {
+            node.shape = .List
+            for i in 0..items.len() { node.kids.push(t.plant(items[i])?) }
+        }
+        .Object { keys, values } => {
+            node.shape = .Object
+            for i in 0..keys.len() {
+                node.keys.push(keys[i].clone())
+                node.kids.push(t.plant(values[i])?)
+            }
+        }
+        _ => { node.value = v.clone() }
+    }
+    t.nodes.push(move node)
+    (t.nodes.len() - 1).to_u32()
+}
+
+priv fn Tree.value(t: Tree, id: u32) -> std.json.Value {
+    let n = t.nodes[id.to_u64()]
+    if n.shape is .Leaf { return n.value.clone() }
+    let keys = std.buf.new<str>()
+    let values = std.buf.new<std.json.Value>()
+    for k in n.keys { keys.push(k.clone()) }
+    for k in n.kids { values.push(t.value(k)) }
+    if n.shape is .List { .List { items: move values } } else { .Object { keys: move keys, values: move values } }
+}
+
+/// The steps of a JSON pointer, with `~1` as `/` and `~0` as `~`.
+priv fn words(pointer: str) -> Vec<str> fails { Refused } {
+    if pointer.is_empty() { return [] }
+    if !pointer.starts_with("/") { fail no("\"$pointer\" is no JSON pointer: it must start with /") }
+    let out: Vec<str> = []
+    let parts = pointer.split("/")
+    for i in 1..parts.len() { out.push(parts[i].replace("~1", "/").replace("~0", "~")) }
+    out
+}
+
+/// An index as RFC 6901 writes it: digits without a zero in front.
+priv fn index(word: str) -> Option<u64> {
+    if word.len() > 1 && word.byte(0) == '0' { return .None }
+    for i in 0..word.len() { if word.byte(i) < '0' || word.byte(i) > '9' { return .None } }
+    (try std.num.parse_u64(word)).ok()
+}
+
+/// Where child `word` of a node is. With `room`, also where a new one can go.
+priv fn Tree.child(t: Tree, id: u32, word: str, room: bool, pointer: str) -> u64 fails { Refused } {
+    let n = t.nodes[id.to_u64()]
+    match n.shape {
+        .Leaf => fail no("$pointer: \"$word\" is inside a value that holds nothing"),
+        .Object => {
+            for i in 0..n.keys.len() { if n.keys[i] == word { return i } }
+            if room { return n.keys.len() }
+            fail no("$pointer: there is no \"$word\"")
+        }
+        .List => {
+            if room && word == "-" { return n.kids.len() }
+            let .Some(i) = index(word) else { fail no("$pointer: \"$word\" is not a place in a list") }
+            if i < n.kids.len() || (room && i == n.kids.len()) { return i }
+            fail no("$pointer: the list has ${n.kids.len()} items, so there is no $i")
+        }
+    }
+}
+
+priv fn Tree.find(t: Tree, pointer: str, room: bool) -> Spot fails { Refused } {
+    let path = words(pointer)?
+    if path.is_empty() { return .Root }
+    let id = t.root
+    for i in 0..path.len() - 1 { id = t.nodes[id.to_u64()].kids[t.child(id, path[i], false, pointer)?] }
+    .Kid { parent: id, at: t.child(id, path[path.len() - 1], room, pointer)? }
+}
+
+priv fn Tree.at(t: Tree, s: Spot) -> u32 {
+    match s { .Root => t.root, .Kid { parent, at } => t.nodes[parent.to_u64()].kids[at] }
+}
+
+/// Puts `id` at a spot that `find` gave with room.
+priv fn Tree.add(mut t: Tree, pointer: str, id: u32) fails { Refused } {
+    match t.find(pointer, true)? {
+        .Root => { t.root = id }
+        .Kid { parent, at } => {
+            let path = words(pointer)?
+            let i = parent.to_u64()
+            if t.nodes[i].shape is .List { t.nodes[i].kids.insert(at, id) catch { std.NotFound { .. } => fail gone(pointer) }; return }
+            if at < t.nodes[i].kids.len() { t.nodes[i].kids[at] = id; return }
+            t.nodes[i].keys.push(path[path.len() - 1].clone())
+            t.nodes[i].kids.push(id)
+        }
+    }
+}
+
+priv fn Tree.remove(mut t: Tree, pointer: str) -> u32 fails { Refused } {
+    match t.find(pointer, false)? {
+        .Root => fail no("the whole document cannot be removed"),
+        .Kid { parent, at } => {
+            let i = parent.to_u64()
+            try {
+                if t.nodes[i].shape is .Object { let _ = t.nodes[i].keys.remove(at)? }
+                t.nodes[i].kids.remove(at)?
+            } catch { std.NotFound { .. } => fail gone(pointer) }
+        }
+    }
+}
+
+/// Equal as RFC 6902 has it: the order of members and the way a number is written do not count.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Number { .. }, .Number { .. }) => a == b || (a.as_f64().is_some() && a.as_f64() == b.as_f64()),
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
+            true
+        }
+        (.Object { keys, values }, .Object { keys: others, .. }) => {
+            if keys.len() != others.len() { return false }
+            for i in 0..keys.len() {
+                let .Some(y) = b.get_view(keys[i]) else { return false }
+                if !same(values[i], y) { return false }
+            }
+            true
+        }
+        _ => a == b,
+    }
+}
+
+priv fn text(step: std.json.Value, field: str) -> str fails { Refused } {
+    let .Some(v) = step.get_view(field) else { fail no("\"$field\" is missing") }
+    v.as_str() ?? { fail no("\"$field\" must be text") }
+}
+
+priv fn Tree.run(mut t: Tree, step: std.json.Value) fails { Refused } {
+    if !step.is_object() { fail no("a step is an object with op and path") }
+    let op = text(step, "op")?
+    let path = text(step, "path")?
+    match op {
+        "add" | "replace" | "test" => {
+            let .Some(v) = step.get_view("value") else { fail no("\"value\" is missing") }
+            if op == "test" {
+                if same(t.value(t.at(t.find(path, false)?)), v) { return }
+                fail no("$path does not hold the value that the test expects")
+            }
+            if op == "add" { return t.add(path, t.plant(v)?)? }
+            let spot = t.find(path, false)?
+            let id = t.plant(v)?
+            match spot {
+                .Root => { t.root = id }
+                .Kid { parent, at } => { t.nodes[parent.to_u64()].kids[at] = id }
+            }
+        }
+        "remove" => { let _ = t.remove(path)? }
+        "move" => {
+            let from = text(step, "from")?
+            if path.starts_with("$from/") { fail no("$from cannot move into itself") }
+            let _ = t.find(from, false)?
+            if path == from { return }
+            let id = t.remove(from)?
+            t.add(path, id)?
+        }
+        "copy" => {
+            let v = t.value(t.at(t.find(text(step, "from")?, false)?))
+            t.add(path, t.plant(v)?)?
+        }
+        _ => fail no("there is no op \"$op\"; use add, remove, replace, move, copy or test"),
+    }
+}
+
+/// `document` after every step of `patch`, which is a list of `{op, path, value or from}`.
+pub fn apply(document: std.json.Value, patch: std.json.Value) -> std.json.Value fails { Refused } {
+    let .List { items } = patch else { fail no("a patch is a list of steps") }
+    if items.len() > MAX_STEPS { fail no("a patch has at most $MAX_STEPS steps") }
+    let t = Tree { nodes: [], root: 0 }
+    t.root = t.plant(document)?
+    for i in 0..items.len() {
+        t.run(items[i]) catch { Refused { message, .. } => fail Refused { step: .Some(i), message } }
+    }
+    t.value(t.root)
+}

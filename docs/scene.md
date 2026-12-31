@@ -12,11 +12,21 @@ bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
 bm render scene.json -o out.mp4
 ```
 
-Work in that order: **check, pose, critique, sheet, render**. `bm schema` prints the full JSON Schema.
+Work in that order: **check, pose, critique, sheet, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
+
+## As tools of an agent
+
+`bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
+
+```json
+{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}
+```
+
+The tools are `schema`, `new`, `patch`, `check`, `critique`, `pose`, `sheet`, `render`, `import`, `export`, `lib_search` and `lib_show`. `sheet` answers with the picture itself: evenly spaced frames, or one still with `frame`, `onion` and `trail`. Paths count from the root, and nothing outside of it is read or written, not even a picture or a pack that a scene names. The library is `.bm/lib` in the root, then the one beside the scene; `$BM_LIB` and `~/.bm/lib` count only when they lie inside the root.
 
 ## The smallest scene
 
@@ -84,7 +94,7 @@ Each entry is `"lib:ID"` (the newest version), `"lib:ID@2"` (always that one), `
 - A **pack** is a JSON file with any of `rigs, assets, folders, layers, paths, beats, motions`, and an `about` line. It can `use` other packs. A scene works as a pack too: the rest of it is left out.
 - `rigs`, `assets` and the other lists take only what they name, with what that stands on. `as` goes before every name of the pack.
 - Two items with one name are a `duplicate_id`, and the note names both files. With `override`, what is named already wins over this pack.
-- Paths count from the file that names them. A pack, and what it names, must be below the scene's folder, or in the library.
+- Paths count from the file that names them. A scene can name its own assets anywhere, and packs below its folder. A pack can name only what is below its own folder, and an item of the library only what is in the library. Links are followed first, so a link cannot lead out.
 - Layers of a pack lie behind those of the scene.
 - A note about something in a pack has a `file`, and its `path` points into that file.
 
@@ -121,7 +131,7 @@ bm lib add city.json --name city/street --about "A street at night"   # the file
 bm lib rm hero@1 && bm lib gc
 ```
 
-`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. Adding a changed item makes the next version, so write `@2` where a scene must never change.
+`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
 
 `bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
 
@@ -353,6 +363,18 @@ A line with an `actor` moves its mouth. Without a recording, or for a track of y
 A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. `style` is `talk`, `whisper`, `shout` or `sing`.
 
 The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
+## Changing a scene
+
+`bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
+
+```json
+[
+  {"op": "replace", "path": "/actors/0/keys/1/bones/lower/angle", "value": -120},
+  {"op": "add", "path": "/actors/0/keys/-", "value": {"t": 30, "x": 160}}
+]
+```
+
+All steps are done or none. The file is written only when the result passes the check; otherwise the notes come back, with exit code 1, and the file stays as it was. `--dry-run` never writes.
 
 ## Notes from `bm check`
 
@@ -409,11 +431,22 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 
 The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. A `.wav` holds the sound alone.
 
+Two marks help you judge motion from one still (`.png` or `.jpg`):
+
+```sh
+bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail hero/hand_r --frames 10:80
+```
+
+- `--onion N[:STEP]` lays N earlier poses (blue) and N later ones (orange), STEP ticks apart, behind the actors that move. N is at most 24.
+- `--trail ACTOR/BONE` draws the path of the bone's tip as the still's camera sees it. There is a dot for each tick, so wide gaps are fast and dense dots are slow. Every tenth tick has a larger dot, and the still's own tick a white one. `--frames` limits the path.
+
 The same scene always gives the same pixels on the same kind of processor.
 
 ## Other programs' files
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
+
+It also reads StykAnimate's `.stkz`, `.styk` and `.stykmov`, as far as their layout is known: figures, their poses and keys, joins, images and the camera. Everything else is a note, among it text, clip frames, layers with their own timeline, rigs and styles. An image has no known place on its bone and holds the bone by its bottom corners. No file made by StykAnimate itself has been tried yet.
 
 A Stick Nodes project holds shapes, brush strokes and images as pictures in front of or behind the lines of their actor. A `.nodes` figure has no pictures.
 

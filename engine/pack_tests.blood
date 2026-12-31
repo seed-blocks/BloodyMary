@@ -78,7 +78,8 @@ test "a prefix goes before every name of the pack, also inside its items" {
     assert n.items.is_empty() && s.rigs[0].id == "my_cat" && s.rigs[0].clips[0].duration == 7
     let shown = match s.rigs[0].slots[0].shape { .Some(.Sprite { asset, .. }) => asset.clone(), _ => "" }
     assert shown == "my_pic" && s.assets.len() == 1 && s.assets[0].id == "my_pic"
-    assert m.files.lookup("my_pic") == .Some("art/p.png")
+    let .Some(f) = m.files.lookup("my_pic") else { assert false; return }
+    assert f.path == "art/p.png"
 }
 
 test "an asset of a pack cannot be outside the folder" {
@@ -186,4 +187,45 @@ test "a value of the wrong type in a pack is found there" {
     let at = bm.check.Note { level: .Error, code: .OutOfRange, path: e.path.clone(), message: "", hint: "" }
     m.trace(mut at)
     assert at.file == "p" && at.path == "/rigs/0/bones/1/x"
+}
+
+test "a list of a variant that is no list is found in the variant" {
+    let n = notes()
+    let m = merged([("", scene("\"use\":[\"p\"],\"rigs\":[{\"id\":\"tom\",\"extends\":\"cat\",\"bones\":42}],${actor("tom")}")), ("p", "{\"rigs\":[{\"id\":\"cat\",$BODY}]}")], mut n)?
+    let got: Result<bm.beats.Read, bm.beats.Malformed> = try bm.beats.read_value(m.value)
+    let .Err(e) = got else { assert false; return }
+    let at = bm.check.Note { level: .Error, code: .OutOfRange, path: e.path.clone(), message: "", hint: "" }
+    m.trace(mut at)
+    assert at.file == "" && at.path == "/rigs/0/bones"
+}
+
+test "a rig brings the paths that its clips go along" {
+    let clip = "{\"id\":\"go\",\"duration\":4,\"keys\":[{\"t\":0,\"path\":{\"id\":\"road\",\"at\":0}}]}"
+    let pack = "{\"paths\":[{\"id\":\"road\",\"d\":\"M0 0L9 0\"},{\"id\":\"lane\",\"d\":\"M0 0L9 9\"}],\"rigs\":[{\"id\":\"cat\",$BODY,\"clips\":[$clip]}]}"
+    for (option, before) in [("", ""), (",\"as\":\"my_\"", "my_")] {
+        let n = notes()
+        let m = merged([("", scene("\"use\":[{\"from\":\"p\",\"rigs\":[\"cat\"]$option}],${actor("${before}cat")}")), ("p", pack.clone())], mut n)?
+        let s = decoded(m)?
+        assert [p.id.clone() for p in s.paths] == ["${before}road"]
+        assert bm.check.compile(s, bm.check.Assets.none()).model.is_some()
+    }
+}
+
+test "copies are counted in bytes, and clips made from motions count too" {
+    // One long text, by eight doublings.
+    let files: Vec<(str, str)> = [("", scene("\"use\":[\"f0\"]"))]
+    for i in 0..8 { files.push(("f$i", "{\"use\":[{\"from\":\"f${i + 1}\",\"as\":\"a_\"},{\"from\":\"f${i + 1}\",\"as\":\"b_\"}]}")) }
+    let long = ""
+    for _ in 0..50000 { long.push("L9 9L0 0") }
+    files.push(("f8", "{\"paths\":[{\"id\":\"p\",\"d\":\"M0 0$long\"}]}"))
+    let n = notes()
+    let _ = merged(files, mut n)?
+    assert n.errors == 1 && n.items[0].code == .OutOfRange
+    // One long motion on many small rigs.
+    let keys: Vec<str> = ["{\"t\":$t,\"bones\":{\"hip\":{\"y\":0.1},\"spine\":{\"angle\":1}}}" for t in 0..3000u64]
+    let rigs: Vec<str> = ["{\"id\":\"r$i\",\"extends\":\"big\"}" for i in 0..200u64]
+    let motion = "{\"id\":\"dip\",\"duration\":3000,\"keys\":[${std.text.join(keys, ",")}]}"
+    n = notes()
+    let _ = merged([("", scene("\"motions\":[$motion],\"rigs\":[${figure("big", 40.0)},${std.text.join(rigs, ",")}]"))], mut n)?
+    assert n.errors == 1 && n.items[0].code == .OutOfRange && n.items[0].path == "/motions/0"
 }
