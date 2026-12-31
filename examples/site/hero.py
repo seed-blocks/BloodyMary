@@ -23,7 +23,8 @@ sys.path.insert(0, str(DEMO))
 from ink import gallop  # noqa: E402  the ink stallion of the film "A little more"
 
 INK, RED, LEAD, SHADE = "#2a241f", "#d9291f", "#6d635a", "#5b3a24"
-REST, D = 168, 264
+REST, D = 120, 216
+ROUND = 72  # what repeats must repeat in this many ticks: frame 192 melts into frame 120
 LONGER = 1.06  # the torn lower edge of the sheet lies below the picture: on the page the paper goes on
 PACK = OUT / "mary"  # a pack must lie below its scene
 shutil.rmtree(PACK, ignore_errors=True)
@@ -39,7 +40,7 @@ def stroke(d, color, width, **k):
 
 # ---------------------------------------------------------------- wire solids: every edge is a bone in space
 def wire(id, points, edges, width=1.6):
-    bones, slots = [{"id": "o"}], []
+    bones, slots = [{"id": "tilt"}, {"id": "o", "parent": "tilt"}], []  # turned about its own axis first, then tilted: so it looks the same after a part of a turn
     for i, (a, b) in enumerate(edges):
         (x, y, z), (u, v, w) = points[a], points[b]
         n = math.dist((x, y, z), (u, v, w))
@@ -118,10 +119,10 @@ def stride(x0, floor, big, start):
             key(T + 7, x + (mid - x) * .93, down + 6, swing(b, .8), {**ground, rear: heel(56)}, "out"),
             key(T + 14, mid + 6, down, swing(b, 1.2), {**ground, rear: heel(62)}, "inout"),
             key(T + 28, mid - 2, down - 1, swing(b, -.3), ground, "inout")]
-    # Then she only breathes: two slow sways to a round of the film
+    # Then she only breathes: one slow sway to a round of the film
     for t in range(REST - 48, D + 1, 12):
-        s = math.sin((t - REST) / 48 * math.tau)
-        keys.append(key(t, mid + 4 * s, down + 2.5 * math.cos((t - REST) / 48 * math.tau), swing(b, .55 * math.sin((t - REST) / 48 * math.tau - .8)), {**ground, rear: heel(60 + 2 * s)}, "auto"))
+        s = math.sin((t - REST) / ROUND * math.tau)
+        keys.append(key(t, mid + 4 * s, down + 2.5 * math.cos((t - REST) / ROUND * math.tau), swing(b, .55 * math.sin((t - REST) / ROUND * math.tau - .8)), {**ground, rear: heel(60 + 2 * s)}, "auto"))
     return way + [k for k in keys if k["t"] <= T + 28 or k["t"] > T + 38], [{**walk, "start": start, "to": round(x0 + 2000 * big)}]
 
 
@@ -165,9 +166,9 @@ def scene(tall):
     put("tree_0", *P(20, 96), .72 * k, up=94, shadow=(12, 8, 10, .34))
 
     # Wire solids
-    for id, x, y, a, b, s in ((("ball", 930, 158, 0, 90, .92), ("cube", 1092, 128, 20, 110, .95), ("tetra", 1236, 92, 0, 120, 1), ("ico", 1496, 436, 0, 72, 1)) if not tall else (("ball", 108, 792, 0, 90, .66), ("cube", 238, 742, 20, 110, .66), ("tetra", 372, 722, 0, 120, .72), ("ico", 706, 1030, 0, 72, .7))):
-        spin = (b - a) / (D - REST)
-        actors.append({"id": id, "rig": id, "layer": "far", "keys": [{"t": 0, "x": x, "y": y, "scale": s, "turn": "exact", "bones": {"o": {"yaw": a - spin * REST, "pitch": 16}}}, {"t": D, "bones": {"o": {"yaw": b, "pitch": 16}}}]})
+    for id, x, y, a, b, s in ((("ball", 930, 158, 0, 90, .92), ("cube", 1092, 128, 20, 110, .95), ("tetra", 1236, 92, 0, 180, 1), ("ico", 1496, 436, 0, 180, 1)) if not tall else (("ball", 108, 792, 0, 90, .66), ("cube", 238, 742, 20, 110, .66), ("tetra", 372, 722, 0, 180, .72), ("ico", 706, 1030, 0, 180, .7))):
+        spin = (b - a) / ROUND
+        actors.append({"id": id, "rig": id, "layer": "far", "keys": [{"t": 0, "x": x, "y": y, "scale": s, "turn": "exact", "bones": {"tilt": {"pitch": 16}, "o": {"yaw": a - spin * REST}}}, {"t": D, "bones": {"o": {"yaw": a + spin * (D - REST)}}}]})
         effects.append({"id": f"sh_{id}", "start": 0, "duration": D, "target": {"actor": id}, "layer": "far", "kind": {"type": "filter", "filter": {"type": "shadow", "color": SHADE, "radius": 5, "offset_x": 12, "offset_y": 16, "opacity": .3}}})
 
     # The bottle, and what runs out of it
@@ -188,7 +189,7 @@ def scene(tall):
     for part in ("chest", "fore", "hoof", "rear", "heel", "plume"):
         assets.append({"id": part, "type": "image", "path": os.path.relpath(DEMO / f"art/{part}.png", OUT)})
     rigs.append(gallop())
-    drift = [{"t": t, "x": round(hx + 9 * math.sin((t - REST) / 96 * math.tau), 1), "y": round(hy - 7 * math.cos((t - REST) / 96 * math.tau), 1), "rotation": -4, "scale": hs, "ease": "auto"} for t in range(72, D + 1, 12)]
+    drift = [{"t": t, "x": round(hx + 9 * math.sin((t - REST) / ROUND * math.tau), 1), "y": round(hy - 7 * math.cos((t - REST) / ROUND * math.tau), 1), "rotation": -4, "scale": hs, "ease": "auto"} for t in range(72, D + 1, 12)]
     actors.append({"id": "horse", "rig": "ink", "layer": "ink", "play": [{"clip": "stride", "start": 0}],
                    "keys": [{"t": 0, "x": m[0], "y": m[1], "scale": .02, "rotation": -30, "opacity": 0, "ease": "hold"}, {"t": 33, "opacity": 1, "x": m[0], "y": m[1], "scale": .04, "rotation": -30, "ease": "out"}, *drift]})
     drops = [(-300, -210, 9), (-395, -150, 5), (-455, -20, 7), (-120, -250, 5), (-330, 170, 6), (-210, 235, 4)]
@@ -208,8 +209,7 @@ def scene(tall):
     rigs[-1]["slots"].append({"id": "eyes", "bone": "o", "attachment": "open"})
     rigs[-1]["skins"] = [{"id": "default", "parts": [{"slot": "eyes", "name": "open", "shape": shape()}, {"slot": "eyes", "name": "shut", "shape": sprite("eyes_shut")}, {"slot": "eyes", "name": "right", "shape": sprite("eyes_right")}]}]
     look = lambda t, n: {"t": t, "slots": {"eyes": {"attachment": n}}}
-    actors[-1]["keys"] += [look(22, "shut"), look(25, "open"), look(40, "right"), look(112, "shut"), look(116, "open"), look(REST + 26, "shut"), look(REST + 30, "open"), look(REST + 62, "right"), look(REST + 84, "open")]
-    turn = [{"t": t, "rotation": a, "ease": "inout"} for i in range(D // 24 + 1) for t, a in [(24 * i, 1.6 if i % 2 else -1.6)]]
+    actors[-1]["keys"] += [look(22, "shut"), look(25, "open"), look(40, "right"), look(112, "shut"), look(116, "open"), look(REST + 26, "shut"), look(REST + 30, "open"), look(REST + 46, "right"), look(REST + 70, "open")]
     pencil = [{**q, "x": tip[0] + 3.4 * math.cos(i * math.pi / 2), "y": tip[1] + 1.4 * math.sin(i * math.pi / 2)} for i, q in enumerate([{"t": 6 * i, "ease": "inout"} for i in range(D // 6 + 1)])]
     put("pencil", *tip, ts * .86, (.03, 1), lay="front", shadow=(9, 6, 9, .3), keys=pencil[1:])
 

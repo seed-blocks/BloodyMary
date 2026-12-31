@@ -13,7 +13,7 @@ copy.onclick = async () => {
 };
 
 // The sheet is a picture first. When everything else is there, the film lies over it: it plays once to REST and repeats what follows.
-const REST = 7.5;
+const REST = 5.5;
 const tall = matchMedia("(max-aspect-ratio: 1/1), (max-width: 1000px)");
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 let film = null, held = false, seen = true;
