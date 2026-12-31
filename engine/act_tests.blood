@@ -219,7 +219,9 @@ test "sampled: one action flows into the next, wherever it is cut" {
         // Breaking off a blow in full swing is rougher.
         let most: f64 = if whole { 25.0 } else { 40.0 }
         let cut = if whole { long[i] } else { 1 + t.pick(bm.num.max(1.0, long[i].to_f64()).to_u64()) }
-        let next = b.replace("{\"type\"", "{\"start\":$cut,\"type\"")
+        // One that has to start while the figure lies is warned about, and is rough.
+        if a.contains("\"fall\"") && !whole && cut > 12 { return true }
+        let next = if whole { b.clone() } else { b.replace("{\"type\"", "{\"start\":$cut,\"type\"") }
         let .Some(p) = (play(0, "$a,$next", START, 4000, 24) catch { e => fail_with(e) }) else { return false }
         let .Some(q) = (play(0, a, START, 4000, 24) catch { e => fail_with(e) }) else { return false }
         let now = bm.num.max(1.0, cut.to_f64())
@@ -656,5 +658,26 @@ test "an own mix stays what it says, also where a hand is given back" {
         let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
         let p = bm.eval.prepare(m.clone())
         for t in [at.to_f64(), 80.0] { assert shown(p, t).iks[0].pull() == 0.25 }
+    }
+}
+
+test "a stated start is kept after a fall, with a get-up if there is time for one" {
+    // Down at 24 and up again by 60, in the time that is there.
+    for (start, up) in [(60i64, true), (50, true), (30, false)] {
+        let text = "{\"type\":\"fall\",\"duration\":24},{\"type\":\"punch\",\"id\":\"hit\",\"start\":$start},{\"type\":\"block\",\"id\":\"guard\",\"start\":${start + 5}}"
+        let s = stage(figure(0), text, START, 160, 24)?
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        assert errors(c) == ""
+        let .Some(m) = c.model else { assert false; return }
+        for x in m.moments {
+            if x.name == "hit.start" { assert x.tick == start }
+            if x.name == "guard.start" { assert x.tick == start + 5 }
+        }
+        let warned = false
+        for n in c.notes { if n.path == "/actors/0/actions/1/start" && n.message.contains("up at tick 4") { warned = true } }
+        assert warned != up
+        let p = bm.eval.prepare(m.clone())
+        // The hips stand at the start of the blow, or are still on their way.
+        assert (shown(p, start.to_f64()).bones[bone(p, "hip")].tip.y < -115.0) == up
     }
 }

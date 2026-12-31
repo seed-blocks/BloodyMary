@@ -506,6 +506,37 @@ priv fn Stage.trip_now(s: Stage, t: f64) -> i64 {
     -1
 }
 
+/// Seconds that somebody who lies takes to get up.
+const RISE: f64 = 1.93
+
+/// Works out every tick from `t` up to, not including, `until`, and answers where it is.
+priv fn Stage.go_on(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64, until: f64, settle: bool) -> f64 {
+    let at = t
+    while at < until {
+        if settle { s.rest(a, rig, at, true) }
+        if s.ready >= 0.0 { s.tick(a, rig, at) }
+        at += 1.0
+    }
+    at
+}
+
+/// Reads and places the actor for an action that begins at `t`.
+priv fn Stage.open(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
+    // The scale and side that the own keys give when the action starts.
+    s.scale = bm.num.max(0.0001, below(a, rig, .Scale, 0, t, 1.0) ?? 1.0)
+    if !s.moved[ROOT_X] || s.outs[2].kept(t, t) {
+        if below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) { s.face = if v >= 0.5 { -1.0 } else { 1.0 } }
+    }
+    if s.ready != t {
+        s.refresh(a, rig, if s.ready < 0.0 { t } else { t - 1.0 })
+        // Keys at this very tick put the actor where the action begins.
+        s.place(a, rig, t)
+        s.ready = t
+    }
+    s.rest(a, rig, t, false)
+    s.prune(t)
+}
+
 priv fn Stage.lying(s: Stage) -> bool { bm.num.abs(bm.num.wrap_pi(bm.num.rad(s.now.pose[TILT]))) > 0.5 }
 
 /// Counts `ticks` more of acting, or says that it is too much.
@@ -1235,24 +1266,23 @@ pub fn write(
             ends = bm.num.max(ends, start.to_f64())
             continue
         }
-        let start = if Common.of(list[i]).start is .Some(v) { v.to_f64() } else { ends }
-        while t < start && t <= last {
-            if settle { s.rest(a, rig, t, true) }
-            if s.ready >= 0.0 { s.tick(a, rig, t) }
-            t += 1.0
+        let said = Common.of(list[i]).start
+        let start = if said is .Some(v) { v.to_f64() } else { ends }
+        t = s.go_on(a, rig, t, bm.num.min(start, last + 1.0), settle)
+        if t < start { break }
+        if s.lying() && s.trip_now(t) < 0 && list[i] is .Fall { .. } {
+            // It is down already.
+            ends = t
+            moments(list[i], i, [], t, t, mut out.moments)
+            continue
         }
-        if start > last { break }
-        // The scale and side that the own keys give when the action starts.
-        s.scale = bm.num.max(0.0001, below(a, rig, .Scale, 0, t, 1.0) ?? 1.0)
-        if !s.moved[ROOT_X] || s.outs[2].kept(t, t) {
-            if below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) { s.face = if v >= 0.5 { -1.0 } else { 1.0 } }
+        if s.lying() && said is .Some(_) && !(list[i] is .GetUp { .. }) {
+            // The time before a stated start was too short to come up in.
+            let up = bm.num.max(t + 1.0, ends + (RISE * s.fps / 2.0).ceil())
+            n.warn(.OutOfRange, "$at/$i/start", "this starts while the actor still lies after a fall, and would be up at tick ${up.to_i64()}",
+                "start it at ${up.to_i64()} or later, or leave \"start\" out")
         }
-        if s.ready != t {
-            s.refresh(a, rig, if s.ready < 0.0 { t } else { t - 1.0 })
-            // Keys at this very tick put the actor where the action begins.
-            s.place(a, rig, t)
-            s.ready = t
-        }
+        s.open(a, rig, t)
         // A freeze stops the clock and is no action of its own, so a trip runs on through it.
         let (next, wait): (u64, f64) = (i + 1, 0.0)
         while next < list.len() && list[next] is .Freeze { start: at_freeze, .. } {
@@ -1260,29 +1290,29 @@ pub fn write(
             next += 1
         }
         let follow = if next < list.len() { Option.Some(list[next].clone()) } else { Option<bm.spec.Action>.None }
-        s.rest(a, rig, t, false)
-        s.prune(t)
         let before = n.errors
         // Who stands has nothing to get up from.
         if list[i] is .GetUp { .. } && !s.lying() && s.now.pose[1] > 0.85 { ends = t; moments(list[i], i, [], t, t, mut out.moments); continue }
-        if s.lying() && s.trip_now(t) < 0 && !(list[i] is .GetUp { .. }) {
-            // It is down already.
-            if list[i] is .Fall { .. } { ends = t; moments(list[i], i, [], t, t, mut out.moments); continue }
-            // Nobody can do anything else before they are up.
-            ends = s.begin(bm.spec.Action.GetUp { duration: .Some((1.2 * s.fps).to_i64()) }, .None, 0.0, t, mut n, "$at/$i")
-            if n.errors > before { return out }
-            while t < ends && t <= last {
-                s.tick(a, rig, t)
-                t += 1.0
-            }
-            if ends > last { break }
-            s.refresh(a, rig, t - 1.0)
-        }
         ends = s.begin(list[i], follow, wait, t, mut n, "$at/$i")
         if n.errors > before { return out }
         moments(list[i], i, s.runs, t, ends, mut out.moments)
         if s.runs.is_empty() { continue }
         let run = s.runs[s.runs.len() - 1]
+        if list[i] is .Fall { .. } && follow is .Some(b) && !(b is .GetUp { .. } | .Fall { .. }) {
+            // Whoever acts next gets up first, in the time there is and at most twice as fast as by themselves.
+            let whole = (RISE * s.fps).ceil()
+            let room = if Common.of(b).start is .Some(v) { v.to_f64() - ends } else { whole }
+            if room >= (whole / 2.0).ceil() {
+                let take = bm.num.min(room, whole)
+                let from = ends + room - take
+                t = s.go_on(a, rig, t, bm.num.min(from, last + 1.0), settle)
+                if t < from { break }
+                s.open(a, rig, t)
+                ends = s.begin(bm.spec.Action.GetUp { duration: .Some(take.to_i64()) }, .None, 0.0, t, mut n, "$at/$i")
+                if n.errors > before { return out }
+                continue
+            }
+        }
         if run.start == t && run.kind is .Played && run.script.contact >= 0.0 {
             let lands = t + (run.script.contact * run.pace).round()
             let (ticks, others) = stops(list[i])
