@@ -6,7 +6,7 @@
 
 ```sh
 bm new humanoid -o scene.json     # a character with a face, hands and a voice-ready mouth
-bm check scene.json               # every mistake, each with its place and a hint
+bm check scene.json               # the mistakes, with their places and often a hint
 bm critique scene.json --full     # what a viewer would notice: feet that slide, knees that lock, text too brief to read
 bm render scene.json -o film.mp4
 ```

@@ -22,7 +22,7 @@ The first release. Before 1.0, a scene may look different after an update: keep 
 
 ### For agents
 
-- `bm check` names every mistake with its place and a hint. `bm critique` reports what a viewer would notice, and what it did not judge.
+- `bm check` reports the mistakes in a scene with their places, and with a hint where there is one. `bm critique` reports what a viewer would notice, and what it did not judge.
 - `bm lib` keeps rigs, motions and sets for the next film. `bm bundle` puts a scene and all it uses into one file.
 - An MCP server, safe edits with `bm patch`, single definitions with `bm schema --part`, and a skill in `skills/bloodymary/`.
 
