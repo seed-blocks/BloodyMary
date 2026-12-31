@@ -342,8 +342,8 @@ def film():
          [{"type": "idle", "start": PAGE - 20, "duration": 38}, {"type": "shake_head", "start": PAGE + 18, "duration": 30}, {"type": "idle", "start": PAGE + 48, "duration": 40}, {"type": "point", "start": agent - 4, "duration": 50, "at": {"x": hx + 20600, "y": 560}}, {"type": "idle", "start": agent + 46}])
     shot(PAGE - 20, x=hx + 20000 + 175, y=530, zoom=2.4, to={"zoom": 2.5}, duration=END - PAGE + 20)
     say("nothumans", "Not for humans.", 122, agent - 6, INK, 850, 520)
-    say("agent", "Tell your agent.", 122, END, INK, 850, 520)
-    text("url", "bloodymary.dev", 122, agent + 36, END, RED, 850, 670, by="char", each=0.6)
+    say("agent", "Tell your agent.", 122, END + 10, INK, 850, 520)
+    text("url", "bloodymary.dev", 122, agent + 36, END + 10, RED, 850, 670, by="char", each=0.6)
     sound(PAGE - 18, "whoosh", length=20, volume=0.6)
 
     for a in ("mary_page", "mary_bad", "mary_marked", "old", "shade", "mary_good", "horse", "mary_ride", "mary_top"):
