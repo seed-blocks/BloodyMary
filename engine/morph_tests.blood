@@ -1,0 +1,64 @@
+namespace bm.morph_tests
+
+const SQUARE: str = "M-20 -20H20V20H-20Z"
+/// The same square from another corner, the other way round.
+const AGAIN: str = "M20 20H-20V-20H20Z"
+const RING: str = "M-30 0A30 30 0 1 0 30 0A30 30 0 1 0 -30 0Z M-12 0A12 12 0 1 1 12 0A12 12 0 1 1 -12 0Z"
+const BARS: str = "M-30 -20H30V-10H-30Z M-30 -5H30V5H-30Z M-30 10H30V20H-30Z"
+
+fn part(d: str, paint: str) -> str { "{\"type\":\"shape\",\"parts\":[{\"d\":\"$d\",$paint}]}" }
+
+/// A slot "s" with the shapes a, b and c, and an actor with `keys`.
+fn icon(a: str, b: str, c: str, keys: str) -> str {
+    let list = [("a", a.clone()), ("b", b.clone()), ("c", c.clone())]
+    let parts = std.text.join(["{\"slot\":\"s\",\"name\":\"${x.0}\",\"shape\":${x.1}}" for x in list], ",")
+    bm.stage_tests.stage(
+        "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[$parts]}]",
+        ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40},$keys]",
+    )
+}
+
+const RED: str = "\"fill\":{\"type\":\"solid\",\"color\":\"#ff0000\"}"
+const FADE: str = "\"fill\":{\"type\":\"linear\",\"x1\":-20,\"y1\":0,\"x2\":20,\"y2\":0,\"stops\":[{\"at\":0,\"color\":\"#00ff00\"},{\"at\":1,\"color\":\"#0000ff\"}]}"
+const LINE: str = "\"stroke\":{\"type\":\"solid\",\"color\":\"#ffffff\"},\"stroke_width\":4"
+
+fn at(k: f64) -> str { "{\"t\":1,\"slots\":{\"s\":{\"morph\":{\"to\":\"b\",\"at\":$k}}}}" }
+
+test "a morph sets off from the one shape and lands on the other, with holes, gradients and more pieces" {
+    let shapes = [part(SQUARE, RED), part(RING, FADE), part(BARS, RED), part("M-40 0C-20 -30 20 30 40 0", LINE), part(AGAIN, "$RED,$LINE"), "{\"type\":\"shape\",\"parts\":[]}"]
+    for a in shapes {
+        for b in shapes {
+            let from = bm.stage_tests.shot(icon(a, a, a, at(0.0)), 1.0)?
+            let to = bm.stage_tests.shot(icon(b, b, b, at(0.0)), 1.0)?
+            assert bm.stage_tests.shot(icon(a, b, a, at(0.0)), 1.0)? == from
+            assert bm.stage_tests.shot(icon(a, b, a, at(1.0)), 1.0)? == to
+            // Nothing jumps in the first or the last step. The edge of a curve may differ, because the
+            // rasteriser cuts curves into fewer lines than a morph does.
+            assert bm.stage_tests.apart(bm.stage_tests.shot(icon(a, b, a, at(0.0005)), 1.0)?, from) <= 42
+            assert bm.stage_tests.apart(bm.stage_tests.shot(icon(a, b, a, at(0.9995)), 1.0)?, to) <= 42
+        }
+    }
+}
+
+test "a square stays a square when only its first corner differs" {
+    let half = bm.stage_tests.shot(icon(part(SQUARE, RED), part(AGAIN, RED), part(BARS, RED), at(0.5)), 1.0)?
+    assert half == bm.stage_tests.shot(icon(part(SQUARE, RED), part(AGAIN, RED), part(BARS, RED), at(0.0)), 1.0)?
+}
+
+test "the next morph starts where the last one ended, and rests in between" {
+    let keys = "{\"t\":10,\"slots\":{\"s\":{\"morph\":{\"to\":\"b\"}}}},{\"t\":20,\"slots\":{\"s\":{\"morph\":{\"at\":1}}}},{\"t\":40,\"slots\":{\"s\":{\"morph\":{\"to\":\"c\"}}}},{\"t\":50,\"slots\":{\"s\":{\"morph\":{\"at\":1}}}}"
+    let (a, b, c) = (part(SQUARE, RED), part(RING, FADE), part(BARS, RED))
+    let p = bm.stage_tests.ready(icon(a, b, c, keys))?
+    let ring = bm.stage_tests.shot(icon(b, b, b, at(0.0)), 1.0)?
+    for t in [20.0f64, 30.0, 39.0, 40.0] { assert bm.stage_tests.pixels(p, t)? == ring }
+    assert bm.stage_tests.pixels(p, 45.0)? != ring
+    assert bm.stage_tests.pixels(p, 60.0)? == bm.stage_tests.shot(icon(c, c, c, at(0.0)), 1.0)?
+}
+
+test "only shapes morph, and a morph has to have an end" {
+    let line = "{\"type\":\"capsule\",\"width\":4,\"color\":\"#ffffff\"}"
+    let c = bm.stage_tests.compiled(icon(part(SQUARE, RED), line, line, at(0.0)))?
+    assert c.model is .None && c.notes[0].path == "/actors/0/keys/1/slots/s/morph/to"
+    let d = bm.stage_tests.compiled(icon(part(SQUARE, RED), line, line, "{\"t\":1,\"slots\":{\"s\":{\"morph\":{\"at\":1}}}}"))?
+    assert d.model is .None && d.notes[0].path == "/actors/0/keys/1/slots/s/morph"
+}

@@ -26,7 +26,13 @@ priv fn cut_out(img: bm.model.Image, c: Cut) -> Level {
 }
 
 /// A canvas in the group stack, and the part of it that has been drawn on.
-priv struct Sheet { canvas: svg.Canvas, dirty: bm.filter.Region, group: bm.draw.Group }
+priv struct Sheet {
+    canvas: svg.Canvas
+    dirty: bm.filter.Region
+    group: bm.draw.Group
+    /// The sheet below this one is its matte.
+    matte: Option<bm.spec.MatteMode> = .None
+}
 
 pub struct Renderer {
     w: u64
@@ -45,6 +51,8 @@ pub struct Renderer {
     /// The bytes in `levels`, and how many it may hold. A full one starts again from nothing.
     kept: u64
     keep: u64
+    /// The mattes that are being drawn, the inner ones last.
+    modes: Vec<bm.spec.MatteMode>
 }
 
 /// A renderer for `w` by `h` output, stretched to fit. Sizes are limited by `svg` to 256 MiB.
@@ -61,7 +69,7 @@ pub fn Renderer.fitted(w: u32, h: u32, fit: svg.Transform) -> Renderer fails { s
         w: ww, h: hh, fit,
         sheets: [Sheet { canvas: base, dirty: bm.filter.Region.none(), group: bm.draw.plain_group() }], spare: [],
         mask, scratch: svg.raster_scratch_new(ww, hh), strokes: svg.stroke_scratch_new(),
-        outline: svg.path_buf_new(64), levels: Map.new(), kept: 0, keep: 268435456,
+        outline: svg.path_buf_new(64), levels: Map.new(), kept: 0, keep: 268435456, modes: [],
     }
 }
 
@@ -93,14 +101,23 @@ priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) 
         .Image { image, x, y, w, h, tf, nearest, tone, blend } =>
             r.image(p.model.images[image.to_u64()], image, x, y, w, h, svg.tf_mul(r.fit, tf), nearest, tone, blend),
         .Mesh { rig, part, points, paint, tone, blend } => {
-            if p.model.rigs[rig.to_u64()].parts[part.to_u64()].attachment is .Mesh { mesh } {
-                r.mesh(p, mesh, points, paint, tone, blend)
+            match p.model.rigs[rig.to_u64()].parts[part.to_u64()].attachment {
+                .Mesh { mesh } => r.mesh(p, mesh, points, paint, tone, blend),
+                .Solid { solid } => if solid.picture is .Some(mesh) { r.mesh(p, mesh, points, paint, tone, blend) },
+                _ => {}
             }
         }
         .Dabs { dabs, tf, brush, rgba } => r.dabs(dabs, svg.tf_mul(r.fit, tf), brush, rgba),
         .Push { group } => {
-            let canvas = r.spare.pop() ?? svg.Canvas { width: r.w, height: r.h, pixels: Vec.filled(r.w * r.h * 4, 0) }
-            r.sheets.push(Sheet { canvas, dirty: bm.filter.Region.none(), group: group.clone() })
+            r.open(group.clone(), .None)
+        }
+        .Mask { mode } => {
+            r.open(bm.draw.plain_group(), .None)
+            r.modes.push(mode)
+        }
+        .Masked => {
+            let mode = r.modes.pop() ?? bm.spec.MatteMode.Alpha
+            r.open(bm.draw.plain_group(), .Some(mode))
         }
         .Pop => r.pop(),
     }
@@ -677,8 +694,34 @@ priv fn stamp(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.BrushBlend) {
 
 // ---- groups ----
 
+priv fn Renderer.open(mut r: Renderer, move group: bm.draw.Group, matte: Option<bm.spec.MatteMode>) {
+    let canvas = r.spare.pop() ?? svg.Canvas { width: r.w, height: r.h, pixels: Vec.filled(r.w * r.h * 4, 0) }
+    r.sheets.push(Sheet { canvas, dirty: bm.filter.Region.none(), group, matte })
+}
+
+/// Leaves of `px` what its matte lets through.
+priv fn Renderer.cut(mut r: Renderer, mut px: Vec<u8>, at: bm.filter.Region, mode: bm.spec.MatteMode) {
+    let .Some(m) = (try r.sheets.pop()).ok() else { return }
+    for y in at.y0..at.y1 {
+        for x in at.x0..at.x1 {
+            let i = (y * r.w + x) * 4
+            let c = texel(m.canvas.pixels, r.w, x, y)
+            let k = match mode {
+                .Alpha => c.a,
+                .Invert => 255 - c.a,
+                // As SVG weighs it.
+                .Luma => (c.r * 13926 + c.g * 46885 + c.b * 4725 + 32768) >> 16,
+            }
+            if k < 255 { px.put_u32_le(i, scaled(std.bytes.load_u32_le(px, i), k)) }
+        }
+    }
+    wipe(mut m.canvas, m.dirty)
+    r.spare.push(move m.canvas)
+}
+
 priv fn Renderer.pop(mut r: Renderer) {
     let .Some(sheet) = (try r.sheets.pop()).ok() else { return }
+    if sheet.matte is .Some(mode) { r.cut(mut sheet.canvas.pixels, sheet.dirty, mode) }
     let at = sheet.dirty
     for f in sheet.group.filters {
         // Filter sizes are in canvas pixels until here.
