@@ -1,0 +1,104 @@
+/// `bm voice` against a stand-in for Vois Studio.
+namespace bmcli.voice_tests
+
+fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.Process.run(cmd)?.stdout
+}
+
+/// Answers as `vois-cli` does and writes down what it was asked. It is not running until `service start`. A line that
+/// says "refuse" fails with the exit code in the file `code` and the answer in `why`.
+const FAKE: str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$1 $2" >> "$here/log"
+case "$1 $2" in
+  "status --format") test -f "$here/up" || exit 2 ;;
+  "service start") touch "$here/up" ;;
+  "service stop") rm -f "$here/up" ;;
+  "tts generate")
+    while [ $# -gt 0 ]; do
+      case "$1" in --text) text=$2 ;; --output) out=$2 ;; esac
+      shift
+    done
+    if [ "$text" = refuse ]; then cat "$here/why" >&2; exit $(cat "$here/code"); fi
+    cp "$here/take.wav" "$out" ;;
+  *) exit 64 ;;
+esac
+"#
+
+const LINES: str = "{\"canvas\":{\"width\":32,\"height\":32,\"fps\":10},\"duration\":60,\"voice\":{\"voice\":\"v\"},\"lines\":[{\"id\":\"a\",\"text\":\"One.\"},{\"id\":\"b\",\"text\":\"Two.\"},{\"id\":\"c\",\"text\":\"One.\"}],\"beats\":{\"done\":\"c.end\"},\"wind\":{\"keys\":[{\"t\":\"done\",\"x\":1}]}}"
+
+fn asked(log: str, what: str) -> u64 {
+    let n: u64 = 0
+    for l in log.lines() { if l == what { n += 1 } }
+    n
+}
+
+fn ask(scene: str, dry_run: bool) -> bmcli.Voice { bmcli.Voice { scene: .Some(scene.clone()), list: false, dry_run, json: false } }
+
+test "each line is spoken once, the service is left as it was found, and rendering never asks" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bm-voice")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (scene, fake, log) = (dir.join("s.json")?, dir.join("vois")?, dir.join("log")?)
+        std.sys.Fs.write(scene, std.bytes.of_str(LINES))?
+        std.sys.Fs.write(fake, std.bytes.of_str(FAKE))?
+        std.sys.Fs.write(log, [])?
+        let _ = run("/bin/chmod", ["+x", fake.clone()])?
+        let s = bm.wav.Stereo.new(24000)
+        for i in 0..24000u64 { s.l[i] = (0.3 * std.f64.sin(i.to_f64() * 0.2)).to_f32() }
+        std.sys.Fs.write(dir.join("take.wav")?, bm.wav.write(s, 24000, 0, 24000))?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", fake)?) } {
+            bmcli.voice.voice(ask(scene, true))?
+            assert std.sys.Fs.read_text(log)? == ""
+            bmcli.voice.voice(ask(scene, false))?
+            let first = std.sys.Fs.read_text(log)?
+            // The third line says what the first one does.
+            assert asked(first, "tts generate") == 2 && asked(first, "service start") == 1 && asked(first, "service stop") == 1
+            bmcli.voice.voice(ask(scene, false))?
+            assert std.sys.Fs.read_text(log)? == first
+            // Three takes of a second with six ticks between them.
+            let p = bmcli.command.load(scene)?
+            let .Some(w) = p.model.wind else { assert false; return }
+            assert w.channels[0].keys[0].t == 42.0
+            assert std.sys.Fs.read_text(log)? == first
+            // One word more is one line more, and an app that was running goes on.
+            std.sys.Fs.write(dir.join("up")?, [])?
+            std.sys.Fs.write(scene, std.bytes.of_str(LINES.replace("Two.", "Two more.")))?
+            bmcli.voice.voice(ask(scene, false))?
+            let last = std.sys.Fs.read_text(log)?
+            assert asked(last, "tts generate") == 3 && asked(last, "service stop") == 1
+        }
+    }
+}
+
+test "a refusal says what to do, keeps what was made, and is not repeated when it may cost twice" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bm-refuse")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let (scene, fake, log) = (dir.join("s.json")?, dir.join("vois")?, dir.join("log")?)
+        std.sys.Fs.write(scene, std.bytes.of_str(LINES.replace("Two.", "refuse")))?
+        std.sys.Fs.write(fake, std.bytes.of_str(FAKE))?
+        std.sys.Fs.write(log, [])?
+        std.sys.Fs.write(dir.join("up")?, [])?
+        let _ = run("/bin/chmod", ["+x", fake.clone()])?
+        std.sys.Fs.write(dir.join("take.wav")?, bm.wav.write(bm.wav.Stereo.new(24000), 24000, 0, 24000))?
+        std.sys.Fs.write(dir.join("code")?, std.bytes.of_str("7"))?
+        std.sys.Fs.write(dir.join("why")?, std.bytes.of_str("{\"error\":{\"code\":-32005,\"message\":\"no\"}}"))?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", fake)?) } {
+            let r = try bmcli.voice.voice(ask(scene, false))
+            let .Err(e) = r else { assert false; return }
+            assert e.exit == bmcli.VOICE && e.message.contains("paid licence")
+            std.sys.Fs.write(dir.join("code")?, std.bytes.of_str("6"))?
+            std.sys.Fs.write(dir.join("why")?, std.bytes.of_str("{\"error\":{\"data\":{\"retry_safe\":false}}}"))?
+            for _ in 0..2u64 {
+                let again = try bmcli.voice.voice(ask(scene, false))
+                let .Err(h) = again else { assert false; return }
+                assert h.error == "held"
+            }
+            // The first line once, and the refused one twice: the third time nobody was asked.
+            assert asked(std.sys.Fs.read_text(log)?, "tts generate") == 3
+        }
+    }
+}
