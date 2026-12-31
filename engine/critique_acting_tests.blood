@@ -216,3 +216,72 @@ test "a step that a cut breaks off, or that begins in a seat, is not judged for 
     ], 130)
     assert !up.any({ f => f.code is .BentKnees })
 }
+
+/// An arm that swings evenly while a hold stops it in the middle, with one tick of another angle at `slip`.
+fn held(slip: Option<i64>, face: bool) -> bool {
+    let (rest, _) = rest_of("upper_arm_l")
+    let keys: Vec<bm.spec.Key> = [bm.spec.Key { t: 0, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6) }, turn(38, "upper_arm_l", rest), turn(41, "upper_arm_l", rest - 66.0), turn(44, "upper_arm_l", rest - 132.0)]
+    if slip is .Some(t) {
+        keys.push(turn(t, "forearm_l", 0.0))
+        keys.push(turn(t + 1, "forearm_l", -120.0))
+        keys.push(turn(t + 2, "forearm_l", 0.0))
+        // The face changes in the same tick, which moves no arm.
+        if face { keys.push(bm.spec.Key { t: t + 1, expression: .Some("happy") }) }
+        keys.sort_by { a, b => a.t.cmp(b.t) }
+    }
+    let list = found(keys, [bm.spec.Action.Freeze { start: 41, duration: 8 }])
+    list.any({ f => f.code is .Pop })
+}
+
+test "a swing that is held is no jump, and a jump beside a hold is one" {
+    assert !held(.None, false)
+    for t in [34i64, 45, 47] { for face in [false, true] { assert held(.Some(t), face) } }
+}
+
+test "one who is on guard may bend the knees and not the back" {
+    for (guard, sees) in [(false, true), (true, false)] {
+        let s = bm.preset.humanoid()
+        s.canvas.width = 1400
+        s.canvas.height = 700
+        s.duration = 90
+        s.actors[0].actions = []
+        s.actors[0].play = []
+        s.actors[0].guard = guard
+        let (spine, _) = rest_of("spine")
+        let (_, hip) = rest_of("hip")
+        let key = bend(1, "spine", bm.spec.BonePose { angle: .Some(spine + 34.0) })
+        key.bones.insert("hip", bm.spec.BonePose { y: .Some(hip + 122.0 * (1.0 - std.f64.cos(30.0 / 57.29578))) })
+        for side in ["l", "r"] {
+            key.bones.insert("thigh_$side", bm.spec.BonePose { angle: .Some(rest_of("thigh_$side").0 - 30.0) })
+            key.bones.insert("shin_$side", bm.spec.BonePose { angle: .Some(rest_of("shin_$side").0 + 60.0) })
+            key.bones.insert("foot_$side", bm.spec.BonePose { angle: .Some(rest_of("foot_$side").0 - 30.0) })
+        }
+        s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6) }, key]
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { assert false; return }
+        let r = bm.critique.watch(bm.eval.prepare(move m), 0, 90).findings
+        assert r.any({ f => f.code is .BentKnees }) == sees && r.any({ f => f.code is .Slouch })
+    }
+}
+
+test "a shot from the waist up is chosen, and one that ends at the ankles is not" {
+    for (share, sees) in [(0.55f64, false), (0.93, true), (1.1, false)] {
+        let s = bm.preset.humanoid()
+        s.duration = 60
+        s.actors[0].actions = []
+        s.actors[0].play = []
+        s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(320.0), y: .Some(330.0), scale: .Some(0.7) }]
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = move c.model else { assert false; return }
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(bm.eval.prepare(move m), 0.0, mut f)
+        let b = f.actors[0].bounds
+        // The lower edge of the frame lies at `share` of the figure's height.
+        let y = b.y0 + (b.y1 - b.y0) * share - s.canvas.height.to_f64() / 2.0
+        s.camera = .Some(bm.spec.Camera { keys: [bm.spec.CameraKey { t: 0, x: .Some(320.0), y: .Some(y) }] })
+        let again = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(q) = move again.model else { assert false; return }
+        assert bm.critique.watch(bm.eval.prepare(move q), 0, 60).findings.any({ f => f.code is .OffScreen }) == sees
+    }
+}

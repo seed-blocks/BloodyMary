@@ -95,14 +95,18 @@ pub struct Script {
     /// When the wind-up is over, and when the move does what it is for, as the eye sees it. Below 0 for never.
     wind: f64 = -1.0
     contact: f64 = -1.0
+    /// Ticks of the table in one of the scene, when the beats are on those. What lags behind them is then, too.
+    grid: f64 = 0.0
 }
+
+priv fn Script.whole(s: Script, t: f64) -> f64 { if s.grid > 0.0 { (t / s.grid).round() * s.grid } else { t } }
 
 /// When beat `k` comes for part `i`.
 pub fn Script.time(s: Script, k: u64, i: u64) -> f64 {
     let t = s.beats[k].t
     if s.lead <= 0.0 || k != s.windup { return t }
     let arm = if s.swapped { i >= 11 && i <= 13 } else { (i >= 8 && i <= 10) || i == 14 }
-    if arm { t } else { t - s.lead }
+    if arm { t } else { t - s.whole(s.lead) }
 }
 
 pub fn Script.end(s: Script) -> f64 {
@@ -114,7 +118,7 @@ pub fn Script.end(s: Script) -> f64 {
 
 /// The value of one part of the pose. It waits in the first beat, and later beats join smoothly.
 pub fn Script.part(s: Script, i: u64, e: f64) -> f64 {
-    let t = e - if s.straight && i >= 8 { 3.0 } else { LAG[i] }
+    let t = e - s.whole(if s.straight && i >= 8 { 3.0 } else { LAG[i] })
     let n = s.beats.len()
     let k: u64 = 0
     while k < n && s.time(k, i) <= t { k += 1 }
@@ -218,7 +222,7 @@ priv fn jump(n: Pose, way: bm.spec.Air, air: f64, running: bool, fast: bool, cro
     }
     let reach = Pose { hx: -0.02, hy: 0.985, tilt: turn, spine: 8.0, chest: 0.0, head: 10.0, up_f: 74.0, elbow_f: 20.0, up_b: 52.0, elbow_b: 24.0, ..n }
     beats.push(Beat { t: down - 1.0, p: reach })
-    landing(mut beats, n, down, turn)
+    landing(mut beats, n, down, turn, 3.0)
     let a: Vec<Step> = [Step { t: 5.0, at: .Down { x: 0.08 } }, Step { t: 9.0, at: .Down { x: 0.08 }, pitch: 17.0 }, Step { t: off, at: .Down { x: 0.08 }, pitch: 55.0 }]
     let b: Vec<Step> = [Step { t: 3.0, at: .Down { x: -0.08 } }, Step { t: 9.0, at: .Down { x: -0.08 }, pitch: 17.0 }, Step { t: off, at: .Down { x: -0.08 }, pitch: 55.0 }]
     if crossed {
@@ -241,9 +245,9 @@ priv fn jump(n: Pose, way: bm.spec.Air, air: f64, running: bool, fast: bool, cro
 }
 
 /// Contact, the lowest point, a rise past standing and the settle.
-priv fn landing(mut beats: Vec<Beat>, n: Pose, t: f64, turn: f64) {
+priv fn landing(mut beats: Vec<Beat>, n: Pose, t: f64, turn: f64, give: f64) {
     let hit = Pose { hx: -0.08, hy: 0.6, tilt: turn, spine: 36.0, chest: 10.0, head: 4.0, up_f: 40.0, elbow_f: 36.0, up_b: 10.0, elbow_b: 40.0, ..n }
-    beats.push(Beat { t: t + 2.0, p: hit })
+    beats.push(Beat { t: t + give, p: hit })
     beats.push(Beat { t: t + 6.0, p: Pose { hy: 0.5, spine: 44.0, chest: 14.0, head: 14.0, up_f: 14.0, up_b: -30.0, ..hit } })
     beats.push(Beat { t: t + 14.0, p: Pose { hy: 0.995, tilt: turn, spine: -1.0, chest: -2.0, ..n } })
     beats.push(Beat { t: t + 20.0, p: Pose { tilt: turn, ..n } })
@@ -251,7 +255,7 @@ priv fn landing(mut beats: Vec<Beat>, n: Pose, t: f64, turn: f64) {
 
 priv fn land(n: Pose) -> Script {
     let beats: Vec<Beat> = []
-    landing(mut beats, n, 0.0, 0.0)
+    landing(mut beats, n, 0.0, 0.0, 2.0)
     // The feet take the weight where they are, and come together on the way up.
     Script {
         wind: -1.0, contact: 2.0,
@@ -392,6 +396,23 @@ priv fn punch(n: Pose) -> Script {
     }
 }
 
+/// A swing of the whole leg from far behind through a ball on the ground, with the arms against it.
+priv fn strike_ball(n: Pose, front: bool) -> Script {
+    let wind = Pose { hx: -0.06, hy: 0.93, spine: 4.0, chest: -8.0, head: 14.0, up_f: 74.0, elbow_f: 20.0, up_b: -62.0, elbow_b: 24.0, turn: -1.5, ..n }
+    let hit = Pose { hx: 0.02, hy: 0.93, spine: 14.0, chest: 6.0, head: 8.0, up_f: 10.0, elbow_f: 30.0, up_b: 20.0, elbow_b: 30.0, turn: 0.5, ..n }
+    let through = Pose { hx: 0.1, hy: 0.98, spine: -10.0, chest: 2.0, head: 2.0, up_f: -52.0, elbow_f: 22.0, up_b: 70.0, elbow_b: 30.0, turn: 1.5, ..n }
+    let leg: Vec<Step> = [
+        Step { t: 7.0, at: .Up { x: -0.62, y: 0.62 }, pitch: 62.0 }, Step { t: 9.0, at: .Up { x: -0.6, y: 0.6 }, pitch: 66.0 }, Step { t: 12.0, at: .Up { x: 0.3, y: 0.87 }, pitch: 12.0 },
+        Step { t: 16.0, at: .Up { x: 0.86, y: 0.34 }, pitch: -24.0 }, Step { t: 20.0, at: .Up { x: 0.7, y: 0.56 }, pitch: -14.0 }, Step { t: 29.0, at: .Down { x: if front { 0.12 } else { 0.1 } } },
+    ]
+    let stand: Vec<Step> = [Step { t: 5.0, at: .Down { x: 0.08 } }]
+    Script {
+        wind: 9.0, contact: 12.0,
+        beats: [Beat { t: 7.0, p: wind }, Beat { t: 9.0, p: wind }, Beat { t: 12.0, p: hit }, Beat { t: 16.0, p: through }, Beat { t: 20.0, p: Pose { hy: 0.97, spine: -4.0, ..through } }, Beat { t: 32.0, p: n }],
+        front: if front { leg.clone() } else { stand.clone() }, back: if front { stand } else { leg },
+    }
+}
+
 priv fn kick(n: Pose, front: bool, high: f64) -> Script {
     let wind = Pose { hx: -0.02, hy: 0.93, spine: -4.0, chest: 8.0, head: -4.0, up_f: 40.0, elbow_f: 104.0, up_b: 28.0, elbow_b: 104.0, turn: -1.0, ..n }
     let hit = Pose { hx: 0.02, hy: 0.965, tilt: 0.0, spine: -32.0, chest: 4.0, head: 16.0, up_f: 26.0, elbow_f: 84.0, up_b: -8.0, elbow_b: 64.0, turn: 1.5, ..n }
@@ -426,7 +447,7 @@ priv fn slam(n: Pose) -> Script {
         ],
         front: [
             Step { t: 10.0, at: .Down { x: 0.12 } }, Step { t: 14.0, at: .Down { x: 0.12 } }, Step { t: 24.0, at: .Down { x: 0.12 }, pitch: 24.0 },
-            Step { t: 30.0, at: .Down { x: 0.12 }, pitch: 24.0 }, Step { t: 35.0, at: .Down { x: 0.34 } }, Step { t: 50.0, at: .Down { x: 0.34 } },
+            Step { t: 28.0, at: .Down { x: 0.12 }, pitch: 24.0 }, Step { t: 35.0, at: .Down { x: 0.34 } }, Step { t: 50.0, at: .Down { x: 0.34 } },
             Step { t: 62.0, at: .Down { x: 0.12 } },
         ],
         back: [
@@ -461,6 +482,23 @@ priv fn hit(n: Pose, from: bm.spec.Origin, f: f64) -> Script {
     }
 }
 
+/// Off the feet by a blow: folded round it, over backwards through the air, and down flat with a bounce.
+priv fn thrown(n: Pose) -> Script {
+    let fold = Pose { hx: -0.16, hy: 0.98, tilt: 4.0, spine: 34.0, chest: 20.0, head: 24.0, up_f: 82.0, elbow_f: 16.0, up_b: 66.0, elbow_b: 18.0, ..n }
+    let over = Pose { hx: -0.3, hy: 0.78, tilt: -48.0, spine: 6.0, chest: -6.0, head: -10.0, up_f: 118.0, elbow_f: 22.0, up_b: 150.0, elbow_b: 24.0, ..n }
+    let flat = Pose { hx: -0.5, hy: 0.07, tilt: -86.0, spine: -2.0, chest: 0.0, head: -4.0, up_f: 82.0, elbow_f: 4.0, up_b: 78.0, elbow_b: 4.0, ..n }
+    let front: Vec<Step> = [Step { t: 5.0, at: .Up { x: 0.7, y: 0.5 }, pitch: -10.0 }, Step { t: 12.0, at: .Up { x: 0.86, y: -0.12 }, pitch: 10.0 }, Step { t: 19.0, at: .Up { x: 0.9, y: -0.22 }, pitch: -20.0 }, Step { t: 27.0, at: .Down { x: 0.52 }, pitch: -76.0 }]
+    let back: Vec<Step> = [Step { t: 5.0, at: .Up { x: 0.5, y: 0.62 }, pitch: 10.0 }, Step { t: 12.0, at: .Up { x: 0.72, y: 0.2 }, pitch: 20.0 }, Step { t: 19.0, at: .Up { x: 0.86, y: 0.0 }, pitch: -30.0 }, Step { t: 25.0, at: .Down { x: 0.46 }, pitch: -70.0 }]
+    Script {
+        wind: 2.0, contact: 19.0,
+        beats: [
+            Beat { t: 3.0, p: fold }, Beat { t: 11.0, p: over }, Beat { t: 19.0, p: Pose { up_f: 112.0, up_b: 122.0, head: 16.0, ..flat } },
+            Beat { t: 23.0, p: Pose { hy: 0.15, tilt: -79.0, up_f: 104.0, up_b: 110.0, ..flat } }, Beat { t: 28.0, p: flat }, Beat { t: 34.0, p: flat },
+        ],
+        front, back, flight: .Some(Flight { go: 0.0, off: 2.0, down: 19.0 }), firm: true,
+    }
+}
+
 priv fn fall(n: Pose) -> Script {
     let lost = Pose { hx: -0.16, hy: 0.9, tilt: -8.0, spine: -14.0, chest: 4.0, head: 14.0, up_f: 104.0, elbow_f: 20.0, up_b: 128.0, elbow_b: 24.0, ..n }
     let drop = Pose { hx: -0.42, hy: 0.42, tilt: -44.0, spine: 6.0, chest: 14.0, head: 22.0, up_f: 116.0, elbow_f: 24.0, up_b: 142.0, elbow_b: 20.0, ..n }
@@ -481,6 +519,70 @@ priv fn fall(n: Pose) -> Script {
         ],
         firm: true,
     }
+}
+
+/// The script with its beats on whole ticks of the scene, and at least `least` of them from one to the next. A push-off or a
+/// strike is over in two ticks of the table. Where frames fall beside it, or one frame has all of it, the body leaps.
+/// Steps, flight and contact go along on the same clock. `room` is the most ticks that it may take.
+priv fn on_frames(move s: Script, pace: f64, room: f64) -> Script {
+    let from: Vec<f64> = [0.0]
+    for b in s.beats { if b.t > from[from.len() - 1] + 0.01 { from.push(b.t) } }
+    let to: Vec<f64> = []
+    for least in [2.0f64, 1.0] {
+        to = [0.0]
+        for k in 1..from.len() { to.push(bm.num.max(to[k - 1] + least, (from[k] * pace).round())) }
+        if to[to.len() - 1] + LAST * pace <= room + 1.0 { break }
+        // Not enough time even so.
+        if least == 1.0 { return s }
+    }
+    for x in mut s.beats { x.t = framed(from, to, x.t, pace) }
+    s.grid = 1.0 / pace
+    let last: f64 = 0.0
+    for x in mut s.front { x.t = bm.num.max(framed(from, to, x.t, pace), last + 1.0 / pace); last = x.t }
+    last = 0.0
+    for x in mut s.back { x.t = bm.num.max(framed(from, to, x.t, pace), last + 1.0 / pace); last = x.t }
+    if s.flight is .Some(f) {
+        s.flight = .Some(Flight { go: framed(from, to, f.go, pace), off: framed(from, to, f.off, pace), down: framed(from, to, f.down, pace) })
+    }
+    if s.wind > 0.0 { s.wind = framed(from, to, s.wind, pace) }
+    if s.contact > 0.0 { s.contact = framed(from, to, s.contact, pace) }
+    s
+}
+
+/// A body that lands gives way only as far as there is time to come up again. `share` is that of the usual time.
+priv fn shallow(move s: Script, down: f64, share: f64) -> Script {
+    let k = bm.num.unit(share * share * share)
+    for b in mut s.beats { if b.t > down { b.p.hy = bm.num.lerp(0.985, b.p.hy, k) } }
+    s
+}
+
+/// Table time `t` on the frame nearest to where it goes. Both lists are in order, `to` in frames.
+priv fn framed(from: Vec<f64>, to: Vec<f64>, t: f64, pace: f64) -> f64 { along(from, to, t, pace).round() / pace }
+
+/// `t` on a clock that shows `to[k]` at `from[k]`, and goes on at the pace of the table after the last.
+priv fn along(from: Vec<f64>, to: Vec<f64>, t: f64, pace: f64) -> f64 {
+    let k: u64 = 1
+    while k < from.len() && from[k] < t { k += 1 }
+    if k >= from.len() { return to[to.len() - 1] + (t - from[from.len() - 1]) * pace }
+    bm.num.lerp(to[k - 1], to[k], (t - from[k - 1]) / (from[k] - from[k - 1]))
+}
+
+/// Ticks to come up from a knee before a lunge.
+const RISE_FIRST: f64 = 10.0
+
+/// The same after the body has come up from a knee. Every step has that much longer to get to its place.
+priv fn off_the_knee_first(move s: Script, now: Pose) -> Script {
+    for b in mut s.beats { b.t += RISE_FIRST }
+    for k in mut s.front { k.t += RISE_FIRST }
+    for k in mut s.back { k.t += RISE_FIRST }
+    let beats: Vec<Beat> = [Beat { t: 0.7 * RISE_FIRST, p: Pose { hx: 0.12, hy: 0.72, spine: 28.0, chest: 6.0, ..now } }]
+    beats.append_move(std.mem.take(mut s.beats))
+    s.beats = beats
+    if s.flight is .Some(f) { s.flight = .Some(Flight { go: f.go + RISE_FIRST, off: f.off + RISE_FIRST, down: f.down + RISE_FIRST }) }
+    s.wind += RISE_FIRST
+    if s.contact >= 0.0 { s.contact += RISE_FIRST }
+    if s.lead > 0.0 { s.windup += 1 }
+    s
 }
 
 /// `lying` is false for someone who only has to stand up straight.

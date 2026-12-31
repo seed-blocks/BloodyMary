@@ -19,6 +19,10 @@ const MOTIONS: u64 = 6
 const MAX_COPIED: u64 = 67108864
 pub const MAX_FILES: u64 = 256
 
+/// The layers that short fields made in a file, which give way to any that somebody wrote. The first `behind` layers of
+/// the file are of them, and lie behind those of its packs too.
+pub struct Made { ids: Vec<str> = [], behind: u64 = 0 }
+
 /// One file, as read.
 pub struct Source {
     /// How notes name it. The scene itself has no name.
@@ -29,6 +33,7 @@ pub struct Source {
     /// The folder that its asset paths count from, and the one that they cannot leave.
     dir: str
     root: str
+    made: Made = Made {}
 }
 
 /// One entry of `use`.
@@ -69,6 +74,10 @@ priv struct Item {
     prefix: str
     yields: bool
     marks: Vec<Mark>
+    /// Whether it was made by a short field.
+    made: bool = false
+    /// Whether it lies behind the layers of packs too.
+    behind: bool = false
 }
 
 /// All that a file holds: its own items, and those that it uses.
@@ -337,7 +346,9 @@ priv fn Shelf.join(mut s: Shelf, move x: Item, sources: Vec<Source>, file: str, 
         return
     }
     let same = s.items[e].source == x.source && s.items[e].at == x.at && s.items[e].prefix == x.prefix
-    if same || x.yields { return }
+    if same || x.made { return }
+    if s.items[e].made { s.items[e] = move x; return }
+    if x.yields { return }
     if s.items[e].yields { s.items[e] = move x; return }
     let first = sources[s.items[e].source].name.clone()
     let second = sources[x.source].name.clone()
@@ -366,7 +377,7 @@ priv fn own(sources: Vec<Source>, k: u64, used: Shelf, mut left: u64, mut n: bm.
             }
             .List { items } if kind == RIGS => out.append_move(variants([items[i].clone() for i in 0..items.len()], sources, k, used, mut left, mut n)),
             .List { items } if kind != BEATS => {
-                for i in 0..items.len() { out.push(plain(kind, items[i], k, "/${KINDS[kind]}/$i")) }
+                for i in 0..items.len() { out.push(Item { made: kind == LAYERS && s.made.ids.contains(text_of(items[i], "id")), behind: kind == LAYERS && i < s.made.behind, ..plain(kind, items[i], k, "/${KINDS[kind]}/$i") }) }
             }
             _ => if k > 0 { say(mut n, s.name, .OutOfRange, "/${KINDS[kind]}", "\"${KINDS[kind]}\" is not ${if kind == BEATS { "an object" } else { "a list" }}") },
         }
@@ -379,7 +390,8 @@ priv fn own(sources: Vec<Source>, k: u64, used: Shelf, mut left: u64, mut n: bm.
 
 priv fn plain(kind: u64, body: std.json.Value, source: u64, at: str) -> Item {
     let id = if body.get_view("id") is .Some(v) { v.as_str() ?? "" } else { "" }
-    Item { kind, id, body: body.clone(), source, at: at.clone(), prefix: "", yields: false, marks: [] }
+    // The look of a layer can be its name alone.
+    Item { kind, id, body: if kind == LAYERS { bm.studio.with_look(body) } else { body.clone() }, source, at: at.clone(), prefix: "", yields: false, marks: [] }
 }
 
 /// Orders the files with each after those it uses, and says where they go round in a circle.
@@ -455,8 +467,9 @@ priv fn stock(sources: Vec<Source>, asked: Vec<Vec<Use>>, mut left: u64, mut n: 
 
 priv fn scene_fields() -> Vec<str> {
     let schema = std.JsonSchema.json_schema<bm.spec.Scene>()
-    if schema.get_view("properties") is .Some(.Object { keys, .. }) { return [keys[i].clone() for i in 0..keys.len()] }
-    []
+    let out = bm.studio.scene_words()
+    if schema.get_view("properties") is .Some(.Object { keys, .. }) { for i in 0..keys.len() { out.push(keys[i].clone()) } }
+    out
 }
 
 // ---- the merged scene ----
@@ -504,11 +517,11 @@ priv fn finish(sources: Vec<Source>, shelf: Shelf, mut left: u64, mut n: bm.chec
     for kind in 0..KINDS.len() {
         let names = std.buf.new<str>()
         let values = std.buf.new<std.json.Value>()
-        // What a pack gives comes first, so its layers are at the back.
-        for mine in [false, true] {
+        // What a pack gives comes before what the scene has, so its layers are at the back, but not behind a place.
+        for turn in 0..3u64 {
             for i in 0..shelf.items.len() {
                 let x = shelf.items[i]
-                if x.kind != kind || !keep[i] || (x.source == 0) != mine { continue }
+                if x.kind != kind || !keep[i] || turn != (if x.behind { 0 } else if x.source > 0 { 1 } else { 2 }) { continue }
                 let here = if kind == BEATS { "/beats/${bm.check.esc(x.id)}" } else { "/${KINDS[kind]}/${values.len()}" }
                 if kind == RIGS {
                     let made = x.clone()
@@ -558,6 +571,8 @@ priv fn locate(x: Item, s: Source, mut files: Map<str, File>, mut n: bm.check.No
     let .Some(v) = x.body.get_view("path") else { return }
     let .Some(path) = v.as_str() else { return }
     if path.starts_with("data:") { return }
+    // A font that comes with the program is the same for everybody.
+    if path.starts_with("lib:") { files.insert(x.id.clone(), File { path, root: "" }); return }
     let full = std.path.normalize(std.path.join(s.dir, path))
     if std.path.is_abs(path) || !inside(s.root, full) {
         say(mut n, s.name, .BadAsset, "${x.at}/path", "\"$path\" is outside the ${if s.name.starts_with("lib:") { "library" } else { "folder of the pack" }}",
@@ -650,7 +665,7 @@ priv fn part(sources: Vec<Source>, shelf: Shelf, move items: Vec<u64>, about: st
             named.set(x.id, x.body.clone())
             if kind != ASSETS { continue }
             let path = text_of(x.body, "path")
-            if path.starts_with("data:") { files.insert(x.id.clone(), File { path, root: "" }) }
+            if path.starts_with("data:") || path.starts_with("lib:") { files.insert(x.id.clone(), File { path, root: "" }) }
             // What goes into a library can come from anyone, so it keeps to its folder, a scene too.
             else { locate(x, sources[x.source], mut files, mut n) }
         }

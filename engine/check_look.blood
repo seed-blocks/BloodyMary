@@ -1,0 +1,86 @@
+/// The look of a scene, a layer or an actor, as the light that the rasteriser works with.
+namespace bm.check
+
+/// An amount that multiplies what the style has, or brings in a middling one.
+priv fn amount(mut n: Notes, v: Option<f64>, own: f64, new: f64, at: str, field: str) -> f64 {
+    let .Some(k) = v else { return own }
+    let x = n.range(k, 0.0, 4.0, at, field)
+    x * (if own > 0.0 { own } else { new })
+}
+
+priv fn styled(mut n: Notes, k: bm.spec.Styling, light: Option<bm.spec.Light>, at: str) -> bm.light.Recipe {
+    let r = bm.light.recipe(k.style)
+    let l = r.lit
+    if light is .Some(x) {
+        // A scene that says where its light is means that one.
+        l = l.toward(bm.num.rad(bm.num.clamp(x.yaw, -360.0, 360.0)), bm.num.rad(bm.num.clamp(x.pitch, -90.0, 90.0)))
+        if x.color is .Some(c) { l.light = n.rgba(c, "/light", "color") }
+    }
+    let v = n.range(k.volume, 0.0, 4.0, at, "volume")
+    l.shade = bm.num.min(1.0, l.shade * v)
+    l.glow = bm.num.min(1.0, l.glow * v)
+    l.under = bm.num.min(1.0, l.under * v)
+    l.bounce *= v
+    l.rim = bm.num.min(1.0, amount(mut n, k.rim, l.rim, 0.6, at, "rim"))
+    l.cast = bm.num.min(1.0, amount(mut n, k.shadow, l.cast, 0.4, at, "shadow"))
+    l.contact = bm.num.min(1.0, amount(mut n, k.shadow, l.contact, 0.3, at, "shadow"))
+    l.line = amount(mut n, k.line, l.line, 0.008, at, "line")
+    if k.ground is .Some(c) { l.ground = n.rgba(c, at, "ground"); l.bounce = bm.num.max(l.bounce, 0.3 * v) }
+    if k.grade is .Some(c) { l.grade = n.rgba(c, at, "grade") }
+    r.lit = l
+    r.finish.grain = amount(mut n, k.grain, r.finish.grain, 0.02, at, "grain")
+    r.finish.vignette = bm.num.min(1.0, amount(mut n, k.vignette, r.finish.vignette, 0.3, at, "vignette"))
+    r.haze = bm.num.min(1.0, amount(mut n, k.haze, r.haze, 0.3, at, "haze"))
+    if k.air is .Some(c) { r.air = n.rgba(c, at, "air") }
+    r
+}
+
+/// Gives the layers their air, and the actors and liquids their light. Answers what lies over the whole picture.
+priv fn compile_looks(
+    mut n: Notes, s: bm.spec.Scene, rigs: Vec<bm.model.Rig>, mut layers: Vec<bm.model.Layer>, mut actors: Vec<bm.model.Actor>,
+    mut effects: Vec<bm.model.Effect>,
+) -> bm.light.Finish {
+    let whole: Option<bm.light.Recipe> = .None
+    if s.look is .Some(k) { whole = .Some(styled(mut n, k, s.light, "/look")) }
+    let own: Vec<Option<bm.light.Recipe>> = []
+    for i in 0..s.layers.len() {
+        if s.layers[i].look is .Some(k) { own.push(.Some(styled(mut n, k, s.light, "/layers/$i/look"))) } else { own.push(.None) }
+        let r = own[i] ?? whole ?? continue
+        let far = 1.0 - bm.num.unit(layers[i].parallax_x)
+        if layers[i].screen || far <= 0.0 { continue }
+        layers[i].air = r.air
+        layers[i].haze = bm.num.Unit.check(bm.num.unit(r.haze * far)) ?? 0.0
+    }
+    for i in 0..effects.len() {
+        let k = effects[i].layer.to_u64()
+        if effects[i].liquid.is_none() || k >= layers.len() || layers[k].screen { continue }
+        let r = own[k] ?? whole ?? continue
+        let lit = r.lit.wet()
+        if lit.any() { effects[i].lit = .Some(lit) }
+    }
+    if actors.len() != s.actors.len() { return bm.light.Finish {} }
+    for i in 0..actors.len() {
+        let a = s.actors[i]
+        let rig = rigs[actors[i].rig.to_u64()]
+        let figure = rig.roles.is_some() || rig.beast.is_some()
+        let k = actors[i].layer.to_u64()
+        // A layer that is not there has its note already.
+        if k >= layers.len() { continue }
+        let lit = if a.look is .Some(l) { styled(mut n, l, s.light, "/actors/$i/look").lit }
+            else if layers[k].screen { continue }
+            else {
+                let r = own[k] ?? whole ?? continue
+                if figure || a.attach.is_some() { r.lit } else if written(rig) { continue } else { r.lit.still() }
+            }
+        // What is held throws its shadow with the one who holds it, or none.
+        if a.attach.is_some() { lit.cast = 0.0; lit.contact = 0.0 }
+        if lit.any() { actors[i].lit = .Some(lit) }
+    }
+    if whole is .Some(r) { r.finish } else { bm.light.Finish {} }
+}
+
+/// Text and charts are read, not lit.
+priv fn written(r: bm.model.Rig) -> bool {
+    for p in r.parts { if p.attachment is .Text { .. } { return true } }
+    false
+}

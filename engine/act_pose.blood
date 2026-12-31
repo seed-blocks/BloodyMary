@@ -21,7 +21,7 @@ pub struct Stance {
 
 /// What a hand can be placed by. Offsets turn with the part and count in its own size.
 @derive(Copy, std.Eq)
-pub enum Mark { Head, Chest, Hip, Shoulder }
+pub enum Mark { Head, Chest, Hip, Shoulder, Across }
 
 /// The names of the library, as they are written after `@`.
 pub const STANCES: [str; 44] = [
@@ -34,9 +34,10 @@ pub const STANCES: [str; 44] = [
 priv fn Body.middle(b: Body) -> f64 { (b.front_leg.joint.x + b.back_leg.joint.x) / 2.0 }
 
 /// The bones of a rig in a pose, with the legs reaching for the feet.
-pub fn posed(rig: bm.model.Rig, b: Body, p: Pose, feet: Option<(Footing, Footing)>) -> (Vec<bm.pose.Bone>, Vec<bm.pose.Frame>) {
+pub fn posed(rig: bm.model.Rig, b: Body, meant: Pose, feet: Option<(Footing, Footing)>) -> (Vec<bm.pose.Bone>, Vec<bm.pose.Frame>) {
     let v: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(r) for r in rig.bones]
     let r = b.roles
+    let p = b.drawn(meant)
     let body = p.tilt + p.spine + p.chest
     let drop = b.ground - b.sole - p.hy * b.leg - (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
     let hip = within(p.hx * b.leg, drop, b.hip_base)
@@ -53,9 +54,9 @@ pub fn posed(rig: bm.model.Rig, b: Body, p: Pose, feet: Option<(Footing, Footing
         let o = within(side * p.twist * 0.04 * b.leg, 0.0, m.base)
         v[m.upper].x += o.x
         v[m.upper].y += o.y
-        v[m.upper].angle = bm.num.rad(90.0 - up - (if b.rest[m.upper].inherit { m.base + body } else { 0.0 }))
-        if m.fore >= 0 { v[m.fore.to_u64()].angle = -bm.num.rad(elbow) }
-        if m.hand >= 0 { v[m.hand.to_u64()].angle -= bm.num.rad(wrist) }
+        v[m.upper].angle = bm.num.rad(90.0 - m.side * up - (if b.rest[m.upper].inherit { m.base + body } else { 0.0 }))
+        if m.fore >= 0 { v[m.fore.to_u64()].angle = -m.side * bm.num.rad(elbow) }
+        if m.hand >= 0 { v[m.hand.to_u64()].angle -= m.side * bm.num.rad(wrist) }
     }
     let held = bm.pose.held(rig)
     let frames: Vec<bm.pose.Frame> = []
@@ -78,6 +79,10 @@ pub fn posed(rig: bm.model.Rig, b: Body, p: Pose, feet: Option<(Footing, Footing
 pub fn touch(rig: bm.model.Rig, b: Body, mut p: Pose, front: bool, mark: Mark, x: f64, y: f64, way: f64, out: bool = false) {
     let (_, f) = posed(rig, b, p, .None)
     let m = if front { b.front_arm } else { b.back_arm }
+    // From the front a hand comes in from its own side, with the elbow out.
+    let (x, way, out) = if !b.roles.front { (x, way, out) } else {
+        (match mark { .Head => if x < 0.1 { 0.46f64 } else { 0.12f64 }, .Hip => 0.12, .Shoulder => x, .Across => -0.17, _ => 0.04 + 0.4 * bm.num.abs(x - 0.33) }, if mark is .Shoulder { way } else { 180.0 - way }, !(mark is .Shoulder))
+    }
     let from = f[m.upper].start
     let upper: f64 = rig.bones[m.upper].length
     let lower: f64 = if m.fore >= 0 { 0.0 + rig.bones[m.fore.to_u64()].length } else { 0.0 }
@@ -88,7 +93,7 @@ pub fn touch(rig: bm.model.Rig, b: Body, mut p: Pose, front: bool, mark: Mark, x
             let long = bm.num.max(0.2 * b.leg, bm.num.hypot(h.tip.x - h.start.x, h.tip.y - h.start.y))
             (bm.num.vec2((h.start.x + h.tip.x) / 2.0, (h.start.y + h.tip.y) / 2.0), long, bm.num.rad(p.tilt + p.spine + p.chest + p.head))
         }
-        .Chest => {
+        .Chest | .Across => {
             let h = f[r.chest.to_u64()]
             (bm.num.vec2(bm.num.lerp(h.start.x, h.tip.x, 0.6), bm.num.lerp(h.start.y, h.tip.y, 0.6)), upper + lower, bm.num.rad(p.tilt + p.spine + p.chest))
         }
@@ -101,8 +106,9 @@ pub fn touch(rig: bm.model.Rig, b: Body, mut p: Pose, front: bool, mark: Mark, x
     let (s, c) = (std.f64.sin(turn), std.f64.cos(turn))
     let hand = if m.hand >= 0 { 0.5 * rig.bones[m.hand.to_u64()].length } else { 0.0 }
     let w = bm.num.rad(way)
-    let gx = o.x + unit * (x * c + y * s) - hand * std.f64.cos(w) - from.x
-    let gy = o.y + unit * (x * s - y * c) - hand * std.f64.sin(w) - from.y
+    // The far arm of a figure seen from the front is worked out as if it were the near one.
+    let gx = m.side * (o.x - from.x + unit * (m.side * x * c + y * s)) - hand * std.f64.cos(w)
+    let gy = o.y + unit * (m.side * x * s - y * c) - hand * std.f64.sin(w) - from.y
     let far = bm.num.clamp(bm.num.hypot(gx, gy), bm.num.abs(upper - lower) + 0.02 * (upper + lower), 0.995 * (upper + lower))
     let aim = bm.num.deg(std.f64.atan2(gy, gx))
     let side: f64 = if out { -1.0 } else { 1.0 }
@@ -255,8 +261,9 @@ pub fn stance(name: str, rig: bm.model.Rig, b: Body) -> Option<Stance> {
 
 /// One hand on the other arm, the near arm on top.
 priv fn crossed(rig: bm.model.Rig, b: Body, mut p: Pose) {
-    touch(rig, b, mut p, true, .Chest, 0.31, -0.24, -12.0)
-    touch(rig, b, mut p, false, .Chest, -0.2, -0.16, 188.0, true)
+    let mark: Mark = if b.roles.front { .Across } else { .Chest }
+    touch(rig, b, mut p, true, mark, 0.31, -0.24, -12.0)
+    touch(rig, b, mut p, false, mark, -0.2, if b.roles.front { -0.22 } else { -0.16 }, if b.roles.front { -6.0 } else { 188.0 }, true)
 }
 
 /// Both palms together before the chest.

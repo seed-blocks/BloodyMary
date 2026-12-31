@@ -1,0 +1,121 @@
+/// The short fields of a scene in its JSON Schema: what `expand` writes out before the scene is decoded, so that the types
+/// of `bm.spec` know nothing of them.
+namespace bm.studio
+
+const TICK: str = "{'type':['integer','string'],'format':'tick','maxLength':200,'minimum':0,'maximum':1000000,'description':'A tick, or a moment such as hello.end or cut.contact+6'}"
+const NUM: str = "{'type':'number'}"
+const TEXT: str = "{'type':'string','maxLength':200}"
+/// What is read, and not a name.
+const LINE: str = "{'type':'string','maxLength':4000}"
+const COLOR: str = "{'type':'string','format':'color'}"
+/// A length in pixels, and a number of ticks.
+const LONG: str = "{'type':'number','minimum':0,'maximum':100000}"
+const STRENGTH: str = "{'type':'number','minimum':0.1,'maximum':3}"
+
+priv fn within(lo: f64, hi: f64, about: str) -> str { "{'type':'number','minimum':$lo,'maximum':$hi,'description':${quoted(about)}}" }
+
+priv fn said(kind: str, about: str) -> str { "{'type':'$kind',${if kind == "string" { "'maxLength':200," } else { "" }}'description':${quoted(about)}}" }
+
+priv fn one_from(list: Vec<str>, about: str = "") -> str {
+    let words = [quoted(x) for x in list]
+    "{'enum':[${std.text.join(words, ",")}]${if about.is_empty() { "" } else { ",'description':${quoted(about)}" }}}"
+}
+
+priv fn record(about: str, must: Vec<str>, fields: Vec<(str, str)>) -> std.json.Value {
+    let list = ["${quoted(k)}:$v" for (k, v) in fields]
+    let need = [quoted(k) for k in must]
+    json("{'type':'object','description':${quoted(about)},'required':[${std.text.join(need, ",")}],'additionalProperties':false,'properties':{${std.text.join(list, ",")}}}")
+}
+
+/// The definitions by the names that `bm schema --part` takes.
+pub fn shapes() -> Vec<(str, std.json.Value)> {
+    let spot = record("A place on the canvas. Without y it is the ground.", [], [("x", NUM.clone()), ("y", NUM.clone())])
+    let place = spot.encode().replace("'", "\\u0027")
+    let who = "{'anyOf':[$TEXT,{'type':'array','items':$TEXT}],'description':'An actor, or the two of a two or eyes shot'}"
+    let blow = record("One blow of a fight and what it does", [], [
+        ("by", TEXT.clone()), ("blow", one_from(BLOWS.to_vec())), ("then", one_from(ANSWERS.to_vec())), ("after", said("number", "Ticks to wait before it")), ("strength", STRENGTH.clone()), ("id", "{'type':'string','format':'name','description':'Its moments are id.start, id.contact and so on; blow_1, blow_2 without it'}"),
+    ])
+    let blows = blow.encode().replace("'", "\\u0027")
+    [
+        ("Cast", record("Somebody drawn from a kind and a seed. What is left out is drawn by lot; the same seed is the same person.", ["as"], [
+            ("as", one_from(bm.preset.kinds())), ("seed", "{'type':['integer','string'],'minimum':0,'maximum':9007199254740991}"), ("hair", one_from(bm.preset.HAIR.to_vec())), ("wear", one_from(bm.preset.WEAR.to_vec())), ("build", one_from(bm.preset.BUILDS.to_vec())),
+            ("extra", "{'anyOf':[${one_from(bm.preset.EXTRAS.to_vec())},{'type':'array','maxItems':${bm.preset.EXTRAS.len()},'items':${one_from(bm.preset.EXTRAS.to_vec())}}]}"), ("palette", "{'type':'object','maxProperties':100,'additionalProperties':$COLOR,'description':'Colours such as skin, hair, top, trim, shirt, pants, shoe, accent, iris'}"),
+        ])),
+        ("Spot", spot),
+        ("Prop", record("A thing, as an actor of its own or in a hand", ["as"], [("as", one_from(PROPS.to_vec())), ("color", COLOR.clone())])),
+        ("Flight", record("One flight of a thing: thrown, kicked, dropped. It hops on when it comes down on the ground.", [], [
+            ("start", TICK.clone()), ("by", said("string", "Who strikes it first: the thing then lies before the foot of that actor")), ("to", place.clone()), ("height", within(0.0, 100000.0, "Pixels over the higher end")),
+            ("duration", within(2.0, 1000000.0, "Ticks; as gravity has it when left out")), ("spin", within(-1000.0, 1000.0, "Turns")), ("bounces", "{'type':'integer','minimum':0,'maximum':6,'default':2}"),
+        ])),
+        ("Place", record("A set with depth, its light and its ground, on which actors without a layer stand", ["name"], [
+            ("name", one_from(PLACES.to_vec())), ("time", one_from(TIMES.to_vec())), ("seed", "{'type':'integer','minimum':0,'maximum':9007199254740991}"), ("color", COLOR.clone()), ("ground", said("number", "The height of the ground on the canvas")),
+        ])),
+        ("Recipe", record("A shot by name, with the camera, lines, flashes, pieces and stop that belong to it", ["type"], [
+            ("type", one_from(SHOTS.to_vec())), ("on", who), ("with", TEXT.clone()), ("over", TEXT.clone()), ("start", TICK.clone()), ("duration", TICK.clone()), ("zoom", within(0.05, 100.0, "How close the camera is")), ("strength", STRENGTH.clone()),
+            ("material", one_from(MATERIALS.to_vec(), "What flies off")), ("color", COLOR.clone()), ("of", said("string", "The id of the action that slow plays slowly")), ("by", within(1.0, 6.0, "How many times as slowly")), ("side", TEXT.clone()),
+            ("frame", said("boolean", "Whether an impact has its frames of ink")), ("x", NUM.clone()), ("y", NUM.clone()), ("to", one_from(["medium", "close"], "Where a push_in ends")),
+        ])),
+        ("Blow", blow),
+        ("Fight", record("Two actors with a cast fight blow by blow: distances, timing, stops and camera follow from the list", ["between", "blows"], [
+            ("between", "{'type':'array','items':$TEXT,'minItems':2,'maxItems':2}"), ("start", "{'type':'integer','minimum':0,'maximum':1000000,'default':0}"), ("camera", "{'type':'boolean','default':true}"), ("blows", "{'type':'array','maxItems':200,'items':$blows}"),
+        ])),
+        ("Words", record("A text that comes in by itself", ["text"], [
+            ("text", LINE.clone()), ("start", TICK.clone()), ("end", TICK.clone()), ("style", one_from(["title", "plain", "party", "shout"])), ("x", NUM.clone()), ("y", NUM.clone()), ("size", LONG.clone()), ("color", COLOR.clone()), ("font", said("string", "An asset; without it one of the library")),
+        ])),
+        ("Chart", record("Bars that grow one after the other: the actors bar_0, bar_1 and so on", ["values"], [
+            ("values", "{'type':'array','items':$NUM,'minItems':1,'maxItems':40}"), ("labels", "{'type':'array','items':{'type':['string','number']}}"), ("title", TEXT.clone()), ("base", said("number", "What was there before: the rest is named as gain, and a counter shows the sum")),
+            ("start", "{'anyOf':[$TICK,{'type':'array','items':$TICK}],'description':'When the bars begin to grow, or a tick for each of the first ones'}"), ("each", within(0.0, 100000.0, "Ticks from bar to bar")), ("prefix", TEXT.clone()), ("suffix", TEXT.clone()),
+            ("unit", said("string", "What labels that are numbers count, Year by default")), ("x", NUM.clone()), ("y", NUM.clone()), ("width", LONG.clone()), ("height", LONG.clone()), ("colors", "{'type':'array','items':$COLOR,'description':'Of the base and of the gain'}"),
+        ])),
+    ]
+}
+
+priv fn shape_of(list: Vec<(str, std.json.Value)>, name: str) -> std.json.Value {
+    for q in list { if q.0 == name { return q.1.clone() } }
+    .Null
+}
+
+/// A name alone, or the whole record.
+priv fn or_name(names: str, whole: std.json.Value) -> std.json.Value { json("{'anyOf':[$names,${whole.encode().replace("'", "\\u0027")}]}") }
+
+priv fn style_names() -> str { one_from(["flat", "soft3d", "ink", "night", "paper", "print", "none"], "The name of a style") }
+
+/// The short fields of an actor. `look` is the schema of the long form of one.
+priv fn of_actor(list: Vec<(str, std.json.Value)>, look: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let prop = or_name(one_from(PROPS.to_vec()), shape_of(list, "Prop"))
+    [
+        ("cast", or_name(one_from(bm.preset.kinds(), "In place of a rig: somebody of this kind"), shape_of(list, "Cast"))),
+        ("prop", prop.clone()), ("holds", prop), ("flights", with(json("{'type':'array','maxItems':100,'description':'With prop: how the thing is thrown or kicked'}"), "items", shape_of(list, "Flight"))),
+        ("size", json(within(1.0, 100000.0, "The height in pixels"))), ("facing", json(one_from(["left", "right"]))),
+        ("view", json(one_from(["front", "side"], "Speakers who stay where they are are built from the front by themselves"))),
+        ("look", or_name(style_names(), look)),
+    ]
+}
+
+/// The short fields of a scene.
+priv fn of_scene(list: Vec<(str, std.json.Value)>, look: std.json.Value) -> Vec<(str, std.json.Value)> {
+    let out = [("look", or_name(style_names(), look)), ("place", or_name(one_from(PLACES.to_vec(), "The name of a place"), shape_of(list, "Place"))), ("fight", shape_of(list, "Fight")), ("chart", shape_of(list, "Chart"))]
+    for (name, kind) in [("shots", "Recipe"), ("words", "Words")] { out.push((name.clone(), with(json("{'type':'array'}"), "items", shape_of(list, kind)))) }
+    out
+}
+
+/// Adds the short fields to the schema of a scene, and lets an actor go without what they stand for.
+pub fn describe(schema: std.json.Value) -> std.json.Value {
+    let list = shapes()
+    let top = field(schema, "properties")
+    let actors = field(top, "actors")
+    let actor = field(actors, "items")
+    let own = field(actor, "properties")
+    if own.is_null() { return schema.clone() }
+    for (name, v) in of_actor(list, field(own, "look")) { own = with(own, name, v.clone()) }
+    actor = with(actor, "properties", own)
+    let must: Vec<std.json.Value> = [x.clone() for x in list_of(actor, "required") if x.as_str() != .Some("rig") && x.as_str() != .Some("layer")]
+    actor = with(actor, "required", list_from(must))
+    top = with(top, "actors", with(actors, "items", actor))
+    let layers = field(top, "layers")
+    let layer = field(layers, "items")
+    let of_layer = field(layer, "properties")
+    top = with(top, "layers", with(layers, "items", with(layer, "properties", with(of_layer, "look", or_name(style_names(), field(of_layer, "look"))))))
+    for (name, v) in of_scene(list, field(top, "look")) { top = with(top, name, v.clone()) }
+    with(schema, "properties", top)
+}
