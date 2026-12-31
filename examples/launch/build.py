@@ -52,7 +52,7 @@ LINES = [  # id, tick, words, whose mouth
     ("agent", PAGE + 92, "Tell your agent.", "mary_end"),
 ]
 MOTION = [{"type": "impact", "start": IRIS, "duration": 24, "strength": 1}, {"type": "impact", "start": "blow.contact", "duration": 18, "strength": 1.8},
-          {"type": "shake", "start": HIT + 26, "duration": 26, "strength": 0.6}, {"type": "impact", "start": SOLID + 40, "duration": 14, "strength": 0.7}]
+          {"type": "shake", "start": HIT + 26, "duration": 26, "strength": 0.6}, {"type": "impact", "start": SOLID + 40, "duration": 14, "strength": 0.4, "direction": 90, "roll": 0}]
 
 
 def tile(id, layer, n):
@@ -254,8 +254,8 @@ def film():
     effects.append({"id": "crack", "start": "blow.contact", "duration": 24, "target": {"actor": "shade", "bone": "neck", "x": 10}, "layer": "stage", "place": "behind",
                     "kind": {"type": "explosion", "style": "cartoon", "color": GOLD, "size": 2.6, "smoke": 0, "debris": 0, "flash": False}})
     ink = lambda **k: {"type": "liquid", "fill": solid(INK), "smoothing": 0.5, "rim": {"width": 7, "angle": -50, "color": MOON}, **k}
-    effects.append({"id": "burst", "start": "blow.contact+11", "duration": 60, "target": {"x": X - 300, "y": Y - 290}, "layer": "fx",
-                    "kind": ink(emitters=[{"burst": 60, "speed": [6, 32], "direction": -150, "spread": 210, "gravity": 1.3, "life": [24, 46], "size": [92, 18]}])})
+    effects.append({"id": "burst", "seed": 10, "start": "blow.contact+11", "duration": 60, "target": {"x": X - 300, "y": Y - 290}, "layer": "fx",
+                    "kind": ink(emitters=[{"burst": 60, "speed": [6, 32], "direction": -165, "spread": 180, "gravity": 1.3, "life": [24, 46], "size": [92, 18]}])})
     code("liquid", '"type": "liquid"', HIT + 40, FLEE - 2)
     sound(HIT, "hit", volume=1, pitch=-4)
     sound(HIT + 14, "sub_drop", length=40, volume=0.8)
