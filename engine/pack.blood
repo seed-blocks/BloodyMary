@@ -167,7 +167,13 @@ priv fn option(mut u: Use, name: str, v: std.json.Value, file: str, mut n: bm.ch
 /// Fields that name an asset, wherever they are in an item.
 const ASSET_FIELDS: [str; 2] = ["asset", "font"]
 
-/// Calls `f` for each place in `v` that names another item, with the key of that item.
+/// The id of a motion path that a key puts its actor on, when `v` is the field `path` of a key.
+priv fn on_path(field: str, v: std.json.Value) -> Option<str> {
+    if field != "path" || !v.is_object() { return .None }
+    if v.get_view("id") is .Some(id) { id.as_str() } else { .None }
+}
+
+/// Puts the key of each item that `v` names in `out`.
 priv fn mentions(v: std.json.Value, named: bool, mut out: Vec<str>) {
     match v {
         .List { items } => { for i in 0..items.len() { mentions(items[i], false, mut out) } }
@@ -177,7 +183,10 @@ priv fn mentions(v: std.json.Value, named: bool, mut out: Vec<str>) {
                     if among(ASSET_FIELDS, keys[i]) { out.push(key(ASSETS, value)) }
                     else if keys[i] == "folder" { out.push(key(FOLDERS, value)) }
                     else if bm.beats.is_tick(keys[i]) { for w in bm.beats.names_in(value) { out.push(key(BEATS, w)) } }
-                } else { mentions(values[i], bm.beats.is_named(keys[i]), mut out) }
+                } else {
+                    if !named && on_path(keys[i], values[i]) is .Some(id) { out.push(key(PATHS, id)) }
+                    mentions(values[i], bm.beats.is_named(keys[i]), mut out)
+                }
             }
         }
         _ => {}
@@ -200,7 +209,13 @@ priv fn relabel(v: std.json.Value, named: bool, shelf: Shelf, prefix: str) -> st
                         (keys[i] == "folder" && shelf.index.contains(key(FOLDERS, value)))
                     out.push(if hit { .Str("$prefix$value") } else if bm.beats.is_tick(keys[i]) { .Str(beaten(value, shelf, prefix)) }
                         else { values[i].clone() })
-                } else { out.push(relabel(values[i], bm.beats.is_named(keys[i]), shelf, prefix)) }
+                } else {
+                    let inner = relabel(values[i], bm.beats.is_named(keys[i]), shelf, prefix)
+                    if !named && on_path(keys[i], values[i]) is .Some(id) && shelf.index.contains(key(PATHS, id)) {
+                        inner = with(inner, "id", .Str("$prefix$id"))
+                    }
+                    out.push(move inner)
+                }
             }
             .Object { keys: keys.clone(), values: move out }
         }
