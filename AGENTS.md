@@ -27,3 +27,12 @@ Use a worktree when work runs in parallel. Each one has one owner, one topic and
 4. **Clean up** at once: confirm that `git branch --merged main` lists the branch and that `git status --short --ignored` in the worktree shows nothing to keep. Then run `git worktree remove <path>`, `git branch -d <branch>` and `git worktree prune`.
 
 Never use `--force` or `-D` to get past a refusal: it means that work is not merged. Before you report a task as done, `git worktree list` shows only the main checkout, or your report says which worktrees remain and why.
+
+## Reviews
+
+Every milestone is reviewed before anything is built on it. A milestone is a merged feature branch, or a group merged together.
+
+- An agent that did not write the code reads the whole diff and proves each finding with a scene or a command.
+- Fix every confirmed finding with one commit and one test each. A finding that is wrong gets an answer with evidence.
+- The reviewer then reads the fixes. The milestone is done when no blocker or major finding is open.
+- A release needs all of this for its full diff.

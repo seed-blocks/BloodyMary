@@ -2,7 +2,7 @@
 /// and `span` is the share of the canvas in view, so zoom is `1 / span`.
 namespace bm.camera
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct View { x: f64, y: f64, span: f64, angle: f64 }
 
 /// World to canvas, for a canvas of `w` by `h`.
@@ -15,6 +15,13 @@ pub fn View.transform(v: View, w: f64, h: f64) -> svg.Transform {
 
 /// How far a layer moves so that it answers `response` of the camera's travel.
 pub fn parallax(response: f64, travel: f64, reference: f64) -> f64 { (1.0 - response) * (travel - reference) }
+
+/// The camera of a layer that answers only `zoom ^ depth`. A shake still moves it by as many pixels.
+pub fn distant(calm: View, shaken: View, depth: f64) -> View {
+    let span = std.f64.exp(depth * std.f64.ln(bm.num.max(shaken.span, 0.000001)))
+    let k = bm.num.div_or(span, shaken.span, 1.0)
+    View { x: calm.x + (shaken.x - calm.x) * k, y: calm.y + (shaken.y - calm.y) * k, span, angle: shaken.angle }
+}
 
 // ---- shakes ----
 
@@ -89,7 +96,7 @@ pub fn shake(v: View, motions: Vec<bm.model.Motion>, fps: f64, t: f64) -> View {
 
 // ---- follow ----
 
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Box { valid: bool, x0: f64, y0: f64, x1: f64, y1: f64 }
 
 pub fn Box.empty() -> Box { Box { valid: false, x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 } }
@@ -105,6 +112,26 @@ pub fn Box.add(b: Box, x: f64, y: f64, r: f64) -> Box {
 pub fn Box.join(a: Box, b: Box) -> Box {
     if !b.valid { return a }
     a.add(b.x0, b.y0, 0.0).add(b.x1, b.y1, 0.0)
+}
+
+/// The camera place that puts `place` of a layer at the centre, when the layer answers `response` of
+/// its travel. A layer that hardly answers cannot be aimed at, and counts as one that does.
+pub fn facing(place: f64, response: f64, reference: f64) -> f64 {
+    if response == 1.0 || response < 0.05 { return place }
+    reference + (place - reference) / response
+}
+
+/// The same places with a spring behind them, which starts at rest on the first.
+pub fn trail(places: Vec<bm.num.Vec2>, lag: f64) -> Vec<bm.num.Vec2> {
+    let out: Vec<bm.num.Vec2> = Vec.with_capacity(places.len())
+    let (x, y) = (Spring { x: 0.0, v: 0.0 }, Spring { x: 0.0, v: 0.0 })
+    for i in 0..places.len() {
+        let k = if i == 0 { 0.0 } else { lag }
+        x = x.toward(places[i].x, k)
+        y = y.toward(places[i].y, k)
+        out.push(bm.num.vec2(x.x, y.x))
+    }
+    out
 }
 
 /// What the followed actors do at one tick: the weighted centre and the size of their boxes.

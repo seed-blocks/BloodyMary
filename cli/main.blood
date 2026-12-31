@@ -57,6 +57,8 @@ pub struct Render {
     quality: Option<u64>
     @cli.Command(help: "One PNG of evenly spaced frames, C across and R down", value_name: "CxR")
     sheet: Option<str>
+    @cli.Command(short: "j", help: "Frames drawn at once (default: one for each processor)")
+    jobs: Option<u64>
     @cli.Command(help: "Print errors as JSON")
     json: bool
 }
@@ -71,6 +73,21 @@ pub struct Pose {
     @cli.Command(help: "Also print this bone's tip at every tick", value_name: "ACTOR/BONE")
     trail: Option<str>
     @cli.Command(help: "Print errors as JSON")
+    json: bool
+}
+
+/// Watch the motion and say what is wrong with it
+@derive(cli.Command)
+pub struct Critique {
+    @cli.Command(positional: true, help: "Scene file")
+    scene: str
+    @cli.Command(help: "Ticks A up to, not including, B", value_name: "A:B")
+    frames: Option<str>
+    @cli.Command(help: "Report on this actor only", value_name: "ID")
+    actor: Option<str>
+    @cli.Command(help: "Exit 1 when there is a fault")
+    strict: bool
+    @cli.Command(help: "Print JSON, with measurements of each character")
     json: bool
 }
 
@@ -110,17 +127,19 @@ pub enum Command {
     Check(Check)
     Render(Render)
     Pose(Pose)
+    Critique(Critique)
     Import(Import)
     Export(Export)
 }
 
-priv fn run(c: Command) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { Failure } {
+priv fn run(c: Command) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
     match c {
         .New(a) => bmcli.command.create(a)?,
         .Schema => bmcli.command.say(std.json.encode_pretty(bm.spec.schema()))?,
         .Check(a) => bmcli.command.check(a)?,
         .Render(a) => bmcli.render.render(a)?,
         .Pose(a) => bmcli.pose.pose(a)?,
+        .Critique(a) => bmcli.critique.critique(a)?,
         .Import(a) => bmcli.convert.read(a)?,
         .Export(a) => bmcli.convert.write(a)?,
     }
@@ -131,6 +150,7 @@ priv fn wants_json(c: Command) -> bool {
         .Check(a) => a.json,
         .Render(a) => a.json,
         .Pose(a) => a.json,
+        .Critique(a) => a.json,
         .Import(a) => a.json,
         .Export(a) => a.json,
         _ => false,
@@ -148,7 +168,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.St
         }
     }
     try {
-        run(c)?
+        provide { std.tasks.PoolTasks } { run(c)? }
         0
     } catch {
         Failure { exit, error, message, notes } => {

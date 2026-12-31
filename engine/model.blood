@@ -46,11 +46,45 @@ pub struct Mesh {
     outline: Vec<Vec<u32>>
 }
 
+/// Checked brush settings, with the defaults of `bm.spec.Brush`.
+@derive(Copy)
+pub struct Brush {
+    size: bm.num.Len = 8.0
+    opacity: bm.num.Unit = 1.0
+    flow: bm.num.Unit = 1.0
+    hardness: bm.num.Unit = 1.0
+    pressure_size: bool = true
+    pressure_opacity: bool = false
+    pressure_flow: bool = false
+    pressure_curve: Option<Curve> = .None
+    size_curve: bm.num.Gain = 1.0
+    opacity_curve: bm.num.Gain = 1.0
+    stabilization: bm.num.Unit = 0.0
+    stabilizer: bm.spec.Stabilizer = .Average
+    spacing: bm.num.Unit = 0.12
+    tip: bm.spec.Tip = .Round
+    roundness: bm.num.Unit = 1.0
+    angle: bm.num.Rad = 0.0
+    angle_mode: bm.spec.AngleMode = .Fixed
+    scatter: bm.num.Gain = 0.0
+    size_jitter: bm.num.Unit = 0.0
+    opacity_jitter: bm.num.Unit = 0.0
+    angle_jitter: bm.num.Unit = 0.0
+    taper_in: bm.num.Len = 0.0
+    taper_out: bm.num.Len = 0.0
+    texture: bm.num.Unit = 0.0
+    grain: bm.spec.Grain = .Noise
+    grain_scale: bm.num.Gain = 1.0
+    blend: bm.spec.BrushBlend = .Normal
+    seed: u32 = 1
+}
+
 pub struct BrushStroke {
     points: Vec<bm.num.Vec2>
     pressure: Vec<bm.num.Unit>
-    /// Checked settings. `color` below replaces the text one.
-    brush: bm.spec.Brush
+    /// The way the pen leans at each point.
+    tilt: Vec<bm.num.Rad>
+    brush: Brush
     color: Color
 }
 
@@ -133,6 +167,19 @@ pub struct Lock { bone: u32, world: bool, angle: bm.num.Rad }
 @derive(Copy)
 pub struct Connector { bone: u32, from_bone: u32, to_bone: u32 }
 
+/// `chain` runs from the bone nearest the root to the last one.
+pub struct Spring {
+    chain: Vec<u32>
+    stiffness: bm.num.Unit
+    bend: bm.num.Unit
+    drag: bm.num.Unit
+    gravity: bm.num.Gain
+    wind: bm.num.Gain
+    ground: Option<bm.num.Coord>
+    /// Some bone of it has a limit narrower than a full turn.
+    limited: bool
+}
+
 /// What a channel drives. The target index is a bone, slot, IK or nothing.
 @derive(Copy, std.Eq, std.Hash, std.Show)
 pub enum Prop {
@@ -193,6 +240,8 @@ pub struct Rig {
     ik_names: Vec<str>
     locks: Vec<Lock>
     connectors: Vec<Connector>
+    /// The ones nearest the root first.
+    springs: Vec<Spring>
     clips: Vec<Clip>
     palette: Vec<u32>
     by_depth: bool
@@ -262,6 +311,8 @@ pub struct Actor {
     plays: Vec<Play>
     /// Stops in the actor's own time, by start.
     freezes: Vec<Freeze> = []
+    /// By their starts.
+    contacts: Vec<Contact>
 }
 
 @derive(Copy)
@@ -277,6 +328,18 @@ pub fn Actor.time(a: Actor, t: f64) -> f64 {
     own
 }
 
+/// `place` is `.None` for the place that the end of the chain has at `start`.
+@derive(Copy)
+pub struct Contact {
+    ik: u32
+    start: bm.num.Coord
+    duration: bm.num.Coord
+    place: Option<Target>
+    fade_in: bm.num.Len
+    fade_out: bm.num.Len
+    rotation: bool
+}
+
 pub struct Layer {
     id: str
     visible: bool
@@ -284,6 +347,9 @@ pub struct Layer {
     blend: bm.spec.Blend
     parallax_x: bm.num.Gain
     parallax_y: bm.num.Gain
+    /// Drawn straight on the screen, without the camera.
+    screen: bool = false
+    depth: bm.num.Unit = 1.0
 }
 
 /// `file` is the source as read, kept for exact export. `pixels` is premultiplied RGBA.
@@ -314,7 +380,27 @@ pub struct Motion {
     seed: u32
 }
 
-pub struct Camera { channels: Vec<Channel>, follows: Vec<Follow>, motions: Vec<Motion> }
+/// `end` is the tick of the next cut, or the end of the scene. The keys of its channels are its own.
+pub struct Shot { start: bm.num.Coord, end: bm.num.Val, channels: Vec<Channel>, track: Option<Track> }
+
+@derive(Copy)
+pub struct Track { target: Target, lag: bm.num.Len }
+
+pub struct Camera {
+    channels: Vec<Channel>
+    follows: Vec<Follow>
+    motions: Vec<Motion>
+    /// In the order of time, without gaps from the first to the end of the scene.
+    shots: Vec<Shot> = []
+}
+
+/// Whether the scene says anything about its camera.
+pub fn Camera.is_used(c: Camera) -> bool {
+    !c.channels.is_empty() || !c.follows.is_empty() || !c.motions.is_empty() || !c.shots.is_empty()
+}
+
+/// Whether the layer sees the camera in a way of its own, beyond parallax.
+pub fn Layer.own_view(l: Layer) -> bool { l.screen || l.depth != 1.0 }
 
 /// A place on the canvas, or relative to a bone tip or point of an actor.
 @derive(Copy)
@@ -341,8 +427,15 @@ pub struct Emitter {
     blend: bm.spec.Blend
     turbulence: bm.num.Gain
     bones: bool
+    jitter: bm.num.Len
+    trail: bool
     /// Packed colour of a dark edge, or 0.
     outline: u32
+    floor: Option<bm.num.Coord> = .None
+    bounce: bm.num.Unit = 0.3
+    friction: bm.num.Unit = 0.5
+    /// Least and most turn in a tick, or `.None` for a slow one either way.
+    spin: Option<(bm.num.Rad, bm.num.Rad)> = .None
 }
 
 @derive(Copy)
@@ -353,22 +446,34 @@ pub struct Beam {
     charge: bm.num.Len
     travel: bm.num.Len
     wobble: bm.num.Gain
+    /// Strands of lightning.
+    arcs: u32
     aim: Target
 }
 
+/// `strength` mixes the result with what the filter was given.
 @derive(Copy)
-pub enum Filter {
-    Blur { radius: bm.num.Len }
+pub struct Filter { look: FilterLook, strength: bm.num.Unit = 1.0 }
+
+@derive(Copy)
+pub enum FilterLook {
+    Blur {
+        radius: bm.num.Len, mode: bm.spec.BlurMode = .Gaussian, angle: bm.num.Rad = 0.0, cx: bm.num.Gain = 0.5,
+        cy: bm.num.Gain = 0.5
+    }
     Glow {
         color: u32, radius: bm.num.Len, intensity: bm.num.Gain, spread: bm.num.Len, falloff: bm.num.Gain,
-        blend: bm.spec.Blend
+        blend: bm.spec.Blend, mode: bm.spec.GlowMode, core: u32, core_mix: bm.num.Unit, artwork: bool
     }
     Shadow {
         color: u32, radius: bm.num.Len, dx: bm.num.Coord, dy: bm.num.Coord, opacity: bm.num.Unit,
-        spread: bm.num.Len
+        spread: bm.num.Len, inner: bool
     }
-    Outline { color: u32, width: bm.num.Len, opacity: bm.num.Unit }
-    Tint { color: u32, mix: bm.num.Unit, blend: bm.spec.Blend }
+    Outline {
+        color: u32, width: bm.num.Len, opacity: bm.num.Unit, mode: bm.spec.OutlineMode, rounded: bool, only: bool,
+        softness: bm.num.Len
+    }
+    Tint { color: u32, mix: bm.num.Unit, blend: bm.spec.TintBlend }
 }
 
 pub struct Effect {
@@ -379,10 +484,38 @@ pub struct Effect {
     layer: u32
     behind: bool
     seed: u32
+    /// Mixed into the seed of a unique effect, or 0.
+    salt: u32
+    /// Effect time runs `pace` times as fast, `delay` ticks late, in steps of `step` ticks. It began
+    /// `ahead` before the effect is first seen.
+    delay: bm.num.Len
+    pace: bm.num.Gain
+    step: bm.num.Len
+    ahead: bm.num.Coord
+    /// Everything stays where the target was at the start.
+    anchored: bool
+    strength: bm.num.Unit
+    fade_in: bm.num.Len
+    fade_out: bm.num.Len
     emitters: Vec<Emitter>
     beam: Option<Beam>
     filter: Option<Filter>
+    echo: Option<Echo> = .None
 }
+
+/// Earlier poses of an actor, one each `every` ticks back.
+@derive(Copy)
+pub struct Echo {
+    copies: u32
+    every: bm.num.Coord
+    /// Packed colour whose alpha is how much of it covers the pose.
+    tint: u32
+    opacity: bm.num.Unit
+    fade: bool
+}
+
+/// `channels` drive `Prop.X` and `Prop.Y`. `x, y` count before their first keys.
+pub struct Wind { x: bm.num.Gain, y: bm.num.Gain, gust: bm.num.Unit, seed: u32, channels: Vec<Channel> }
 
 pub struct MotionPath { id: str, path: svg.PathBuf }
 
@@ -397,8 +530,9 @@ pub struct Model {
     layers: Vec<Layer>
     paths: Vec<MotionPath>
     actors: Vec<Actor>
-    /// Actor indexes with every parent before its children.
+    /// Actor indexes, each after those that it hangs on or holds.
     order: Vec<u32>
     camera: Camera
     effects: Vec<Effect>
+    wind: Option<Wind> = .None
 }

@@ -1,0 +1,53 @@
+namespace bm.slot_shape_tests
+
+/// A one-bone rig with the given slots and skins, and one actor that ends in `more`.
+fn text(rig: str, more: str) -> str {
+    "{\"canvas\":{\"width\":60,\"height\":60},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":30}],$rig}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\"$more,\"keys\":[{\"t\":0,\"x\":20,\"y\":30}]}]}"
+}
+
+fn compiled(s: str) -> bm.check.Compiled fails { std.json.Bad } {
+    bm.check.compile(bm.spec.parse(s)?, bm.check.Assets.none())
+}
+
+fn shot(s: str) -> Vec<u8> fails { std.json.Bad, svg.Error } {
+    let .Some(m) = move compiled(s)?.model else { assert false; return [] }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 0.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 60, 60)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+const RED: str = "{\"type\":\"capsule\",\"width\":8,\"color\":\"#cc2211\"}"
+const BLUE: str = "{\"type\":\"capsule\",\"width\":14,\"color\":\"#1122cc\"}"
+
+test "a shape in a slot draws as the same part of the default skin, without a skin" {
+    let long = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"x\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"x\",\"shape\":$RED}]}]"
+    let short = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$RED}]"
+    assert shot(text(short, ""))? == shot(text(long, ""))?
+}
+
+test "a skin replaces a slot's shape by the slot's name, or by the name it is given" {
+    for (name, slot) in [("s", ""), ("blade", ",\"attachment\":\"blade\"")] {
+        let rig = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\"$slot,\"shape\":$RED}],\"skins\":[{\"id\":\"cold\",\"parts\":[{\"slot\":\"s\",\"name\":\"$name\",\"shape\":$BLUE}]}]"
+        let blue = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$BLUE}]"
+        assert shot(text(rig, ",\"skins\":[\"cold\"]"))? == shot(text(blue, ""))?
+        assert shot(text(rig, ""))? != shot(text(blue, ""))?
+    }
+}
+
+test "a slot's shape cannot stand where the default skin has a part" {
+    let rig = "\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"x\",\"shape\":$RED}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"x\",\"shape\":$BLUE}]}]"
+    let c = compiled(text(rig, ""))?
+    assert c.model is .None && c.notes.len() == 1
+    assert c.notes[0].code == .DuplicateId && c.notes[0].path == "/rigs/0/slots/0/shape"
+}
+
+test "a fault in a slot's shape is found in the slot" {
+    let c = compiled(text("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":-1,\"color\":\"#cc2211\"}}]", ""))?
+    assert c.notes.len() == 1 && c.notes[0].path == "/rigs/0/slots/0/shape/width"
+}

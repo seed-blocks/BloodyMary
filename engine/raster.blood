@@ -84,7 +84,8 @@ priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) 
             let k = t.max_scale()
             if !(k > 0.0) { return }
             let outline = std.mem.replace(mut r.outline, svg.path_buf_new(0))
-            // A sag of a tenth of a pixel already shows as 20 of 255 on a round cap.
+            // On purpose finer than the 0.1 of the plan: a sag of a tenth of a pixel already shows as 20 of
+            // 255 on a round cap. Finer than this changes nothing that can be seen (`docs/spec/timeline.md` 5.7).
             svg.expand_stroke(path, style, 0.005 / k, mut r.strokes, mut outline)
             r.shape(outline, t, .NonZero, paint, t, blend)
             r.outline = move outline
@@ -141,8 +142,32 @@ priv fn part(b: bm.spec.Blend, s: u32, d: u32, sa: u32, da: u32) -> u32 {
     }
 }
 
+/// Four colour parts in one number, as a canvas holds them.
+@inline
+priv fn Px.pack(p: Px) -> u32 { p.r | p.g << 8 | p.b << 16 | p.a << 24 }
+
+/// Every part of a packed colour times `k / 255`, rounded as `mul` rounds.
+@inline
+priv fn scaled(c: u32, k: u32) -> u32 {
+    let low = (c & 0x00ff00ff) * k + 0x00800080
+    let high = (c >> 8 & 0x00ff00ff) * k + 0x00800080
+    ((low + (low >> 8 & 0x00ff00ff)) >> 8 & 0x00ff00ff) | ((high + (high >> 8 & 0x00ff00ff)) & 0xff00ff00)
+}
+
+/// A packed colour over the canvas, times the coverage `k`.
+@inline
+priv fn over(mut px: Vec<u8>, i: u64, color: u32, k: u32) {
+    let s = if k == 255 { color } else { scaled(color, k) }
+    let a = s >> 24
+    if a == 255 { px.put_u32_le(i, s); return }
+    if a == 0 { return }
+    // Parts never pass their alpha, so the sum cannot carry into the next part.
+    px.put_u32_le(i, s + scaled(std.bytes.load_u32_le(px, i), 255 - a))
+}
+
 priv fn put(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.Blend) {
     if s.a == 0 { return }
+    if b is .Normal { over(mut px, i, s.pack(), 255); return }
     let (dr, dg, db, da) = (px[i].to_u32(), px[i + 1].to_u32(), px[i + 2].to_u32(), px[i + 3].to_u32())
     let a = if b is .Add { std.num.min(255u32, s.a + da) } else { std.num.min(255u32, s.a + mul(da, 255 - s.a)) }
     // Rounding must not lift a colour past its alpha.
@@ -274,6 +299,23 @@ priv fn Renderer.shape(
     }
     let shade = shade_of(paint, space)
     r.cover(path, tf, rule)
+    if blend is .Normal && shade is .Table { inv, radial, x: ox, y: oy, dx, dy, scale, colors } {
+        // Most of a picture is backgrounds, so this path does as little as it can for each pixel.
+        let packed: Vec<u32> = [c.pack() for c in colors]
+        for y in at.y0..at.y1 {
+            for x in at.x0..at.x1 {
+                let i = (y * r.w + x) * 4
+                let c = r.mask.pixels[i + 3].to_u32()
+                if c == 0 { continue }
+                let q = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                let (u, v) = (q.x - ox, q.y - oy)
+                let t = if radial { bm.num.hypot(u, v) * scale } else { (u * dx + v * dy) * scale }
+                over(mut r.sheets[top].canvas.pixels, i, packed[(bm.num.unit(t) * 256.0 + 0.5).to_u64()], c)
+            }
+        }
+        wipe(mut r.mask, at)
+        return
+    }
     for y in at.y0..at.y1 {
         for x in at.x0..at.x1 {
             let i = (y * r.w + x) * 4
@@ -663,8 +705,14 @@ priv fn Renderer.pop(mut r: Renderer) {
         }
         let share = (bm.num.unit(sheet.group.opacity) * 255.0 + 0.5).to_u32()
         let top = r.sheets.len() - 1
+        let plain = sheet.group.blend is .Normal
         for y in at.y0..at.y1 {
             for x in at.x0..at.x1 {
+                if plain {
+                    let i = (y * r.w + x) * 4
+                    over(mut r.sheets[top].canvas.pixels, i, std.bytes.load_u32_le(sheet.canvas.pixels, i), share)
+                    continue
+                }
                 put(mut r.sheets[top].canvas.pixels, (y * r.w + x) * 4, texel(sheet.canvas.pixels, r.w, x, y).times(share), sheet.group.blend)
             }
         }

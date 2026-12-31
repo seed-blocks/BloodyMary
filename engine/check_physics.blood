@@ -1,0 +1,201 @@
+namespace bm.check
+
+/// The most bone ticks that the springs of a scene can take.
+const MAX_SPRING_WORK: f64 = 100000000.0
+/// The most contacts in a scene.
+const MAX_CONTACTS: u64 = 4096
+
+/// Pixels per square tick.
+pub fn Notes.force(mut n: Notes, x: f64, at: str, field: str) -> bm.num.Gain {
+    bm.num.Gain.check(n.range(x, -100.0, 100.0, at, field)) ?? 0.0
+}
+
+priv fn springs(mut n: Notes, r: bm.spec.Rig, rn: RigNames, rig: bm.model.Rig, at: str) -> Vec<bm.model.Spring> {
+    let out: Vec<bm.model.Spring> = []
+    // What else moves each bone.
+    let owner: Vec<str> = Vec.filled(rig.bones.len(), "")
+    for i in 0..rig.iks.len() {
+        for b in rig.iks[i].chain { owner[b.to_u64()] = "ik chain \"${r.ik[i].id}\"" }
+        if rig.iks[i].foot >= 0 { owner[rig.iks[i].foot.to_u64()] = "ik chain \"${r.ik[i].id}\"" }
+    }
+    for l in rig.locks { owner[l.bone.to_u64()] = "a lock" }
+    for c in rig.connectors { owner[c.bone.to_u64()] = "a connector" }
+    let ids = Names.new()
+    for i in 0..r.springs.len() {
+        let s = r.springs[i]
+        let here = "$at/springs/$i"
+        let _ = ids.add(s.id, mut n, here)
+        if s.bones.is_empty() || s.bones.len() > MAX_CHAIN {
+            n.err(.OutOfRange, "$here/bones", "a spring has 1 to $MAX_CHAIN bones, not ${s.bones.len()}")
+        }
+        let chain: Vec<u32> = []
+        let limited = false
+        for k in 0..s.bones.len() {
+            let .Some(b) = n.find(rn.bones, s.bones[k], "bone", "$here/bones", "$k") else { continue }
+            let b64 = b.to_u64()
+            // Without the bone before it, which is an error of its own, there is no chain to test.
+            if chain.len() == k && k > 0 && rig.bones[b64].parent != chain[k - 1].to_i32() {
+                n.err(.OutOfRange, "$here/bones/$k", "bone \"${s.bones[k]}\" is not a child of \"${s.bones[k - 1]}\"",
+                    "list the bones from the root of the chain to its tip")
+            }
+            if owner[b64].is_empty() { owner[b64] = "spring \"${s.id}\"" } else {
+                n.err(.SpringOverlap, "$here/bones/$k", "bone \"${s.bones[k]}\" already moves with ${owner[b64]}")
+            }
+            limited = limited || rig.bones[b64].max_angle - rig.bones[b64].min_angle < bm.num.TAU
+            chain.push(b)
+        }
+        let ground: Option<bm.num.Coord> = .None
+        if s.ground is .Some(y) { ground = .Some(n.coord(y, here, "ground")) }
+        out.push(bm.model.Spring {
+            chain, stiffness: n.unit(s.stiffness, here, "stiffness"), bend: n.unit(s.bend, here, "bend"),
+            drag: n.unit(s.drag, here, "drag"),
+            gravity: n.force(s.gravity, here, "gravity"),
+            wind: bm.num.Gain.check(n.range(s.wind, 0.0, 4.0, here, "wind")) ?? 1.0, ground, limited,
+        })
+    }
+    // The ones nearest the root first, as the others hang from them.
+    if n.errors == 0 { out.sort_by { a, b => a.chain[0].cmp(b.chain[0]) } }
+    out
+}
+
+/// Refuses scenes whose springs would take too long to walk.
+priv fn check_springs(
+    mut n: Notes, s: bm.spec.Scene, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>,
+) {
+    let work: f64 = 0.0
+    // An actor with springs is walked with all that it hangs on or holds, which come before it.
+    let walked = Vec.filled(actors.len(), false)
+    let k = order.len()
+    while k > 0 {
+        k -= 1
+        let i = order[k].to_u64()
+        let a = actors[i]
+        let rig = rigs[a.rig.to_u64()]
+        if !walked[i] && rig.springs.is_empty() { continue }
+        walked[i] = true
+        if a.attach is .Some(j) { walked[j.actor.to_u64()] = true }
+        for c in a.contacts { if c.place is .Some(to) && to.actor >= 0 { walked[to.actor.to_u64()] = true } }
+        let links: u64 = 0
+        for q in rig.springs { links += q.chain.len() }
+        // Each ik chain places the bones after it again.
+        work += (rig.bones.len() * (1 + rig.iks.len()) + rig.connectors.len() + 8 * links).to_f64()
+    }
+    work *= s.duration.to_f64()
+    if work > MAX_SPRING_WORK {
+        n.err(.OutOfRange, "/duration", "the springs of this scene take $work steps, over $MAX_SPRING_WORK",
+            "use fewer actors with springs, shorter chains or a shorter scene")
+    }
+}
+
+// ---- contacts ----
+
+/// What an actor waits for: another actor, and the contact that holds it, or -1 for `attach`.
+@derive(Copy)
+priv struct Need { actor: u32, contact: i32 }
+
+/// Compiles the contacts, and puts each actor after those that it holds.
+priv fn hold_contacts(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, rigs: Vec<bm.model.Rig>, names: Vec<RigNames>,
+    mut actors: Vec<bm.model.Actor>, mut order: Vec<u32>,
+) {
+    let total: u64 = 0
+    for a in s.actors { total += a.contacts.len() }
+    if total == 0 { return }
+    if total > MAX_CONTACTS { n.err(.OutOfRange, "/actors", "a scene can have $MAX_CONTACTS contacts, not $total") }
+    let needs: Vec<Vec<Need>> = []
+    for i in 0..s.actors.len() {
+        let own: Vec<Need> = []
+        if s.actors[i].attach is .Some(j) {
+            if scope.actors.index.lookup(j.actor) is .Some(k) { own.push(Need { actor: k, contact: -1 }) }
+        }
+        let made: Vec<bm.model.Contact> = []
+        let g: i32 = -1
+        if scope.rigs.index.lookup(s.actors[i].rig) is .Some(r) { g = r.to_i32() }
+        for c in 0..s.actors[i].contacts.len() {
+            let k = s.actors[i].contacts[c]
+            let at = "/actors/$i/contacts/$c"
+            let place: Option<bm.model.Target> = .None
+            if k.target is .Some(t) {
+                let to = target(mut n, t, s, scope, rigs, names, "$at/target")
+                if to.actor >= 0 { own.push(Need { actor: to.actor.to_u32(), contact: c.to_i32() }) }
+                place = .Some(to)
+            }
+            let ik: u32 = 0
+            if g >= 0 {
+                if n.find(names[g.to_u64()].iks, k.ik, "ik chain", at, "ik") is .Some(x) {
+                    ik = x
+                    check_footing(mut n, rigs[g.to_u64()], x, k.ik, at)
+                }
+            }
+            made.push(bm.model.Contact {
+                ik, start: n.tick(k.start, at, "start"), duration: n.ticks(k.duration, at, "duration"), place,
+                fade_in: n.len(k.fade_in, at, "fade_in"), fade_out: n.len(k.fade_out, at, "fade_out"),
+                rotation: k.rotation,
+            })
+        }
+        made.sort_by { a, b => (0.0 + a.start).to_u64().cmp((0.0 + b.start).to_u64()) }
+        // After an error of its own an actor has no model, and then the scene has none.
+        if actors.len() == s.actors.len() { actors[i].contacts = move made }
+        needs.push(move own)
+    }
+    // Without an order there is a cycle already.
+    if order.len() != s.actors.len() { return }
+    match needs_first(needs) {
+        .Ok(o) => { order = o.clone() }
+        .Err((i, c)) => {
+            let at = if c < 0 { "/actors/$i/attach/actor" } else { "/actors/$i/contacts/$c/target/actor" }
+            n.err(.Cycle, at.clone(), "actor \"${s.actors[i].id}\" holds something that moves with it",
+                "an actor can hold only what does not hang on it or hold it")
+        }
+    }
+}
+
+/// The end of a chain cannot stay in place when something after the chain is solved moves its base.
+priv fn check_footing(mut n: Notes, rig: bm.model.Rig, ik: u32, id: str, at: str) {
+    if rig.iks[ik.to_u64()].chain.is_empty() { return }
+    let b = rig.bones[rig.iks[ik.to_u64()].chain[0].to_u64()].parent
+    while b >= 0 {
+        let loose = false
+        for s in rig.springs { for c in s.chain { loose = loose || c.to_i32() == b } }
+        for c in rig.connectors { loose = loose || c.bone.to_i32() == b }
+        if loose {
+            n.err(.OutOfRange, "$at/ik", "chain \"$id\" hangs from a spring or a connector, so it cannot hold on",
+                "start the chain nearer the root")
+            return
+        }
+        b = rig.bones[b.to_u64()].parent
+    }
+}
+
+/// An order with everything an actor needs before it, that keeps the given order where it can.
+/// `.Err` is an actor on a cycle, and its need that closes the cycle.
+priv fn needs_first(needs: Vec<Vec<Need>>) -> Result<Vec<u32>, (u64, i32)> {
+    let n = needs.len()
+    let out: Vec<u32> = []
+    // 0 for not seen, 1 for on the way down, 2 for done.
+    let state: Vec<u8> = Vec.filled(n, 0)
+    let path: Vec<(u64, u64)> = []
+    for i in 0..n {
+        if state[i] != 0 { continue }
+        state[i] = 1
+        path.push((i, 0))
+        while !path.is_empty() {
+            let (at, next) = path[path.len() - 1]
+            path.truncate(path.len() - 1)
+            if next == needs[at].len() {
+                state[at] = 2
+                out.push(at.to_u32())
+                continue
+            }
+            let need = needs[at][next]
+            path.push((at, next + 1))
+            let to = need.actor.to_u64()
+            if state[to] == 1 { return .Err((at, need.contact)) }
+            if state[to] == 0 {
+                state[to] = 1
+                path.push((to, 0))
+            }
+        }
+    }
+    .Ok(out)
+}

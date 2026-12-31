@@ -1,0 +1,505 @@
+/// Chains that follow through: hair, cloth, tails, ropes. The one part of the engine with a memory
+/// of its own, so `bm.eval.prepare` walks it once and keeps the canvas heading of each link at each
+/// tick. Points are kept relative to the chain's anchor, which is where its first bone starts.
+namespace bm.spring
+
+/// Steps in one tick.
+const STEPS: u64 = 4
+/// Links are at least this long here, so that each of them has a direction.
+const THIN: f64 = 0.01
+
+/// The headings of one chain at every whole tick from 0.
+pub struct Track {
+    links: u64
+    turns: Vec<f64>
+    /// The chain was carried to this tick, so nothing lies between it and the tick before.
+    cuts: Vec<bool>
+}
+
+pub fn Track.new(links: u64) -> Track { Track { links, turns: [], cuts: [] } }
+
+pub fn Track.add(mut k: Track, turns: Vec<f64>, cut: bool) {
+    for a in turns { k.turns.push(a) }
+    k.cuts.push(cut)
+}
+
+/// The canvas heading of each link at `t`. Outside the walked ticks the nearest one counts.
+pub fn Track.at(k: Track, t: f64, mut out: Vec<f64>) {
+    out.clear()
+    if k.cuts.is_empty() { return }
+    let last = k.cuts.len() - 1
+    let at = bm.num.clamp(t, 0.0, last.to_f64())
+    let i = at.floor().to_u64()
+    let still = i == last || k.cuts[i + 1]
+    for link in 0..k.links {
+        let a = k.turns[i * k.links + link]
+        out.push(if still { a } else { a + bm.num.shortest(a, k.turns[(i + 1) * k.links + link]) * (at - i.to_f64()) })
+    }
+}
+
+/// Where the keyed pose holds a chain at one tick.
+pub struct Keyed {
+    anchor: bm.num.Vec2
+    /// The turn and mirror of the actor.
+    basis: svg.Transform
+    shown: bool
+    /// From the start of each link to its end, on the canvas.
+    links: Vec<bm.num.Vec2>
+    /// The keys put the actor somewhere else at this tick.
+    leapt: bool
+    /// More than this in one tick is no movement.
+    far: f64
+}
+
+pub struct Chain {
+    begun: bool
+    points: Vec<bm.num.Vec2>
+    old: Vec<bm.num.Vec2>
+    /// The keyed place of each point, now and at the last tick.
+    aim: Vec<bm.num.Vec2>
+    from: Vec<bm.num.Vec2>
+    links: Vec<bm.num.Vec2>
+    lengths: Vec<f64>
+    total: f64
+    anchor: bm.num.Vec2
+    basis: svg.Transform
+    shown: bool
+    lambda: Vec<f64>
+    diagonal: Vec<f64>
+}
+
+pub fn Chain.new() -> Chain {
+    Chain {
+        begun: false, points: [], old: [], aim: [], from: [], links: [], lengths: [], total: 0.0,
+        anchor: bm.num.vec2(0.0, 0.0), basis: svg.tf_identity(), shown: false, lambda: [], diagonal: [],
+    }
+}
+
+/// Everything that moves the chain in one step.
+@derive(Copy)
+priv struct Step {
+    /// The square of the step's length in ticks.
+    hh: f64
+    /// The share of the speed that is left.
+    keep: f64
+    /// The anchor's move.
+    dx: f64
+    dy: f64
+    /// How far the keyed pose has come from the last tick to this one.
+    along: f64
+    /// The ground, counted from the anchor.
+    ground: f64
+}
+
+/// The share of the way to its goal that a pull of strength `s` takes in one step. All of it at 1.
+priv fn share(s: f64, hh: f64, gain: f64) -> f64 {
+    let k = s * s * gain * hh
+    bm.num.div_or(k, k + 1.0 - s, 1.0)
+}
+
+/// Moves the chain on to the tick of `k`. `push` is the pull on each link's end in pixels per
+/// square tick. Answers whether the chain was carried along instead of swung.
+pub fn Chain.step(mut c: Chain, s: bm.model.Spring, k: Keyed, push: Vec<bm.num.Vec2>) -> bool {
+    let n = k.links.len()
+    std.mem.swap(mut c.from, mut c.aim)
+    c.aim.clear()
+    c.links.clear()
+    c.lengths.clear()
+    c.total = 0.0
+    let at = bm.num.vec2(0.0, 0.0)
+    c.aim.push(at)
+    for v in k.links {
+        at = bm.num.vec2(at.x + v.x, at.y + v.y)
+        let l = bm.num.hypot(v.x, v.y)
+        c.aim.push(at)
+        c.links.push(v)
+        c.lengths.push(l)
+        c.total += l
+    }
+    let ground: f64 = 1.0e18
+    if s.ground is .Some(g) { ground = g - k.anchor.y }
+    if !c.begun {
+        c.begun = true
+        c.points = c.aim.clone()
+        c.old = c.aim.clone()
+        c.from = c.aim.clone()
+        c.lambda = Vec.filled(n, 0.0)
+        c.diagonal = Vec.filled(n, 1.0)
+        c.settle(s, push, ground)
+        c.place(k)
+        return true
+    }
+    let (ax, ay) = (k.anchor.x - c.anchor.x, k.anchor.y - c.anchor.y)
+    let moved = bm.num.hypot(ax, ay)
+    let b = c.basis
+    let flipped = b.a * k.basis.a + b.b * k.basis.b < 0.0 || b.c * k.basis.c + b.d * k.basis.d < 0.0
+    let carried = flipped || !k.shown || !c.shown || moved > bm.num.max(k.far, 2.0 * c.total) ||
+        k.leapt && moved > c.total / 2.0
+    if flipped { c.turn(k.basis) }
+    if carried {
+        c.from = c.aim.clone()
+        ax = 0.0
+        ay = 0.0
+    }
+    let h = 1.0 / STEPS.to_f64()
+    // The fourth root, as there are four steps.
+    let keep = bm.num.sqrt0(bm.num.sqrt0(1.0 - s.drag))
+    for i in 1..=STEPS {
+        let left = 1.0 - i.to_f64() * h
+        c.move_on(s, push, Step {
+            hh: h * h, keep, dx: ax * h, dy: ay * h, along: 1.0 - left, ground: ground + ay * left,
+        })
+    }
+    c.place(k)
+    carried
+}
+
+priv fn Chain.place(mut c: Chain, k: Keyed) {
+    c.anchor = k.anchor
+    c.basis = k.basis
+    c.shown = k.shown
+}
+
+/// Turns or mirrors the chain with its actor.
+priv fn Chain.turn(mut c: Chain, to: svg.Transform) {
+    let b = c.basis
+    let (xx, xy) = (to.a * b.a + to.c * b.c, to.a * b.b + to.c * b.d)
+    let (yx, yy) = (to.b * b.a + to.d * b.c, to.b * b.b + to.d * b.d)
+    for i in 1..c.points.len() {
+        let (p, q) = (c.points[i], c.old[i])
+        c.points[i] = bm.num.vec2(xx * p.x + xy * p.y, yx * p.x + yy * p.y)
+        c.old[i] = bm.num.vec2(xx * q.x + xy * q.y, yx * q.x + yy * q.y)
+    }
+}
+
+/// Brings a new chain to rest. It starts with each link along the pull of all that hangs from it,
+/// long steps bend that to its place, and short ones take out what their length did.
+priv fn Chain.settle(mut c: Chain, s: bm.model.Spring, push: Vec<bm.num.Vec2>, ground: f64) {
+    let most: f64 = 0.001
+    for v in push { most = bm.num.max(most, bm.num.hypot(v.x, v.y)) }
+    let n = c.lengths.len()
+    let k = bm.num.div_or(s.stiffness * s.stiffness * s.stiffness * 0.8, 1.0 - s.stiffness, 1.0e6)
+    // The sums over the points from link `i` on, of the push and of the keyed places.
+    let (px, py, ax, ay) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    let i = n
+    while i > 0 {
+        i -= 1
+        px += push[i].x
+        py += push[i].y
+        ax += c.aim[i + 1].x
+        ay += c.aim[i + 1].y
+        let m = (n - i).to_f64()
+        c.points[i + 1] = bm.num.vec2(px + k * (ax - m * c.aim[i].x), py + k * (ay - m * c.aim[i].y))
+    }
+    let (zero, to) = (c.points[0], c.points[0])
+    for j in 0..n {
+        let d = c.way(j, zero, c.points[j + 1])
+        to = bm.num.vec2(to.x + d.x * c.lengths[j], to.y + d.y * c.lengths[j])
+        c.points[j + 1] = to
+    }
+    for j in 0..=n { c.old[j] = c.points[j] }
+    // Steps of a third of a link, and then those of a tick, each with much of the speed lost.
+    let h = 1.0 / STEPS.to_f64()
+    c.rest(s, push, ground, bm.num.max(h * h, 0.3 * c.total / n.to_f64() / most), 300 + 25 * n)
+    c.rest(s, push, ground, h * h, 200)
+}
+
+priv fn Chain.rest(mut c: Chain, s: bm.model.Spring, push: Vec<bm.num.Vec2>, ground: f64, hh: f64, steps: u64) {
+    for _ in 0..steps {
+        let was = c.points[c.lengths.len()]
+        c.move_on(s, push, Step { hh, keep: 0.94, dx: 0.0, dy: 0.0, along: 1.0, ground })
+        if was.dist(c.points[c.lengths.len()]) < 0.0000001 * c.total { break }
+    }
+}
+
+priv fn Chain.move_on(mut c: Chain, s: bm.model.Spring, push: Vec<bm.num.Vec2>, w: Step) {
+    let n = c.lengths.len()
+    let pull = share(s.stiffness, w.hh, 0.8 * s.stiffness)
+    for i in 1..=n {
+        let p = c.points[i]
+        let (vx, vy) = ((p.x - c.old[i].x) * w.keep, (p.y - c.old[i].y) * w.keep)
+        let v = bm.num.hypot(vx, vy)
+        if v > c.total {
+            vx *= c.total / v
+            vy *= c.total / v
+        }
+        // The world stays where it is while the anchor moves.
+        c.old[i] = bm.num.vec2(p.x - w.dx, p.y - w.dy)
+        let q = bm.num.vec2(c.old[i].x + vx + push[i - 1].x * w.hh, c.old[i].y + vy + push[i - 1].y * w.hh)
+        q = q.lerp(c.from[i].lerp(c.aim[i], w.along), pull)
+        if q.y > w.ground { q = bm.num.vec2(q.x, w.ground) }
+        c.points[i] = q
+    }
+    c.unbend(share(s.bend, w.hh, 4.0))
+    for _ in 0..3 { c.tighten() }
+    c.lay(w.ground)
+}
+
+/// Brings each link nearer to its keyed angle with the one before it, without a push on the whole.
+priv fn Chain.unbend(mut c: Chain, f: f64) {
+    if !(f > 0.0) { return }
+    for i in 1..c.lengths.len() {
+        let (a, b) = (c.links[i - 1], c.links[i])
+        // `b / a` as complex numbers: the keyed turn and the ratio of the lengths.
+        let m = c.lengths[i - 1] * c.lengths[i - 1]
+        let (zx, zy) = ((a.x * b.x + a.y * b.y) / m, (a.x * b.y - a.y * b.x) / m)
+        let (p, q, r) = (c.points[i - 1], c.points[i], c.points[i + 1])
+        let (dx, dy) = (q.x - p.x, q.y - p.y)
+        let all = 1.0 + (1.0 + zx) * (1.0 + zx) + zy * zy
+        if i > 1 { all += zx * zx + zy * zy }
+        let ex = (r.x - q.x - (zx * dx - zy * dy)) * f / all
+        let ey = (r.y - q.y - (zx * dy + zy * dx)) * f / all
+        c.points[i + 1] = bm.num.vec2(r.x - ex, r.y - ey)
+        c.points[i] = bm.num.vec2(q.x + (1.0 + zx) * ex + zy * ey, q.y + (1.0 + zx) * ey - zy * ex)
+        if i > 1 { c.points[i - 1] = bm.num.vec2(p.x - zx * ex - zy * ey, p.y - zx * ey + zy * ex) }
+    }
+}
+
+/// One Newton step toward the right lengths, for all links together.
+priv fn Chain.tighten(mut c: Chain) {
+    let n = c.lengths.len()
+    // Each row couples a link with its neighbours. The diagonal stays at 1 or more.
+    let last = bm.num.vec2(0.0, 0.0)
+    for i in 0..n {
+        let d = c.way(i, c.points[i], c.points[i + 1])
+        let off = c.points[i].dist(c.points[i + 1]) - c.lengths[i]
+        if i == 0 {
+            c.diagonal[0] = 1.0
+            c.lambda[0] = off
+        } else {
+            let dot = d.x * last.x + d.y * last.y
+            c.diagonal[i] = 2.0 - dot * dot / c.diagonal[i - 1]
+            c.lambda[i] = off + dot * c.lambda[i - 1] / c.diagonal[i - 1]
+        }
+        last = d
+    }
+    let i = n
+    // From the tip back, while the points of the links still ahead have not moved.
+    let after: f64 = 0.0
+    let next = bm.num.vec2(0.0, 0.0)
+    while i > 0 {
+        i -= 1
+        let d = c.way(i, c.points[i], c.points[i + 1])
+        let l = (c.lambda[i] + (d.x * next.x + d.y * next.y) * after) / c.diagonal[i]
+        let q = c.points[i + 1]
+        c.points[i + 1] = bm.num.vec2(q.x - d.x * l + next.x * after, q.y - d.y * l + next.y * after)
+        after = l
+        next = d
+    }
+}
+
+/// The direction of link `i` between two points, or the keyed one when they are the same.
+priv fn Chain.way(c: Chain, i: u64, p: bm.num.Vec2, q: bm.num.Vec2) -> bm.num.Vec2 {
+    let l = p.dist(q)
+    if l > 0.000000001 { return bm.num.vec2((q.x - p.x) / l, (q.y - p.y) / l) }
+    bm.num.vec2(c.links[i].x / c.lengths[i], c.links[i].y / c.lengths[i])
+}
+
+/// Lays the links out from the anchor with their exact lengths, and none of them under the ground.
+priv fn Chain.lay(mut c: Chain, ground: f64) {
+    let was = c.points[0]
+    let at = was
+    for i in 0..c.lengths.len() {
+        let q = c.points[i + 1]
+        let d = c.way(i, was, q)
+        let l = c.lengths[i]
+        was = q
+        let y = at.y + d.y * l
+        if y > ground {
+            let up = bm.num.clamp((ground - at.y) / l, -1.0, 1.0)
+            let side = bm.num.sqrt0(1.0 - up * up)
+            let left = d.x < 0.0 || d.x == 0.0 && c.links[i].x < 0.0
+            d = bm.num.vec2(if left { -side } else { side }, up)
+            y = at.y + up * l
+            // It drags over the ground and does not spring back from it.
+            let x = at.x + d.x * l
+            c.old[i + 1] = bm.num.vec2(bm.num.lerp(c.old[i + 1].x, x, 0.3), y)
+        }
+        at = bm.num.vec2(at.x + d.x * l, y)
+        c.points[i + 1] = at
+    }
+}
+
+/// The canvas heading of each link.
+pub fn Chain.turns(c: Chain, mut out: Vec<f64>) {
+    out.clear()
+    for i in 0..c.lengths.len() {
+        let d = c.way(i, c.points[i], c.points[i + 1])
+        out.push(std.f64.atan2(d.y, d.x))
+    }
+}
+
+// ---- wind ----
+
+/// The wind on the end of each of `n` links at tick `t`. Swells come over the whole canvas at once.
+/// Ripples start at the root and run to the tip in about nine ticks, so cloth waves. `lane` sets
+/// the ripples of one chain apart from those of the next.
+pub fn blow(w: bm.model.Wind, t: f64, n: u64, lane: u32, mut out: Vec<bm.num.Vec2>) {
+    out.clear()
+    let x: f64 = w.x
+    let y: f64 = w.y
+    for c in w.channels {
+        let .Some(v) = bm.channel.sample(c, t) else { continue }
+        if c.prop is .X { x = v } else { y = v }
+    }
+    let swell = bm.camera.noise(t / 24.0, w.seed)
+    let along = own_seed(w.seed, lane, 1)
+    let across = own_seed(w.seed, lane, 2)
+    for i in 1..=n {
+        let k = i.to_f64() / n.to_f64()
+        let at = t / 5.0 - 1.8 * k
+        let size = 1.0 + w.gust * (swell + bm.camera.noise(at, along))
+        let side = w.gust * 1.5 * k * bm.camera.noise(at, across)
+        out.push(bm.num.vec2(x * size - y * side, y * size + x * side))
+    }
+}
+
+@overflow(wrap)
+priv fn own_seed(seed: u32, lane: u32, use: u32) -> u32 { (seed * 31 + lane) * 2654435761 + use * 40503 }
+
+// ---- the skeleton ----
+
+/// The canvas place where link `i` starts, or the tip of the chain after the last one.
+priv fn joint(rig: bm.model.Rig, s: bm.model.Spring, actor: svg.Transform, frames: Vec<bm.pose.Frame>, i: u64) -> bm.num.Vec2 {
+    let n = s.chain.len()
+    let q = if i < n { frames[s.chain[i].to_u64()].start } else { frames[s.chain[n - 1].to_u64()].tip }
+    let v = bm.pose.project(rig, q)
+    let c = actor.apply(v.x, v.y)
+    bm.num.vec2(c.x, c.y)
+}
+
+/// Reads where the pose holds a chain.
+pub fn keyed(
+    rig: bm.model.Rig, s: bm.model.Spring, actor: svg.Transform, basis: svg.Transform, frames: Vec<bm.pose.Frame>,
+    shown: bool, leapt: bool, far: f64,
+) -> Keyed {
+    let anchor = joint(rig, s, actor, frames, 0)
+    let links: Vec<bm.num.Vec2> = []
+    let a = anchor
+    for i in 0..s.chain.len() {
+        let b = joint(rig, s, actor, frames, i + 1)
+        let l = a.dist(b)
+        if l >= THIN { links.push(bm.num.vec2(b.x - a.x, b.y - a.y)) } else {
+            let x = frames[s.chain[i].to_u64()].m.x
+            let (dx, dy) = (basis.a * x.x + basis.c * x.y, basis.b * x.x + basis.d * x.y)
+            let d = bm.num.hypot(dx, dy)
+            links.push(if d > 0.000001 { bm.num.vec2(dx / d * THIN, dy / d * THIN) } else { bm.num.vec2(0.0, THIN) })
+        }
+        a = b
+    }
+    Keyed { anchor, basis, shown, links, leapt, far }
+}
+
+/// One thing to place again after the springs have moved.
+@derive(Copy)
+pub enum Act { Spring { index: u32 }, Connector { index: u32 }, Bone { index: u32 } }
+
+/// What the springs of a rig move, with everything after what it hangs from or spans, so that one
+/// pass places each bone once. Connectors that wait for each other keep some order.
+pub fn sweep(rig: bm.model.Rig, held: bm.pose.Held) -> Vec<Act> {
+    let out: Vec<Act> = []
+    if rig.springs.is_empty() { return out }
+    let n = rig.bones.len()
+    let spring: Vec<i32> = Vec.filled(n, -1)
+    for i in 0..rig.springs.len() { for b in rig.springs[i].chain { spring[b.to_u64()] = i.to_i32() } }
+    // A chain is placed as one, under the name of its first bone.
+    let seen = Vec.filled(n, false)
+    let moved = Vec.filled(n, false)
+    let open: Vec<(u64, bool)> = []
+    for i in 0..n {
+        open.push((i, false))
+        while !open.is_empty() {
+            let (at, ready) = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            let k = if spring[at] >= 0 { rig.springs[spring[at].to_u64()].chain[0].to_u64() } else { at }
+            if !ready && seen[k] { continue }
+            seen[k] = true
+            let c = held.connector[k]
+            let (first, second) = (rig.bones[k].parent, -1i32)
+            if c >= 0 {
+                first = rig.connectors[c.to_u64()].from_bone.to_i32()
+                second = rig.connectors[c.to_u64()].to_bone.to_i32()
+            }
+            if !ready {
+                open.push((k, true))
+                if second >= 0 { open.push((second.to_u64(), false)) }
+                if first >= 0 { open.push((first.to_u64(), false)) }
+                continue
+            }
+            if spring[k] >= 0 {
+                for b in rig.springs[spring[k].to_u64()].chain { moved[b.to_u64()] = true }
+                out.push(.Spring { index: spring[k].to_u32() })
+                continue
+            }
+            if (first < 0 || !moved[first.to_u64()]) && (second < 0 || !moved[second.to_u64()]) { continue }
+            moved[k] = true
+            out.push(if c >= 0 { Act.Connector { index: c.to_u32() } } else { Act.Bone { index: k.to_u32() } })
+        }
+    }
+    out
+}
+
+/// Turns each bone of a chain so that its link has the canvas heading `turns` gives, and places it.
+pub fn apply(
+    rig: bm.model.Rig, held: bm.pose.Held, s: bm.model.Spring, turns: Vec<f64>, actor: svg.Transform,
+    basis: svg.Transform, mut values: Vec<bm.pose.Bone>, mut frames: Vec<bm.pose.Frame>,
+) {
+    for link in 0..s.chain.len() {
+        let i = s.chain[link].to_u64()
+        let rest = rig.bones[i]
+        let base = bm.pose.Mat3.identity()
+        if rest.parent >= 0 && rest.inherit { base = frames[rest.parent.to_u64()].end }
+        let plane = svg.Transform { a: base.x.x, b: base.x.y, c: base.y.x, d: base.y.y, e: 0.0, f: 0.0 }
+        let way = svg.tf_mul(basis, plane)
+        let next: i32 = if link + 1 < s.chain.len() { s.chain[link + 1].to_i32() } else { -1 }
+        let v = values[i]
+        let flat = rig.strength == 0.0 && v.yaw == 0.0 && v.pitch == 0.0 && (next < 0 || values[next.to_u64()].z == 0.0)
+        if flat {
+            let q = bm.pose.span(rig, values, s.chain, link)
+            values[i].angle = bm.pose.heading_in(way, turns[link]) - std.f64.atan2(q.y, q.x)
+        } else {
+            aim(rig, held, i, next, turns[link], actor, basis, way, frames, mut values)
+        }
+        let f = bm.pose.place(rig, held, values, actor, i, frames)
+        frames[i] = f
+    }
+}
+
+/// Turns bone `i` until its link shows the canvas heading `turn`. Depth bends the way from angle to
+/// heading, so this goes by steps. It starts at the keyed angle, which a rigid spring then keeps.
+priv fn aim(
+    rig: bm.model.Rig, held: bm.pose.Held, i: u64, next: i32, turn: f64, actor: svg.Transform,
+    basis: svg.Transform, way: svg.Transform, frames: Vec<bm.pose.Frame>, mut values: Vec<bm.pose.Bone>,
+) {
+    let want = bm.pose.heading_in(way, turn)
+    let (best, least) = (values[i].angle, 1.0e9f64)
+    for _ in 0..12 {
+        let f = bm.pose.place(rig, held, values, actor, i, frames)
+        let end = f.tip
+        if next >= 0 {
+            let o = values[next.to_u64()]
+            let d = f.end.apply(o.x, o.y, o.z)
+            end = bm.pose.Vec3 { x: end.x + d.x, y: end.y + d.y, z: end.z + d.z }
+        }
+        let (p, q) = (bm.pose.project(rig, f.start), bm.pose.project(rig, end))
+        // Seen from the tip, the link has no heading to correct.
+        if p.dist(q) < 0.000000001 { break }
+        let v = svg.Transform { e: 0.0, f: 0.0, ..basis }.apply(q.x - p.x, q.y - p.y)
+        let off = bm.num.shortest(bm.pose.heading_in(way, std.f64.atan2(v.y, v.x)), want)
+        if bm.num.abs(off) < least {
+            best = values[i].angle
+            least = bm.num.abs(off)
+        }
+        if least < 0.000000001 { break }
+        values[i].angle = bm.pose.clamp_angle(rig.bones[i], values[i].angle + off)
+    }
+    values[i].angle = best
+}
+
+/// Takes the chain to where the limits of its bones have left it.
+pub fn Chain.obey(mut c: Chain, rig: bm.model.Rig, s: bm.model.Spring, actor: svg.Transform, frames: Vec<bm.pose.Frame>) {
+    for i in 1..c.points.len() {
+        let q = joint(rig, s, actor, frames, i)
+        c.points[i] = bm.num.vec2(q.x - c.anchor.x, q.y - c.anchor.y)
+    }
+}

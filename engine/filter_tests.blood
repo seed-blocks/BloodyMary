@@ -1,0 +1,99 @@
+/// Filter modes on a square of 20 by 20 in the middle of 60 by 60.
+namespace bm.filter_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+/// The pixels after a filter given as JSON, through the same gate as a scene's.
+fn filtered(filter: str, more: str = "", tick: f64 = 0.0, fill: str = "#c86432") -> Vec<u8> fails { std.json.Bad, svg.Error } {
+    let text = "{\"canvas\":{\"width\":60,\"height\":60},\"duration\":20,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M20 20h20v20h-20z\",\"fill\":{\"type\":\"solid\",\"color\":\"$fill\"}}]}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\"}],\"effects\":[{\"id\":\"f\",\"duration\":20,\"layer\":\"l\",\"target\":{\"actor\":\"x\"}$more,\"kind\":{\"type\":\"filter\",\"filter\":$filter}}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return [] }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, tick, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 60, 60)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+fn at(px: Vec<u8>, x: u64, y: u64) -> [u8; 4] {
+    let i = (y * 60 + x) * 4
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+fn alpha(px: Vec<u8>, x: u64, y: u64) -> f64 { at(px, x, y)[3].to_f64() }
+
+const ART: [u8; 4] = [200, 100, 50, 255]
+const CLEAR: [u8; 4] = [0, 0, 0, 0]
+
+test "a directional blur smears along its angle and not across it" {
+    let across = filtered("{\"type\":\"blur\",\"mode\":\"directional\",\"radius\":8}")?
+    assert near(alpha(across, 20, 30), 127.5 + 255.0 / 32.0, 6.0) && alpha(across, 14, 30) > 20.0 && alpha(across, 10, 30) == 0.0
+    assert at(across, 30, 18) == CLEAR && at(across, 30, 21) == ART
+    let down = filtered("{\"type\":\"blur\",\"mode\":\"directional\",\"radius\":8,\"angle\":90}")?
+    assert alpha(down, 30, 14) > 20.0 && at(down, 18, 30) == CLEAR
+}
+
+test "zoom and radial blurs keep their centre and move what is far from it" {
+    // The centre is a corner of the square, given as shares of the canvas.
+    let zoom = filtered("{\"type\":\"blur\",\"mode\":\"zoom\",\"radius\":10,\"center_x\":0.3333333333,\"center_y\":0.3333333333}")?
+    assert at(zoom, 22, 22) == ART && alpha(zoom, 38, 30) < 250.0 && alpha(zoom, 42, 30) > 5.0
+    // Nothing crosses a line through the centre.
+    assert alpha(zoom, 30, 18) == 0.0
+    let turn = filtered("{\"type\":\"blur\",\"mode\":\"radial\",\"radius\":10}")?
+    assert at(turn, 30, 30) == ART && alpha(turn, 39, 39) < 200.0 && alpha(turn, 30, 41) < 60.0
+}
+
+test "inner light and shadow colour the edge, keep the alpha and leave the outside alone" {
+    for f in [
+        "{\"type\":\"glow\",\"mode\":\"inner\",\"color\":\"#00ff00\",\"radius\":4,\"intensity\":2}",
+        "{\"type\":\"shadow\",\"mode\":\"inner\",\"color\":\"#00ff00\",\"radius\":4,\"offset_x\":0,\"offset_y\":0,\"opacity\":1}",
+    ] {
+        let px = filtered(f)?
+        let edge = at(px, 20, 30)
+        assert edge[1] > 140 && edge[0] < 150 && edge[3] == 255
+        assert at(px, 30, 30) == ART && at(px, 19, 30) == CLEAR
+    }
+    let both = filtered("{\"type\":\"glow\",\"mode\":\"both\",\"color\":\"#00ff00\",\"radius\":4}")?
+    assert alpha(both, 18, 30) > 30.0 && at(both, 20, 30)[1] > 110
+}
+
+test "a glow can take the art's colours and a hotter core" {
+    let own = filtered("{\"type\":\"glow\",\"source\":\"artwork\",\"color\":\"#0000ff\",\"radius\":6}")?
+    let q = at(own, 18, 30)
+    assert q[3] > 40 && near(q[0].to_f64(), 200.0, 6.0) && near(q[2].to_f64(), 50.0, 6.0)
+    let core = filtered("{\"type\":\"glow\",\"color\":\"#0000ff\",\"core_color\":\"#ff0000\",\"core_mix\":1,\"radius\":10}")?
+    assert at(core, 19, 30)[0] > at(core, 13, 30)[0] && at(core, 13, 30)[2] > at(core, 19, 30)[2]
+}
+
+test "an outline goes outside, inside or both, with round or square corners" {
+    let red: [u8; 4] = [255, 0, 0, 255]
+    let inside = filtered("{\"type\":\"outline\",\"color\":\"#ff0000\",\"width\":4,\"mode\":\"inside\"}")?
+    assert at(inside, 21, 30) == red && at(inside, 30, 30) == ART && at(inside, 19, 30) == CLEAR
+    let center = filtered("{\"type\":\"outline\",\"color\":\"#ff0000\",\"width\":4,\"mode\":\"center\"}")?
+    assert at(center, 20, 30) == red && at(center, 19, 30) == red && at(center, 16, 30) == CLEAR && at(center, 24, 30) == ART
+    let round = filtered("{\"type\":\"outline\",\"color\":\"#ff0000\",\"width\":6}")?
+    let square = filtered("{\"type\":\"outline\",\"color\":\"#ff0000\",\"width\":6,\"rounded\":false}")?
+    assert at(round, 15, 15) == CLEAR && at(square, 15, 15) == red && at(square, 15, 30) == at(round, 15, 30)
+    let only = filtered("{\"type\":\"outline\",\"color\":\"#ff0000\",\"width\":4,\"only\":true}")?
+    assert at(only, 30, 30) == CLEAR && at(only, 18, 30) == red
+    let soft = filtered("{\"type\":\"outline\",\"color\":\"#ff0000\",\"width\":4,\"softness\":4}")?
+    assert alpha(soft, 14, 30) > 10.0 && alpha(soft, 18, 30) < 250.0
+}
+
+test "a colour tint keeps the brightness of the art" {
+    let q = at(filtered("{\"type\":\"tint\",\"blend\":\"color\",\"mix\":1,\"color\":\"#406080\"}", "", 0.0, "#808080")?, 30, 30)
+    let light = 0.3 * q[0].to_f64() + 0.59 * q[1].to_f64() + 0.11 * q[2].to_f64()
+    assert near(light, 128.0, 1.5) && q[2] > q[0] + 50
+}
+
+test "strength and fades mix a filter with what it was given" {
+    let half = "{\"type\":\"tint\",\"mix\":1,\"color\":\"#000000\"}"
+    assert at(filtered(half, ",\"strength\":0.5")?, 30, 30) == [100, 50, 25, 255]
+    assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 2.0)?, 30, 30) == [100, 50, 25, 255]
+    assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 15.0)?, 30, 30) == [100, 50, 25, 255]
+    assert at(filtered(half, ",\"fade_in\":4,\"fade_out\":10", 6.0)?, 30, 30) == [0, 0, 0, 255]
+}
