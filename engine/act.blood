@@ -20,6 +20,27 @@ pub struct Common { start: Option<i64>, duration: Option<i64>, intensity: f64 }
 
 priv fn blow(a: bm.spec.Action) -> bool { a is .Slash { .. } | .Thrust { .. } | .Punch { .. } | .Kick { .. } | .Slam { .. } }
 
+/// The name that an action gives to its moments.
+pub fn id_of(a: bm.spec.Action) -> Option<str> {
+    match a {
+        .Move { id, .. } | .Dash { id, .. } | .Jump { id, .. } | .Idle { id, .. } | .Land { id, .. } | .Crouch { id, .. } | .Draw { id, .. } |
+            .Sheathe { id, .. } | .Slash { id, .. } | .Thrust { id, .. } | .Block { id, .. } | .Punch { id, .. } | .Kick { id, .. } |
+            .Slam { id, .. } | .Hit { id, .. } | .Fall { id, .. } | .GetUp { id, .. } | .Freeze { id, .. } => id.clone(),
+    }
+}
+
+/// The moments that an action of this kind has.
+pub fn phases(a: bm.spec.Action) -> Vec<str> {
+    match a {
+        .Move { .. } => ["start", "settle", "arrive", "end"],
+        .Idle { .. } | .Freeze { .. } => ["start", "end"],
+        .Jump { .. } => ["start", "wind", "takeoff", "apex", "land", "contact", "settle", "end"],
+        .Dash { .. } => ["start", "wind", "takeoff", "land", "contact", "settle", "end"],
+        .Crouch { .. } | .Block { .. } | .Hit { .. } | .GetUp { .. } | .Land { .. } => ["start", "contact", "settle", "end"],
+        _ => ["start", "wind", "contact", "settle", "end"],
+    }
+}
+
 /// The ticks that a blow holds its actor for when it lands, and who else it holds.
 pub fn stops(a: bm.spec.Action) -> (i64, Vec<str>) {
     match a {
@@ -32,15 +53,15 @@ pub fn stops(a: bm.spec.Action) -> (i64, Vec<str>) {
 pub fn Common.of(a: bm.spec.Action) -> Common {
     match a {
         .Move { start, duration, .. } => Common { start, duration, intensity: 1.0 },
-        .Freeze { start, duration } => Common { start: .Some(start), duration: .Some(duration), intensity: 1.0 },
+        .Freeze { start, duration, .. } => Common { start: .Some(start), duration: .Some(duration), intensity: 1.0 },
         .Dash { start, duration, intensity, .. } | .Jump { start, duration, intensity, .. } |
-            .Idle { start, duration, intensity } | .Land { start, duration, intensity } |
-            .Crouch { start, duration, intensity } | .Draw { start, duration, intensity } |
-            .Sheathe { start, duration, intensity } | .Slash { start, duration, intensity, .. } |
-            .Thrust { start, duration, intensity, .. } | .Block { start, duration, intensity } |
+            .Idle { start, duration, intensity, .. } | .Land { start, duration, intensity, .. } |
+            .Crouch { start, duration, intensity, .. } | .Draw { start, duration, intensity, .. } |
+            .Sheathe { start, duration, intensity, .. } | .Slash { start, duration, intensity, .. } |
+            .Thrust { start, duration, intensity, .. } | .Block { start, duration, intensity, .. } |
             .Punch { start, duration, intensity, .. } | .Kick { start, duration, intensity, .. } |
-            .Slam { start, duration, intensity } | .Hit { start, duration, intensity, .. } |
-            .Fall { start, duration, intensity } | .GetUp { start, duration, intensity } =>
+            .Slam { start, duration, intensity, .. } | .Hit { start, duration, intensity, .. } |
+            .Fall { start, duration, intensity, .. } | .GetUp { start, duration, intensity, .. } =>
             Common { start, duration, intensity },
     }
 }
@@ -294,7 +315,10 @@ priv struct Stage {
     feet_in: Vec<Ease>
 }
 
-pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze>, sneaks: Vec<bm.model.Span>, stops: Vec<Stop> }
+pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze>, sneaks: Vec<bm.model.Span>, stops: Vec<Stop>, moments: Vec<Moment> }
+
+/// A moment of action `action`, on the actor's own clock.
+pub struct Moment { action: u64, phase: str, at: f64 }
 
 /// A blow that lands at `at` on the actor's own clock and holds it and others.
 pub struct Stop { at: f64, ticks: i64, others: Vec<str> }
@@ -1154,11 +1178,35 @@ priv fn Out.rest(mut o: Out, _: f64) {
     if n > 0 { o.keys[n - 1].ease = .Hold }
 }
 
+/// Notes when the phases of action `i` come. It began at `t`, as the last of `runs` unless it had nothing to do.
+priv fn moments(a: bm.spec.Action, i: u64, runs: Vec<Run>, t: f64, ends: f64, mut out: Vec<Moment>) {
+    if id_of(a).is_none() { return }
+    for phase in phases(a) {
+        let at = if phase == "start" { t } else { ends }
+        let k = runs.len()
+        if k > 0 && runs[k - 1].start == t && phase != "start" && phase != "end" {
+            let r = runs[k - 1]
+            let s = r.script
+            let n = s.beats.len()
+            if r.kind is .Trip { if phase == "settle" { at = t + r.trip.up + r.trip.steady } } else if n > 0 {
+                let mark = if phase == "wind" { s.wind } else if phase == "contact" { s.contact } else if n > 1 { s.beats[n - 2].t } else { 0.0 }
+                if s.flight is .Some(f) {
+                    if phase == "takeoff" { mark = f.off }
+                    if phase == "land" { mark = f.down }
+                    if phase == "apex" { mark = f.off + bm.num.clamp(bm.num.div_or(r.launch, r.pull, 0.0), 0.0, f.down - f.off) }
+                }
+                at = t + bm.num.max(0.0, mark) * r.pace
+            }
+        }
+        out.push(Moment { action: i, phase: phase.clone(), at: bm.num.min(at.round(), bm.num.max(t, ends)) })
+    }
+}
+
 /// Writes the keys of one actor's actions. Values are checked already.
 pub fn write(
     mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, at: str,
 ) -> Written {
-    let out = Written { channels: [], freezes: [], sneaks: [], stops: [] }
+    let out = Written { channels: [], freezes: [], sneaks: [], stops: [], moments: [] }
     let .Some(roles) = rig.roles else { return out }
     let body = Body.of(rig, roles)
     let still = Foot { x: 0.0, y: 0.0, lift: 0.0, pitch: 0.0 }
@@ -1170,7 +1218,7 @@ pub fn write(
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
     for i in 0..list.len() {
-        if list[i] is .Freeze { start, duration } {
+        if list[i] is .Freeze { start, duration, .. } {
             out.freezes.push(bm.model.Freeze { start: bm.num.Coord.check(start.to_f64()) ?? 0.0, ticks: bm.num.Coord.check(duration.to_f64()) ?? 0.0 })
         }
     }
@@ -1178,7 +1226,11 @@ pub fn write(
     let t: f64 = 0.0
     let ends: f64 = 0.0
     for i in 0..list.len() {
-        if list[i] is .Freeze { start, .. } { ends = bm.num.max(ends, start.to_f64()); continue }
+        if list[i] is .Freeze { start, .. } {
+            moments(list[i], i, [], start.to_f64(), start.to_f64(), mut out.moments)
+            ends = bm.num.max(ends, start.to_f64())
+            continue
+        }
         let start = if Common.of(list[i]).start is .Some(v) { v.to_f64() } else { ends }
         while t < start && t <= last {
             if settle { s.rest(a, rig, t, true) }
@@ -1208,10 +1260,10 @@ pub fn write(
         s.prune(t)
         let before = n.errors
         // Who stands has nothing to get up from.
-        if list[i] is .GetUp { .. } && !s.lying() && s.now.pose[1] > 0.85 { ends = t; continue }
+        if list[i] is .GetUp { .. } && !s.lying() && s.now.pose[1] > 0.85 { ends = t; moments(list[i], i, [], t, t, mut out.moments); continue }
         if s.lying() && s.trip_now(t) < 0 && !(list[i] is .GetUp { .. }) {
             // It is down already.
-            if list[i] is .Fall { .. } { ends = t; continue }
+            if list[i] is .Fall { .. } { ends = t; moments(list[i], i, [], t, t, mut out.moments); continue }
             // Nobody can do anything else before they are up.
             ends = s.begin(bm.spec.Action.GetUp { duration: .Some((1.2 * s.fps).to_i64()) }, .None, 0.0, t, mut n, "$at/$i")
             if n.errors > before { return out }
@@ -1224,6 +1276,8 @@ pub fn write(
         }
         ends = s.begin(list[i], follow, wait, t, mut n, "$at/$i")
         if n.errors > before { return out }
+        moments(list[i], i, s.runs, t, ends, mut out.moments)
+        if s.runs.is_empty() { continue }
         let run = s.runs[s.runs.len() - 1]
         if run.start == t && run.kind is .Played && run.script.contact >= 0.0 {
             let lands = t + (run.script.contact * run.pace).round()

@@ -131,8 +131,29 @@ priv fn hold(mut actors: Vec<bm.model.Actor>, scope: Scope, stops: Vec<(u64, f64
     }
 }
 
+/// Whether moment `name` belongs to a freeze of this actor.
+priv fn frozen(a: bm.spec.Actor, name: str) -> bool {
+    for x in a.actions { if x is .Freeze { id: .Some(id), .. } && name.starts_with("$id.") { return true } }
+    false
+}
+
+/// Checks the names that actions give to their moments.
+priv fn action_ids(mut n: Notes, s: bm.spec.Scene) {
+    let seen = Names.new()
+    for i in 0..s.actors.len() {
+        for k in 0..s.actors[i].actions.len() {
+            let .Some(id) = bm.act.id_of(s.actors[i].actions[k]) else { continue }
+            let at = "/actors/$i/actions/$k"
+            if !bm.beats.is_name(id) { n.err(.DuplicateId, "$at/id", "\"$id\" cannot name an action", "use letters, digits and _, with no digit first"); continue }
+            let _ = seen.add(id, mut n, at)
+        }
+    }
+}
+
 /// Writes the keys of every actor's actions.
-priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>) {
+priv fn act(
+    mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>,
+) -> Vec<bm.model.Moment> {
     for i in 0..s.actors.len() {
         let a = s.actors[i]
         if a.actions.is_empty() { continue }
@@ -144,16 +165,75 @@ priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.mod
             }
         }
     }
-    if n.errors > 0 { return }
+    if n.errors > 0 { return [] }
     let planned: f64 = 0.0
     let stops: Vec<(u64, f64, i64, Vec<str>)> = []
+    let marks: Vec<(u64, str, f64)> = []
     for i in 0..actors.len() {
         if s.actors[i].actions.is_empty() { continue }
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, "/actors/$i/actions")
         lay(mut actors[i].channels, w.channels)
         actors[i].freezes = w.freezes
         actors[i].sneaks = w.sneaks
+        for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
         for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
     }
-    if n.errors == 0 { hold(mut actors, scope, stops) }
+    if n.errors > 0 { return [] }
+    hold(mut actors, scope, stops)
+    let out: Vec<bm.model.Moment> = []
+    for x in marks {
+        let tick = actors[x.0].tick_of(x.2)
+        // A freeze ends when its actor goes on.
+        if x.1.ends_with(".end") { for f in actors[x.0].freezes { if f.start == x.2 && frozen(s.actors[x.0], x.1) { tick += f.ticks } } }
+        out.push(bm.model.Moment { name: x.1.clone(), tick: tick.to_i64() })
+    }
+    out
+}
+
+/// Plays the actions of a scene through for when things happen. Only what can move a root or a foot is
+/// kept of it, so that it needs no files. Ticks that wait for a moment end what is known of their actor.
+pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
+    let t = bm.spec.Scene {
+        canvas: s.canvas.clone(), duration: 20000, layers: s.layers.clone(), folders: s.folders.clone(), paths: s.paths.clone(),
+    }
+    let out = bm.beats.Moments { list: [], clocks: [], sound: true }
+    for r in s.rigs {
+        t.rigs.push(bm.spec.Rig {
+            id: r.id.clone(), bones: r.bones.clone(), ik: r.ik.clone(), poses: r.poses.clone(), roles: r.roles.clone(),
+            skins: [bm.spec.Skin { id: "default" }],
+            clips: [bm.spec.Clip { id: c.id.clone(), duration: c.duration, keys: [bare(k) for k in c.keys] } for c in r.clips],
+        })
+    }
+    for a in s.actors {
+        let b = bm.spec.Actor { id: a.id.clone(), rig: a.rig.clone(), layer: a.layer.clone(), settle: false }
+        for k in a.keys { if k.t != bm.beats.WAITING { b.keys.push(bare(k)) } }
+        b.keys.sort_by { x, y => x.t.cmp(y.t) }
+        for p in a.play { if p.start != bm.beats.WAITING && p.duration != .Some(bm.beats.WAITING) { b.play.push(p.clone()) } }
+        for x in a.actions {
+            let c = bm.act.Common.of(x)
+            if c.start == .Some(bm.beats.WAITING) || c.duration == .Some(bm.beats.WAITING) { break }
+            b.actions.push(x.clone())
+        }
+        t.actors.push(b)
+    }
+    let c = compile(t, Assets.none())
+    let .Some(m) = c.model else { return bm.beats.Moments { sound: false, ..out } }
+    for a in m.actors { out.clocks.push(a.freezes.clone()) }
+    for a in s.actors {
+        for x in a.actions {
+            let .Some(id) = bm.act.id_of(x) else { continue }
+            for phase in bm.act.phases(x) {
+                let name = "$id.$phase"
+                let tick: Option<i64> = .None
+                for k in m.moments { if k.name == name { tick = .Some(k.tick) } }
+                out.list.push(bm.beats.Moment { name, tick })
+            }
+        }
+    }
+    out
+}
+
+/// A key without what only shows.
+priv fn bare(k: bm.spec.Key) -> bm.spec.Key {
+    bm.spec.Key { slots: Map.new(), skins: .None, expression: .None, tint: .None, ..k.clone() }
 }
