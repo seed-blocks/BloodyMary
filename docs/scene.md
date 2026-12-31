@@ -74,6 +74,7 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure |
+| `solid` | a body in space: box, extruded path or text, cylinder, sphere, turned profile or mesh |
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
 
@@ -100,6 +101,20 @@ A slot can turn its `shape` into any other of its shapes, or a text at rest into
 ```
 
 `to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
+
+### Solids
+
+A `solid` stands around the start of its bone and turns with the bone's `yaw`, `pitch` and `angle`. Give the rig a `perspective` to see it in depth.
+
+```json
+{"type": "solid", "form": {"type": "prism", "text": "SOLID", "asset": "display", "size": 300, "depth": 90},
+ "fill": {"type": "solid", "color": "#c2410c"}, "front": {"type": "solid", "color": "#ffd166"}, "shine": 0.3}
+```
+
+- **`form`** is `box` (`width, height, depth`), `prism` (a path `d` or a `text` with its font, and a `depth`), `cylinder` (`radius, height`), `sphere` (`radius`), `lathe` (a `profile` of `[distance from the axis, y]`) or `mesh` (`vertices` and `faces`, whose corners run clockwise as seen from outside). Round forms stand upright on the y axis and take `sides`.
+- `fill` paints every face; `front`, `side` and `back` can differ. `picture` lays an image over the front of a box or prism, for phones and cards. `edge` draws the edges.
+- One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up.
+- `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
 
 ### Many copies of one thing
 
