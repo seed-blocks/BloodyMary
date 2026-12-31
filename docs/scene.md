@@ -91,6 +91,8 @@ One key states only what changes. Each property has its own track, so a key that
 
 - `ease` shapes the time from this key to the next key **of the same property**: `linear`, `hold`, `in`, `out`, `inout`, `auto`, `pivot`, or `bezier` with `curve`. `back`, `elastic`, `spring`, `bounce` and `expo` land with their character: the first three pass the value and come back to it. Add `_in` to set off that way, or `_inout` for both ends.
 - Angles take the short way round. `"turn": "exact"` turns by the numbers as written, so 0 to 720 is two full turns.
+- A **number** in `turn` faces a person made by `cast`, or a rig with `"turnaround": {}`, towards the viewer at `0`, right at `90`, away at `180`, left at `-90`. In `turnaround`, `{"depth":{"nose":31,"hair_back":-26}}` sets joint depth in pixels from the parent's tip, positive towards the viewer.
+- Numbers go as written: `170` to `190` passes the back, `170` to `-170` passes the front, `0` to `360` is a spin. `bm check` suggests a shorter way for a long arc. `move`, `gaze` and automatic steps take the short way; the words `shortest` and `exact` still apply to rotation.
 - `path` moves the actor along a path from `paths`, `at` from 0 to 1 by distance. While it is on, it replaces `x` and `y`; `"id": ""` ends it.
 - `skins`, `expression`, `attachment`, `visible` and flips change at their key and hold.
 - An IK target runs as soon as it has both `x` and `y`. In a clip it pulls by the clip's weight, so fades ease feet on and off. `"mix": 0` turns it off. `"space": "actor"` counts from the actor instead of the canvas.
@@ -1016,6 +1018,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 
 - **Bones** are a flat list with parent names. A bone starts at its parent's tip, moved by `x, y, z` in the parent's own direction, and its `angle` counts from the parent's direction. A bone with no parent starts at the actor's origin.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
+- **Turnaround** gives one skeleton several drawings. A number in `turn` keys the body direction. `move` supplies a side direction when there is no key, `gaze` leads with the head and the feet step around. See [one character from five drawings](sprites.md#one-character-from-five-drawings) and `examples/turn.json`.
 - **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
 - **Handover:** `"attach": {"actor": "boy", "point": "hand_l", "transfer": {"from": "gift", "t": 18}}` starts at the other actor's world position and angle at tick 18 and settles into the hand over 0.2 seconds. Its world size stays the same unless you key `scale`. Switch visibility at that tick. Use a simple prop without contacts or springs, no `ahead` or `freeze` on the prop or holders, and no chains or cycles. The copy cannot hold other actors or be a contact target. One transfer per tick, 256 per scene, actors times transfers at most 1,000,000.
