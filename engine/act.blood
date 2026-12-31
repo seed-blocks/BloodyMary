@@ -261,6 +261,8 @@ priv struct Stage {
     past: Shown
     face: f64
     armed: bool
+    /// The tick for which the actor was read and placed before its actions began.
+    ready: f64
     x_in: Ease
     y_in: Ease
     pose_in: Vec<Ease>
@@ -865,7 +867,8 @@ priv fn Stage.hand_over(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f
     let same = true
     for g in 0..GROUPS { if next[g] != s.holder[g] && next[g] >= 0 { same = false } }
     if same { s.holder = next; return }
-    s.refresh(a, rig, t - 1.0)
+    // Reading again would undo where an action that begins now has put the actor.
+    if s.ready != t { s.refresh(a, rig, t - 1.0) }
     let wishes: Vec<Option<(Shown, Shown)>> = Vec.filled(s.runs.len(), .None)
     let pairs: Vec<(u64, i64)> = [(g, next[g]) for g in 0..GROUPS]
     for (g, who) in pairs {
@@ -1048,7 +1051,7 @@ pub fn write(
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
         outs: outputs(body, a.channels), body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
-        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, x_in: Ease {},
+        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
@@ -1074,9 +1077,12 @@ pub fn write(
         if !s.moved[ROOT_X] || s.outs[2].kept(t, s.since(ROOT_X)) || s.outs[2].own.is_some() {
             if below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) && !s.moved[ROOT_X] { s.face = if v >= 0.5 { -1.0 } else { 1.0 } }
         }
-        s.refresh(a, rig, if s.runs.is_empty() { t } else { t - 1.0 })
-        // Keys at this very tick put the actor where the action begins.
-        s.place(a, rig, t)
+        if s.ready != t {
+            s.refresh(a, rig, if s.runs.is_empty() { t } else { t - 1.0 })
+            // Keys at this very tick put the actor where the action begins.
+            s.place(a, rig, t)
+            s.ready = t
+        }
         let next: u64 = i + 1
         let follow = if next < list.len() { Option.Some(list[next].clone()) } else { Option<bm.spec.Action>.None }
         s.rest(a, rig, t, false)
