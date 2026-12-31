@@ -1,11 +1,12 @@
 """Writes what is generated from the skill, which is the one home of the documentation:
 
+  skills/bloodymary/references/licence.md  LICENSING.md, for the skill and the site
   skills/bloodymary/references/fields.md   every field, from the schema, tools/fields.txt and the answers of `bm check`
   docs/scene.md, docs/features.md          the references in one file, and the map
   cli/book.blood                           the skill inside the binary
 
   python3 tools/docs.py [BM]           BM is the binary to ask, out/bm by default
-  python3 tools/docs.py --book         only the last two; needs no binary
+  python3 tools/docs.py --book         all but the fields; needs no binary
 """
 
 import json
@@ -141,6 +142,13 @@ def guide():
     (ROOT / "docs/features.md").write_text((REFS / "features.md").read_text())
 
 
+def licence():
+    """The chapter on the licence is LICENSING.md, with the line that every chapter begins with."""
+    title, rest = (ROOT / "LICENSING.md").read_text().split("\n", 1)
+    text = f"{title}\n\nRead this before you build an application on `bm`, or when your user asks what they may do with a film.\n{rest}"
+    (REFS / "licence.md").write_text(text.replace("](LICENSE)", "](https://bloodymary.dev/LICENSE.txt)"))
+
+
 def literal(text):
     return json.dumps(text, ensure_ascii=False).replace("$", "$$")
 
@@ -162,5 +170,6 @@ pub const FILES: [File; {len(files)}] = [
 if __name__ == "__main__":
     if "--book" not in sys.argv:
         fields(sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "out/bm"))
+    licence()
     guide()
     book()

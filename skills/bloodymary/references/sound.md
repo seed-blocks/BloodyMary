@@ -12,11 +12,11 @@ Contents: [Where to start](#where-to-start) · [Sound](#sound) · [Voices](#voic
 - **Pauses:** `gap` 6 to 10 within a thought, 14 to 24 before a turn or a joke.
 - **Levels:** music `volume` 0.3 to 0.45 under a voice, 0.6 to 0.8 alone; `auto_volume` 0.4 to 0.6, less with much type, since each letter pops. The mix is brought to -14 LUFS by itself, so only the proportions count. Critique says `masked` when words are less than 6 dB over the rest.
 - **A film without a voice still needs sound:** `"auto": true` and `music` is the least; `silence` reports 3 s of nothing.
-- **Music:** `playful` for how-tos and jokes, `calm` for data and products, `heroic` for launches, `tender` for stories, `tense` for fights (`tempo` 125 to 140), `dark` for danger. It is simple synthesised music; a brand film deserves the owner's own track.
+- **Music:** `playful` for how-tos and jokes, `calm` for data and products, `heroic` for launches, `tender` for stories, `tense` for fights (`tempo` 125 to 140), `dark` for danger. It is simple synthesised music; a brand film deserves your user's own track.
 - **Three written sounds are enough** beside `auto`: one that leads in, one on the main moment, one at the end. A `whoosh` peaks at half its length, a `riser` at its end: start them that much earlier.
 - **You cannot hear it.** `bm render scene.json -o mix.wav` lists every sound with its tick: read that list against the picture.
 - **There is no splash, bark, creak or voice of a crowd.** Water is a short `rain` with two or three `pop`s of different `pitch`; the rest needs a file. `length` of a sound is in ticks. Let `rain`, `wind` and `fire` run on 2 s after the film ends, because they fade out at their end.
-- **Captions:** on, for anything that runs on a phone. Keep the lowest 15% free of feet, faces and words. Their place cannot be changed; when they would lie on somebody, leave them out and write each line as `words` with `start` and `end`.
+- **Captions:** on, for anything that runs on a phone. Keep the lowest 15% free of feet, faces and words. Their place cannot be changed; when they would lie on someone, leave them out and write each line as `words` with `start` and `end`.
 
 ### Which sound to use
 
@@ -37,9 +37,9 @@ Contents: [Where to start](#where-to-start) · [Sound](#sound) · [Voices](#voic
 
 Not installed, no plan, a cloud machine: do not stop, and do not fake it. In this order:
 
-1. recordings that the owner has: a `track`, and `"say": [{"track": "vo", "text": "..."}]` on the actor for the mouth;
+1. recordings that your user has: a `track`, and `"say": [{"track": "vo", "text": "..."}]` on the actor for the mouth;
 2. another voice program that is there (macOS `say -o line.aiff`), one file for each line, and say so: it sounds like a draft;
-3. keep the `lines`: captions show and mouths move without a recording. Tell the owner that the film is silent there and that `bm voice scene.json` finishes it.
+3. keep the `lines`: captions show and mouths move without a recording. Tell your user that the film is silent there and that `bm voice scene.json` finishes it.
 
 ## Sound
 

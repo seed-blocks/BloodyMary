@@ -56,13 +56,13 @@ async function page(request, env, url, twin) {
   return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
 }
 
-/** Whether `Accept` names text/markdown and likes it no less than HTML (RFC 9110, 12.5.1). A wildcard asks for nothing in particular, so it gets the page. */
+/** Whether `Accept` names text/markdown and gives it no less than HTML gets. Each kind has the quality of the most specific range that covers it (RFC 9110, 12.5.1). */
 function prefersMarkdown(accept) {
-  const liked = new Map((accept ?? "").toLowerCase().split(",").map((part) => {
+  const ranges = new Map((accept ?? "").toLowerCase().split(",").map((part) => {
     const [type, ...rest] = part.split(";").map((s) => s.trim());
     const q = rest.find((r) => r.startsWith("q="));
     return [type, q ? Number(q.slice(2)) || 0 : 1];
   }));
-  const wanted = liked.get("text/markdown") ?? 0;
-  return wanted > 0 && wanted >= (liked.get("text/html") ?? 0);
+  const quality = (kind) => ranges.get(kind) ?? ranges.get("text/*") ?? ranges.get("*/*") ?? 0;
+  return ranges.has("text/markdown") && quality("text/markdown") > 0 && quality("text/markdown") >= quality("text/html");
 }

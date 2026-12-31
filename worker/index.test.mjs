@@ -59,3 +59,14 @@ test("files of the documentation and pages that are not there stay as they are",
   assert.deepEqual(await read("/docs/camera.md", null), [200, "# Camera", null]);
   assert.deepEqual(await read("/docs/nothing/", "text/markdown"), [404, "lost", "Accept"]);
 });
+test("a range counts for the kinds that it covers, and the most specific one decides", async () => {
+  for (const [accept, body] of [
+    ["text/markdown;q=0.2, text/*;q=0.9", "page"],
+    ["text/markdown;q=0.5, */*;q=0.8", "page"],
+    ["text/markdown;q=0.9, text/*;q=0.5", "# Camera"],
+    ["text/markdown;q=0.8, text/html;q=0.8", "# Camera"],
+    ["text/markdown, text/html;q=0, */*", "# Camera"],
+    ["text/markdown;q=0.5, text/html;q=0.1, text/*;q=0.9", "# Camera"],
+    ["text/*", "page"],
+  ]) assert.equal((await read("/docs/camera/", accept))[1], body, accept);
+});

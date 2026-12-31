@@ -2,7 +2,7 @@
 
     docs.py [BM]              the pages (src/content/docs/), their Markdown twins, the example scenes and index.json (public/docs)
     docs.py pictures [BM]     draws the clips and stills whose scene has changed; ffmpeg and cwebp are needed
-    docs.py prove FOLDER BM   fails when an example does not pass `bm check`, a link or an anchor of the built pages is dead,
+    docs.py prove FOLDER BM   fails when an example does not pass `bm check`, a printed command fails, a link or an anchor of the built pages is dead,
                               or a command, flag, field, action, code or tool of the engine has no place in the docs
 
 What a page says stands in skills/bloodymary/references. Three comments in there belong to the pages:
@@ -14,15 +14,18 @@ What a page says stands in skills/bloodymary/references. Three comments in there
 """
 
 import concurrent.futures
+import contextlib
 import hashlib
 import html
 import json
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -82,6 +85,36 @@ def slug(title):
 
 def run(*args):
     return subprocess.run(args, capture_output=True, text=True, check=True).stdout
+
+
+@contextlib.contextmanager
+def beside(folder, text):
+    """A scene in a new file of `folder`, because its paths count from there. Only this file is removed again."""
+    with tempfile.NamedTemporaryFile("w", prefix=".docs_", suffix=".json", dir=folder, delete=False) as file:
+        file.write(text)
+    path = pathlib.Path(file.name)
+    try:
+        yield path
+    finally:
+        path.unlink()
+
+
+def address(page, link):
+    """Where a link leads that stands on `page`: the path and the anchor, as a browser resolves them. Nothing for other sites."""
+    whole = urllib.parse.urlsplit(urllib.parse.urljoin(URL + page, link))
+    return (whole.path, whole.fragment) if f"{whole.scheme}://{whole.netloc}" == URL else None
+
+
+def runnable(line, scene):
+    """The arguments of a printed `bm` command, when it needs nothing but this scene in scene.json."""
+    args = shlex.split(line, comments=True)
+    if args[:1] != ["bm"] or "&&" in args or len(args) < 3 or args[1] not in ("new", "check", "critique", "pose", "render"):
+        return None
+    if args[1] != "new" and args[2] != "scene.json" or args[1] == "new" and args[2].isupper():
+        return None
+    actors = {a["id"] for a in json.loads(scene).get("actors", [])}
+    named = [args[i + 1].split("/")[0] for i, a in enumerate(args[:-1]) if a in ("--actor", "--trail")]
+    return args[1:] if set(named) <= actors else None
 
 
 # ---- the blocks of a chapter
@@ -157,7 +190,7 @@ def links(text, form):
     A page calls another one by its name in the sidebar, not by its file."""
     def one(m):
         name, anchor, words = m[2], m[3] or "", m[1]
-        if form == HTML and words in (f"{name}.md", name):
+        if form == HTML and words == f"{name}.md":
             words = LABEL[anchor[1:]] if anchor[1:] in LABEL else LABEL[name]
         if name == "recipes" and anchor and anchor[1:] in RECIPES:
             name, anchor = f"recipes/{anchor[1:]}", ""
@@ -172,7 +205,7 @@ LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} 
 
 RUN = """bm check scene.json                             # lists every error with its place
 bm critique scene.json --full --strips look     # reports what a viewer would notice
-bm render scene.json -o still.png --frame 48    # one frame as a picture
+bm render scene.json -o still.png --frame 24    # one frame as a picture
 bm render scene.json -o {film}               # {why}"""
 
 
@@ -613,7 +646,7 @@ def write(bm):
         save(PUBLIC / f"codes/{name}.md", f"# {name}\n\n{group}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**Fix:** {links(cure, TWIN)}.\n")
 
     sentence = "`bm` turns one JSON file into a finished film, with characters, text, camera and sound. It is a command-line program for AI agents."
-    honest = "There is no public download of `bm` yet: [start.md](start.md#get-bm) explains what to do without it. It is free to use, and your films are yours. Building a commercial product on it needs a [licence](licence.md)."
+    honest = "There is no public download of `bm` yet: [start.md](start.md#get-bm) explains what to do without it. It is free, and your films are yours. A commercial application that contains or runs it needs a [licence](licence.md)."
     rest = []
     for title, names in SECTIONS:
         if title not in ("Guides", "Recipes"):
@@ -627,8 +660,8 @@ def write(bm):
     wide, high = sizes["start-1"]
     wall = "".join(tile(n, *HOME[n]) for n in HOME)
     after = Chapter("index", "\n".join(["# Documentation", "", "Read this first to find the page you need.", "", *rest]), SKILL)
-    page = [f'<div class="hello"><div><p class="when">{inline(sentence)}</p>', block(COMMANDS, "sh", "Install the skill, write a starter scene, check it, review it, look at 12 frames, render the film."), f'<p>{inline(links(honest, HTML))}</p></div>',
-            f'<figure class="clip"><video src="/docs/media/start-1.mp4" poster="/docs/media/start-1.webp" width="{wide}" height="{high}" muted loop playsinline controls preload="none" aria-label="A fox trots across a sunny meadow and stops. The words Hello, fox. rise above it."></video><figcaption><a href="/docs/start/">Made from 14 lines of JSON</a></figcaption></figure></div>', "",
+    page = [f'<div class="hello"><div><p class="when">{inline(sentence)}</p>', block(COMMANDS, "sh", "Install the skill, then write, check, review, preview and render a starter scene."), "</div>",
+            f'<figure class="clip"><video src="/docs/media/start-1.mp4" poster="/docs/media/start-1.webp" width="{wide}" height="{high}" muted loop playsinline controls preload="none" aria-label="A fox trots across a sunny meadow and stops. The words Hello, fox. rise above it."></video><figcaption><a href="/docs/start/">Made from 14 lines of JSON</a></figcaption></figure></div>', "", links(honest, HTML), "",
             "## What do you want to make?", "", f'<ul class="wall">{wall}</ul>', "", after.body]
     save(PAGES / "index.md", "---\ntitle: Documentation\ndescription: \"Make films with bm: what it is, how to start, and a guide for each kind of film.\"\ntableOfContents: false\n---\n\n" + "\n".join(page) + "\n")
     twin = ["# Documentation of BloodyMary (`bm`)", "", sentence, "", links(honest, TWIN), "", f"Page: {URL}/docs/", "", "## Start", "", "```sh", COMMANDS, "```", "", "`bm features WORD` looks up any feature.", "",
@@ -684,9 +717,7 @@ def draw(bm):
         if "background" not in scene["canvas"] and "place" not in scene:
             scene["canvas"]["background"] = {"type": "solid", "color": "#8fa9a0"}
         wide, high = shown(scene["canvas"], 720 if kind == "clip" else 320)
-        source = folder / f".docs_{key}.json"
-        source.write_text(json.dumps(scene))
-        with tempfile.TemporaryDirectory() as work:
+        with beside(folder, json.dumps(scene)) as source, tempfile.TemporaryDirectory() as work:
             try:
                 if kind == "still":
                     run(bm, "render", str(source), "-o", f"{work}/a.png", "--frame", str(frame))
@@ -698,8 +729,6 @@ def draw(bm):
                 run("cwebp", "-quiet", "-q", "62", "-m", "6", "-resize", str(wide), str(high), f"{work}/a.png", "-o", str(MEDIA / f"{key}.webp"))
             except subprocess.CalledProcessError as e:
                 return key, f"{' '.join(map(str, e.cmd))[:200]}\n{e.stdout}{e.stderr}"
-            finally:
-                source.unlink()
         return key, None
 
     todo = [(k, p) for k, p in asked.items() if made.get(k) != mark(p) or not (MEDIA / f"{k}.webp").exists()]
@@ -720,18 +749,53 @@ def draw(bm):
 
 # ---- the proof
 
+def follow_commands(chapters, bm):
+    """Runs every printed `bm` command that needs nothing but the scene of its page, or the recipe `presenter` where a page has none.
+    out/docs-ran.json keeps what went well with this bm, scene and command, because the renders take minutes."""
+    keep = ROOT / "out/docs-ran.json"
+    before = set(json.loads(keep.read_text())) if keep.exists() else set()
+    program = hashlib.sha256(pathlib.Path(bm).read_bytes()).hexdigest()
+    asked = {}
+    for name, c in chapters.items():
+        scenes = [code for code in re.findall(r"(?ms)^```json\n(.*?)^```$", c.twin) if json.loads(code) and isinstance(json.loads(code), dict) and {"canvas", "duration"} <= set(json.loads(code)) and "./" not in code]
+        scene = scenes[0] if scenes else (SKILL / "recipes/presenter.json").read_text()
+        lines = [l for block in re.findall(r"(?ms)^```sh\n(.*?)^```$", c.twin) for l in block.split("\n")]
+        lines += re.findall(r"`(bm [^`]*scene\.json[^`]*)`", re.sub(r"(?ms)^```.*?^```$", "", c.twin))
+        for line in lines:
+            try:
+                args = runnable(line, scene)
+            except ValueError:  # a quote that does not close: no command
+                continue
+            if args:
+                asked.setdefault(hashlib.sha256(json.dumps([program, scene, args]).encode()).hexdigest(), (name, scene, args))
+    failed = []
+
+    def one(item):
+        key, (name, scene, args) = item
+        with tempfile.TemporaryDirectory() as work:
+            for a in args:
+                if a.startswith("frames/"):
+                    pathlib.Path(work, "frames").mkdir()
+            pathlib.Path(work, "scene.json").write_text(scene)
+            done = subprocess.run([bm, *args] + (["--jobs", "4"] if args[0] == "render" and "--jobs" not in args else []), cwd=work, capture_output=True, text=True)
+        return key, None if done.returncode == 0 else f"{name}: `bm {' '.join(args)}` exits with {done.returncode}: {(done.stdout + done.stderr).strip().splitlines()[-1][:160]}"
+
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:  # a render takes several cores by itself
+        for key, said in pool.map(one, [i for i in asked.items() if i[0] not in before]):
+            failed += [said] if said else []
+            before |= {key} if not said else set()
+    keep.write_text(json.dumps(sorted(before & set(asked))) + "\n")
+    return len(asked), failed
+
+
 def prove(folder, bm):
     chapters, index, parts = build(bm)
     wrong = []
 
     def check(item):
         name, scene = item
-        path = ROOT / f".try_docs_{abs(hash(name + scene))}.json"
-        path.write_text(scene)
-        try:
+        with beside(ROOT, scene) as path:
             done = subprocess.run([bm, "check", str(path), "--json"], capture_output=True, text=True)
-        finally:
-            path.unlink()
         if done.returncode == 0:
             return None
         said = json.loads(done.stdout)
@@ -752,12 +816,11 @@ def prove(folder, bm):
 
     def target(where, link):
         nonlocal count
-        link = link.removeprefix(URL) if link.startswith(URL) else link
-        if re.match(r"[a-z]+:", link) or link == "":
+        found = address(where, link)
+        if not found or not link:
             return
         count += 1
-        path, _, anchor = link.partition("#")
-        path = path.split("?")[0] or where
+        path, anchor = found
         real = folder / path.lstrip("/")
         there = path in sites or (path + "/") in sites or real.is_file()
         if not there:
@@ -782,6 +845,11 @@ def prove(folder, bm):
         text = re.sub(r"(?ms)^```.*?^```$", "", path.read_text())
         own = {slug(h) for h in re.findall(r"(?m)^#+ (.+)$", text)}
         wrong += [f"{path.name}: dead anchor #{a}" for a in re.findall(r"\]\(#([^)]+)\)", text) if a not in own]
+
+    # the page on the licence is LICENSING.md to the letter, but for its links
+    plain = lambda t: re.sub(r"\]\([^)]*\)", "]", t)
+    if plain((ROOT / "LICENSING.md").read_text().split("\n", 1)[1]).strip() not in plain((REFS / "licence.md").read_text()):
+        wrong.append("licence.md is older than LICENSING.md: run tools/docs.py --book")
 
     # everything of the engine has a place, and every entry of the index leads there
     for e in index:
@@ -815,10 +883,12 @@ def prove(folder, bm):
     wrong += sorted({f"notes.md gives {word} the exit code {told[word]}, and the engine {exit_of.get(name, name)}" for name, word in failures if word in told and exit_of.get(name, name) != told[word]})
     wrong += [f"notes.md does not say what {w} means" for w in sorted(words("engine/codec.blood")) if f"`{w}`" not in notes]
     wrong += [f"notes.md has no exit code {n}" for n in exit_of.values() if f"| `{n}` |" not in notes]
+    ran, failed = follow_commands(chapters, bm)
+    wrong += failed
     if wrong:
         sys.exit("the docs do not hold:\n  " + "\n  ".join(wrong))
     kinds = {k: sum(e["kind"] == k for e in index) for k in dict.fromkeys(e["kind"] for e in index)}
-    print(f"docs hold: {len(asked)} scenes pass bm check, {count} links and anchors live, " + ", ".join(f"{n} {k}s" for k, n in kinds.items()))
+    print(f"docs hold: {len(asked)} scenes pass bm check, {ran} printed commands run, {count} links and anchors live, " + ", ".join(f"{n} {k}s" for k, n in kinds.items()))
 
 
 if __name__ == "__main__":

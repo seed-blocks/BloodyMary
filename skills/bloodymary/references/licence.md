@@ -1,36 +1,42 @@
-# Licence
+# Do I need a commercial licence?
 
-Read this if the user wants to build a product on `bm`. For making films, the answer is short: you may use it freely, and your films belong to you.
+Read this before you build an application on `bm`, or when your user asks what they may do with a film.
 
-Contents: [Summary](#summary) · [Do I need a licence?](#do-i-need-a-licence) · [What an agent should do](#what-an-agent-should-do) · [Terms](#terms)
+BloodyMary is under a [Modified MIT License](https://bloodymary.dev/LICENSE.txt): the MIT text with one added condition.
 
-## Summary
+**Selling what `bm` makes is free. Selling software with `bm` in it needs a commercial licence.**
 
-`bm` (BloodyMary) belongs to [Seed Blocks Pty Ltd](https://seedblocks.com), Australia. Its licence, the BloodyMary License 1.0, is the MIT License with one added condition:
+## Free, for commercial purposes too
 
-- **`bm` is free to use**, also at work.
-- **Your films, pictures and sounds are yours**, for any purpose, including commercial ones.
-- **Building a commercial product on `bm` needs a licence**: a product or service that contains it, runs it for its users or is based on it. Write to [hello@seedblocks.com](mailto:hello@seedblocks.com).
-
-## Do I need a licence?
-
-| Free, no licence needed | Needs a licence |
+| You want to | |
 |---|---|
-| a YouTube channel that earns money with films made by `bm` | a video app or website that renders films with `bm` for its users |
-| an advert, a product demo or a social clip for your company | a paid service or API that runs `bm` in the background |
-| a film for a client, paid or unpaid | a commercial product that ships with `bm` inside |
-| a film, course or game that is sold and contains clips made by `bm` | a commercial animation tool based on the code of `bm` |
-| school, research, hobby and charity projects | |
+| make videos for YouTube, TikTok, a course or a podcast, with adverts, sponsors or paid access | free |
+| make films for clients as a freelancer, studio or agency, and invoice for them | free |
+| make adverts, demos and explainers for your own company and its products | free |
+| put finished films, GIFs or pictures into an app, a game or a website that you sell | free |
+| use `bm` inside your company, in your own scripts and pipelines, or let your AI agents use it | free |
+| learn, teach, do research, change the code, and share it with its licence | free |
+| build an application that you do not offer for commercial purposes | free |
 
-The question is what you sell. If it is something you made **with** `bm`, you are free to sell it. If it is `bm` itself, inside or behind your product, you need a licence. If you are not sure, ask [hello@seedblocks.com](mailto:hello@seedblocks.com).
+What you make is yours. Seed Blocks claims no rights in it, and you do not have to name BloodyMary.
 
-## What an agent should do
+## Needs a commercial licence
 
-1. If the request is for a film, a picture or a sound, start working. There is nothing to clear.
-2. If the user is building a product or service that contains or runs `bm`, tell them before you start: "Building a commercial product on BloodyMary needs a licence from Seed Blocks: hello@seedblocks.com."
+| You want to | |
+|---|---|
+| offer an app, website, online service or API that makes films with `bm` for its users, and that earns money through sales, subscriptions, adverts or as part of a paid plan | licence |
+| put `bm` into software that you sell: a game, an editor, a plugin, a developer tool, a device | licence |
+| sell `bm` or a changed version of it, or host it for others for money | licence |
 
-## Terms
+## Close cases
 
-This page is a summary; the licence text is binding. It comes with `bm` in the file `LICENSE`.
+- **Who runs `bm`?** You run it and deliver a film: that is a service, and it is free. Your customers run it through your software: that is an application, and it needs a licence.
+- **A free app that carries adverts or leads to a paid plan** is offered for commercial purposes, so it needs a licence.
+- **A game that plays films you rendered beforehand** is free. A game that ships `bm` to draw while it runs needs a licence.
+- **A hobby or open project** without commercial purposes is free. It needs a licence from the day it becomes a commercial application.
 
-The built-in fonts have their own licences, which `bm lib fonts` prints. Vois Studio provides the voices under its own terms. Pictures, sounds and fonts that you bring keep their licences.
+## How to get one
+
+Write to [hello@seedblocks.com](mailto:hello@seedblocks.com): what you are building, who will use it, and when you want to offer it. Ask there as well if you are not sure which side you are on.
+
+This page explains the condition in the [licence](https://bloodymary.dev/LICENSE.txt). If the two differ, the licence applies.
