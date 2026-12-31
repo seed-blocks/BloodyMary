@@ -193,7 +193,7 @@ pub fn outline_loops(triangles: Vec<bm.model.Tri>) -> Vec<Vec<u32>> {
 
 priv fn mesh(
     mut n: Notes, scope: Scope, rn: RigNames, slot_bone: u32, at: str, image: Option<str>,
-    fill: Option<bm.model.Paint>, vertices: Vec<Vec<f64>>, uvs: Vec<Vec<f64>>, triangles: Vec<Vec<i64>>,
+    filled: bool, vertices: Vec<Vec<f64>>, uvs: Vec<Vec<f64>>, triangles: Vec<Vec<i64>>,
     weights: Vec<Vec<bm.spec.Weight>>, volume: bool,
 ) -> bm.model.Mesh {
     let img: i32 = -1
@@ -206,7 +206,7 @@ priv fn mesh(
         if uvs.len() != vertices.len() {
             n.err(.OutOfRange, "$at/uvs", "there are ${uvs.len()} uvs for ${vertices.len()} vertices")
         }
-    } else if fill is .None {
+    } else if !filled {
         n.err(.OutOfRange, at.clone(), "a mesh needs an asset or a fill")
     }
     let vs = points(mut n, vertices, at, "vertices")
@@ -259,7 +259,7 @@ priv fn mesh(
         first.push(influences.len().to_u32())
     }
     let outline = outline_loops(tris)
-    bm.model.Mesh { image: img, fill: fill.clone(), vertices: vs, uvs: tex, triangles: tris, first, influences, outline, volume }
+    bm.model.Mesh { image: img, vertices: vs, uvs: tex, triangles: tris, first, influences, outline, volume }
 }
 
 priv fn brush(mut n: Notes, b: bm.spec.Brush, at: str) -> bm.model.Brush {
@@ -306,7 +306,7 @@ priv fn local(mut n: Notes, x: f64, y: f64, rotation: f64, sx: f64, sy: f64, at:
 }
 
 priv fn attachment(
-    mut n: Notes, scope: Scope, rn: RigNames, slot: u32, slot_bone: u32, a: bm.spec.Attachment, at: str,
+    mut n: Notes, scope: Scope, rn: RigNames, mut meshes: Vec<bm.model.Mesh>, slot: u32, slot_bone: u32, a: bm.spec.Attachment, at: str,
 ) -> bm.model.Attachment {
     match a {
         .Capsule { width, color, cap } => bm.model.Attachment.Capsule {
@@ -362,12 +362,13 @@ priv fn attachment(
         }
         .Mesh { asset, fill, vertices, uvs, triangles, weights, skin } => {
             let paint = n.maybe_paint(fill, rn.palette, at, "fill")
-            bm.model.Attachment.Mesh(mesh(mut n, scope, rn, slot_bone, at, asset, paint, vertices, uvs, triangles, weights, skin is .Volume))
+            let made = mesh(mut n, scope, rn, slot_bone, at, asset, paint.is_some(), vertices, uvs, triangles, weights, skin is .Volume)
+            let image = made.image
+            meshes.push(move made)
+            bm.model.Attachment.Mesh { mesh: (meshes.len() - 1).to_u32(), image, fill: paint, kx: 1.0, ky: 1.0 }
         }
         // `take_pieces` fills it in when all meshes are there.
-        .Piece { .. } => bm.model.Attachment.Mesh(bm.model.Mesh {
-            image: -1, fill: .None, vertices: [], uvs: [], triangles: [], first: [0], influences: [], outline: [],
-        }),
+        .Piece { .. } => bm.model.Attachment.Mesh { mesh: 0, image: -1, fill: .None, kx: 1.0, ky: 1.0 },
         .Polygon { bones, fill, rule } => {
             let out: Vec<i32> = []
             for i in 0..bones.len() {
@@ -563,7 +564,7 @@ priv fn compile_rig(
     let persp = r.perspective ?? bm.spec.Perspective { strength: 0.0 }
     let rig = bm.model.Rig {
         id: r.id.clone(), bones: bones(mut n, r, mut rn, at), bone_names: [], slots: [], slot_names: [], names: [],
-        parts: [], skins: [], skin_names: [], default_skin: 0, skin_sets: [], expressions: [],
+        parts: [], meshes: [], skins: [], skin_names: [], default_skin: 0, skin_sets: [], expressions: [],
         expression_names: [], iks: [], ik_names: [], locks: [], connectors: [], springs: [], clips: [], palette,
         by_depth: r.sort is .Depth, strength: n.unit(persp.strength, at, "perspective/strength"),
         distance: bm.num.Len.check(n.range(persp.distance, 10.0, 100000.0, at, "perspective/distance")) ?? 600.0,
@@ -688,7 +689,7 @@ priv fn skins(mut n: Notes, r: bm.spec.Rig, scope: Scope, mut rn: RigNames, mut 
                     n.err(.DuplicateId, "$here/name", "slot \"$id\" already has \"${p.name}\" in this skin")
                 }
                 let bone = rig.slots[slot.to_u64()].bone
-                let shape = attachment(mut n, scope, rn, slot, bone, p.shape, "$here/shape")
+                let shape = attachment(mut n, scope, rn, mut rig.meshes, slot, bone, p.shape, "$here/shape")
                 table.insert(part_key(slot, name), rig.parts.len().to_u32())
                 rig.parts.push(bm.model.Part { slot, name, follow: p.follow_stretch, attachment: move shape, letters: letters_of(p.shape) })
             }
