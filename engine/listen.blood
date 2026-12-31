@@ -396,6 +396,25 @@ priv fn classes(k: bm.spec.SoundKind) -> Vec<Class> {
 
 /// Sounds against what is seen: each blow, explosion, footfall, bounce and landing against the sound that is
 /// meant for it.
+/// The ticks at which something visibly becomes another thing: it appears or goes, shows other art, or begins to morph.
+/// Faces change all the time, and mouths and eyes are part of them.
+priv fn changes_of(m: bm.model.Model) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for a in m.actors {
+        if a.hidden { continue }
+        let figure = !m.rigs[a.rig.to_u64()].iks.is_empty()
+        for c in a.channels {
+            if !(c.prop is .Visible | .Skins | .SlotName | .SlotMorph) || (figure && c.prop is .SlotName) { continue }
+            for i in 1..c.keys.len() {
+                if 0.0 + c.keys[i - 1].v != 0.0 + c.keys[i].v { out.push(a.tick_of(0.0 + c.keys[i].t)) }
+            }
+            // A first key changes what was there without one. Everything is visible until a key says otherwise.
+            if !c.keys.is_empty() && c.keys[0].t > 0.0 && !(c.prop is .Visible && c.keys[0].v > 0.5) { out.push(a.tick_of(0.0 + c.keys[0].t)) }
+        }
+    }
+    out
+}
+
 priv fn wet(m: bm.model.Model, tick: f64) -> bool {
     let (wet, dry) = (false, false)
     for e in m.effects { if bm.num.abs(e.start - tick) < 1.5 { if e.liquid.is_some() { wet = true } else { dry = true } } }
@@ -452,7 +471,9 @@ priv fn sync(
     let low = levels_of(band(heard, 30.0, 250.0))
     let high = levels_of(band(heard, 1500.0, 9000.0))
 
-    // Each sound goes to the nearest thing that it could belong to.
+    // Each sound goes to the nearest thing that it could belong to. One that comes with a change of its own, such as a
+    // morph or a thing that appears, has what it is for, and is not late for what happened before.
+    let turns = changes_of(m)
     let reach = 0.35 * SR
     let owner: Vec<Option<u64>> = []
     let answered = Vec.filled(causes.len(), false)
@@ -463,11 +484,12 @@ priv fn sync(
             let d = bm.num.abs(q.at.to_f64() - causes[c].tick / fps * SR)
             if d < reach && (near is .None || near is .Some((_, e)) && d < e) { near = .Some((c, d)) }
         }
-        if near is .Some((c, _)) { answered[c] = true; owner.push(.Some(c)) } else { owner.push(.None) }
+        let own = near is .Some((_, d)) && d > LATE / 1000.0 * SR && turns.any({ t => bm.num.abs(t / fps * SR - q.at.to_f64()) < 0.05 * SR })
+        if !own && near is .Some((c, _)) { answered[c] = true; owner.push(.Some(c)) } else { owner.push(.None) }
     }
     // A sound that is near nothing and a thing that has none, in reach of each other, belong together after all.
     for i in 0..written.len() {
-        if owner[i].is_some() { continue }
+        if owner[i].is_some() || turns.any({ t => bm.num.abs(t / fps * SR - written[i].at.to_f64()) < 0.05 * SR }) { continue }
         let near: Option<(u64, f64)> = .None
         for c in 0..causes.len() {
             if answered[c] || !written[i].of.contains(causes[c].class) { continue }
@@ -481,6 +503,14 @@ priv fn sync(
         if answered[c] || !(causes[c].class is .Thing) { continue }
         for o in 0..causes.len() {
             if causes[o].class is .Blow && (a.auto || answered[o]) && bm.num.abs(causes[o].tick - causes[c].tick) <= 0.1 * fps { answered[c] = true; break }
+        }
+    }
+    // What lands and bounces on within a moment makes one landing, and its sound rings over the small hops.
+    for c in 1..causes.len() {
+        if answered[c] || !(causes[c].class is .Thing) { continue }
+        for o in 0..causes.len() {
+            let gap = causes[c].tick - causes[o].tick
+            if answered[o] && causes[o].class is .Thing && causes[o].actor == causes[c].actor && gap > 0.0 && gap <= 0.3 * fps { answered[c] = true; break }
         }
     }
     let closest: Vec<f64> = Vec.filled(causes.len(), 1.0e12)
