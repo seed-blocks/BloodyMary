@@ -1,0 +1,570 @@
+/// The scene at a tick. A frame depends only on the model and the tick, so any frame can be made
+/// alone. Camera follow is the one thing with a memory, and `prepare` walks it once.
+namespace bm.eval
+
+pub struct RigData {
+    held: bm.pose.Held
+    /// Rest frames, for mesh skinning.
+    rest: Vec<bm.pose.Frame>
+    /// The box of each part in its own space. Empty for parts that follow bones instead.
+    boxes: Vec<bm.camera.Box>
+    /// Controllers with the ones nearest the root first.
+    iks: Vec<u32>
+}
+
+pub struct Prepared {
+    model: bm.model.Model
+    rigs: Vec<RigData>
+    paths: Vec<bm.path.Table>
+    follows: Vec<Vec<bm.camera.Step>>
+}
+
+@derive(Copy)
+pub struct Slot {
+    /// Index into the rig's parts, or -1 for nothing.
+    part: i32
+    /// The part came from a view, so its art already faces the viewer.
+    faced: bool
+    z: f64
+    opacity: f64
+    tint: u32
+    width: f64
+}
+
+@derive(Copy)
+pub struct Ik { x: f64, y: f64, rotation: f64, mix: f64, local: bool, placed: bool, turned: bool, error: f64 }
+
+pub struct Actor {
+    visible: bool
+    opacity: f64
+    tint: u32
+    z: f64
+    /// Actor space to canvas space, before the camera.
+    world: svg.Transform
+    /// The uniform part of `world`'s scale.
+    scale: f64
+    skins: u32
+    expression: i32
+    bones: Vec<bm.pose.Frame>
+    slots: Vec<Slot>
+    iks: Vec<Ik>
+    /// Slot indexes from back to front.
+    order: Vec<u32>
+    /// In canvas space, before the camera.
+    bounds: bm.camera.Box
+}
+
+pub struct Frame {
+    tick: f64
+    /// The camera with everything applied.
+    view: bm.camera.View
+    /// The camera before shakes, which is what parallax answers to.
+    calm: bm.camera.View
+    actors: Vec<Actor>
+}
+
+pub fn Frame.new() -> Frame {
+    let v = bm.camera.View { x: 0.0, y: 0.0, span: 1.0, angle: 0.0 }
+    Frame { tick: 0.0, view: v, calm: v, actors: [] }
+}
+
+// ---- prepare ----
+
+priv fn part_box(a: bm.model.Attachment) -> bm.camera.Box {
+    let out = bm.camera.Box.empty()
+    match a {
+        .Shape { tf, parts } => {
+            for p in parts {
+                let b = svg.path_bbox(p.path)
+                if !b.valid { continue }
+                let r = if p.stroke is .None { 0.0 } else { p.width / 2.0 }
+                for (x, y) in [
+                    (b.min_x - r, b.min_y - r), (b.max_x + r, b.min_y - r), (b.max_x + r, b.max_y + r),
+                    (b.min_x - r, b.max_y + r),
+                ] {
+                    let q = tf.apply(x, y)
+                    out = out.add(q.x, q.y, 0.0)
+                }
+            }
+        }
+        .Sprite { width, height, tf, .. } => {
+            let (w, h) = (width.to_f64(), height.to_f64())
+            for (x, y) in [(0.0f64, 0.0f64), (w, 0.0), (w, h), (0.0, h)] {
+                let q = tf.apply(x, y)
+                out = out.add(q.x, q.y, 0.0)
+            }
+        }
+        .Brush { strokes } => {
+            for s in strokes { for p in s.points { out = out.add(p.x, p.y, s.brush.size * (0.5 + s.brush.scatter)) } }
+        }
+        _ => {}
+    }
+    out
+}
+
+pub fn prepare(move m: bm.model.Model) -> Prepared {
+    let rigs: Vec<RigData> = []
+    for r in m.rigs {
+        let held = bm.pose.held(r)
+        let free = bm.pose.Held { lock: Vec.filled(r.bones.len(), -1), connector: Vec.filled(r.bones.len(), -1) }
+        let rest: Vec<bm.pose.Frame> = []
+        let values: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(b) for b in r.bones]
+        bm.pose.forward(r, free, values, svg.tf_identity(), mut rest)
+        let boxes: Vec<bm.camera.Box> = [part_box(p.attachment) for p in r.parts]
+        let iks: Vec<u32> = [i.to_u32() for i in 0..r.iks.len()]
+        iks.sort_by { a, b => r.iks[a.to_u64()].chain[0].cmp(r.iks[b.to_u64()].chain[0]) }
+        rigs.push(RigData { held, rest, boxes, iks })
+    }
+    let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
+    let p = Prepared { model: m, rigs, paths, follows: [] }
+    // Each follow sees the keyed camera and the actors, never the other follows.
+    let steps: Vec<Vec<bm.camera.Step>> = []
+    let scratch: Vec<Actor> = []
+    for f in p.model.camera.follows {
+        let n = bm.num.min(f.duration, p.model.duration.to_f64()).to_u64()
+        let subjects: Vec<bm.camera.Subject> = []
+        let views: Vec<bm.camera.View> = []
+        for i in 0..n {
+            let t = f.start + i.to_f64()
+            actors(p, t, mut scratch)
+            subjects.push(subject(f, scratch))
+            views.push(keyed_view(p.model, t))
+        }
+        steps.push(bm.camera.follow(f.p, subjects, views, p.model.width.to_f64(), p.model.height.to_f64()))
+    }
+    p.follows = steps
+    p
+}
+
+priv fn subject(f: bm.model.Follow, actors: Vec<Actor>) -> bm.camera.Subject {
+    let (x, y, total) = (0.0f64, 0.0f64, 0.0f64)
+    let all = bm.camera.Box.empty()
+    for t in f.targets {
+        let a = actors[t.actor.to_u64()]
+        if !a.visible || !a.bounds.valid || !(t.weight > 0.0) { continue }
+        x += t.weight * (a.bounds.x0 + a.bounds.x1) / 2.0
+        y += t.weight * (a.bounds.y0 + a.bounds.y1) / 2.0
+        total += t.weight
+        all = all.join(a.bounds)
+    }
+    if total == 0.0 { return bm.camera.Subject { valid: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    bm.camera.Subject { valid: true, x: x / total, y: y / total, w: all.x1 - all.x0, h: all.y1 - all.y0 }
+}
+
+priv fn keyed_view(m: bm.model.Model, t: f64) -> bm.camera.View {
+    let v = bm.camera.View { x: m.width.to_f64() / 2.0, y: m.height.to_f64() / 2.0, span: 1.0, angle: 0.0 }
+    for c in m.camera.channels {
+        let .Some(x) = bm.channel.sample(c, t) else { continue }
+        match c.prop {
+            .CameraX => { v.x = x }
+            .CameraY => { v.y = x }
+            .CameraSpan => { v.span = x }
+            .CameraAngle => { v.angle = x }
+            _ => {}
+        }
+    }
+    v
+}
+
+// ---- one actor ----
+
+/// The values of an actor's own channels, before anything is solved.
+priv struct State {
+    x: f64
+    y: f64
+    rotation: f64
+    scale: f64
+    flip_x: f64
+    flip_y: f64
+    opacity: f64
+    tint: f64
+    z: f64
+    visible: f64
+    skins: f64
+    expression: f64
+    path: f64
+    path_at: f64
+    orient: f64
+    bones: Vec<bm.pose.Bone>
+    names: Vec<f64>
+    slots: Vec<Slot>
+    iks: Vec<Ik>
+}
+
+priv fn put(mut x: f64, kind: bm.model.Kind, v: f64, w: f64) { x = bm.channel.blend(kind, x, v, w) }
+
+priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64) {
+    let i = target.to_u64()
+    let k = prop.kind()
+    match prop {
+        .X => put(mut s.x, k, v, w),
+        .Y => put(mut s.y, k, v, w),
+        .Rotation => put(mut s.rotation, k, v, w),
+        .Scale => put(mut s.scale, k, v, w),
+        .FlipX => put(mut s.flip_x, k, v, w),
+        .FlipY => put(mut s.flip_y, k, v, w),
+        .Opacity => put(mut s.opacity, k, v, w),
+        .Tint => put(mut s.tint, k, v, w),
+        .Z => put(mut s.z, k, v, w),
+        .Visible => put(mut s.visible, k, v, w),
+        .Skins => put(mut s.skins, k, v, w),
+        .Expression => put(mut s.expression, k, v, w),
+        .Path => put(mut s.path, k, v, w),
+        .PathAt => put(mut s.path_at, k, v, w),
+        .PathOrient => put(mut s.orient, k, v, w),
+        .BoneAngle => put(mut s.bones[i].angle, k, v, w),
+        .BoneLength => put(mut s.bones[i].length, k, v, w),
+        .BoneBend => put(mut s.bones[i].bend, k, v, w),
+        .BoneX => put(mut s.bones[i].x, k, v, w),
+        .BoneY => put(mut s.bones[i].y, k, v, w),
+        .BoneZ => put(mut s.bones[i].z, k, v, w),
+        .BoneYaw => put(mut s.bones[i].yaw, k, v, w),
+        .BonePitch => put(mut s.bones[i].pitch, k, v, w),
+        .SlotName => put(mut s.names[i], k, v, w),
+        .SlotZ => put(mut s.slots[i].z, k, v, w),
+        .SlotOpacity => put(mut s.slots[i].opacity, k, v, w),
+        .SlotWidth => put(mut s.slots[i].width, k, v, w),
+        .SlotTint => { s.slots[i].tint = bm.channel.blend(k, s.slots[i].tint.to_f64(), v, w).to_u32() }
+        // The first weight a target gets places it; after that weights blend.
+        .IkX => {
+            put(mut s.iks[i].x, k, v, if s.iks[i].placed { w } else { 1.0 })
+        }
+        .IkY => {
+            put(mut s.iks[i].y, k, v, if s.iks[i].placed { w } else { 1.0 })
+            s.iks[i].placed = true
+        }
+        .IkRotation => {
+            put(mut s.iks[i].rotation, k, v, if s.iks[i].turned { w } else { 1.0 })
+            s.iks[i].turned = true
+        }
+        .IkMix => put(mut s.iks[i].mix, k, v, w),
+        .IkSpace => { if w >= 0.5 { s.iks[i].local = v >= 0.5 } }
+        .CameraX | .CameraY | .CameraSpan | .CameraAngle => {}
+    }
+}
+
+/// The clip tick and the weight of a play entry at `t`, or `.None` when it does not run.
+pub fn play_at(p: bm.model.Play, duration: f64, t: f64) -> Option<(f64, f64)> {
+    let e = t - p.start
+    if e < 0.0 || t >= p.end { return .None }
+    let raw = e * p.speed
+    let left = p.end - t
+    let at = match p.mode {
+        .Loop => std.f64.rem_euclid(raw, duration),
+        .Hold => bm.num.clamp(raw, 0.0, duration - 1.0),
+        .Once => {
+            if raw >= duration || raw < 0.0 { return .None }
+            if p.speed > 0.0 { left = bm.num.min(left, (duration - raw) / p.speed) }
+            raw
+        }
+    }
+    let w = p.weight * bm.camera.fades(e, e + left, p.fade_in, p.fade_out)
+    .Some((at, w))
+}
+
+/// The attachment a slot shows: its own key, else the expression, else a view, else the default.
+pub fn choose(
+    keyed: u32, slot: bm.model.Slot, index: u32, expression: Option<view bm.model.Expression>, yaw: f64,
+) -> (u32, bool) {
+    if keyed != bm.model.NAME_AUTO { return (keyed, false) }
+    if expression is .Some(e) {
+        for s in e.slots { if s.slot == index { return (s.name, false) } }
+    }
+    if !slot.views.is_empty() {
+        let y = bm.num.wrap_pi(yaw)
+        for v in slot.views {
+            let inside = if v.lo <= v.hi { y >= v.lo && y < v.hi } else { y >= v.lo || y < v.hi }
+            if inside { return (v.name, true) }
+        }
+    }
+    (slot.name, false)
+}
+
+/// The part a name stands for: the actor's skins from last to first, then `default`.
+pub fn lookup(rig: bm.model.Rig, set: u32, slot: u32, name: u32) -> i32 {
+    if name == bm.model.NAME_NONE { return -1 }
+    let key = (slot.to_u64() << 32) | name.to_u64()
+    if set.to_u64() < rig.skin_sets.len() {
+        let list = rig.skin_sets[set.to_u64()]
+        let i = list.len()
+        while i > 0 {
+            i -= 1
+            if rig.skins[list[i].to_u64()].parts.lookup(key) is .Some(p) { return p.to_i32() }
+        }
+    }
+    if rig.skins[rig.default_skin.to_u64()].parts.lookup(key) is .Some(p) { return p.to_i32() }
+    -1
+}
+
+/// The transform that attached art starts from: a place on the parent, with the turn, mirror and
+/// scale the attachment inherits.
+priv fn socket(p: Prepared, a: bm.model.Attach, parents: Vec<Actor>) -> svg.Transform {
+    let owner = parents[a.actor.to_u64()]
+    let rig = p.model.rigs[p.model.actors[a.actor.to_u64()].rig.to_u64()]
+    let at = place_of(rig, owner, a.bone, a.slot, a.name)
+    let k = if a.scale { owner.scale } else { 1.0 }
+    if !a.rotation { return svg.Transform { a: k, b: 0.0, c: 0.0, d: k, e: at.e, f: at.f } }
+    let turn = std.f64.atan2(at.b, at.a)
+    let (s, c) = (std.f64.sin(turn) * k, std.f64.cos(turn) * k)
+    let m: f64 = if at.a * at.d - at.b * at.c < 0.0 { -1.0 } else { 1.0 }
+    svg.Transform { a: c, b: s, c: -s * m, d: c * m, e: at.e, f: at.f }
+}
+
+/// A bone tip, a point or the root of an actor, as a transform to canvas space.
+pub fn place_of(rig: bm.model.Rig, actor: Actor, bone: i32, slot: i32, name: u32) -> svg.Transform {
+    if slot >= 0 {
+        let part = lookup(rig, actor.skins, slot.to_u32(), name)
+        let f = actor.bones[rig.slots[slot.to_u64()].bone.to_u64()]
+        if part >= 0 {
+            if rig.parts[part.to_u64()].attachment is .Point { x, y, rotation } {
+                let turn: f64 = rotation
+                let local = svg.tf_mul(svg.tf_translate(x, y), svg.tf_rotate_deg(bm.num.deg(turn)))
+                return svg.tf_mul(actor.world, svg.tf_mul(f.plane(rig, false), local))
+            }
+        }
+        return svg.tf_mul(actor.world, f.plane(rig, false))
+    }
+    if bone >= 0 {
+        let f = actor.bones[bone.to_u64()]
+        let tip = bm.pose.project(rig, f.tip)
+        let h = f.end.heading()
+        let (s, c) = (std.f64.sin(h), std.f64.cos(h))
+        return svg.tf_mul(actor.world, svg.Transform { a: c, b: s, c: -s, d: c, e: tip.x, f: tip.y })
+    }
+    actor.world
+}
+
+priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch: bm.pose.Scratch) -> Actor {
+    let a = p.model.actors[index]
+    let rig = p.model.rigs[a.rig.to_u64()]
+    let data = p.rigs[a.rig.to_u64()]
+    let s = State {
+        x: 0.0, y: 0.0, rotation: 0.0, scale: 1.0, flip_x: 0.0, flip_y: 0.0, opacity: 1.0, tint: 4294967040.0,
+        z: 0.0, visible: 1.0, skins: a.skins.to_f64(), expression: -1.0, path: -1.0, path_at: 0.0, orient: 0.0,
+        bones: [bm.pose.Bone.rest(b) for b in rig.bones], names: Vec.filled(rig.slots.len(), 1.0),
+        slots: [Slot { part: -1, faced: false, z: q.z, opacity: q.opacity, tint: q.tint, width: 1.0 } for q in rig.slots],
+        iks: Vec.filled(rig.iks.len(), Ik {
+            x: 0.0, y: 0.0, rotation: 0.0, mix: 1.0, local: false, placed: false, turned: false, error: 0.0,
+        }),
+    }
+    for play in a.plays {
+        let clip = rig.clips[play.clip.to_u64()]
+        let .Some((at, w)) = play_at(play, clip.duration, t) else { continue }
+        for c in clip.channels {
+            if bm.channel.sample(c, at) is .Some(v) { s.set(c.prop, c.target, v, w) }
+        }
+    }
+    for c in a.channels {
+        if bm.channel.sample(c, t) is .Some(v) { s.set(c.prop, c.target, v, 1.0) }
+    }
+    let face = s.expression.to_i32()
+    if face >= 0 {
+        for e in rig.expressions[face.to_u64()].bones {
+            let b = e.bone.to_u64()
+            s.bones[b].x += e.x
+            s.bones[b].y += e.y
+            s.bones[b].z += e.z
+            s.bones[b].length += e.length
+            s.bones[b].angle += e.angle
+            s.bones[b].bend += e.bend
+            s.bones[b].yaw += e.yaw
+            s.bones[b].pitch += e.pitch
+        }
+    }
+    if s.path >= 0.0 {
+        let at = p.paths[s.path.to_u64()].sample(s.path_at)
+        s.x = at.x
+        s.y = at.y
+        if s.orient >= 0.5 { s.rotation += at.angle }
+    }
+
+    let (sin, cos) = (std.f64.sin(s.rotation) * s.scale, std.f64.cos(s.rotation) * s.scale)
+    let mx: f64 = if s.flip_x >= 0.5 { -1.0 } else { 1.0 }
+    let my: f64 = if s.flip_y >= 0.5 { -1.0 } else { 1.0 }
+    let own = svg.Transform { a: cos * mx, b: sin * mx, c: -sin * my, d: cos * my, e: s.x, f: s.y }
+    let world = own
+    let scale = s.scale
+    if a.attach is .Some(j) {
+        world = svg.tf_mul(socket(p, j, done), own)
+        if j.scale { scale *= done[j.actor.to_u64()].scale }
+    }
+
+    let frames: Vec<bm.pose.Frame> = Vec.with_capacity(rig.bones.len())
+    bm.pose.forward(rig, data.held, s.bones, world, mut frames)
+    let back = world.invert()
+    for k in data.iks {
+        let i = k.to_u64()
+        let g = s.iks[i]
+        if !g.placed || !(g.mix > 0.0) { continue }
+        let (x, y, turn) = (g.x, g.y, g.rotation)
+        if !g.local {
+            let .Some(inv) = back else { continue }
+            let q = inv.apply(x, y)
+            x = q.x
+            y = q.y
+            turn = bm.pose.heading_in(world, turn)
+        }
+        let goal = bm.pose.Goal { x, y, mix: g.mix, rotation: if g.turned { .Some(turn) } else { .None } }
+        s.iks[i].error = scale *
+            bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
+    }
+    bm.pose.connect(rig, data.held, s.bones, world, mut frames)
+
+    let skins = s.skins.to_u32()
+    for i in 0..rig.slots.len() {
+        let expression: Option<view bm.model.Expression> = if face >= 0 {
+            rig.expressions.get_view(face.to_u64())
+        } else { .None }
+        let yaw = s.bones[rig.slots[i].bone.to_u64()].yaw
+        let (name, faced) = choose(s.names[i].to_u32(), rig.slots[i], i.to_u32(), expression, yaw)
+        s.slots[i].part = lookup(rig, skins, i.to_u32(), name)
+        s.slots[i].faced = faced
+    }
+    let order: Vec<u32> = [i.to_u32() for i in 0..rig.slots.len()]
+    let slots = s.slots
+    order.sort_by { x, y => before(rig, slots, frames, x.to_u64(), y.to_u64()) }
+    let out = Actor {
+        visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, scale, skins,
+        expression: face, bones: frames, slots, iks: s.iks, order, bounds: bm.camera.Box.empty(),
+    }
+    out.bounds = bounds(rig, data, out)
+    out
+}
+
+priv fn order_of(a: f64, b: f64) -> Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, a: u64, b: u64) -> Ordering {
+    let by_z = order_of(slots[a].z, slots[b].z)
+    if !(by_z is .Equal) { return by_z }
+    if rig.by_depth {
+        let f = frames[rig.slots[a].bone.to_u64()]
+        let g = frames[rig.slots[b].bone.to_u64()]
+        let far = order_of(f.start.z + f.tip.z, g.start.z + g.tip.z)
+        if !(far is .Equal) { return far }
+    }
+    a.cmp(b)
+}
+
+/// The box around everything the actor shows, in canvas space before the camera.
+priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor) -> bm.camera.Box {
+    let out = bm.camera.Box.empty()
+    for i in 0..rig.slots.len() {
+        if a.slots[i].part < 0 { continue }
+        let n = a.slots[i].part.to_u64()
+        let f = a.bones[rig.slots[i].bone.to_u64()]
+        let r: f64 = 0.0
+        match rig.parts[n].attachment {
+            .Clip { .. } | .Point { .. } => continue,
+            .Shape { .. } | .Sprite { .. } | .Brush { .. } => {
+                let b = data.boxes[n]
+                if !b.valid { continue }
+                let tf = svg.tf_mul(a.world, part_plane(rig, f, i, n, a.slots[i].faced))
+                for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
+                    let q = tf.apply(x, y)
+                    out = out.add(q.x, q.y, 0.0)
+                }
+                continue
+            }
+            .Capsule { width, .. } | .Disc { width, .. } => { r = width * a.slots[i].width / 2.0 * a.scale }
+            .Mesh { mesh } => {
+                for v in 0..mesh.vertices.len() {
+                    let q = mesh_point(rig, data, a, mesh, v)
+                    out = out.add(q.x, q.y, 0.0)
+                }
+                continue
+            }
+            .Polygon { bones, .. } => {
+                for b in bones {
+                    let q = corner(rig, a, b)
+                    out = out.add(q.x, q.y, 0.0)
+                }
+                continue
+            }
+            .Span { .. } => {}
+        }
+        for v in [f.start, f.tip] {
+            let q = bm.pose.project(rig, v)
+            let c = a.world.apply(q.x, q.y)
+            out = out.add(c.x, c.y, r)
+        }
+    }
+    out
+}
+
+/// The drawing plane of part `n` on slot `i`, stretched with its bone when it follows.
+pub fn part_plane(rig: bm.model.Rig, f: bm.pose.Frame, i: u64, n: u64, faced: bool) -> svg.Transform {
+    let tf = f.plane(rig, faced)
+    if !rig.parts[n].follow { return tf }
+    let k = bm.num.div_or(f.length, rig.bones[rig.slots[i].bone.to_u64()].length, 1.0)
+    svg.Transform { a: tf.a * k, b: tf.b * k, ..tf }
+}
+
+/// The canvas position of a bone tip, or of the actor root for -1.
+pub fn corner(rig: bm.model.Rig, a: Actor, bone: i32) -> bm.num.Vec2 {
+    if bone < 0 { return bm.num.vec2(a.world.e, a.world.f) }
+    let q = bm.pose.project(rig, a.bones[bone.to_u64()].tip)
+    let c = a.world.apply(q.x, q.y)
+    bm.num.vec2(c.x, c.y)
+}
+
+/// Vertex `v` of a mesh, blended over its bones, in canvas space.
+pub fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64) -> bm.num.Vec2 {
+    let sum = bm.pose.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    for k in mesh.first[v].to_u64()..mesh.first[v + 1].to_u64() {
+        let w = mesh.influences[k]
+        let b = w.bone.to_u64()
+        let q = bm.pose.skin(data.rest[b], a.bones[b], mesh.vertices[v])
+        sum = bm.pose.Vec3 { x: sum.x + q.x * w.weight, y: sum.y + q.y * w.weight, z: sum.z + q.z * w.weight }
+    }
+    let q = bm.pose.project(rig, sum)
+    let c = a.world.apply(q.x, q.y)
+    bm.num.vec2(c.x, c.y)
+}
+
+// ---- the frame ----
+
+/// Every actor at `t`, by index, before the camera.
+pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
+    let scratch = bm.pose.Scratch.new()
+    if out.len() != p.model.actors.len() {
+        out.clear()
+        for _ in p.model.actors { out.push(blank()) }
+    }
+    for i in p.model.order {
+        let a = evaluate(p, i.to_u64(), t, out, mut scratch)
+        out[i.to_u64()] = move a
+    }
+}
+
+priv fn blank() -> Actor {
+    Actor {
+        visible: false, opacity: 0.0, tint: 0, z: 0.0, world: svg.tf_identity(), scale: 1.0, skins: 0, expression: -1,
+        bones: [], slots: [], iks: [], order: [], bounds: bm.camera.Box.empty(),
+    }
+}
+
+/// The scene at `t`. Reuses what `out` holds.
+pub fn frame(p: Prepared, t: f64, mut out: Frame) {
+    out.tick = t
+    actors(p, t, mut out.actors)
+    out.calm = bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
+    out.view = bm.camera.shake(out.calm, p.model.camera.motions, p.model.fps.to_f64(), t)
+}
+
+/// Canvas space to screen space for a layer, with its parallax.
+pub fn layer_transform(p: Prepared, f: Frame, layer: u32) -> svg.Transform {
+    let (w, h) = (p.model.width.to_f64(), p.model.height.to_f64())
+    let l = p.model.layers[layer.to_u64()]
+    let dx = bm.camera.parallax(l.parallax_x, f.calm.x, w / 2.0)
+    let dy = bm.camera.parallax(l.parallax_y, f.calm.y, h / 2.0)
+    svg.tf_mul(f.view.transform(w, h), svg.tf_translate(dx, dy))
+}
+
+/// The layer whose parallax an actor has: that of the first actor in its chain of attachments.
+pub fn root_layer(m: bm.model.Model, actor: u32) -> u32 {
+    let i = actor.to_u64()
+    while m.actors[i].attach is .Some(a) { i = a.actor.to_u64() }
+    m.actors[i].layer
+}

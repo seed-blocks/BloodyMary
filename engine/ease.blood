@@ -1,0 +1,101 @@
+/// Easing curves (`docs/spec/timeline.md` 2.1 to 2.4).
+namespace bm.ease
+
+priv fn cubic(u: f64, a: f64, b: f64) -> f64 {
+    let v = 1.0 - u
+    3.0 * v * v * u * a + 3.0 * v * u * u * b + u * u * u
+}
+
+pub fn bezier(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
+    if !(t > 0.0) { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let u = t
+    for _ in 0..40 {
+        let x = cubic(u, x1, x2)
+        if bm.num.abs(x - t) < 0.0000000001 { break }
+        if x < t { lo = u } else { hi = u }
+        u = (lo + hi) / 2.0
+    }
+    cubic(u, y1, y2)
+}
+
+/// Progress from 0 to 1 at `t`. `auto` and `pivot` need neighbours, so here they are their plain shape.
+pub fn progress(e: bm.spec.Ease, curve: bm.model.Curve, t: f64) -> f64 {
+    let x = bm.num.unit(t)
+    match e {
+        .Linear | .Pivot => x,
+        .Hold => if x >= 1.0 { 1.0 } else { 0.0 },
+        .In => bezier(0.42, 0.0, 1.0, 1.0, x),
+        .Out => bezier(0.0, 0.0, 0.58, 1.0, x),
+        .InOut => bezier(0.42, 0.0, 0.58, 1.0, x),
+        .Auto => bm.num.smooth(x),
+        .Bezier => bezier(curve.x1, curve.y1, curve.x2, curve.y2, x),
+    }
+}
+
+/// A key next to the interval: its value and its distance in ticks.
+@derive(Copy)
+pub struct Near { v: f64, ticks: f64 }
+
+priv fn same_sign(a: f64, b: f64) -> bool { (a > 0.0 && b > 0.0) || (a < 0.0 && b < 0.0) }
+
+/// The slope at a key between two rises, or 0 where the direction changes.
+priv fn tangent(h: f64, s: f64, n: Option<Near>, rise: f64) -> f64 {
+    let .Some(k) = n else { return 0.0 }
+    let d = bm.num.div_or(rise, k.ticks, 0.0)
+    if !same_sign(d, s) { return 0.0 }
+    let w1 = 2.0 * h + k.ticks
+    let w2 = h + 2.0 * k.ticks
+    (w1 + w2) / (w1 / d + w2 / s)
+}
+
+/// The monotone curve from `a` to `b` over `h` ticks. A neighbour is given only when it is `auto` too.
+pub fn auto(a: f64, b: f64, h: f64, t: f64, before: Option<Near>, after: Option<Near>) -> f64 {
+    if !(t > 0.0) || h <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    if a == b { return a }
+    let s = (b - a) / h
+    let m0 = tangent(h, s, before, if before is .Some(k) { a - k.v } else { 0.0 })
+    let m1 = tangent(h, s, after, if after is .Some(k) { k.v - b } else { 0.0 })
+    let t2 = t * t
+    let t3 = t2 * t
+    let v = a + (b - a) * (3.0 * t2 - 2.0 * t3) + h * ((t3 - 2.0 * t2 + t) * m0 + (t3 - t2) * m1)
+    bm.num.clamp(v, bm.num.min(a, b), bm.num.max(a, b))
+}
+
+priv fn inner(hl: f64, dl: f64, hr: f64, dr: f64) -> f64 {
+    if !same_sign(dl, dr) { return 0.0 }
+    let w = (2.0 * hl + hr) / (3.0 * (hl + hr))
+    dl * dr / (w * dl + (1.0 - w) * dr)
+}
+
+priv fn outer(h: f64, d: f64, hn: f64, dn: f64) -> f64 {
+    let m = ((2.0 * h + hn) * d - h * dn) / (h + hn)
+    if !same_sign(m, d) { return 0.0 }
+    if !same_sign(d, dn) && bm.num.abs(m) > 3.0 * bm.num.abs(d) { return 3.0 * d }
+    m
+}
+
+/// Pivot's own tween: a cubic through the neighbouring keys, linear without any.
+pub fn pivot(a: f64, b: f64, h: f64, t: f64, before: Option<Near>, after: Option<Near>) -> f64 {
+    if !(t > 0.0) || h <= 0.0 { return a }
+    if t >= 1.0 { return b }
+    let d = (b - a) / h
+    let (m0, m1) = match (before, after) {
+        (.Some(p), .Some(f)) => (inner(p.ticks, (a - p.v) / p.ticks, h, d), inner(h, d, f.ticks, (f.v - b) / f.ticks)),
+        (.Some(p), .None) => {
+            let dp = (a - p.v) / p.ticks
+            (inner(p.ticks, dp, h, d), outer(h, d, p.ticks, dp))
+        }
+        (.None, .Some(f)) => {
+            let df = (f.v - b) / f.ticks
+            (outer(h, d, f.ticks, df), inner(h, d, f.ticks, df))
+        }
+        (.None, .None) => return a + (b - a) * t,
+    }
+    let t2 = t * t
+    let t3 = t2 * t
+    a + (b - a) * (3.0 * t2 - 2.0 * t3) + h * ((t3 - 2.0 * t2 + t) * m0 + (t3 - t2) * m1)
+}

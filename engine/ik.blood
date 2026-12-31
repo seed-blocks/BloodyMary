@@ -1,0 +1,130 @@
+/// The point solver: joints, bone lengths and a target in, joints out. Lengths always hold.
+namespace bm.ik
+
+const EPS: f64 = 0.0000000001
+const TOLERANCE: f64 = 0.00001
+const PASSES: u32 = 32
+
+/// Which way a chain bulges off the line from base to target.
+@derive(Copy, std.Eq, std.Show)
+pub enum Side { Auto, Left, Right }
+
+pub fn Side.of(bend: i32) -> Side { if bend < 0 { .Left } else if bend > 0 { .Right } else { .Auto } }
+
+@derive(Copy)
+pub struct Solved {
+    /// Distance left between the end of the chain and the target.
+    error: f64
+    passes: u32
+}
+
+priv fn cross(ax: f64, ay: f64, bx: f64, by: f64) -> f64 { ax * by - ay * bx }
+
+/// The sum of the signed distances of the inner joints from the line through the base along `u`.
+priv fn bulge(points: [bm.num.Vec2], ux: f64, uy: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 1..points.len() - 1 {
+        sum += cross(ux, uy, points[i].x - points[0].x, points[i].y - points[0].y)
+    }
+    sum
+}
+
+/// Moves `to` onto the circle of radius `len` around `from`; along `u` when they coincide.
+priv fn reach(anchor: bm.num.Vec2, p: bm.num.Vec2, len: f64, ux: f64, uy: f64) -> bm.num.Vec2 {
+    let d = anchor.dist(p)
+    if d < EPS { return bm.num.vec2(anchor.x + ux * len, anchor.y + uy * len) }
+    bm.num.vec2(anchor.x + (p.x - anchor.x) * len / d, anchor.y + (p.y - anchor.y) * len / d)
+}
+
+/// Solves a chain of `lengths.len()` bones with one more joint in `points`. `out` gets the new joints.
+pub fn solve(
+    points: [bm.num.Vec2], lengths: [f64], target: bm.num.Vec2, side: Side, mut out: Vec<bm.num.Vec2>,
+) -> Solved
+    requires points.len() == lengths.len() + 1
+{
+    out.clear()
+    for p in points { out.push(p) }
+    let n = lengths.len()
+    let base = points[0]
+    let total: f64 = 0.0
+    for l in lengths { total += l }
+    let far = base.dist(target)
+    if n == 0 || total < EPS { return Solved { error: far, passes: 0 } }
+
+    // The line the chain is measured against: to the target, or along the old chord.
+    let fold = if side is .Auto { bm.num.max(EPS, 0.000001 * total) } else { EPS }
+    let folded = far <= fold
+    let aim = if folded { points[n] } else { target }
+    let run = base.dist(aim)
+    let ux: f64 = 1.0
+    let uy: f64 = 0.0
+    if run > EPS {
+        ux = (aim.x - base.x) / run
+        uy = (aim.y - base.y) / run
+    }
+    let turned = bulge(points, ux, uy)
+    let sign: f64 = match side {
+        .Left => -1.0,
+        .Right => 1.0,
+        .Auto => if turned < -0.0000001 * total { -1.0 } else { 1.0 },
+    }
+
+    if far >= total - EPS || n == 1 {
+        let at: f64 = 0.0
+        for i in 0..n {
+            at += lengths[i]
+            out[i + 1] = bm.num.vec2(base.x + ux * at, base.y + uy * at)
+        }
+        return Solved { error: out[n].dist(target), passes: 0 }
+    }
+    if n == 2 && lengths[0] > EPS && lengths[1] > EPS {
+        let a = lengths[0]
+        let b = lengths[1]
+        if folded && bm.num.abs(a - b) <= fold {
+            // Fully folded: every knee angle fits, so the knee keeps its direction.
+            out[1] = reach(base, points[1], a, ux, uy)
+            out[2] = base
+            return Solved { error: base.dist(target), passes: 0 }
+        }
+        let d = bm.num.max(bm.num.abs(a - b), bm.num.min(a + b, far))
+        let along = (a * a - b * b + d * d) / (2.0 * d)
+        let h = bm.num.sqrt0(a * a - along * along) * sign
+        out[1] = bm.num.vec2(base.x + ux * along - uy * h, base.y + uy * along + ux * h)
+        out[2] = bm.num.vec2(base.x + ux * d, base.y + uy * d)
+        return Solved { error: out[2].dist(target), passes: 0 }
+    }
+
+    let widest: f64 = 0.0
+    for p in points { widest = bm.num.max(widest, bm.num.abs(cross(ux, uy, p.x - base.x, p.y - base.y))) }
+    let changed = false
+    if widest <= 0.0000001 * total {
+        // A straight chain has no side to bend to, so give it one.
+        for i in 1..=n {
+            let o = std.f64.sin(bm.num.PI * i.to_f64() / n.to_f64()) * 0.05 * total * sign
+            out[i] = bm.num.vec2(points[i].x - uy * o, points[i].y + ux * o)
+        }
+        changed = true
+    } else if !(side is .Auto) && turned * sign < 0.0 {
+        for i in 1..=n {
+            let x = points[i].x - base.x
+            let y = points[i].y - base.y
+            let k = 2.0 * (x * ux + y * uy)
+            out[i] = bm.num.vec2(base.x + k * ux - x, base.y + k * uy - y)
+        }
+        changed = true
+    }
+    if !changed && out[n].dist(target) <= TOLERANCE { return Solved { error: out[n].dist(target), passes: 0 } }
+    let passes: u32 = 0
+    while passes < PASSES {
+        passes += 1
+        out[n] = target
+        for k in 0..n {
+            let i = n - 1 - k
+            out[i] = reach(out[i + 1], out[i], lengths[i], ux, uy)
+        }
+        out[0] = base
+        for i in 0..n { out[i + 1] = reach(out[i], out[i + 1], lengths[i], ux, uy) }
+        if out[n].dist(target) <= TOLERANCE { break }
+    }
+    Solved { error: out[n].dist(target), passes }
+}

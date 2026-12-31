@@ -1,0 +1,304 @@
+/// The skeleton: bone values in, bone frames out, in the actor's own space.
+/// Flat rigs are the case where every matrix is a turn about z.
+namespace bm.pose
+
+@derive(Copy)
+pub struct Vec3 { x: f64, y: f64, z: f64 }
+
+/// A rotation, by its columns.
+@derive(Copy)
+pub struct Mat3 { x: Vec3, y: Vec3, z: Vec3 }
+
+pub fn Mat3.identity() -> Mat3 {
+    Mat3 {
+        x: Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y: Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z: Vec3 { x: 0.0, y: 0.0, z: 1.0 },
+    }
+}
+
+pub fn Mat3.apply(m: Mat3, x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3 {
+        x: m.x.x * x + m.y.x * y + m.z.x * z,
+        y: m.x.y * x + m.y.y * y + m.z.y * z,
+        z: m.x.z * x + m.y.z * y + m.z.z * z,
+    }
+}
+
+/// `m` after a turn about its own z axis.
+pub fn Mat3.turn(m: Mat3, a: f64) -> Mat3 {
+    if a == 0.0 { return m }
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Mat3 { x: m.apply(c, s, 0.0), y: m.apply(-s, c, 0.0), z: m.z }
+}
+
+priv fn Mat3.yaw(m: Mat3, a: f64) -> Mat3 {
+    if a == 0.0 { return m }
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Mat3 { x: m.apply(c, 0.0, -s), y: m.y, z: m.apply(s, 0.0, c) }
+}
+
+priv fn Mat3.pitch(m: Mat3, a: f64) -> Mat3 {
+    if a == 0.0 { return m }
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    Mat3 { x: m.x, y: m.apply(0.0, c, s), z: m.apply(0.0, -s, c) }
+}
+
+/// The direction of the x axis on the drawing plane.
+pub fn Mat3.heading(m: Mat3) -> f64 { std.f64.atan2(m.x.y, m.x.x) }
+
+/// The keyed values of one bone, in radians and pixels.
+@derive(Copy)
+pub struct Bone { x: f64, y: f64, z: f64, length: f64, angle: f64, bend: f64, yaw: f64, pitch: f64 }
+
+pub fn Bone.rest(r: bm.model.BoneRest) -> Bone {
+    Bone { x: r.x, y: r.y, z: r.z, length: r.length, angle: r.angle, bend: r.bend, yaw: r.yaw, pitch: r.pitch }
+}
+
+@derive(Copy)
+pub struct Frame {
+    start: Vec3
+    tip: Vec3
+    /// Orientation at the start, before yaw and pitch, and at the tip.
+    flat: Mat3
+    m: Mat3
+    end: Mat3
+    length: f64
+    bend: f64
+}
+
+/// Where a bone's arc ends in its own plane. `length` is the arc length.
+pub fn arc(length: f64, bend: f64) -> bm.num.Vec2 {
+    if bm.num.abs(bend) < 0.0000001 { return bm.num.vec2(length, 0.0) }
+    let r = length / bend
+    bm.num.vec2(r * std.f64.sin(bend), r * (1.0 - std.f64.cos(bend)))
+}
+
+pub fn clamp_angle(r: bm.model.BoneRest, a: f64) -> f64 {
+    let (lo, hi) = (r.min_angle, r.max_angle)
+    if hi - lo >= bm.num.TAU { return bm.num.clamp(a, lo, hi) }
+    // The turn of `a` closest to the range, so 350 degrees reads as -10.
+    let mid = (lo + hi) / 2.0
+    bm.num.clamp(mid + bm.num.wrap_pi(a - mid), lo, hi)
+}
+
+/// What each bone of a rig is held to, by bone. Built once per rig.
+pub struct Held { lock: Vec<i32>, connector: Vec<i32> }
+
+pub fn held(rig: bm.model.Rig) -> Held {
+    let out = Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1) }
+    for i in 0..rig.locks.len() { out.lock[rig.locks[i].bone.to_u64()] = i.to_i32() }
+    for i in 0..rig.connectors.len() { out.connector[rig.connectors[i].bone.to_u64()] = i.to_i32() }
+    out
+}
+
+/// A heading of the canvas as a heading in the actor's space.
+pub fn heading_in(actor: svg.Transform, a: f64) -> f64 {
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    // The inverse of the linear part, times the determinant. Its sign matters, its size does not.
+    let k: f64 = if actor.a * actor.d - actor.b * actor.c < 0.0 { -1.0 } else { 1.0 }
+    std.f64.atan2(k * (actor.a * s - actor.b * c), k * (actor.d * c - actor.c * s))
+}
+
+/// Places bone `i` from its values and its parent's frame.
+pub fn place(rig: bm.model.Rig, held: Held, values: Vec<Bone>, actor: svg.Transform, i: u64, frames: Vec<Frame>) -> Frame {
+    let rest = rig.bones[i]
+    let v = values[i]
+    let tip = Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    let base = Mat3.identity()
+    if rest.parent >= 0 {
+        let p = frames[rest.parent.to_u64()]
+        tip = p.tip
+        base = p.end
+    }
+    let o = base.apply(v.x, v.y, v.z)
+    let start = Vec3 { x: tip.x + o.x, y: tip.y + o.y, z: tip.z + o.z }
+    if !rest.inherit { base = Mat3.identity() }
+    let angle = clamp_angle(rest, v.angle)
+    if held.lock[i] >= 0 {
+        let l = rig.locks[held.lock[i].to_u64()]
+        let set: f64 = l.angle
+        let want = if l.world { heading_in(actor, set) } else { set }
+        angle = want - base.heading()
+    }
+    let length = bm.num.clamp(v.length, rest.min_length, rest.max_length)
+    let flat = base.turn(angle)
+    let m = flat.yaw(v.yaw).pitch(v.pitch)
+    let a = arc(length, v.bend)
+    let t = m.apply(a.x, a.y, 0.0)
+    Frame {
+        start, tip: Vec3 { x: start.x + t.x, y: start.y + t.y, z: start.z + t.z }, flat, m, end: m.turn(v.bend),
+        length, bend: v.bend,
+    }
+}
+
+pub fn forward(rig: bm.model.Rig, held: Held, values: Vec<Bone>, actor: svg.Transform, mut out: Vec<Frame>) {
+    out.clear()
+    for i in 0..rig.bones.len() {
+        let f = place(rig, held, values, actor, i, out)
+        out.push(f)
+    }
+}
+
+/// Spans every connector between its two tips, in list order, and moves what hangs from it.
+pub fn connect(rig: bm.model.Rig, held: Held, values: Vec<Bone>, actor: svg.Transform, mut frames: Vec<Frame>) {
+    for c in rig.connectors {
+        let i = c.bone.to_u64()
+        let a = frames[c.from_bone.to_u64()].tip
+        let b = frames[c.to_bone.to_u64()].tip
+        let (dx, dy, dz) = (b.x - a.x, b.y - a.y, b.z - a.z)
+        let flat = Mat3.identity().turn(std.f64.atan2(dy, dx))
+        let m = flat.yaw(-std.f64.atan2(dz, bm.num.hypot(dx, dy)))
+        frames[i] = Frame {
+            start: a, tip: b, flat, m, end: m, length: bm.num.sqrt0(dx * dx + dy * dy + dz * dz), bend: 0.0,
+        }
+        for k in i + 1..rig.bones.len() {
+            if held.connector[k] < 0 {
+                let f = place(rig, held, values, actor, k, frames)
+                frames[k] = f
+            }
+        }
+    }
+}
+
+/// A controller's keyed target, in actor space.
+@derive(Copy)
+pub struct Goal {
+    x: f64
+    y: f64
+    mix: f64
+    /// The heading for the foot bone, when it has one.
+    rotation: Option<f64>
+}
+
+pub struct Scratch { points: Vec<bm.num.Vec2>, lengths: Vec<f64>, lean: Vec<f64>, out: Vec<bm.num.Vec2> }
+
+pub fn Scratch.new() -> Scratch { Scratch { points: [], lengths: [], lean: [], out: [] } }
+
+/// Bends one chain toward its goal, then places every bone from its base on.
+/// Limits and lengths win over the goal. The answer is the distance that is left.
+pub fn reach(
+    rig: bm.model.Rig, held: Held, k: bm.model.Ik, goal: Goal, actor: svg.Transform, mut values: Vec<Bone>,
+    mut frames: Vec<Frame>, mut s: Scratch,
+) -> f64 {
+    let n = k.chain.len()
+    let base = k.chain[0].to_u64()
+    let want = bm.num.vec2(goal.x, goal.y)
+    let root = bm.num.vec2(frames[base].start.x, frames[base].start.y)
+    if k.stretch {
+        let sum: f64 = 0.0
+        for i in 0..n { sum += link(rig, values, k, frames, i).0 }
+        let f = bm.num.max(1.0, bm.num.div_or(root.dist(want), sum, 1.0))
+        for c in k.chain {
+            let i = c.to_u64()
+            let full = bm.num.clamp(values[i].length, rig.bones[i].min_length, rig.bones[i].max_length)
+            values[i].length = bm.num.lerp(full, bm.num.min(full * f, bm.num.max(full, rig.bones[i].max_length)), goal.mix)
+        }
+    }
+    s.points.clear()
+    s.lengths.clear()
+    s.lean.clear()
+    // The chain's joints with the new lengths, laid out from the present headings.
+    s.points.push(root)
+    let at = root
+    for i in 0..n {
+        let (len, lean) = link(rig, values, k, frames, i)
+        let h = frames[k.chain[i].to_u64()].m.heading() + lean
+        at = bm.num.vec2(at.x + len * std.f64.cos(h), at.y + len * std.f64.sin(h))
+        s.points.push(at)
+        s.lengths.push(len)
+        s.lean.push(lean)
+    }
+    let _ = bm.ik.solve(s.points, s.lengths, want, bm.ik.Side.of(k.side), mut s.out)
+    // The heading the next bone's angle counts from.
+    let from = parent_heading(rig, frames, base)
+    for i in 0..n {
+        let b = k.chain[i].to_u64()
+        let a = s.out[i]
+        let c = s.out[i + 1]
+        let old = clamp_angle(rig.bones[b], values[b].angle)
+        let turn = old
+        if a.dist(c) > 0.000000001 {
+            if !rig.bones[b].inherit { from = 0.0 }
+            let heading = std.f64.atan2(c.y - a.y, c.x - a.x) - s.lean[i]
+            turn = heading - from
+            from = heading + values[b].bend
+        } else {
+            from = from + old + values[b].bend
+        }
+        values[b].angle = clamp_angle(rig.bones[b], old + bm.num.shortest(old, turn) * goal.mix)
+    }
+    for i in base..rig.bones.len() {
+        let f = place(rig, held, values, actor, i, frames)
+        frames[i] = f
+    }
+    if k.foot >= 0 && goal.rotation is .Some(r) {
+        let f = k.foot.to_u64()
+        let old = clamp_angle(rig.bones[f], values[f].angle)
+        let turn = r - parent_heading(rig, frames, f)
+        values[f].angle = clamp_angle(rig.bones[f], old + bm.num.shortest(old, turn) * goal.mix)
+        for i in f..rig.bones.len() {
+            let g = place(rig, held, values, actor, i, frames)
+            frames[i] = g
+        }
+    }
+    let tip = frames[k.chain[n - 1].to_u64()].tip
+    bm.num.vec2(tip.x, tip.y).dist(want)
+}
+
+priv fn parent_heading(rig: bm.model.Rig, frames: Vec<Frame>, i: u64) -> f64 {
+    if rig.bones[i].parent < 0 || !rig.bones[i].inherit { return 0.0 }
+    frames[rig.bones[i].parent.to_u64()].end.heading()
+}
+
+/// The length and lean of the rigid line from bone `i`'s start to the next bone's start, or to
+/// the tip for the last bone. The lean counts from the bone's own heading.
+priv fn link(rig: bm.model.Rig, values: Vec<Bone>, k: bm.model.Ik, frames: Vec<Frame>, i: u64) -> (f64, f64) {
+    let b = k.chain[i].to_u64()
+    let v = values[b]
+    let a = arc(bm.num.clamp(v.length, rig.bones[b].min_length, rig.bones[b].max_length), v.bend)
+    let x = a.x
+    let y = a.y
+    if i + 1 < k.chain.len() {
+        let o = values[k.chain[i + 1].to_u64()]
+        let (s, c) = (std.f64.sin(v.bend), std.f64.cos(v.bend))
+        x += c * o.x - s * o.y
+        y += s * o.x + c * o.y
+    }
+    // A bone that leaves the plane is as long as its shadow.
+    let m = frames[b].m
+    let sx = m.x.x * x + m.y.x * y
+    let sy = m.x.y * x + m.y.y * y
+    let len = bm.num.hypot(sx, sy)
+    if len < 0.000000001 { return (0.0, 0.0) }
+    (len, bm.num.wrap_pi(std.f64.atan2(sy, sx) - m.heading()))
+}
+
+/// Points nearer than the actor grow and points farther shrink. Strength 0 leaves all at 1.
+pub fn depth_scale(rig: bm.model.Rig, z: f64) -> f64 {
+    if rig.strength == 0.0 { return 1.0 }
+    1.0 / bm.num.max(0.05, 1.0 - rig.strength / rig.distance * z)
+}
+
+pub fn project(rig: bm.model.Rig, p: Vec3) -> bm.num.Vec2 {
+    let k = depth_scale(rig, p.z)
+    bm.num.vec2(p.x * k, p.y * k)
+}
+
+/// The plane of a bone as a drawing transform: x along the bone, origin at its start.
+/// `faced` leaves out yaw and pitch, for art that is already drawn for that view.
+pub fn Frame.plane(f: Frame, rig: bm.model.Rig, faced: bool) -> svg.Transform {
+    let k = depth_scale(rig, f.start.z)
+    let m = if faced { f.flat } else { f.m }
+    svg.Transform {
+        a: m.x.x * k, b: m.x.y * k, c: m.y.x * k, d: m.y.y * k, e: f.start.x * k, f: f.start.y * k,
+    }
+}
+
+/// A rest-pose point carried by bone `f`, whose rest frame is `r`.
+pub fn skin(r: Frame, f: Frame, p: bm.num.Vec2) -> Vec3 {
+    let (x, y, z) = (p.x - r.start.x, p.y - r.start.y, 0.0 - r.start.z)
+    let lx = (r.m.x.x * x + r.m.x.y * y + r.m.x.z * z) * bm.num.div_or(f.length, r.length, 1.0)
+    let ly = r.m.y.x * x + r.m.y.y * y + r.m.y.z * z
+    let lz = r.m.z.x * x + r.m.z.y * y + r.m.z.z * z
+    let o = f.m.apply(lx, ly, lz)
+    Vec3 { x: f.start.x + o.x, y: f.start.y + o.y, z: f.start.z + o.z }
+}

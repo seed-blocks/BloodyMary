@@ -1,0 +1,106 @@
+/// Reading a value out of a channel. A channel is the only animation storage there is.
+namespace bm.channel
+
+/// The number of keys at or before `t`.
+pub fn upto(keys: Vec<bm.model.ChannelKey>, t: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = keys.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if keys[mid].t <= t { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn byte(c: u32, shift: u32) -> f64 { (c >> shift & 255).to_f64() }
+
+/// `a` toward `b`, byte by byte. The last byte is the mix amount, and a colour with
+/// no mix takes the other's red, green and blue first.
+priv fn color_with(a: u32, b: u32, f: (f64, f64) -> f64) -> u32 {
+    if a & 255 == 0 && b & 255 == 0 { return a }
+    let p = if a & 255 == 0 { b & 0xffffff00 } else { a }
+    let q = if b & 255 == 0 { a & 0xffffff00 } else { b }
+    let out: u32 = 0
+    for shift in [24u32, 16u32, 8u32, 0u32] {
+        out |= bm.num.clamp(f(byte(p, shift), byte(q, shift)), 0.0, 255.0).to_u32() << shift
+    }
+    out
+}
+
+pub fn mix_color(a: u32, b: u32, k: f64) -> u32 {
+    color_with(a, b, { (x: f64, y: f64) -> f64 => (x + (y - x) * k).round() })
+}
+
+/// The value at `t`, or `.None` before the first key.
+pub fn sample(c: bm.model.Channel, t: f64) -> Option<f64> {
+    let n = upto(c.keys, t)
+    if n == 0 { return .None }
+    let k0 = c.keys[n - 1]
+    let kind = c.prop.kind()
+    let a: f64 = k0.v
+    if n == c.keys.len() || kind is .Step || k0.ease is .Hold { return .Some(a) }
+    let k1 = c.keys[n]
+    let h = k1.t - k0.t
+    let u = (t - k0.t) / h
+    let turn = kind is .Angle && !k0.exact
+    let b: f64 = if turn { a + bm.num.shortest(a, k1.v) } else { k1.v }
+
+    // Neighbours count for `auto` when they are `auto` too, and for `pivot` as Pivot does it:
+    // over one tick away, and not past the last key.
+    let before: Option<bm.ease.Near> = .None
+    let after: Option<bm.ease.Near> = .None
+    if n >= 2 {
+        let p = c.keys[n - 2]
+        let ticks = k0.t - p.t
+        if (k0.ease is .Auto && p.ease is .Auto) || (k0.ease is .Pivot && ticks > 1.0) {
+            before = .Some(bm.ease.Near { v: if turn { a - bm.num.shortest(p.v, a) } else { p.v }, ticks })
+        }
+    }
+    if n + 1 < c.keys.len() {
+        let f = c.keys[n + 1]
+        let ticks = f.t - k1.t
+        if (k0.ease is .Auto && k1.ease is .Auto) || (k0.ease is .Pivot && ticks > 1.0) {
+            after = .Some(bm.ease.Near { v: if turn { b + bm.num.shortest(b, f.v) } else { f.v }, ticks })
+        }
+    }
+    if kind is .Color { return .Some(color(c, n, a.to_u32(), b.to_u32(), h, u).to_f64()) }
+    .Some(match k0.ease {
+        .Auto => bm.ease.auto(a, b, h, u, before, after),
+        .Pivot => bm.ease.pivot(a, b, h, u, before, after),
+        _ => a + (b - a) * bm.ease.progress(k0.ease, k0.curve, u),
+    })
+}
+
+priv fn color(c: bm.model.Channel, n: u64, a: u32, b: u32, h: f64, u: f64) -> u32 {
+    let k0 = c.keys[n - 1]
+    if !(k0.ease is .Auto) {
+        let k = bm.ease.progress(k0.ease, k0.curve, u)
+        return color_with(a, b, { (x: f64, y: f64) -> f64 => x + ((y - x) * k).trunc() })
+    }
+    let p = if n >= 2 && c.keys[n - 2].ease is .Auto { Option.Some(c.keys[n - 2]) } else { Option<bm.model.ChannelKey>.None }
+    let f = if n + 1 < c.keys.len() && c.keys[n].ease is .Auto { Option.Some(c.keys[n + 1]) } else { Option<bm.model.ChannelKey>.None }
+    if a & 255 == 0 && b & 255 == 0 { return a }
+    let from = if a & 255 == 0 { b & 0xffffff00 } else { a }
+    let to = if b & 255 == 0 { a & 0xffffff00 } else { b }
+    let out: u32 = 0
+    for shift in [24u32, 16u32, 8u32, 0u32] {
+        let before: Option<bm.ease.Near> = .None
+        let after: Option<bm.ease.Near> = .None
+        if p is .Some(k) { before = .Some(bm.ease.Near { v: byte(k.v.to_u32(), shift), ticks: k0.t - k.t }) }
+        if f is .Some(k) { after = .Some(bm.ease.Near { v: byte(k.v.to_u32(), shift), ticks: k.t - c.keys[n].t }) }
+        out |= bm.ease.auto(byte(from, shift), byte(to, shift), h, u, before, after).round().to_u32() << shift
+    }
+    out
+}
+
+/// `new` laid over `old` with weight `w`. Stepped values switch at one half.
+pub fn blend(kind: bm.model.Kind, old: f64, new: f64, w: f64) -> f64 {
+    if w >= 1.0 { return new }
+    if !(w > 0.0) { return old }
+    match kind {
+        .Number => old + (new - old) * w,
+        .Angle => old + bm.num.shortest(old, new) * w,
+        .Color => mix_color(old.to_u32(), new.to_u32(), w).to_f64(),
+        .Step => if w >= 0.5 { new } else { old },
+    }
+}
