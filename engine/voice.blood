@@ -53,15 +53,52 @@ pub fn wants(v: std.json.Value) -> Vec<Want> {
         let own = text_of(items[i], "voice")
         // An empty direction of its own takes that of the scene away.
         let said = if items[i].get_view("direction") is .Some(.Str { value }) { value.clone() } else { direction.clone() }
-        let take = if items[i].get_view("take") is .Some(x) { std.json.decode<i64>(x.encode()) ?? 1 } else { 1 }
+        let take = if items[i].get_view("take") is .Some(x) { std.json.decode<i64>(x.encode()) ?? 0 } else { 1 }
         out.push(want(text_of(items[i], "id"), text_of(items[i], "text"), if own.is_empty() { voice } else { own }, engine, language, said, take))
+    }
+    out
+}
+
+priv fn recording(l: bm.spec.Line, q: bm.spec.Voice) -> Want {
+    want(l.id, l.text, l.voice ?? q.voice, q.engine ?? "", q.language ?? "", l.direction ?? (q.direction ?? ""), l.take)
+}
+
+/// Validate before even opening the recording ledger. Only the start tick can still be a beat.
+pub fn checked(v: std.json.Value, mut n: bm.check.Notes) -> Vec<Want> {
+    let voice: Option<bm.spec.Voice> = .None
+    if v.get_view("voice") is .Some(q) && !(q is .Null) {
+        match move (try std.json.decode<bm.spec.Voice>(q.encode())) {
+            .Ok(x) => { voice = .Some(move x) },
+            .Err(e) => { n.err(.OutOfRange, "/voice/${e.path() ?? ""}", "expected ${e.expected}") },
+        }
+    }
+    let engine = bm.check.recording_voice(mut n, voice)
+    let q = voice ?? bm.spec.Voice { voice: "" }
+    let out: Vec<Want> = []
+    let .Some(lines) = v.get_view("lines") else { return out }
+    let .List { items } = lines else { n.err(.OutOfRange, "/lines", "expected a list"); return out }
+    if items.len() > bm.check.MAX_LINES { n.err(.OutOfRange, "/lines", "a scene has ${bm.check.MAX_LINES} lines at most"); return out }
+    for i in 0..items.len() {
+        let at = "/lines/$i"
+        let text = if items[i].get_view("start") is .Some(.Str { .. }) && items[i] is .Object { keys, values } {
+            let copy = values.clone()
+            for k in 0..keys.len() { if keys[k] == "start" { copy[k] = .Null } }
+            std.json.Value.Object { keys: keys.clone(), values: move copy }.encode()
+        } else { items[i].encode() }
+        match move (try std.json.decode<bm.spec.Line>(text)) {
+            .Err(e) => { n.err(.OutOfRange, "$at/${e.path() ?? ""}", "expected ${e.expected}") },
+            .Ok(l) => {
+                bm.check.recording_line(mut n, l, engine, at)
+                out.push(recording(l, q))
+            },
+        }
     }
     out
 }
 
 pub fn wants_of(s: bm.spec.Scene) -> Vec<Want> {
     let q = s.voice.clone() ?? bm.spec.Voice { voice: "" }
-    [want(l.id, l.text, l.voice ?? q.voice, q.engine ?? "", q.language ?? "", l.direction ?? (q.direction ?? ""), l.take) for l in s.lines]
+    [recording(l, q) for l in s.lines]
 }
 
 /// The recordings that a scene holds itself. What cannot be heard is left out, and has a note when the scene is checked.

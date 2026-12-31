@@ -148,7 +148,7 @@ BloodyMary came into existence because its owner wanted to try out the Blood pro
 
 ## Credits
 
-**A special thank you to [Vois Studio](https://vois.so) for sponsoring the project.**
+**A special thank you to [Seed Blocks](https://seedblocks.com), the makers of [Vois Studio](https://vois.so), for sponsoring the project.**
 
 - Inspired by [StykAnimate](https://github.com/filippocalippo/StykAnimate-App).
 - Built with [Blood](https://github.com/anomalyco/blood).
@@ -157,4 +157,9 @@ BloodyMary came into existence because its owner wanted to try out the Blood pro
 
 ## Licence
 
-Modified MIT. Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.
+Copyright 2026 [Seed Blocks Pty Ltd](https://seedblocks.com), Australia.
+
+- **Noncommercial use is free**, under the [PolyForm Noncommercial License 1.0.0](LICENSE): your own projects, learning, research, charities, schools, public bodies.
+- **Commercial use needs a licence.** That includes films for a business, for a client or for a product you sell. Write to [hello@seedblocks.com](mailto:hello@seedblocks.com).
+
+Parts of the Blood toolchain are compiled into `bm`; their notices are in `LICENSE-blood.txt`. Four fonts are compiled into `bm`: subsets of Fredoka (`lib:round`), DM Serif Display (`lib:serif`), Poppins (`lib:sans`) and Anton (`lib:poster`). They are under the SIL Open Font License 1.1, whose text and notices are in `LICENSE-fonts.txt`. `bm lib fonts` prints that file, so a copy of `bm` alone carries it too; if you pass `bm` on, pass the file on as well. The fonts in `examples/` and `skills/` have their own licences beside them.

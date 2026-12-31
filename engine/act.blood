@@ -856,7 +856,8 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
             // The hands are on the edge when the root is here.
             let hung = hanging(still)
             let (_, f) = posed(rig, s.body, hung, .None)
-            let hold = f[s.body.front_arm.hand.to_u64()].tip
+            let arm = s.body.front_arm
+            let hold = f[if arm.hand >= 0 { arm.hand.to_u64() } else if arm.fore >= 0 { arm.fore.to_u64() } else { arm.upper }].tip
             run.x1 = g.x - s.face * s.scale * (hold.x - 0.04 * s.body.leg)
             run.y1 = g.y - s.scale * (hold.y + 0.05 * s.body.leg)
             let up = (s.now.y - run.y1) / unit
@@ -918,10 +919,17 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         _ => {
             // On the move by a trip, or by a clip and the own keys.
             let afoot = trip >= 0 || s.carried(t)
+            // Trembling is the one open-ended pose loop. Count its two bookends and every
+            // two-tick shake before building any poses, even when a later action cuts it off.
+            if a is .Tremble { .. } {
+                let ticks: Option<f64> = if c.duration is .Some(d) { .Some(d.to_f64() / run.pace - LAST) } else { .None }
+                if !charge(mut s.planned, s.before, 2.0 + (trembling(ticks) / 2.0).ceil(), mut n, at) { return t }
+            }
             let .Some(show) = cast_of(s, rig, a, run, c, afoot) else {
                 if a is .Pose { name, .. } { unknown_pose(mut n, name, at) }
                 return t
             }
+            if !(a is .Tremble { .. }) && !charge(mut s.planned, s.before, show.script.beats.len().to_f64(), mut n, at) { return t }
             run.script = show.script.clone()
             run.amount = 1.0
             if show.whole && trip >= 0 { s.runs[trip.to_u64()].end = t }
@@ -1534,8 +1542,10 @@ priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
 /// One step of a weight on a spring, `turns` a second and with this share of the damping that would stop it at once.
 priv fn sprung(mut x: f64, mut v: f64, to: f64, turns: f64, damp: f64, dt: f64) {
     let w = bm.num.TAU * turns
-    let h = dt / 4.0
-    for _ in 0..4 {
+    // Keep w*h <= 1 for stability at these damping ratios, retaining the usual four steps.
+    let steps = bm.num.max(4.0, (w * dt).ceil())
+    let h = dt / steps
+    for _ in 0..steps.to_u64() {
         v += h * (w * w * (to - x) - 2.0 * damp * w * v)
         x += h * v
     }
