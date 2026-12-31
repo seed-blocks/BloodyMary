@@ -15,6 +15,8 @@ pub struct Limits {
     objects: u64 = 2000000
     /// Keys, when every tick has one.
     baked: u64 = 100000
+    /// Angles and tints that the file becomes when it is read.
+    posed: u64 = bm.pivot.MAX_POSED
     /// Unpacked bytes.
     bytes: u64 = bm.pivot.MAX_FILE
 }
@@ -74,6 +76,12 @@ priv struct Work {
     /// Parts already drawn as images, by actor and part.
     drawn: Map<u64, Option<bm.pivot.Picture>>
     objects: u64
+    /// Angles and tints as the reader will count them, or a little more.
+    posed: u64
+    /// By figure, the tints it needs once one of its keys has one. `.None` when one has.
+    waiting: Map<u64, Option<u64>>
+    /// The figures of the last key, and what each hangs from.
+    hung: Vec<(u32, u16, i32, i32)>
     limits: Limits
     /// By rig, the bones that can start away from their parent's tip.
     apart: Vec<Vec<bool>>
@@ -672,7 +680,7 @@ priv fn Work.backdrop(mut w: Work, m: bm.model.Model) {
 priv fn Work.new(m: bm.model.Model, limits: Limits) -> Work {
     Work {
         doc: bm.pivot.Document.new(m.width, m.height), losses: Losses { notes: [], seen: Set.new() }, kinds: [],
-        known: Map.new(), drawn: Map.new(), objects: 0, limits, apart: [gaps(m, r) for r in 0..m.rigs.len()],
+        known: Map.new(), drawn: Map.new(), objects: 0, posed: 0, waiting: Map.new(), hung: [], limits, apart: [gaps(m, r) for r in 0..m.rigs.len()],
     }
 }
 
@@ -725,6 +733,11 @@ pub fn piv_within(p: bm.eval.Prepared, limits: Limits) -> bm.codec.Lowered {
         }
         let length = if i + 1 < ticks.len() { ticks[i + 1] - ticks[i] } else { 1.0 }
         let k = w.key(p, f, back, length.to_u16())
+        w.weigh(k)
+        if w.posed > limits.posed {
+            w.cut(ticks[i])
+            break
+        }
         w.doc.keys.push(move k)
     }
     let body = bm.pivot.payload(w.doc)
@@ -732,6 +745,35 @@ pub fn piv_within(p: bm.eval.Prepared, limits: Limits) -> bm.codec.Lowered {
         w.losses.add(.Dropped, "", "the file is larger than ${limits.bytes} bytes, which is too large to be read again")
     }
     bm.codec.Lowered { bytes: bm.pivot.pack(body), losses: w.losses.notes }
+}
+
+/// Adds what a key becomes when it is read. The reader starts another actor when a figure hangs from
+/// something else, and up to three keys nearby are then read once more.
+priv fn Work.weigh(mut w: Work, k: bm.pivot.Keyframe) {
+    let hung: Vec<(u32, u16, i32, i32)> = []
+    for o in k.objects {
+        let (slot, joint): (i32, i32) = match o.join { .Some(j) => (j.slot.to_i32(), j.joint.to_i32()), .None => (-1, -1) }
+        hung.push((o.id, o.figure, slot, joint))
+    }
+    let times: u64 = if hung == w.hung { 1 } else { 4 }
+    w.hung = move hung
+    for o in k.objects {
+        let f = w.doc.figures[o.figure.to_u64() - 1]
+        w.posed += o.angles.len() * times
+        if f.images.is_empty() || f.polygons.is_empty() { continue }
+        let id = o.id.to_u64() << 16 | o.figure.to_u64()
+        let tints = f.polygons.len() * times
+        match w.waiting.remove(id) ?? Option.Some(0u64) {
+            .Some(n) => if bm.pivot.tinted(o.color) {
+                w.posed += n + tints
+                w.waiting.insert(id, .None)
+            } else { w.waiting.insert(id, .Some(n + tints)) },
+            .None => {
+                w.posed += tints
+                w.waiting.insert(id, .None)
+            }
+        }
+    }
 }
 
 priv fn Work.cut(mut w: Work, t: f64) {
