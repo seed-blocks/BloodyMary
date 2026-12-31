@@ -166,6 +166,7 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `sprite` | an image or a `region` of one, with a pivot |
 | `span` | an image with two of its pixels pinned to the bone's ends |
 | `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose. `"skin": "volume"` keeps a bent elbow or knee as wide as it is at rest; without it, a joint past 90 degrees gets thin |
+| `piece` | the triangles of a mesh that some bones hold, in a slot of their own: see [below](#pieces-of-a-mesh) |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
@@ -174,6 +175,24 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `point` | an invisible, named place to hang things on |
 
 `examples/motion_graphics.json` shows everything from here to the liquids, one after the other.
+
+### Pieces of a mesh
+
+A figure that is one weighted `mesh` cannot have its arm in front of its own trunk and behind a prop, because a slot has one place in the order. A `piece` gives the triangles that some bones hold a slot of their own:
+
+```json
+"slots": [
+  {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
+  {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
+  {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
+]
+```
+
+- `of` is the slot whose default mesh it is taken from, and that slot no longer draws it. Both draw a band around the joint, the same picture in the same place, so no line shows at the shoulder. A piece can be taken from a piece: a hand from an arm.
+- Later `bones` of the list lie over earlier ones, so a bent forearm covers its sleeve. `above` (0.55) is how much of every corner the bones must hold.
+- `asset` shows the triangles in another picture of the same figure, such as a hand that makes a fist. Without `bones` a piece is all that is left of the mesh, in that picture: a coat for a skin.
+
+With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which count from rest. A joint without a `limit` changes sides when it is half a turn from rest, and the skin jumps there. Give a joint that goes that far, such as a shoulder, a `limit` less than a full turn wide: the jump then lies outside of it.
 
 ### Lines that draw themselves
 

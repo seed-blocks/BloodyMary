@@ -94,3 +94,90 @@ test "a joint with a limit turns the way that its limit allows, also past half a
     // Half of 196 degrees, about the elbow at 60, 0.
     assert last.dist(bm.num.vec2(60.0 + 12.0 * std.f64.sin(bm.num.rad(98.0)), -12.0 * std.f64.cos(bm.num.rad(98.0)))) < 0.001
 }
+
+/// A trunk that stands at x 40 to 100 and an arm that starts in it at x 80 and points right to 180: one mesh of
+/// squares of 10, with a picture that is different at every pixel.
+fn figure(extra: str) -> str {
+    let (verts, uvs, weights, tris) = ("", "", "", "")
+    let count: u64 = 0
+    let ids: Map<str, u64> = Map.new()
+    for cell in 0..15u64 * 14 {
+        let (cx, cy) = (cell % 14, cell / 14)
+        // The trunk is 6 squares wide and 15 high, and the arm 3 high.
+        if !(cx < 6 || (cy >= 3 && cy < 6)) { continue }
+        let k: Vec<u64> = []
+        for (dx, dy) in [(0u64, 0u64), (1, 0), (1, 1), (0, 1)] {
+            let (x, y) = ((cx + dx) * 10 + 40, (cy + dy) * 10 + 20)
+            let id = "$x $y"
+            if ids.lookup(id) is .None {
+                let w = if y >= 50 && y <= 80 { bm.num.unit((x.to_f64() - 70.0) / 40.0) } else { 0.0 }
+                let mark = if count == 0 { "" } else { "," }
+                verts = "$verts$mark[$x,$y]"
+                uvs = "$uvs$mark[${x.to_f64() / 200.0},${y.to_f64() / 200.0}]"
+                weights = "$weights$mark[{\"bone\":\"trunk\",\"weight\":${1.0 - w}},{\"bone\":\"arm\",\"weight\":$w}]"
+                ids.insert(id.clone(), count)
+                count += 1
+            }
+            k.push(ids.lookup(id) ?? 0)
+        }
+        tris = "$tris${if tris.is_empty() { "" } else { "," }}[${k[0]},${k[1]},${k[2]}],[${k[0]},${k[2]},${k[3]}]"
+    }
+    let mesh = "{\"type\":\"mesh\",\"skin\":\"volume\",\"asset\":\"a\",\"vertices\":[$verts],\"uvs\":[$uvs],\"triangles\":[$tris],\"weights\":[$weights]}"
+    "{\"canvas\":{\"width\":200,\"height\":200},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"assets\":[{\"id\":\"a\",\"type\":\"image\",\"path\":\"a.png\"},{\"id\":\"b\",\"type\":\"image\",\"path\":\"b.png\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"trunk\",\"x\":70,\"y\":170,\"length\":130,\"angle\":-90},{\"id\":\"arm\",\"parent\":\"trunk\",\"x\":-25,\"y\":20,\"length\":90,\"angle\":90}],\"slots\":[{\"id\":\"body\",\"bone\":\"trunk\",\"shape\":$mesh}$extra]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0},{\"t\":8,\"bones\":{\"arm\":{\"angle\":200}}}]}]}"
+}
+
+/// A picture without a hole: a slope of colour from side to side and from top to bottom.
+fn slope(blue: u8) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for i in 0..200u64 * 200 { px.push((i % 200).to_u8()); px.push((i / 200).to_u8()); px.push(blue); px.push(255) }
+    let .Some(png) = (try image.png_encode(image.Image { w: 200, h: 200, pixels: px })).ok() else { return [] }
+    png.clone()
+}
+
+fn drawn(extra: str, t: f64) -> Vec<u8> fails { std.json.Bad, svg.Error } {
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("a", slope(0))
+    files.insert("b", slope(200))
+    let c = bm.check.compile(bm.spec.parse(figure(extra))?, bm.check.Assets { files })
+    for x in c.notes { let _ = dbg("${x.path}: ${x.message}") }
+    let .Some(m) = move c.model else { assert false; return [] }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 200, 200)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+const ARM: str = ",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"body\",\"bones\":[\"arm\"]}}"
+
+test "a piece at rest leaves the picture as it was, with no line where it joins" {
+    assert drawn(ARM, 0.0)? == drawn("", 0.0)?
+}
+
+test "a piece lies over what is between it and its mesh, and the mesh draws the shoulder once more" {
+    let bar = ",{\"id\":\"bar\",\"bone\":\"trunk\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 -200H200V200H0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#0000ff\"}}]}}"
+    let px = drawn("$bar$ARM", 0.0)?
+    // The bar hides the trunk, the arm hides the bar.
+    assert px[(100 * 200 + 60) * 4 + 2] == 255 && px[(65 * 200 + 140) * 4 + 2] == 0
+    // Turned into the trunk, every pixel of the arm is there: no hole and no piece left behind.
+    let bent = drawn(ARM, 8.0)?
+    for y in 0..200u64 { for x in 45..95u64 { if y > 25 && y < 165 { assert bent[(y * 200 + x) * 4 + 3] == 255 } } }
+    assert bent[(65 * 200 + 160) * 4 + 3] == 0
+}
+
+test "a piece can show another picture, with bones or of all that is left" {
+    let px = drawn(",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"body\",\"bones\":[\"arm\"],\"asset\":\"b\"}}", 0.0)?
+    assert px[(65 * 200 + 150) * 4 + 2] == 200 && px[(65 * 200 + 50) * 4 + 2] == 0
+    // All of the mesh in another picture, still without its arm.
+    let all = drawn("$ARM,{\"id\":\"coat\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"body\",\"asset\":\"b\"}}", 0.0)?
+    assert all[(65 * 200 + 150) * 4 + 2] == 0 && all[(65 * 200 + 50) * 4 + 2] == 200
+}
+
+test "a piece that cannot be is found where it is written" {
+    let c = bm.check.compile(bm.spec.parse(figure(",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"SLOT\",\"bones\":[\"arm\"]}}"))?, bm.check.Assets.none())
+    assert c.notes.any({ x => x.path == "/rigs/0/slots/1/shape/of" && x.code == .UnknownRef })
+}

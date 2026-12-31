@@ -1,0 +1,160 @@
+/// `piece`: triangles of a mesh in a slot of their own, so that one weighted figure can have an arm in
+/// front of its trunk. Each piece becomes a mesh, and what it was taken from no longer draws it.
+namespace bm.check
+
+/// The mesh that a piece came from still draws the triangles that its bones hold less than this. The two
+/// then share a band around the joint with the same picture in the same place, and no line shows.
+const SHARED: f64 = 0.97
+
+priv struct Piece {
+    /// Its place in `Rig.parts`, and that of the mesh it is taken from.
+    part: u64
+    from: u64
+    at: str
+}
+
+/// Turns every piece of a rig into a mesh. All other parts are there already.
+priv fn take_pieces(mut n: Notes, r: bm.spec.Rig, scope: Scope, rn: RigNames, mut rig: bm.model.Rig, at: str) {
+    let list: Vec<Piece> = []
+    let shapes: Vec<bm.spec.Attachment> = []
+    // The piece that each part is, or -1.
+    let place: Vec<i32> = Vec.filled(rig.parts.len(), -1)
+    let found: Vec<(u64, u32, u32, bm.spec.Attachment, str)> = []
+    for i in 0..r.skins.len() {
+        for k in 0..r.skins[i].parts.len() {
+            let p = r.skins[i].parts[k]
+            if !(p.shape is .Piece { .. }) { continue }
+            let name = rn.attachments.index.lookup(p.name) ?? 0
+            for q in 0..p.also.len() + 1 {
+                let id = if q == 0 { p.slot.clone() } else { p.also[q - 1].clone() }
+                if rn.slots.index.lookup(id) is .Some(s) { found.push((i, s, name, p.shape.clone(), "$at/skins/$i/parts/$k/shape")) }
+            }
+        }
+    }
+    let base = rn.skins.index.lookup("default") ?? 0
+    for i in 0..r.slots.len() {
+        if r.slots[i].shape is .Some(a) && a is .Piece { .. } {
+            let own = default_name(r.slots[i])
+            let name = rn.attachments.index.lookup(if own.is_empty() { r.slots[i].id.clone() } else { own }) ?? 0
+            found.push((base.to_u64(), i.to_u32(), name, a.clone(), "$at/slots/$i/shape"))
+        }
+    }
+    for (skin, slot, name, shape, here) in found {
+        let .Piece { of, .. } = shape else { continue }
+        let .Some(part) = rig.skins[skin].parts.lookup(part_key(slot, name)) else { continue }
+        let .Some(source) = n.find(rn.slots, of, "slot", here, "of") else { continue }
+        let key = part_key(source, rn.attachments.index.lookup(default_name(r.slots[source.to_u64()])) ?? 0)
+        let from = rig.skins[skin].parts.lookup(key)
+        // A skin that dresses a slot anew takes the shape from the skin below it.
+        if from is .None || from == .Some(part) { from = rig.skins[base.to_u64()].parts.lookup(key) }
+        let good = if from is .Some(f) { f != part && rig.parts[f.to_u64()].attachment is .Mesh { .. } } else { false }
+        if !good {
+            n.err(.MissingAttachment, "$here/of", "slot \"$of\" shows no mesh by default that a piece can be taken from")
+            continue
+        }
+        place[part.to_u64()] = list.len().to_i32()
+        list.push(Piece { part: part.to_u64(), from: (from ?? 0).to_u64(), at: here.clone() })
+        shapes.push(shape.clone())
+    }
+    if list.is_empty() || n.errors > 0 { return }
+    let order = match parents_first([place[p.from] for p in list]) {
+        .Ok(o) => o.clone(),
+        .Err(i) => { n.err(.Cycle, "${list[i].at}/of", "this piece is taken from itself"); return }
+    }
+    // What others have taken of each part, by triangle. The parts keep all of it until the end.
+    let taken: Map<u32, Vec<bool>> = Map.new()
+    let late: Vec<u64> = []
+    for o in order {
+        let p = list[o.to_u64()]
+        let .Piece { asset, bones, above, .. } = shapes[o.to_u64()] else { continue }
+        let .Mesh { mesh } = rig.parts[p.from].attachment else { continue }
+        let whole = pictured(mut n, scope, mesh, asset, p.at)
+        if bones.is_empty() {
+            if asset is .None { n.err(.OutOfRange, "${p.at}/bones", "name the bones whose part of the mesh this is, or another asset for all of it") }
+            late.push(o.to_u64())
+            rig.parts[p.part].attachment = .Mesh { mesh: whole }
+            continue
+        }
+        let least = n.range(above, 0.0, 0.95, p.at, "above")
+        // How far along the list the bones of each vertex are, and how much of the vertex they hold.
+        let rank: Vec<i32> = Vec.filled(rig.bones.len(), -1)
+        for i in 0..bones.len() { if n.find(rn.bones, bones[i], "bone", "${p.at}/bones", "$i") is .Some(b) { rank[b.to_u64()] = i.to_i32() } }
+        let held: Vec<f64> = []
+        let along: Vec<f64> = []
+        for v in 0..whole.vertices.len() {
+            let (sum, far) = (0.0f64, 0.0f64)
+            for i in whole.first[v].to_u64()..whole.first[v + 1].to_u64() {
+                let w = whole.influences[i]
+                let k = rank[w.bone.to_u64()]
+                if k >= 0 { sum += w.weight; far += w.weight * k.to_f64() }
+            }
+            held.push(sum)
+            along.push(far)
+        }
+        let gone = taken.lookup(p.from.to_u32()) ?? Vec.filled(whole.triangles.len(), false)
+        let mine: Vec<(i64, bm.model.Tri)> = []
+        for i in 0..whole.triangles.len() {
+            let t = whole.triangles[i]
+            let (a, b, c) = (t.a.to_u64(), t.b.to_u64(), t.c.to_u64())
+            let low = bm.num.min(held[a], bm.num.min(held[b], held[c]))
+            if low > least { mine.push((((along[a] + along[b] + along[c]) * 1000.0).to_i64(), t)) }
+            if low >= SHARED { gone[i] = true }
+        }
+        taken.insert(p.from.to_u32(), move gone)
+        if mine.is_empty() {
+            n.err(.BadWeights, "${p.at}/bones", "no triangle is held by these bones more than $least")
+            continue
+        }
+        // Later bones of the list lie over earlier ones, as a forearm does over a sleeve.
+        mine.sort_by { a, b => a.0.cmp(b.0) }
+        rig.parts[p.part].attachment = .Mesh { mesh: with_triangles(whole, [t.1 for t in mine]) }
+    }
+    // The same mesh in another picture has the same triangles, and lacks what is taken of either.
+    for o in late {
+        let p = list[o]
+        let gone = taken.lookup(p.from.to_u32()) ?? continue
+        if taken.lookup(p.part.to_u32()) is .Some(own) { for i in 0..own.len() { gone[i] = gone[i] || own[i] } }
+        taken.insert(p.part.to_u32(), move gone)
+    }
+    for id in taken.keys_view() {
+        let k = id.to_u64()
+        let gone = taken.lookup(id) ?? []
+        let .Mesh { mesh } = rig.parts[k].attachment else { continue }
+        let left: Vec<bm.model.Tri> = []
+        for i in 0..mesh.triangles.len() { if !gone[i] { left.push(mesh.triangles[i]) } }
+        rig.parts[k].attachment = .Mesh { mesh: with_triangles(mesh, left) }
+    }
+}
+
+/// The mesh with another picture on it, laid on as the first one was.
+priv fn pictured(mut n: Notes, scope: Scope, m: bm.model.Mesh, asset: Option<str>, at: str) -> bm.model.Mesh {
+    let .Some(id) = asset else { return m.clone() }
+    let .Some(i) = n.find(scope.images, id, "image", at, "asset") else { return m.clone() }
+    if m.image < 0 {
+        n.err(.OutOfRange, "$at/asset", "the mesh has a fill and no picture to replace")
+        return m.clone()
+    }
+    let (old, new) = (scope.sizes[m.image.to_u64()], scope.sizes[i.to_u64()])
+    bm.model.Mesh { image: i.to_i32(), uvs: [bm.num.vec2(q.x * new.x / old.x, q.y * new.y / old.y) for q in m.uvs], ..m.clone() }
+}
+
+/// The mesh with these triangles only, and the vertices that they use.
+priv fn with_triangles(m: bm.model.Mesh, list: Vec<bm.model.Tri>) -> bm.model.Mesh {
+    let to: Vec<u32> = Vec.filled(m.vertices.len(), 0)
+    let used = Vec.filled(m.vertices.len(), false)
+    for t in list { for k in [t.a, t.b, t.c] { used[k.to_u64()] = true } }
+    let out = bm.model.Mesh {
+        image: m.image, fill: m.fill.clone(), vertices: [], uvs: [], triangles: [], first: [0], influences: [], outline: [], volume: m.volume,
+    }
+    for v in 0..used.len() {
+        if !used[v] { continue }
+        to[v] = out.vertices.len().to_u32()
+        out.vertices.push(m.vertices[v])
+        if !m.uvs.is_empty() { out.uvs.push(m.uvs[v]) }
+        for k in m.first[v].to_u64()..m.first[v + 1].to_u64() { out.influences.push(m.influences[k]) }
+        out.first.push(out.influences.len().to_u32())
+    }
+    for t in list { out.triangles.push(bm.model.Tri { a: to[t.a.to_u64()], b: to[t.b.to_u64()], c: to[t.c.to_u64()] }) }
+    out.outline = outline_loops(out.triangles)
+    out
+}
