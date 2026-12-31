@@ -47,6 +47,8 @@ pub struct Joints {
     ik: Vec<bm.spec.Ik> = []
     roles: Option<bm.spec.Roles> = .None
     groups: Vec<Group> = []
+    /// The directions held by bones of the figure, including those in `more`.
+    locks: Vec<bm.spec.Lock> = []
     /// As in a rig, so that hair and cloth follow by themselves.
     springs: Vec<bm.spec.Spring> = []
     /// Pictures of the same size that hold only one group, whole, with what the rest of the figure hides of it: by slot.
@@ -75,6 +77,8 @@ pub struct Made {
 
 pub const MAX_POINTS: i64 = 20000
 pub const MAX_PICTURES: u64 = 32
+const MAX_BONES: u64 = 64
+const PERSON_BONES: u64 = 17
 /// The most cells along a side of the mask. A larger picture is looked at in blocks of pixels.
 const CELLS: u64 = 2048
 /// Alpha from which a pixel belongs to the figure.
@@ -104,7 +108,7 @@ priv struct Bone {
     limb: bool = false
 }
 
-priv struct Plan { bones: Vec<Bone>, ik: Vec<bm.spec.Ik>, roles: Option<bm.spec.Roles>, groups: Vec<Group> }
+priv struct Plan { bones: Vec<Bone>, ik: Vec<bm.spec.Ik>, roles: Option<bm.spec.Roles>, groups: Vec<Group>, on: Vec<u64> = [] }
 
 priv struct Log { notes: Vec<bm.check.Note>, errors: u64 }
 
@@ -188,12 +192,8 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
         }
         bones.push(Bone { id: b.id.clone(), parent: up, a: ends[0], b: ends[1], limit: b.limit })
     }
-    // What the caller draws before or behind the rest is outermost.
-    let mine: Vec<Group> = [g.clone() for g in j.groups if g.behind]
-    for g in groups { mine.push(g.clone()) }
-    for g in j.groups { if !g.behind { mine.push(g.clone()) } }
     if n.errors > 0 { return .None }
-    .Some(Plan { bones, ik, roles: .Some(roles), groups: mine })
+    .Some(Plan { bones, ik, roles: .Some(roles), groups })
 }
 
 priv fn spot(at: Map<str, bm.num.Vec2>, name: str) -> bm.num.Vec2 { at.lookup(name) ?? bm.num.vec2(0.0, 0.0) }
@@ -214,10 +214,6 @@ priv fn guessed(at: Map<str, bm.num.Vec2>) -> Map<str, bm.num.Vec2> {
 /// The bones that the caller wrote.
 priv fn written(j: Joints, mut n: Log) -> Option<Plan> {
     let ids: Map<str, u64> = Map.new()
-    if j.bones.len() > 64 { n.say(.Error, .OutOfRange, "/bones", "a picture can have 64 bones"); return .None }
-    for i in 0..j.groups.len() {
-        if j.groups[i].bones.is_empty() { n.say(.Error, .OutOfRange, "/groups/$i/bones", "the group \"${j.groups[i].slot}\" has no bones", "name the bones that are drawn in this slot") }
-    }
     let parents: Vec<i32> = []
     for i in 0..j.bones.len() {
         if ids.contains(j.bones[i].id) { n.say(.Error, .DuplicateId, "/bones/$i/id", "there are two bones \"${j.bones[i].id}\"") }
@@ -257,7 +253,73 @@ priv fn written(j: Joints, mut n: Log) -> Option<Plan> {
     }
     // What hangs on a free bone is free too, however long the line to it is.
     for _ in 0..bones.len() { for i in 0..bones.len() { if bones[i].parent >= 0 && bones[bones[i].parent.to_u64()].free { bones[i].free = true; bones[i].limb = true } } }
-    .Some(Plan { bones, ik: j.ik.clone(), roles: j.roles.clone(), groups: j.groups.clone() })
+    .Some(Plan { bones, ik: j.ik.clone(), roles: j.roles.clone(), groups: [] })
+}
+
+/// Fitting and skinning must agree on which picture owns each bone. Zero is the main picture.
+priv fn planned(j: Joints, extra: Vec<(str, str)>, layers: Vec<(str, Picture)>, whole: bool, mut n: Log) -> Option<Plan> {
+    let fixed = if whole { 2u64 } else { 1u64 }
+    if fixed + extra.len() + layers.len() > MAX_PICTURES {
+        n.say(.Error, .OutOfRange, "/pictures", "a figure can have $MAX_PICTURES pictures including the main picture, alternatives, layers and whole")
+        return .None
+    }
+    if j.bones.is_empty() {
+        if j.more.len() > MAX_BONES - PERSON_BONES {
+            n.say(.Error, .OutOfRange, "/more", "a person has $PERSON_BONES bones and can have ${MAX_BONES - PERSON_BONES} more")
+            return .None
+        }
+    } else {
+        if j.bones.len() > MAX_BONES { n.say(.Error, .OutOfRange, "/bones", "a picture can have $MAX_BONES bones"); return .None }
+        if !j.more.is_empty() { n.say(.Error, .OutOfRange, "/more", "more adds bones to a person", "put all the bones in bones"); return .None }
+    }
+    let base = if j.bones.is_empty() { person(j, mut n) } else { written(j, mut n) }
+    let .Some(plan) = base else { return .None }
+    let claimed: Vec<str> = []
+    let slots: Vec<str> = ["body"]
+    for g in plan.groups {
+        slots.push(g.slot.clone())
+        for id in g.bones { claimed.push(id.clone()) }
+    }
+    for i in 0..j.groups.len() {
+        let g = j.groups[i]
+        if g.slot.is_empty() || slots.contains(g.slot) { n.say(.Error, .DuplicateId, "/groups/$i/slot", "give each group a different name, not \"body\"") }
+        slots.push(g.slot.clone())
+        if g.bones.is_empty() { n.say(.Error, .OutOfRange, "/groups/$i/bones", "the group \"${g.slot}\" has no bones", "name the bones that are drawn in this slot") }
+        for k in 0..g.bones.len() {
+            let id = g.bones[k]
+            if !plan.bones.any({ b => b.id == id }) { n.say(.Error, .UnknownRef, "/groups/$i/bones/$k", "there is no bone \"$id\"") }
+            else if claimed.contains(id) { n.say(.Error, .DuplicateId, "/groups/$i/bones/$k", "bone \"$id\" already belongs to a group") }
+            else { claimed.push(id.clone()) }
+        }
+    }
+    if n.errors > 0 { return .None }
+    // What the caller draws before or behind the rest is outermost.
+    let groups: Vec<Group> = [g.clone() for g in j.groups if g.behind]
+    for g in plan.groups { groups.push(g.clone()) }
+    for g in j.groups { if !g.behind { groups.push(g.clone()) } }
+    plan.groups = groups
+    if !j.order.is_empty() { ordered(j, mut plan, mut n) }
+    for (bone, _) in extra {
+        if !plan.bones.any({ b => b.id == bone }) { n.say(.Error, .UnknownRef, "/pictures/$bone", "there is no bone \"$bone\"", "the bones are ${std.text.join([b.id.clone() for b in plan.bones], ", ")}") }
+    }
+    plan.on = Vec.filled(plan.bones.len(), 0)
+    for k in 0..layers.len() {
+        let slot = layers[k].0
+        let known = false
+        for g in plan.groups {
+            if g.slot != slot { continue }
+            known = true
+            for i in 0..plan.bones.len() {
+                if !g.bones.contains(plan.bones[i].id) { continue }
+                if plan.on[i] > 0 { n.say(.Error, .DuplicateId, "/layers/$slot", "there are two layers for \"$slot\""); break }
+                plan.on[i] = k + 1
+            }
+        }
+        if !known { n.say(.Error, .UnknownRef, "/layers/$slot", "there is no group \"$slot\"", "the groups are ${std.text.join([g.slot.clone() for g in plan.groups], ", ")}") }
+    }
+    if n.errors == 0 && plan.on.all({ k => k > 0 }) { n.say(.Error, .UnknownRef, "/layers", "the layers take every bone, and leave none for the figure") }
+    if n.errors > 0 { return .None }
+    .Some(plan)
 }
 
 // ---- the mask ----
@@ -911,22 +973,21 @@ const ALIKE: f64 = 45.0
 /// How much wider than the limb its round end may be.
 const BALL: f64 = 1.5
 
+priv struct Match { search: bm.fit.Search, first: i32, rest: bool, path: str }
+
 /// Puts every picture back on the whole figure, and makes the round end of a limb no wider than the limb.
 pub fn fitted(j: Joints, whole: Picture, mut pictures: Vec<Picture>, extra: Vec<(str, str)>, mut layers: Vec<(str, Picture)>) -> Made {
     let n = Log { notes: [], errors: 0 }
     let (w, h) = (whole.width.to_u64(), whole.height.to_u64())
-    let plan = if j.bones.is_empty() { person(j, mut n) } else { written(j, mut n) }
-    let .Some(plan) = plan else { return Made { scene: .None, notes: n.notes } }
+    let .Some(plan) = planned(j, extra, layers, true, mut n) else { return Made { scene: .None, notes: n.notes } }
+    let searches: Vec<Match> = []
+    let work: u64 = 0
     for k in 0..pictures.len() + layers.len() {
         let layer = k >= pictures.len()
-        // The group that the picture shows, or the figure without the groups that have pictures.
-        let group: Vec<str> = []
-        for g in plan.groups {
-            let own = if layer { g.slot == layers[k - pictures.len()].0 } else { k > 0 && g.bones.contains(extra[k - 1].0) && layers.any({ l => l.0 == g.slot }) }
-            if own { group = g.bones.clone() }
-        }
-        let rest = group.is_empty()
-        if rest { for b in plan.bones { if !plan.groups.any({ g => g.bones.contains(b.id) && layers.any({ l => l.0 == g.slot }) }) { group.push(b.id.clone()) } } }
+        let owner = if layer { k - pictures.len() + 1 } else { 0u64 }
+        if !layer && k > 0 { for i in 0..plan.bones.len() { if plan.bones[i].id == extra[k - 1].0 { owner = plan.on[i] } } }
+        let group: Vec<str> = [plan.bones[i].id.clone() for i in 0..plan.bones.len() if plan.on[i] == owner]
+        let rest = owner == 0
         let (seen, first): (Vec<bm.fit.Seen>, i32) = ([], -1)
         for i in 0..plan.bones.len() {
             let b = plan.bones[i]
@@ -939,12 +1000,23 @@ pub fn fitted(j: Joints, whole: Picture, mut pictures: Vec<Picture>, extra: Vec<
             seen.push(bm.fit.Seen { a, b: b.b, half: b.a.dist(b.b) * BESIDE })
         }
         let at = if layer { "/layers/${layers[k - pictures.len()].0}" } else if k > 0 { "/pictures/${extra[k - 1].0}/${extra[k - 1].1}" } else { "" }
-        let p = if layer { layers[k - pictures.len()].1.clone() } else { pictures[k].clone() }
+        let p = if layer { layers[k - pictures.len()].1 } else { pictures[k] }
         if p.width != whole.width || p.height != whole.height {
             n.say(.Error, .BadAsset, at, "the picture is ${p.width} by ${p.height}, and the whole figure $w by $h", "ask for the same canvas")
             continue
         }
-        let .Some(f) = bm.fit.place(whole.pixels, p.pixels, w, h, seen) else { n.say(.Error, .BadAsset, at, "no bone of this picture can be found on the whole figure"); continue }
+        let .Some(search) = bm.fit.prepare(w, h, move seen, mut work) else {
+            n.say(.Error, .OutOfRange, "/whole", "fitting these pictures can take over ${bm.fit.MAX_WORK} comparisons", "use fewer or smaller pictures, or leave out whole for parts already in place")
+            return Made { scene: .None, notes: n.notes }
+        }
+        searches.push(Match { search, first, rest, path: at })
+    }
+    if n.errors > 0 { return Made { scene: .None, notes: n.notes } }
+    for k in 0..searches.len() {
+        let layer = k >= pictures.len()
+        let (first, rest, at) = (searches[k].first, searches[k].rest, searches[k].path.clone())
+        let p = if layer { layers[k - pictures.len()].1.clone() } else { pictures[k].clone() }
+        let .Some(f) = searches[k].search.find(whole.pixels, p.pixels) else { n.say(.Error, .BadAsset, at, "no bone of this picture can be found on the whole figure"); continue }
         if f.error > ALIKE {
             n.say(.Warning, .BadAsset, at.clone(), "the picture does not look like that part of the whole figure (${f.error.round()} of 255 off), so it was left where it is",
                 "cut the part out of the whole figure if nothing hides it, or ask for the picture again")
@@ -1011,25 +1083,8 @@ pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>, layers: V
             n.say(.Error, .BadAsset, "/layers/$slot", "the picture is ${p.width} by ${p.height}, and the figure $w by $h", "all pictures have the same size, and everything stays in its place in them")
         }
     }
-    let plan = if j.bones.is_empty() { person(j, mut n) } else { written(j, mut n) }
-    let .Some(plan) = plan else { return Made { scene: .None, notes: n.notes } }
-    for (bone, name) in extra {
-        if !plan.bones.any({ b => b.id == bone }) { n.say(.Error, .UnknownRef, "/pictures/$bone", "there is no bone \"$bone\"", "the bones are ${std.text.join([b.id.clone() for b in plan.bones], ", ")}") }
-    }
-    if !j.order.is_empty() { ordered(j, mut plan, mut n) }
-    // The picture that each bone is drawn in: 0 is the figure, and the layers follow.
-    let on: Vec<u64> = Vec.filled(plan.bones.len(), 0)
-    for k in 0..layers.len() {
-        let known = false
-        for g in plan.groups {
-            if g.slot != layers[k].0 { continue }
-            known = true
-            for i in 0..plan.bones.len() { if g.bones.contains(plan.bones[i].id) { on[i] = k + 1 } }
-        }
-        if !known { n.say(.Error, .UnknownRef, "/layers/${layers[k].0}", "there is no group \"${layers[k].0}\"", "the groups are ${std.text.join([g.slot.clone() for g in plan.groups], ", ")}") }
-    }
-    if n.errors == 0 && on.all({ k => k > 0 }) { n.say(.Error, .UnknownRef, "/layers", "the layers take every bone, and leave none for the figure") }
-    if n.errors > 0 { return Made { scene: .None, notes: n.notes } }
+    let .Some(plan) = planned(j, extra, layers, j.whole.is_some(), mut n) else { return Made { scene: .None, notes: n.notes } }
+    let on = plan.on
     let masks: Vec<Mask> = []
     for k in 0..layers.len() + 1 {
         // A picture that shows a bone in another way belongs to the picture that the bone is in.
@@ -1066,11 +1121,11 @@ pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>, layers: V
     let ground = Ground { x: plan.bones[0].a.x, y: low.to_f64(), kx: if j.faces is .Left { -k } else { k }, ky: k }
     let skins: Vec<Skin> = []
     for l in 0..masks.len() {
-        let asset = if l == 0 { j.id.clone() } else { layer_asset(j, layers[l - 1].0) }
+        let asset = if l == 0 { j.id } else { layer_asset(j, layers[l - 1].0) }
         let share = std.num.max(100, (j.points.to_f64() * areas[l].to_f64() / all.to_f64()).round().to_i64())
         skins.push(skinned(masks[l], plan.bones, on, l, share, (low - top).to_f64(), ground, (w.to_f64(), h.to_f64()), asset, mut n))
     }
-    let rig = bm.spec.Rig { id: j.id.clone(), bones: laid([(ground.place(b.a), ground.place(b.b)) for b in plan.bones], plan.bones), ik: plan.ik.clone(), roles: plan.roles.clone(), springs: j.springs.clone() }
+    let rig = bm.spec.Rig { id: j.id.clone(), bones: laid([(ground.place(b.a), ground.place(b.b)) for b in plan.bones], plan.bones), ik: plan.ik.clone(), roles: plan.roles.clone(), locks: j.locks.clone(), springs: j.springs.clone() }
     if j.bones.is_empty() {
         let sole = 0.0 - (ground.place(plan.bones[9].b).y + ground.place(plan.bones[15].b).y) / 2.0
         if rig.roles is .Some(r) { rig.roles = .Some(bm.spec.Roles { sole: .Some(r3(bm.num.max(0.0, sole))), ..r.clone() }) }

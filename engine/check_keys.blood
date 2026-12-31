@@ -313,6 +313,7 @@ priv fn compile_actors(
     for i in 0..s.actors.len() { let _ = scope.actors.add(s.actors[i].id, mut n, "/actors/$i") }
     let parents: Vec<i32> = []
     let actor_rig: Vec<Option<u32>> = []
+    let transfers: u64 = 0
     for i in 0..s.actors.len() {
         actor_rig.push(n.find(scope.rigs, s.actors[i].rig, "rig", "/actors/$i", "rig"))
         let p: i32 = -1
@@ -359,9 +360,17 @@ priv fn compile_actors(
                 if t.under is .Some(id) {
                     if n.find(names[pg].slots, id, "slot", here, "under") is .Some(u) { below = u.to_i32() }
                 }
+                let transfer: Option<bm.model.Transfer> = .None
+                if t.transfer is .Some(x) {
+                    transfers += 1
+                    let time = n.tick(x.t, "$here/transfer", "t")
+                    if n.find(scope.actors, x.source, "actor", "$here/transfer", "from") is .Some(source) {
+                        transfer = .Some(bm.model.Transfer { source, t: time })
+                    }
+                }
                 attach = .Some(bm.model.Attach {
                     actor: parents[i].to_u32(), bone, slot: point.0, name: point.1, rotation: t.inherit_rotation,
-                    scale: t.inherit_scale, under: below,
+                    scale: t.inherit_scale, under: below, transfer,
                 })
             }
         }
@@ -371,14 +380,7 @@ priv fn compile_actors(
             let p = a.play[k]
             let here = "$at/play/$k"
             let clip = n.find(names[g].clips, p.clip, "clip", here, "clip") ?? 0
-            let start = n.tick(p.start, here, "start")
-            let end: f64 = bm.model.NO_END
-            if p.duration is .Some(d) { end = start + n.ticks(d, here, "duration") }
-            plays.push(bm.model.Play {
-                clip, start, end: bm.num.Val.check(end) ?? 0.0, speed: n.gain(p.speed, here, "speed"),
-                mode: p.mode, weight: n.unit(p.weight, here, "weight"), fade_in: n.len(p.fade_in, here, "fade_in"),
-                fade_out: n.len(p.fade_out, here, "fade_out"),
-            })
+            plays.push(n.play(p, clip, here))
         }
         let ahead = n.range(a.ahead.to_f64(), 0.0, 100000.0, at, "ahead")
         out.push(bm.model.Actor { id: a.id.clone(), rig, layer, skins: set, palette, attach, channels, plays, contacts: [], repeat: n.copies(a.repeat, "$at/repeat"), ahead, guard: a.guard, freezes: bm.model.led(ahead, []) })
@@ -398,8 +400,68 @@ priv fn compile_actors(
         if parents[i] >= 0 { depth[i] = depth[parents[i].to_u64()] + 1 }
         if depth[i] == 33 { n.err(.OutOfRange, "/actors/$i/attach", "actors hang more than 32 deep") }
     }
+    if transfers > 0 && n.errors == 0 {
+        if transfers > 256 || transfers * out.len() > 1000000 {
+            n.err(.OutOfRange, "/actors", "at most 256 transfers, and at most a million actors times transfers")
+        } else {
+            let ticks: Set<i64> = Set.new()
+            for i in 0..out.len() {
+                let .Some(j) = out[i].attach else { continue }
+                let .Some(x) = j.transfer else { continue }
+                let path = "/actors/$i/attach/transfer"
+                let source = x.source.to_u64()
+                let p = x.source.to_i32()
+                while p >= 0 && p.to_u64() != i { p = parents[p.to_u64()] }
+                if p >= 0 { n.err(.Cycle, "$path/from", "a transfer depends on itself"); continue }
+                if out[source].attach is .Some(a) && a.transfer.is_some() {
+                    n.err(.OutOfRange, "$path/from", "a transferred prop cannot be the source of another transfer")
+                    continue
+                }
+                if !ticks.insert(x.t.to_i64()) { n.err(.OutOfRange, "$path/t", "only one transfer can settle at this tick") }
+                let issue = transfer_issue(s, i, source, j.actor.to_u64(), parents[source])
+                if !issue.is_empty() { n.err(.OutOfRange, path, issue) }
+            }
+        }
+    }
     if n.errors == 0 { check_scales(mut n, out, order, rigs) }
     (out, order)
+}
+
+/// The same clip timing and weight apply to a frame and to a prop sampled at pickup.
+pub fn Notes.play(mut n: Notes, p: bm.spec.Play, clip: u32, here: str) -> bm.model.Play {
+    let start = n.tick(p.start, here, "start")
+    let end: f64 = bm.model.NO_END
+    if p.duration is .Some(d) { end = start + n.ticks(d, here, "duration") }
+    bm.model.Play {
+        clip, start, end: bm.num.Val.check(end) ?? 0.0, speed: n.gain(p.speed, here, "speed"),
+        mode: p.mode, weight: n.unit(p.weight, here, "weight"), fade_in: n.len(p.fade_in, here, "fade_in"),
+        fade_out: n.len(p.fade_out, here, "fade_out"),
+    }
+}
+
+/// Studio can cut under a closed hand when a smooth handover is not possible. An explicit
+/// transfer instead gets the reason at the field. Only a terminal prop can be adjusted after
+/// springs and contact targets have been prepared.
+pub fn transfer_issue(s: bm.spec.Scene, held: u64, source: u64, receiver: u64, giver: i32) -> str {
+    for i in [held, source, receiver, if giver >= 0 { giver.to_u64() } else { receiver }] {
+        let a = s.actors[i]
+        if a.ahead != 0 || a.actions.any({ x => x is .Freeze { .. } }) {
+            return "actor \"${a.id}\" uses ahead or freeze; the two holders and the prop need the scene clock"
+        }
+        if i == held || i == source {
+            if !a.contacts.is_empty() || s.rigs.any({ r => r.id == a.rig && !r.springs.is_empty() }) {
+                return "a prop with contacts or springs cannot transfer"
+            }
+        }
+    }
+    let id = s.actors[held].id
+    for a in s.actors {
+        if a.attach is .Some(j) && j.actor == id { return "a transferred prop cannot hold another actor" }
+        for c in a.contacts {
+            if c.target is .Some(q) && q.actor is .Some(v) && v == id { return "a transferred prop cannot be a contact target" }
+        }
+    }
+    ""
 }
 
 /// Refuses chains of attached actors whose scales multiply past what one actor may have.

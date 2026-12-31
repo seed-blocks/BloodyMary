@@ -16,7 +16,7 @@ const MAX_TERMS: u64 = 16
 const FAR: i64 = 1000000000000
 
 /// A scene as read. `scene` is absent when a beat is wrong, and `notes` then says why.
-pub struct Read { scene: Option<bm.spec.Scene>, notes: Vec<bm.check.Note> }
+pub struct Read { scene: Option<bm.spec.Scene>, notes: Vec<bm.check.Note>, clocks: Vec<Vec<bm.model.Freeze>> = [] }
 
 /// The text is not a scene. The message says where. `path` is a JSON pointer to the value in which
 /// the decoder stopped, when its place in the text is lost.
@@ -432,7 +432,7 @@ pub fn read_with(text: str, takes: bm.voice.Takes) -> Read fails { Malformed } {
     let v = std.json.Value.parse(text) catch { _ => fail Malformed { message: why } }
     let n = bm.check.Notes { items: [], errors: 0 }
     let count: u64 = 0
-    let ticked = settle_with(v, takes, true, mut count, mut n)
+    let (ticked, _) = settle_with(v, takes, true, mut count, mut n)
     if n.errors == 0 && count == 0 { fail Malformed { message: why } }
     decoded(ticked, move n)?
 }
@@ -456,12 +456,13 @@ priv fn uses_moments(v: std.json.Value, tick: bool) -> bool {
 
 /// A copy of a scene, or of a part of one that holds its beats, with a number for each tick.
 pub fn settle(v: std.json.Value, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
-    settle_with(v, bm.voice.Takes.none(), false, mut count, mut n)
+    let (out, _) = settle_with(v, bm.voice.Takes.none(), false, mut count, mut n)
+    out
 }
 
 /// When some tick stands on a moment, all of them are worked out first. In a `whole` scene that cannot be done, some
 /// field holds what it cannot hold. That is for the decoder to say, and not that the moments are unknown.
-priv fn settle_with(v: std.json.Value, takes: bm.voice.Takes, whole: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+priv fn settle_with(v: std.json.Value, takes: bm.voice.Takes, whole: bool, mut count: u64, mut n: bm.check.Notes) -> (std.json.Value, Vec<Vec<bm.model.Freeze>>) {
     let none = Moments { list: [], clocks: [], sound: true }
     let known = if uses_moments(v, false) { plan(v, takes) ?? Moments { sound: !whole, ..none.clone() } } else { none }
     if known.sound {
@@ -471,14 +472,14 @@ priv fn settle_with(v: std.json.Value, takes: bm.voice.Takes, whole: bool, mut c
         } else if known.heavy {
             n.err(.OutOfRange, "/actors", "it takes too much work to find out when all these actions happen", "say more of their ticks as numbers")
         }
-        return put(v, b, true, false, -1, mut count, mut n)
+        return (put(v, b, true, false, -1, mut count, mut n), known.clocks)
     }
     // An action that cannot be where it is said to be. What waits for it says nothing.
     for x in known.faults { n.err(x.code, x.path.clone(), x.message.clone(), x.hint.clone()) }
     // Other faults of the scene are reported when it is compiled.
     let quiet = bm.check.Notes { items: [], errors: 0 }
     let b = gather(v, known, takes, mut quiet)
-    put(v, b, true, false, -1, mut count, mut quiet)
+    (put(v, b, true, false, -1, mut count, mut quiet), known.clocks)
 }
 
 /// Reads a scene that is JSON already, with its beats turned into ticks.
@@ -487,8 +488,10 @@ pub fn read_value(v: std.json.Value) -> Read fails { Malformed } { read_value_wi
 pub fn read_value_with(v: std.json.Value, takes: bm.voice.Takes) -> Read fails { Malformed } {
     let n = bm.check.Notes { items: [], errors: 0 }
     let count: u64 = 0
-    let ticked = settle_with(v, takes, true, mut count, mut n)
-    decoded(ticked, move n)?
+    let (ticked, clocks) = settle_with(v, takes, true, mut count, mut n)
+    let out = decoded(ticked, move n)?
+    out.clocks = move clocks
+    out
 }
 
 priv fn decoded(ticked: std.json.Value, move n: bm.check.Notes) -> Read fails { Malformed } {
