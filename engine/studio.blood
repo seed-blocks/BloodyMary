@@ -5,7 +5,7 @@ namespace bm.studio
 
 /// The scene written out, and the way back to where each part of it was said. `shots` says it of the last shots of the
 /// camera, which are those that were made.
-pub struct Expanded { value: std.json.Value, trail: Trail, marks: Vec<Vec<Mark>>, shots: Vec<str>, tosses: Vec<Vec<Toss>>, notes: bm.check.Notes }
+pub struct Expanded { value: std.json.Value, trail: Trail, marks: Vec<Vec<Mark>>, shots: Vec<str>, tosses: Vec<Vec<Toss>>, left: f64 = 0.0, notes: bm.check.Notes }
 
 /// Whether the text of a scene may have anything to write out; `short` knows.
 pub fn wanted(text: str) -> bool {
@@ -120,6 +120,9 @@ fn Stage.pay(mut s: Stage, bytes: f64, at: str) -> bool {
     s.notes.err(.OutOfRange, at.clone(), "this writes out more keys and shapes than a scene can hold", "make it shorter, or have fewer of them")
     false
 }
+
+/// The bytes that a value takes each time it is written out.
+pub fn written(v: std.json.Value) -> f64 { quoted(v.encode()).len().to_f64() }
 
 /// What the recipes know of an actor that they made.
 pub struct Who { front: bool = false, id: str, rig: str, x: f64, y: f64, size: f64, left: bool, beast: bool, face: str, eyes: (f64, f64), palette: Map<str, str> }
@@ -236,7 +239,7 @@ pub fn expand(v: std.json.Value) -> Expanded {
         out = with(out, "look", base)
     }
     if !s.light.is_empty() && field(v, "light").is_null() { out = with(out, "light", json(s.light)) }
-    Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, notes: s.notes }
+    Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, left: s.left, notes: s.notes }
 }
 
 /// `own` items of a list of the scene, and those that were made.
@@ -267,10 +270,17 @@ priv fn spoken(v: std.json.Value) -> Vec<(str, str)> {
     [(text_of(l, "actor"), text_of(l, "id")) for l in list_of(v, "lines") if !text_of(l, "id").is_empty()]
 }
 
+/// The bytes of all names in it.
+priv fn told_of(lines: Vec<(str, str)>) -> f64 {
+    let out: f64 = 0.0
+    for (who, line) in lines { out += (quoted(who).len() + quoted(line).len()).to_f64() }
+    out
+}
+
 /// Whoever has a line and nothing else to do talks with the hands, and those who only listen look at the one who speaks and nod.
 priv fn Stage.converse(mut s: Stage, a: std.json.Value, index: u64, lines: Vec<(str, str)>) -> std.json.Value {
     let id = text_of(a, "id")
-    if lines.is_empty() || field(a, "cast").is_null() || !field(a, "holds").is_null() || !s.pay(140.0 * lines.len().to_f64(), "/lines") { return a.clone() }
+    if lines.is_empty() || field(a, "cast").is_null() || !field(a, "holds").is_null() || !s.pay(140.0 * lines.len().to_f64() + 4.0 * told_of(lines), "/lines") { return a.clone() }
     let kind = text_of(field(a, "cast"), "as", field(a, "cast").as_str() ?? "")
     if !bm.preset.PEOPLE.to_vec().contains(kind) { return a.clone() }
     let acts = list_of(a, "actions")
@@ -333,7 +343,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
     let id = text_of(a, "id", "actor_$index")
     let tall: f64 = 0.0
     if !cast.is_null() {
-        if !s.pay(PERSON, "/actors/$index/cast") { return a.clone() }
+        if !s.pay(PERSON + 8.0 * written(cast) + 20.0 * written(field(a, "id")), "/actors/$index/cast") { return a.clone() }
         let who = if cast.as_str() is .Some(k) { json("{'as':${quoted(k)}}") } else { cast.clone() }
         let kind = text_of(who, "as", "woman")
         let seed = if field(who, "seed").as_i64() is .Some(n) { (std.num.max(n, 0) % 1000003).to_u32() } else { hash(text_of(who, "seed", "$kind/$id")) }
