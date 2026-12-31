@@ -93,7 +93,7 @@ fn Stage.thing(mut s: Stage, a: std.json.Value, index: u64, actors: Vec<std.json
     let (free, before) = ((said.is_empty() || !starts_with(said, "x"), said.is_empty() || !starts_with(said, "y")), keys.len())
     out = without(out, "flights")
     for i in 0..flights.len() {
-        s.fly(flights[i], i, "$at/flights/$i", scale * high, actors, free, before, mut keys)
+        s.fly(flights[i], index, i, "$at/flights/$i", scale * high, actors, free, before, mut keys)
         s.stamp("$at/flights/$i")
         while s.marks[index].len() < keys.len() { s.marks[index].push(Mark { at: "$at/flights/$i", flight: i.to_i64() }) }
     }
@@ -125,7 +125,7 @@ priv fn Stage.goes_to(s: Stage, a: std.json.Value) -> f64 {
 
 /// One flight of a thing: `{"start", "by", "to": {"x", "y"}, "height", "duration", "spin", "bounces"}`. It goes as thrown things do,
 /// and hops on when it comes down on the ground.
-priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f64, actors: Vec<std.json.Value>, free: (bool, bool), before: u64, mut keys: Vec<std.json.Value>) {
+priv fn Stage.fly(mut s: Stage, f: std.json.Value, actor: u64, index: u64, at: str, size: f64, actors: Vec<std.json.Value>, free: (bool, bool), before: u64, mut keys: Vec<std.json.Value>) {
     let floor = s.ground - size / 2.0
     let by = text_of(f, "by")
     if !by.is_empty() && !actors.any({ a => text_of(a, "id") == by }) {
@@ -156,39 +156,11 @@ priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f6
         y = num_of(k, "y", y)
         turned = num_of(k, "rotation", turned)
     }
-    let to = field(f, "to")
-    let (tx, ty) = (num_of(to, "x", x), num_of(to, "y", floor))
-    let high = bm.num.max(num_of(f, "height", bm.num.max(0.12 * s.height, 0.25 * bm.num.abs(tx - x))), 1.0)
-    // The height counts from the higher end.
-    let top = bm.num.min(y, ty) - high
-    let (up, down) = (bm.num.sqrt0(y - top), bm.num.sqrt0(ty - top))
-    let pull = 0.0021 * s.height * (24.0 / s.fps) * (24.0 / s.fps)
-    let long = num_of(f, "duration", bm.num.clamp((up + down) / bm.num.sqrt0(pull / 2.0), 2.0, 600.0))
-    let hops: i64 = if bm.num.abs(ty - floor) < 2.0 { field(f, "bounces").as_i64() ?? 2 } else { 0 }
-    // How long it is in the air each time, before any of it is made.
-    let first = bm.num.min(high, ty - top) * 0.3
-    let lasts: Vec<f64> = [bm.num.max(4.0, 2.0 * bm.num.sqrt0(2.0 * first * std.f64.pow(0.3, i.to_f64()) / pull)) for i in 0..hops]
-    let ticks = long
-    for d in lasts { ticks += d }
-    if !s.pay(600.0 + 60.0 * ticks, at) { return }
-    let spin = num_of(f, "spin", 1.0) * 360.0 * (if tx >= x { 1.0 } else { -1.0 })
-    let peak = long * up / (up + down)
-    let put: fn(f64, f64, f64, f64) -> std.json.Value = { t, x, y, r => json("{'dt':${t.round().to_i64()},'x':${num(x)},'y':${num(y)},'rotation':${num(r)}}") }
-    let list: Vec<std.json.Value> = [put(0.0, x, y, turned)]
-    let t: f64 = 2.0
-    while t < long { let v = (t - peak) / peak; list.push(put(t, bm.num.lerp(x, tx, t / long), top + (y - top) * v * v, turned + spin * t / long)); t += 2.0 }
-    list.push(put(long, tx, ty, turned + spin))
-    let (h, dx, at_t, turn) = (first, (tx - x) * 0.3, long.round(), turned + spin)
-    for d in lasts {
-        let t: f64 = 2.0
-        while t < d { let v = 2.0 * t / d - 1.0; list.push(put(at_t + t, tx + dx * t / d, ty - h * (1.0 - v * v), turn + 0.3 * spin * t / d)); t += 2.0 }
-        at_t = (at_t + d).round()
-        tx += dx
-        turn += 0.3 * spin
-        list.push(put(at_t, tx, ty, turn))
-        h *= 0.3
-        dx *= 0.45
-    }
-    for q in list { keys.push(with(with(without(q, "dt"), "t", json(later(start, field(q, "dt").as_i64() ?? 0).replace("'", "\""))), "turn", .Str("exact"))) }
+    let toss = Toss.of(f, s, floor)
+    // What it takes is known before any of it is made.
+    let arc = toss.arc(x, y)
+    if !s.pay(600.0 + 60.0 * arc.ticks(), at) { return }
+    for q in arc.path(turned, toss.spin) { keys.push(json("{'t':${later(start, q.dt)},'x':${num(q.x)},'y':${num(q.y)},'rotation':${num(q.turn)},'turn':'exact'}")) }
+    s.tosses[actor].push(toss)
     if index < 8 { s.sounds.push("{'start':${later(start, 0)},'type':'hit','volume':0.7}") }
 }
