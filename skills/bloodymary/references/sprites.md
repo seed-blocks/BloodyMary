@@ -100,7 +100,7 @@ Everything that stays is exactly where it is in the source: same position, same 
 
 ## Numbers
 
-Measured on a flat, a painted and an outlined figure, every 10 degrees from 0 to 130 both ways, as shares of the limb's width.
+Elbow, knee and hip of a flat, a painted and an outlined figure, every 10 degrees from 0 to 130 both ways, as shares of the limb's width. Gap and bump are counted against a limb with a **round** joint, so the table says how far a cut is from that shape, and a round end of half the width comes out best by its nature. That it also looks right was judged by eye, in strips of every step. Shoulder and neck gave no numbers that can be trusted, because the trunk lies beside them: look at them.
 
 | Cut at elbow, knee, hip | Largest gap | Largest bump |
 |---|---|---|
