@@ -540,3 +540,184 @@ test "damaged files never trap" {
         ok && sound(packed, name) && sound(archive, "a.zip")
     }
 }
+
+// ---- writing scenes ----
+
+/// Two rigs with an offset bone, a bend, a polygon, IK, a stretch, a joined actor, a clip and a moving camera.
+const BUSY: str = r##"{"canvas":{"width":640,"height":360,"fps":12,"background":{"type":"solid","color":"#102030"}},"duration":9,
+"layers":[{"id":"back","parallax":{"x":0.5}},{"id":"front"}],
+"rigs":[{"id":"arm","palette":{"skin":"#804020"},"bones":[
+ {"id":"hip","length":40,"angle":-90},{"id":"a","parent":"hip","length":50,"angle":120},
+ {"id":"b","parent":"a","length":45,"angle":-30,"stretch":{"min":0.5,"max":2}},
+ {"id":"c","parent":"a","x":7,"y":-5,"length":20,"bend":60},{"id":"d","parent":"c","length":12}],
+"slots":[{"id":"body","bone":"hip","attachment":"in","z":2},{"id":"sa","bone":"a","attachment":"in"},
+ {"id":"sa2","bone":"a","attachment":"in"},{"id":"sb","bone":"b","attachment":"in"},{"id":"fill","bone":"a","attachment":"in"},
+ {"id":"box","bone":"d","attachment":"in"}],
+"skins":[{"id":"default","parts":[{"slot":"body","name":"in","shape":{"type":"capsule","width":8,"color":"$skin"}},
+ {"slot":"sa","name":"in","shape":{"type":"disc","mode":"ring","width":3,"color":"#ff0000"}},
+ {"slot":"sa2","name":"in","shape":{"type":"capsule","width":4,"color":"#00ff00","cap":"butt"}},
+ {"slot":"sa2","name":"out","shape":{"type":"disc","width":6,"color":"#0000ff"}},
+ {"slot":"sb","name":"in","shape":{"type":"disc","mode":"white","width":3,"color":"#ff0000"}},
+ {"slot":"fill","name":"in","shape":{"type":"polygon","bones":["root","a","b"],"fill":{"type":"solid","color":"#445566"}}},
+ {"slot":"box","name":"in","shape":{"type":"shape","parts":[{"d":"M0 0L5 5","fill":{"type":"solid","color":"#000000"}}]}}]}],
+"ik":[{"id":"hand","tip":"b"}],
+"clips":[{"id":"nod","duration":4,"keys":[{"t":0,"bones":{"c":{"angle":0}}},{"t":2,"bones":{"c":{"angle":70}}}]}]},
+{"id":"prop","bones":[{"id":"p","length":30}],"slots":[{"id":"p","bone":"p","attachment":"in"}],
+"skins":[{"id":"default","parts":[{"slot":"p","name":"in","shape":{"type":"capsule","width":5,"color":"#123456"}}]}]}],
+"actors":[{"id":"prop","rig":"prop","layer":"front","attach":{"actor":"man","bone":"b"},"keys":[{"t":0,"rotation":20},{"t":8,"rotation":200}]},
+{"id":"man","rig":"arm","layer":"back","play":[{"clip":"nod"}],"keys":[
+ {"t":0,"ease":"inout","x":300,"y":200,"scale":1.5,"bones":{"b":{"length":45}},"ik":{"hand":{"x":330,"y":150}}},
+ {"t":5,"flip_x":true,"slots":{"sa2":{"attachment":"out"}},"bones":{"b":{"length":80}}},
+ {"t":8,"x":360,"y":180,"ik":{"hand":{"x":380,"y":260}}}]},
+{"id":"late","rig":"prop","layer":"front","keys":[{"t":0,"visible":false,"x":20,"y":30},{"t":4,"visible":true,"opacity":0.5}]}],
+"camera":{"keys":[{"t":0,"x":320,"y":180,"zoom":1},{"t":8,"x":300,"y":200,"zoom":2,"angle":15}]}}"##
+
+fn scene(text: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    prepared(bm.codec.Imported { scene: bm.spec.parse(text)?, assets: bm.check.Assets.none(), notes: [] })
+}
+
+/// Every drawn joint of actor `a`: where the bone of each slot starts and ends, seen through the camera.
+fn seen(p: bm.eval.Prepared, f: bm.eval.Frame, a: u64) -> Vec<bm.num.Vec2> {
+    let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
+    let tf = bm.eval.layer_transform(p, f, bm.eval.root_layer(p.model, a.to_u32()))
+    let out: Vec<bm.num.Vec2> = []
+    for i in 0..rig.slots.len() {
+        let part = f.actors[a].slots[i].part
+        if part < 0 || !(f.actors[a].slots[i].opacity > 0.0) { continue }
+        if !(rig.parts[part.to_u64()].attachment is .Capsule { .. } | .Disc { .. }) { continue }
+        let b = f.actors[a].bones[rig.slots[i].bone.to_u64()]
+        for v in [b.start, b.tip] {
+            let q = f.actors[a].world.apply(v.x, v.y)
+            let c = tf.apply(q.x, q.y)
+            // From the middle of the canvas, which both canvases share.
+            out.push(bm.num.vec2(c.x - p.model.width.to_f64() / 2.0, c.y - p.model.height.to_f64() / 2.0))
+        }
+    }
+    out
+}
+
+fn all_seen(p: bm.eval.Prepared, t: f64) -> Vec<bm.num.Vec2> {
+    let f = at(p, t)
+    let out: Vec<bm.num.Vec2> = []
+    for a in 0..p.model.actors.len() {
+        if !f.actors[a].visible { continue }
+        for v in seen(p, f, a) { out.push(v) }
+    }
+    out
+}
+
+/// Each point of `a` has one in `b`, and the other way round.
+fn same_points(a: Vec<bm.num.Vec2>, b: Vec<bm.num.Vec2>) -> bool {
+    if a.len() != b.len() { return false }
+    let used = Vec.filled(b.len(), false)
+    for p in a {
+        let hit = false
+        for i in 0..b.len() {
+            if !hit && !used[i] && p.dist(b[i]) < 0.01 { used[i] = true; hit = true }
+        }
+        if !hit { return false }
+    }
+    true
+}
+
+test "a scene written as a project keeps every joint at every tick" {
+    let p = scene(BUSY)?
+    let low = bm.lower_nodes.stknds(p)
+    let i = bm.sticknodes.decode(low.bytes, "busy.stknds")?
+    assert i.scene.duration == 9 && i.scene.canvas.fps == 12
+    let q = prepared(i)
+    for t in 0..9 { assert same_points(all_seen(p, t.to_f64()), all_seen(q, t.to_f64())) }
+    // The prop hangs from the arm, and does so for the whole scene.
+    let joined: u64 = 0
+    for a in q.model.actors { if a.attach.is_some() { joined += 1 } }
+    assert joined == 1 && q.model.actors.len() == 3
+    let messages: Vec<str> = [n.message.clone() for n in low.losses]
+    assert messages.contains("shapes and text are left out") && messages.contains("bent bones become straight")
+    for n in low.losses { assert n.code is .Dropped && n.level is .Warning }
+}
+
+test "parts keep their kind, colour and order" {
+    let raw = std.compress.gzip.decompress(bm.lower_nodes.stknds(scene(BUSY)?).bytes, 1000000)?
+    let p = bm.sticknodes.read_project(raw)?
+    assert p.version == bm.sticknodes.LATEST && p.figures.len() == 2 && p.frames.len() == 9
+    let f = p.figures[0]
+    let drawn: Vec<bm.sticknodes.Node> = [n for n in f.nodes if n.thickness > 0]
+    drawn.sort_by { a, b => a.id.cmp(b.id) }
+    let kinds: Vec<i32> = [n.kind for n in drawn]
+    // Ring, butt capsule, its other look, white disc and, last because of its z, the body.
+    assert kinds == [2, 1, 4, 2, 0] && drawn[0].hollow && !drawn[3].hollow
+    assert drawn[4].color == 0x804020ff && drawn[2].color == 0x0000ff00 && drawn[1].color == 0x00ff00ff
+    assert f.polyfills.len() == 1 && f.polyfills[0].ids[0] == 0 && f.polyfills[0].color == 0x445566ff
+    assert f.polyfills[0].anchor > drawn[3].id && f.polyfills[0].anchor < drawn[4].id
+    let late = p.frames[4].items[p.frames[4].items.len() - 1]
+    assert p.frames[3].items.len() == 2 && late.id == 3 && late.style.opacity == 1.0 - 0.5
+}
+
+test "a rig written as a figure keeps its rest pose" {
+    let p = scene(BUSY)?
+    let low = bm.lower_nodes.nodes(p)
+    let q = prepared(bm.sticknodes.decode(low.bytes, "arm.nodes")?)
+    let f = at(q, 0.0)
+    let want: Vec<bm.num.Vec2> = [bm.num.vec2(b.tip.x, b.tip.y) for b in p.rigs[0].rest]
+    // The arc of `c` ends where its straight stand-in does.
+    for w in want {
+        let hit = false
+        for b in f.actors[0].bones {
+            if w.dist(bm.num.vec2(b.tip.x, b.tip.y)) < 0.01 { hit = true }
+        }
+        assert hit
+    }
+    let messages: Vec<str> = [n.message.clone() for n in low.losses]
+    assert messages.contains("a figure file holds only the first rig")
+}
+
+test "a scene without rigs still makes files that read back" {
+    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":2,\"layers\":[{\"id\":\"l\"}]}")?
+    assert compiles(bm.sticknodes.decode(bm.lower_nodes.nodes(p).bytes, "a.nodes")?)
+    let low = bm.lower_nodes.stknds(p)
+    assert low.losses.is_empty() && bm.sticknodes.decode(low.bytes, "a.stknds")?.scene.duration == 2
+}
+
+test "a chain deeper than the format allows keeps its joints" {
+    let bones = "{\"id\":\"b0\",\"length\":2}"
+    for i in 1..1024 { bones.push(",{\"id\":\"b$i\",\"parent\":\"b${i - 1}\",\"length\":2,\"angle\":1${if i % 2 == 0 { ",\"y\":1" } else { "" }}}") }
+    let p = scene("{\"canvas\":{\"width\":1920,\"height\":1080},\"duration\":1,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"skins\":[{\"id\":\"default\"}],\"bones\":[$bones]}]}")?
+    let f = bm.sticknodes.unwrap_figure(bm.lower_nodes.nodes(p).bytes)?.figure
+    assert f.nodes.len() == 2049
+    // Every bone hangs from the root by a gap: root, gap, bone, gap, bone.
+    let ends: Vec<bm.num.Vec2> = [bm.num.vec2(0.0, 0.0)]
+    let heads: Vec<f64> = [0.0]
+    for i in 1..f.nodes.len() {
+        let n = f.nodes[i]
+        let up = n.parent.to_u64()
+        let a = heads[up] - bm.num.rad(n.angle)
+        heads.push(a)
+        ends.push(bm.num.vec2(ends[up].x + n.length * std.f64.cos(a), ends[up].y + n.length * std.f64.sin(a)))
+    }
+    for i in 0..1024 {
+        let b = p.rigs[0].rest[i]
+        assert ends[i * 2 + 2].dist(bm.num.vec2(b.tip.x, b.tip.y)) < 0.01
+    }
+}
+
+test "a file read, written and read again poses the same" {
+    verify.property(seed: 10, trials: 60) { mut t =>
+        let made = any_project(mut t, bm.sticknodes.LATEST)
+        for f in mut made.frames { f.seconds = bm.num.min(f.seconds, 0.25); for i in mut f.items { i.scale = bm.num.abs(i.scale) + 0.25 } }
+        match (try bm.sticknodes.decode(bm.sticknodes.write_project(made), "a.stknds")) {
+            .Ok(i) => {
+                let p = prepared(i)
+                match (try bm.sticknodes.decode(bm.lower_nodes.stknds(p).bytes, "b.stknds")) {
+                    .Ok(j) => {
+                        let q = prepared(j)
+                        let ok = p.model.duration == q.model.duration
+                        for k in 0..p.model.duration { ok = ok && same_points(all_seen(p, k.to_f64()), all_seen(q, k.to_f64())) }
+                        ok
+                    }
+                    .Err(_) => false
+                }
+            }
+            .Err(_) => false
+        }
+    }
+}
