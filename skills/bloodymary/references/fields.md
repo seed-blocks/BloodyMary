@@ -1,8 +1,10 @@
 # Every field of a scene
 
-Written by `tools/docs.py` from the schema and from what `bm check` answers; do not change it by hand. `bm features NAME` prints one part of it.
+Read this to look up a field: its type, default, range and unit.
 
-Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.
+Written by `tools/docs.py` from the schema and the answers of `bm check`; do not edit it by hand. `bm features NAME` prints one part.
+
+Each line gives the **field**, its type, `= default`, the range that `bm check` accepts, the [unit] and a description. `!` marks required fields. A `tick` is a whole number, or a beat or moment such as `hello.end+4`. A `share` runs from 0 to 1. If no range is given, any value of the type is accepted, as long as names refer to something that exists.
 
 Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Turnaround` `Direction` `TurnHead` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Transfer` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.reach` `Action.stare` `Action.hang` `Action.climb` `Action.read` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
 
@@ -24,7 +26,7 @@ A file that scenes and other packs use: any of the lists of a scene
 
 A rig that starts as another one and says what differs. New members of a list are written as in Rig.
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **bones** {name: object}: With extends: fields to change, by id
 - **slots** {name: object}: With extends: fields to change, by id
 - **skins** {name: object} [names]: With extends: fields to change, by id
@@ -34,7 +36,7 @@ A rig that starts as another one and says what differs. New members of a list ar
 - **connectors** {name: object}: With extends: fields to change, by id
 - **springs** {name: object}: With extends: fields to change, by id
 - **clips** {name: object}: With extends: fields to change, by id
-- **palette** {name: text} [colours]: names of colours to change
+- **palette** {name: text} [colours]: colours to replace, by name
 - **scale** number [times]: Makes the whole rig larger or smaller: bones, art, and the places in its poses and clips.
 - **extends**! text: A rig that this one starts as. What is written here changes it: members of a list replace those of the same id or are added, and an object changes fields of members by id, as in "bones": {"head": {"scale": 1.3}}
 
@@ -45,10 +47,10 @@ Packs whose items join the scene: "lib:ID", "lib:ID@2" or "./FILE.json". An obje
 
 ## Rig
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **bones** [Bone] or {name: object}: the bones
 - **slots** [Slot] or {name: object}: the slots, back to front
-- **skins** [Skin] or {name: object} [names]: the skins it wears; the last one counts first
+- **skins** [Skin] or {name: object} [names]: skins in use; later ones take priority
 - **expressions** [Expression] or {name: object}: sets of parts and small turns under one name
 - **ik** [Ik] or {name: object}: limbs that reach for a place
 - **locks** [Lock] or {name: object}: bones that keep their direction
@@ -56,7 +58,7 @@ Packs whose items join the scene: "lib:ID", "lib:ID@2" or "./FILE.json". An obje
 - **springs** [Spring] or {name: object}: hair, cloth, ropes
 - **poses** {name: {name: BonePose}}: named bone values
 - **clips** [Clip] or {name: object}: motions to play again
-- **palette** {name: text} [colours]: names of colours to change
+- **palette** {name: text} [colours]: colours to replace, by name
 - **sort** slots depth [word]: art by the order of `slots`, or by `depth`
 - **perspective** Perspective: how deep the figure looks
 - **turnaround** Turnaround: turn one skeleton from front to side to back
@@ -69,40 +71,40 @@ Packs whose items join the scene: "lib:ID", "lib:ID@2" or "./FILE.json". An obje
 
 ## Scene
 
-- **bm** integer `= 1` [1]: the version of the format; leave it out
+- **bm** integer `= 1` [1]: format version; optional
 - **canvas**! Canvas: size, frame rate and background
 - **duration**! tick [ticks]: length of the film; `hello.end+30` works
 - **beats** {name: tick} [ticks]: Named ticks. Wherever a tick is asked for, a beat such as "impact" or "impact+12" can stand.
 - **assets** [Asset]: pictures, fonts and sounds
 - **rigs** [Rig]: the figures and things that can move
 - **folders** [Folder]: groups of layers
-- **layers** [Layer]: what lies over what, back to front
-- **paths** [Path]: ways to move along
-- **actors** [Actor]: who and what is in the film, back to front within a layer
-- **camera** Camera: cuts and moves by hand
+- **layers** [Layer]: layers, back to front
+- **paths** [Path]: motion paths
+- **actors** [Actor]: characters and things in the film, back to front within a layer
+- **camera** Camera: cuts and camera moves by hand
 - **effects** [Effect]: particles, liquids, filters
 - **wind** Wind: What blows on every spring, in pixels per square tick. `x, y` hold until the first key.
 - **audio** Audio: sounds, music, files
 - **voice** Voice: Who speaks the `lines`. `bm voice` makes the recordings; nothing else ever calls the provider.
-- **lines** [Line]: what is spoken
+- **lines** [Line]: spoken lines
 - **takes** [Take]: Recordings of `lines`, which `bm bundle` puts in. `bm voice` keeps its own beside the scene.
 - **captions** true/false: Shows each line as a subtitle, in the first font of `assets`.
 - **light** Light: The light on every solid. At 0, 0 it comes from the viewer; `yaw` moves it to the right and `pitch` up.
-- **look** flat soft3d ink night paper print none or Look [word or object]: the drawn look
+- **look** flat soft3d ink night paper print none or Look [word or object]: drawing style
 - **use** [text or object]: Packs whose items join the scene: "lib:ID", "lib:ID@2" or "./FILE.json". An object can take some of the items, and put a prefix before their names.
 - **motions** [Clip]: Clips for every rig with roles. Bones and ik are named by role, and all counts from how the rig rests, with lengths in legs.
-- **place** meadow street room forest stage sky studio temple or Place [word or object]: a set to stand in
+- **place** meadow street room forest stage sky studio temple or Place [word or object]: background set
 - **fight** Fight: Two actors with a cast fight blow by blow: distances, timing, stops and camera follow from the list
 - **chart** Chart: Bars that grow one after the other: the actors bar_0, bar_1 and so on
-- **shots** [Recipe]: what the camera shows, in words
-- **words** [Words]: texts that come in by themselves
+- **shots** [Recipe]: named camera shots
+- **words** [Words]: animated on-screen text
 
 ## Canvas
 
 - **width**! integer [px]: width of the picture
 - **height**! integer [px]: height of the picture
 - **fps** integer `= 24` [per s]: ticks a second, 1 to 240
-- **background** Paint [paint]: left out: transparent
+- **background** Paint [paint]: background; transparent if left out
 
 ## Look
 
@@ -122,64 +124,70 @@ A look, on the scene, a layer or an actor; the nearest one counts. The amounts m
 
 ## Asset
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **type**! image font audio [word]: what kind of file
 - **path**! text [path]: from the scene file, or `lib:round` and the like
 
 ## Folder
 
-- **id**! text [name]: its name, which others use for it
-- **visible** true/false `= true` [yes/no]: whether it shows
+- **id**! text [name]: unique name; other parts refer to it
+- **visible** true/false `= true` [yes/no]: whether it is drawn
 - **opacity** number `= 1.0`, 0 to 1 [share]: fades all its layers together
 
 ## Layer
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **folder** text [name]: the folder it is in
-- **visible** true/false `= true` [yes/no]: whether it shows
-- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
-- **blend** normal add multiply screen overlay [word]: how it mixes with what lies behind
-- **parallax** Parallax: how much of the camera's travel it answers
+- **visible** true/false `= true` [yes/no]: whether it is drawn
+- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
+- **blend** normal add multiply screen overlay [word]: blend mode
+- **parallax** Parallax: how strongly the layer follows the camera
 - **space** world screen: `screen` leaves the camera out wholly, with its shakes.
 - **depth** number `= 1.0`, 0 to 1 [px]: The share of the camera's zoom that the layer answers: it grows by `zoom ^ depth`.
 - **matte** Matte: Shows a thing only where another of its kind is: a slot of the same rig, an actor or a layer. The other is not drawn by itself.
-- **look** flat soft3d ink night paper print none or Look [word or object]: the drawn look
+- **look** flat soft3d ink night paper print none or Look [word or object]: drawing style
 - **shutter** number `= 0.0`, 0 to 1: The share of a tick for which the camera's travel smears the layer, as in a film camera. Half is usual.
 
 ## Parallax
 
-- **x** number `= 1.0`, -1000 to 1000 [share]: 1 goes with the world, 0 stays with the frame
-- **y** number `= 1.0`, -1000 to 1000 [share]: 1 goes with the world, 0 stays with the frame
+- **x** number `= 1.0`, -1000 to 1000 [share]: 1 moves with the world, 0 stays fixed on screen
+- **y** number `= 1.0`, -1000 to 1000 [share]: 1 moves with the world, 0 stays fixed on screen
 
 ## Path
 
 A motion path: SVG path data in canvas coordinates.
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **d**! text [SVG path]: in canvas pixels
 
 ## Paint.solid
+
+Written with `"type": "solid"`, and:
 
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Paint.linear
 
+Written with `"type": "linear"`, and:
+
 - **x1**! number, -1e6 to 1e6 [px]: where the first colour is
 - **y1**! number, -1e6 to 1e6 [px]: where the first colour is
 - **x2**! number, -1e6 to 1e6 [px]: where the last colour is
 - **y2**! number, -1e6 to 1e6 [px]: where the last colour is
-- **stops**! [Stop] [names]: actors that hold still with it
+- **stops**! [Stop] [names]: actors that freeze with it
 
 ## Paint.radial
 
-- **cx**! number, -1e6 to 1e6 [px]: the middle
-- **cy**! number, -1e6 to 1e6 [px]: the middle
-- **r**! number, 0 to 100000 [px]: how far to the last colour
-- **stops**! [Stop] [names]: actors that hold still with it
+Written with `"type": "radial"`, and:
+
+- **cx**! number, -1e6 to 1e6 [px]: centre
+- **cy**! number, -1e6 to 1e6 [px]: centre
+- **r**! number, 0 to 100000 [px]: radius, where the last colour is reached
+- **stops**! [Stop] [names]: actors that freeze with it
 
 ## Stop
 
-- **at**! number, 0 to 1 [share]: 0 is the beginning, 1 the end
+- **at**! number, 0 to 1 [share]: position: 0 is the start, 1 the end
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Perspective
@@ -189,27 +197,27 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Bone
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **parent** text [name]: the bone at whose tip it starts; without it, the actor's place
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: moves its start along the parent
 - **y** number `= 0.0`, -1e6 to 1e6 [px]: moves its start across the parent
 - **z** number `= 0.0`, -1e6 to 1e6 [px]: moves its start toward the viewer or away
 - **length** number `= 0.0`, 0 to 100000 [px]: from its start to its tip
-- **angle** number `= 0.0`, -1e6 to 1e6 [deg]: turn against the parent
+- **angle** number `= 0.0`, -1e6 to 1e6 [deg]: rotation relative to the parent
 - **bend** number `= 0.0`, -1e6 to 1e6 [deg]: how much it curves along its length
-- **yaw** number `= 0.0`, -1e6 to 1e6 [deg]: turn to the side, in depth
-- **pitch** number `= 0.0`, -1e6 to 1e6 [deg]: nod, in depth
-- **stretch** Range [times]: the least and the most length
-- **limit** Range [deg]: the least and the most `angle`
-- **inherit_angle** true/false `= true` [yes/no]: no: it turns against the actor, not the parent
+- **yaw** number `= 0.0`, -1e6 to 1e6 [deg]: rotation to the side, in depth
+- **pitch** number `= 0.0`, -1e6 to 1e6 [deg]: rotation up or down, in depth
+- **stretch** Range [times]: minimum and maximum length
+- **limit** Range [deg]: minimum and maximum `angle`
+- **inherit_angle** true/false `= true` [yes/no]: if false, the angle is relative to the actor, not the parent
 - **static** true/false `= false` [yes/no]: no key moves it
 - **scale** number, 0.01 to 100 [times]: Makes this bone, its art and all that hangs on it larger or smaller.
 - **drawn** number, 0.001 to 100000: The length that the art was drawn for, when that is not `length`. The art stretches to fit.
 
 ## Range
 
-- **min** number `= 1.0`, -1e6 to 1e6: the least
-- **max** number `= 1.0`, -1e6 to 1e6: the most
+- **min** number `= 1.0`, -1e6 to 1e6: minimum
+- **max** number `= 1.0`, -1e6 to 1e6: maximum
 
 ## Turnaround
 
@@ -236,14 +244,14 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Slot
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **bone**! text [name]: a bone of the rig
-- **attachment** text [name]: which part it shows; empty shows nothing
+- **attachment** text [name]: name of the part to show; an empty name shows nothing
 - **shape** Attachment: The default part, written here instead of in the skin `default`. It is named by `attachment`, or else by the slot.
 - **z** number `= 0.0`, -1e6 to 1e6 [order]: moves it to the front or back within the figure
-- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
-- **tint** text [colour]: laid over the art; its alpha says how much
-- **blend** normal add multiply screen overlay [word]: how it mixes with what lies behind
+- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
+- **tint** text [colour]: colour laid over the artwork; its alpha sets the strength
+- **blend** normal add multiply screen overlay [word]: blend mode
 - **views** [View]: another part for a range of the bone's `yaw`
 - **turns** [TurnTo]: Forms of one drawing at several yaws of the bone, from the least yaw up. The slot shows the form between them, and turns it over for a yaw below zero.
 - **facing** both front back: `front` or `back` shows the slot only while its bone turns that side to the viewer.
@@ -254,11 +262,11 @@ A motion path: SVG path data in canvas coordinates.
 
 - **from**! number, -1e6 to 1e6 [deg]: yaw from which it shows
 - **to**! number, -1e6 to 1e6 [deg]: yaw up to which it shows
-- **attachment**! text [name]: which part it shows; empty shows nothing
+- **attachment**! text [name]: name of the part to show; an empty name shows nothing
 
 ## Skin
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **parts** [Part]: what each slot can show, by name
 
 ## Part
@@ -271,39 +279,49 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Attachment.capsule
 
+Written with `"type": "capsule"`, and:
+
 - **width**! number, 0 to 100000 [px]: width
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **cap** butt round square [word]: how the ends look; a square end goes past the bone
 
 ## Attachment.disc
 
+Written with `"type": "disc"`, and:
+
 - **mode** fill ring white [word]: full, only a ring, or white with a ring
-- **width** number `= 0.0`, 0 to 100000 [px]: width of the ring
+- **width** number `= 0.0`, 0 to 100000 [px]: width of the ring; the circle itself is as large as the bone is long
 - **color**! text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Attachment.shape
 
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
-- **scale_x** number `= 1.0`, -1000 to 1000 [times]: width
-- **scale_y** number `= 1.0`, -1000 to 1000 [times]: height
-- **parts**! [ShapePart]: what it is made of, back to front
+Written with `"type": "shape"`, and:
+
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
+- **scale_x** number `= 1.0`, -1000 to 1000 [times]: horizontal scale factor
+- **scale_y** number `= 1.0`, -1000 to 1000 [times]: vertical scale factor
+- **parts**! [ShapePart]: its parts, back to front
 
 ## Attachment.sprite
 
+Written with `"type": "sprite"`, and:
+
 - **asset**! text [name]: an entry of `assets`
 - **region** Crop [px]: a piece of the picture
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
-- **scale_x** number `= 1.0`, -1000 to 1000 [times]: width
-- **scale_y** number `= 1.0`, -1000 to 1000 [times]: height
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
+- **scale_x** number `= 1.0`, -1000 to 1000 [times]: horizontal scale factor
+- **scale_y** number `= 1.0`, -1000 to 1000 [times]: vertical scale factor
 - **pivot_x** number `= 0.5`, -1000 to 1000 [share]: the place of the picture that lies on the bone's start
 - **pivot_y** number `= 0.5`, -1000 to 1000 [share]: the place of the picture that lies on the bone's start
 - **filter** smooth nearest [word]: `nearest` keeps pixel art sharp
 
 ## Attachment.span
+
+Written with `"type": "span"`, and:
 
 - **asset**! text [name]: an entry of `assets`
 - **ax**! number, -1e6 to 1e6 [px]: the pixel that lies on the bone's start
@@ -315,8 +333,10 @@ A motion path: SVG path data in canvas coordinates.
 
 ## Attachment.mesh
 
+Written with `"type": "mesh"`, and:
+
 - **asset** text [name]: an entry of `assets`
-- **fill** Paint [paint]: what fills it
+- **fill** Paint [paint]: fill colour or gradient
 - **vertices**! [[number]] [px]: places in the rest pose of the rig
 - **uvs** [[number]] [share]: the place in the picture for each vertex
 - **triangles**! [[integer]] [numbers]: three vertices each
@@ -327,6 +347,8 @@ A motion path: SVG path data in canvas coordinates.
 
 The triangles of the mesh in slot `of` that `bones` hold, which that slot then no longer draws. Later bones lie over earlier ones. `asset` shows them in another picture of the same figure, and without `bones` it is all that is left of the mesh.
 
+Written with `"type": "piece"`, and:
+
 - **of**! text [name]: the slot whose mesh it is taken from
 - **bones** [text] [names]: the bones whose triangles it takes
 - **asset** text [name]: an entry of `assets`
@@ -334,22 +356,26 @@ The triangles of the mesh in slot `of` that `bones` hold, which that slot then n
 
 ## Attachment.polygon
 
+Written with `"type": "polygon"`, and:
+
 - **bones**! [text] [names]: its corners are their tips; `root` is the actor's place
-- **fill**! Paint [paint]: what fills it
+- **fill**! Paint [paint]: fill colour or gradient
 - **rule** nonzero evenodd [word]: how holes are found
 
 ## Attachment.text
 
+Written with `"type": "text"`, and:
+
 - **asset**! text [name]: an entry of `assets`
-- **text** text `= ""` [text]: the words; `\n` breaks a line
+- **text** text `= ""` [text]: the text; `\n` starts a new line
 - **size** number `= 24.0`, 0.1 to 10000 [px]: height of the letters' square; capitals are about 0.7 of it
 - **align** left center right [word]: which end of the line lies on the place
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
-- **fill**! Paint [paint]: what fills it
-- **stroke** Paint [paint]: the line around it
-- **stroke_width** number `= 1.0`, 0 to 100000 [px]: width of that line
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
+- **fill**! Paint [paint]: fill colour or gradient
+- **stroke** Paint [paint]: outline colour or gradient
+- **stroke_width** number `= 1.0`, 0 to 100000 [px]: width of the outline
 - **tracking** number `= 0.0`, -1000 to 1000: Pixels added after each character.
 - **leading** number `= 1.0`, 0 to 10: Multiplies the distance between lines.
 - **width** number, 1 to 100000 [px]: Words that would pass this width go to the next line.
@@ -360,16 +386,20 @@ The triangles of the mesh in slot `of` that `bones` hold, which that slot then n
 
 ## Attachment.brush
 
+Written with `"type": "brush"`, and:
+
 - **strokes**! [Stroke]: the strokes, in order
 
 ## Attachment.solid
 
 A body with faces around the start of the bone, turned by its `angle`, `yaw` and `pitch`. Its z comes out of the picture.
 
+Written with `"type": "solid"`, and:
+
 - **form**! Form: its body
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **z** number `= 0.0`, -1e6 to 1e6 [order]: higher is further to the front
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **z** number `= 0.0`, -1e6 to 1e6 [order]: drawing order; higher is closer to the front
 - **fill**! Paint [paint]: The paint of every face that has none of its own.
 - **front** Paint [paint]: for the front only
 - **side** Paint [paint]: for the sides only
@@ -381,21 +411,25 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 
 ## Attachment.clip
 
+Written with `"type": "clip"`, and:
+
 - **d**! text [SVG path]: what stays visible
 - **until**! text [name]: the last slot that it cuts
 
 ## Attachment.point
 
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
+Written with `"type": "point"`, and:
+
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
 
 ## ShapePart
 
 - **d**! text [SVG path]: along the bone x, across it y
-- **fill** Paint [paint]: what fills it
-- **stroke** Paint [paint]: the line around it
-- **stroke_width** number `= 1.0`, 0 to 100000 [px]: width of that line
+- **fill** Paint [paint]: fill colour or gradient
+- **stroke** Paint [paint]: outline colour or gradient
+- **stroke_width** number `= 1.0`, 0 to 100000 [px]: width of the outline
 - **cap** butt round square [word]: how the ends of lines look
 - **join** miter round bevel [word]: how corners of lines look
 - **rule** nonzero evenodd [word]: how holes are found
@@ -405,15 +439,15 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 
 ## Crop
 
-- **x**! integer [px]: place across, to the right
-- **y**! integer [px]: place down
+- **x**! integer [px]: horizontal position, to the right
+- **y**! integer [px]: vertical position, downwards
 - **width**! integer [px]: width
 - **height**! integer [px]: height
 
 ## Weight
 
 - **bone**! text [name]: a bone of the rig
-- **weight**! number, 0 to 1 [share]: how much it counts
+- **weight**! number, 0 to 1 [share]: weight
 
 ## Stroke
 
@@ -424,7 +458,7 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 
 - **color** text `= "#000000"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **size** number `= 10.0`, 0.25 to 10000 [px]: width of a mark
-- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
+- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **flow** number `= 1.0`, 0 to 1 [share]: how much each mark adds
 - **hardness** number `= 1.0`, 0 to 1 [share]: 1 is a sharp edge
 - **pressure_size** true/false `= true` [share]: how much pressure changes the size
@@ -449,18 +483,18 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 - **texture** number `= 0.0`, 0 to 1 [share]: how much the grain shows
 - **grain** noise paper canvas [word]: which grain
 - **grain_scale** number `= 1.0`, 0.02 to 100 [times]: size of the grain
-- **blend** normal behind multiply screen overlay color smudge [word]: how it mixes with what lies behind
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **blend** normal behind multiply screen overlay color smudge [word]: blend mode
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 
 ## Expression
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **slots** {name: text} [names]: part for each slot
 - **bones** {name: BonePose}: added to the pose
 
 ## Ik
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **tip**! text [name]: the last bone of the limb
 - **length** integer `= 2` [number]: how many bones bend, up to 64
 - **bend** integer `= 0` [-1, 0, 1]: to which side the joint bends; 0 keeps the side of the pose
@@ -471,7 +505,7 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 
 - **bone**! text [name]: a bone of the rig
 - **space** world actor [word]: against the canvas or the actor
-- **angle** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
+- **angle** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
 
 ## Connector
 
@@ -483,7 +517,7 @@ A body with faces around the start of the bone, turned by its `angle`, `yaw` and
 
 A chain of bones, from parent to child, that follows through behind the pose.
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **bones**! [text] [names]: from root to tip
 - **stiffness** number `= 0.3`, 0 to 1: The pull back to the keyed pose. 0 hangs free and 1 is rigid.
 - **bend** number `= 0.5`, 0 to 1: How firmly each link keeps its keyed angle with the one before it.
@@ -495,35 +529,35 @@ A chain of bones, from parent to child, that follows through behind the pose.
 
 ## Clip
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **duration**! tick, 1 to 1e6 [ticks]: how long it lasts
 - **keys** [Key]: the keys, sorted by `t`
 
 ## Actor
 
-- **id**! text [name]: its name, which others use for it
-- **rig** text [name]: the rig it wears; not with `cast` or `prop`
+- **id**! text [name]: unique name; other parts refer to it
+- **rig** text [name]: the rig to use; not together with `cast` or `prop`
 - **layer** text [name]: the layer it is drawn on
 - **ahead** integer `= 0`, 0 to 100000: Ticks that the clock of the actor is ahead: what it does began so long before the film.
 - **guard** true/false `= false`: Between its actions it stands low and wide, ready to fight.
-- **skins** [text] [names]: the skins it wears; the last one counts first
-- **palette** {name: text} [colours]: names of colours to change
-- **attach** Attach: hangs it on another actor
-- **keys** [Key]: what it does by hand
-- **play** [Play]: clips under the keys
-- **actions** [Action]: what it does by name, in order
+- **skins** [text] [names]: skins in use; later ones take priority
+- **palette** {name: text} [colours]: colours to replace, by name
+- **attach** Attach: attaches it to another actor
+- **keys** [Key]: keyframes
+- **play** [Play]: clips to play; keys override them
+- **actions** [Action]: actions, in order of time
 - **settle** true/false `= true`: Breathe and shift a little whenever no action runs, from the first one on.
-- **contacts** [Contact]: hands and feet that hold on to a place
+- **contacts** [Contact]: hands and feet pinned to a place
 - **say** [Say]: mouth movements without a voice of `lines`
 - **matte** Matte: Shows a thing only where another of its kind is: a slot of the same rig, an actor or a layer. The other is not drawn by itself.
 - **repeat** Repeat: Copies of the actor on the canvas, with what is tucked `under` its slots.
-- **look** flat soft3d ink night paper print none or Look [word or object]: the drawn look
+- **look** flat soft3d ink night paper print none or Look [word or object]: drawing style
 - **cast** robot woman man girl boy teen teacher scientist grandma grandpa fighter swordsman hero boss dog cat horse fox wolf bird spider puppy beagle golden husky corgi terrier dalmatian shepherd spaniel ginger tabby tuxedo siamese blackcat bay chestnut blackhorse grey palomino pinto or Cast [word or object]: who it is
-- **prop** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what thing it is
-- **holds** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what it has in the front hand
+- **prop** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: which object it is
+- **holds** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: object in the front hand
 - **flights** [Flight]: With prop: how the thing is thrown or kicked
 - **size** number, 1 to 100000 [px]: The height in pixels
-- **facing** left right [word]: which way it looks at the start
+- **facing** left right [word]: facing direction at the start
 - **view** front side: Speakers who stay where they are are built from the front by themselves
 
 ## Attach
@@ -545,21 +579,21 @@ A chain of bones, from parent to child, that follows through behind the pose.
 
 One sparse key. Only the stated properties get a key at `t`.
 
-- **t**! tick, 0 to 1e6 [tick]: when the key counts
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **t**! tick, 0 to 1e6 [tick]: time of the key
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
 - **turn** number or shortest exact, -1e6 to 1e6 [deg or word]: direction of a figure with `turnaround`; the word `exact` instead makes a rotation go by the numbers
-- **x** number, -1e6 to 1e6 [px]: place across, to the right
-- **y** number, -1e6 to 1e6 [px]: place down
-- **rotation** number, -1e6 to 1e6 [deg]: turn, clockwise
-- **scale** number, 0 to 1000 [times]: size
+- **x** number, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number, -1e6 to 1e6 [px]: vertical position, downwards
+- **rotation** number, -1e6 to 1e6 [deg]: rotation, clockwise
+- **scale** number, 0 to 1000 [times]: scale factor
 - **flip_x** true/false [yes/no]: mirrored left to right
 - **flip_y** true/false [yes/no]: upside down
-- **opacity** number, 0 to 1 [share]: 0 is gone, 1 is solid
-- **tint** text [colour]: laid over the art; its alpha says how much
-- **z** number, -1e6 to 1e6 [order]: higher is further to the front
-- **visible** true/false [yes/no]: whether it shows
-- **skins** [text] [names]: the skins it wears; the last one counts first
+- **opacity** number, 0 to 1 [share]: 0 is invisible, 1 is opaque
+- **tint** text [colour]: colour laid over the artwork; its alpha sets the strength
+- **z** number, -1e6 to 1e6 [order]: drawing order; higher is closer to the front
+- **visible** true/false [yes/no]: whether it is drawn
+- **skins** [text] [names]: skins in use; later ones take priority
 - **expression** text [name]: an expression of the rig
 - **pose** text: A pose of the rig, or a standing pose of the library such as "@hero".
 - **mirror** true/false: Swap the sides of a library pose.
@@ -578,18 +612,18 @@ One sparse key. Only the stated properties get a key at `t`.
 - **angle** number, -1e6 to 1e6 [deg]: against the parent
 - **length** number, 0 to 100000 [px]: works within the bone's `stretch`
 - **bend** number, -1e6 to 1e6 [deg]: curve along its length
-- **x** number, -1e6 to 1e6 [px]: place across, to the right
-- **y** number, -1e6 to 1e6 [px]: place down
-- **z** number, -1e6 to 1e6 [order]: higher is further to the front
-- **yaw** number, -1e6 to 1e6 [deg]: turn to the side, in depth
-- **pitch** number, -1e6 to 1e6 [deg]: nod, in depth
+- **x** number, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number, -1e6 to 1e6 [px]: vertical position, downwards
+- **z** number, -1e6 to 1e6 [order]: drawing order; higher is closer to the front
+- **yaw** number, -1e6 to 1e6 [deg]: rotation to the side, in depth
+- **pitch** number, -1e6 to 1e6 [deg]: rotation up or down, in depth
 
 ## SlotPose
 
-- **attachment** text [name]: which part it shows; empty shows nothing
-- **z** number, -1e6 to 1e6 [order]: higher is further to the front
-- **opacity** number, 0 to 1 [share]: 0 is gone, 1 is solid
-- **tint** text [colour]: laid over the art; its alpha says how much
+- **attachment** text [name]: name of the part to show; an empty name shows nothing
+- **z** number, -1e6 to 1e6 [order]: drawing order; higher is closer to the front
+- **opacity** number, 0 to 1 [share]: 0 is invisible, 1 is opaque
+- **tint** text [colour]: colour laid over the artwork; its alpha sets the strength
 - **width** number, 0 to 1000 [px]: Multiplies the width of a capsule or disc.
 - **morph** MorphPose: Turns the shape of the slot into another of its shapes.
 - **trim** TrimPose: Draws the strokes of the slot on and off.
@@ -597,8 +631,8 @@ One sparse key. Only the stated properties get a key at `t`.
 
 ## IkPose
 
-- **x** number, -1e6 to 1e6 [px]: place across, to the right
-- **y** number, -1e6 to 1e6 [px]: place down
+- **x** number, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number, -1e6 to 1e6 [px]: vertical position, downwards
 - **rotation** number, -1e6 to 1e6 [deg]: of the foot or hand
 - **mix** number, 0 to 1 [share]: 0 lets the limb go, 1 holds it
 - **space** world actor [word]: canvas, or counted from the actor
@@ -606,7 +640,7 @@ One sparse key. Only the stated properties get a key at `t`.
 ## PathPose
 
 - **id**! text [name]: an entry of `paths`; empty ends it
-- **at** number `= 0.0`, 0 to 1 [share]: 0 is the beginning, 1 the end
+- **at** number `= 0.0`, 0 to 1 [share]: position: 0 is the start, 1 the end
 - **orient** true/false `= false` [yes/no]: turned along the path
 
 ## Roles
@@ -672,7 +706,7 @@ The slots that show the front and the back hand. Their parts are named by the ha
 ## TurnTo
 
 - **yaw**! number, 0 to 180 [deg]: the yaw that this drawing is made for
-- **attachment**! text [name]: which part it shows; empty shows nothing
+- **attachment**! text [name]: name of the part to show; an empty name shows nothing
 
 ## Feelings
 
@@ -694,17 +728,17 @@ What the actor looks at: another actor's head, a place on the canvas, or the vie
 
 - **turn** number, -1e6 to 1e6 [deg]: direction to look in, measured from the viewer
 - **actor** text [name]: an actor
-- **x** number, -1e6 to 1e6 [px]: place across, to the right
-- **y** number, -1e6 to 1e6 [px]: place down
-- **camera** true/false `= false` [yes/no]: looks at us
+- **x** number, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number, -1e6 to 1e6 [px]: vertical position, downwards
+- **camera** true/false `= false` [yes/no]: looks at the viewer
 - **head** number `= 1.0`, 0 to 1: The share that head and chest take, 0 for the eyes alone.
 
 ## Feel
 
 How the actor feels from here on. It changes the posture, the walk and the face together.
 
-- **type**! proud tired sad happy angry scared sneaky drunk [word]: which mood
-- **amount** number `= 1.0`, 0 to 1 [share]: how much of it
+- **type**! proud tired sad happy angry scared sneaky drunk [word]: the mood
+- **amount** number `= 1.0`, 0 to 1 [share]: strength of the mood
 
 ## HandPose
 
@@ -716,26 +750,30 @@ How the actor feels from here on. It changes the posture, the walk and the face 
 An actor's head, or `x, y` on the canvas.
 
 - **actor** text [name]: an actor
-- **x** number, -1e6 to 1e6 [px]: place across, to the right
-- **y** number, -1e6 to 1e6 [px]: place down
+- **x** number, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number, -1e6 to 1e6 [px]: vertical position, downwards
 
 ## Action.move
 
-- **id** text [name]: its name, which others use for it
-- **start** tick, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+Written with `"type": "move"`, and:
+
+- **id** text [name]: unique name; other parts refer to it
+- **start** tick, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration** tick, 1 to 100000 [ticks]: how long it lasts
-- **from** number, -1e6 to 1e6 [px]: the x to start at; left out, where it is
-- **to**! number, -1e6 to 1e6 [px]: the x to go to
-- **style** walk run sneak march sprint trot canter gallop stalk bound hop [word]: which kind
+- **from** number, -1e6 to 1e6 [px]: starting x; the current position if left out
+- **to**! number, -1e6 to 1e6 [px]: target x
+- **style** walk run sneak march sprint trot canter gallop stalk bound hop [word]: style
 - **speed** number `= 1.0`, 0.1 to 5 [times]: of the natural pace of the style
 - **lean** number `= 0.0`, -60 to 60 [deg]: added to the lean of the body
 - **energy** number `= 1.0`, 0 to 2 [times]: size of the swing, 0 to 2
-- **face** left right [left, right]: which way it looks while it does this
+- **face** left right [left, right]: facing direction during the action
 - **path** [Ground] [px]: places of the ground, for its height
 - **lead** near far: The side of the foot that lands last in a canter, a gallop or a bound.
 - **three_quarter** true/false `= false` [yes/no]: walk at 60 degrees on a rig with a three-quarter drawing
 
 ## Action.lie
+
+Written with `"type": "lie"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -743,136 +781,184 @@ An actor's head, or `x, y` on the canvas.
 
 A high leap that comes down on the forefeet.
 
+Written with `"type": "pounce"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to_x** number, -1e6 to 1e6 [px]: where it lands
 - **height** number, 0 to 100000 [px]: how high it leaps
-- **face** left right [left, right]: which way it looks while it does this
+- **face** left right [left, right]: facing direction during the action
 
 ## Action.shake
+
+Written with `"type": "shake"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.sniff
 
+Written with `"type": "sniff"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.bark
 
+Written with `"type": "bark"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **times** integer `= 2`, 1 to 50 [number]: how often
+- **times** integer `= 2`, 1 to 50 [number]: number of repetitions
 
 ## Action.howl
+
+Written with `"type": "howl"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.scratch
 
+Written with `"type": "scratch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.eat
+
+Written with `"type": "eat"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.stretch
 
+Written with `"type": "stretch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.peck
 
+Written with `"type": "peck"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **times** integer `= 3`, 1 to 50 [number]: how often
+- **times** integer `= 3`, 1 to 50 [number]: number of repetitions
 
 ## Action.fly
 
 Through the air to `to`. `height` is how far above the ground it ends, and 0 lands.
 
+Written with `"type": "fly"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to**! number, -1e6 to 1e6 [px]: the x to fly to
 - **height** number `= 0.0`, 0 to 100000 [px]: above the ground at the end; 0 lands
 - **glide** true/false `= false` [yes/no]: wings held out
-- **face** left right [left, right]: which way it looks while it does this
+- **face** left right [left, right]: facing direction during the action
 
 ## Action.dash
 
+Written with `"type": "dash"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to**! number, -1e6 to 1e6 [px]: the x to rush to
-- **face** left right [left, right]: which way it looks while it does this
+- **face** left right [left, right]: facing direction during the action
 
 ## Action.jump
 
 `height` is the rise in pixels.
+
+Written with `"type": "jump"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to_x** number, -1e6 to 1e6 [px]: where it lands
 - **to_y** number, -1e6 to 1e6 [px]: the ground there
 - **height** number, 0 to 100000 [px]: how high the hips go
 - **air** tuck arch reach flip [word]: what the body does in the air
-- **face** left right [left, right]: which way it looks while it does this
+- **face** left right [left, right]: facing direction during the action
 
 ## Action.idle
+
+Written with `"type": "idle"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.land
 
+Written with `"type": "land"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
-- **stops** [text] [names]: actors that hold still with it
+- **stop** integer `= 0`, 0 to 240 [ticks]: hit-stop: how long the actor freezes as the blow lands
+- **stops** [text] [names]: actors that freeze with it
 
 ## Action.crouch
+
+Written with `"type": "crouch"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.draw
 
+Written with `"type": "draw"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.sheathe
+
+Written with `"type": "sheathe"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.slash
 
+Written with `"type": "slash"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
-- **stops** [text] [names]: actors that hold still with it
+- **stop** integer `= 0`, 0 to 240 [ticks]: hit-stop: how long the actor freezes as the blow lands
+- **stops** [text] [names]: actors that freeze with it
 - **direction** down up across [word]: the way of the blade
 - **hand** f b [f, b]: The front or the back one of a pair.
 - **heavy** true/false `= false` [yes/no]: a longer swing and a later contact
 
 ## Action.thrust
 
+Written with `"type": "thrust"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
-- **stops** [text] [names]: actors that hold still with it
+- **stop** integer `= 0`, 0 to 240 [ticks]: hit-stop: how long the actor freezes as the blow lands
+- **stops** [text] [names]: actors that freeze with it
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.block
+
+Written with `"type": "block"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.punch
 
+Written with `"type": "punch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
-- **stops** [text] [names]: actors that hold still with it
+- **stop** integer `= 0`, 0 to 240 [ticks]: hit-stop: how long the actor freezes as the blow lands
+- **stops** [text] [names]: actors that freeze with it
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.kick
 
+Written with `"type": "kick"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
-- **stops** [text] [names]: actors that hold still with it
+- **stop** integer `= 0`, 0 to 240 [ticks]: hit-stop: how long the actor freezes as the blow lands
+- **stops** [text] [names]: actors that freeze with it
 - **foot** f b [f, b]: The front or the back one of a pair.
 - **low** true/false `= false`: At something on the ground, such as a ball.
 
 ## Action.slam
 
+Written with `"type": "slam"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
-- **stop** integer `= 0`, 0 to 240 [ticks]: the actor holds still for so long as the blow lands
-- **stops** [text] [names]: actors that hold still with it
+- **stop** integer `= 0`, 0 to 240 [ticks]: hit-stop: how long the actor freezes as the blow lands
+- **stops** [text] [names]: actors that freeze with it
 
 ## Action.hit
+
+Written with `"type": "hit"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **from** front back [word]: where the blow comes from
@@ -880,18 +966,26 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.wave
 
+Written with `"type": "wave"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.nod
 
+Written with `"type": "nod"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.shake_head
 
+Written with `"type": "shake_head"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.point
+
+Written with `"type": "point"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
@@ -899,12 +993,16 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 ## Action.look
 
+Written with `"type": "look"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **at**! Aim [share]: An actor's head, or `x, y` on the canvas.
 
 ## Action.reach
 
 A hand goes to a place and stays there for as long as the action lasts: a handle, a lamp, somebody's hair. The body does what that takes: it leans, bends its knees or steps nearer. `busy` keeps the hand at work there, and `take` brings a thing along. Its `contact` is the tick at which the hand arrives.
+
+Written with `"type": "reach"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
@@ -917,11 +1015,15 @@ A hand goes to a place and stays there for as long as the action lasts: a handle
 
 Stops and looks at us, for as long as it lasts: the look of somebody who is found out, or who has understood.
 
+Written with `"type": "stare"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.hang
 
 Leaps to an edge, catches it with both hands and hangs there. `at` is the edge itself. `slip` lets one hand slide off and catch it again. Its `contact` is the catch, and it hangs until `climb` or another action.
+
+Written with `"type": "hang"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **at**! Aim [share]: An actor's head, or `x, y` on the canvas.
@@ -931,58 +1033,84 @@ Leaps to an edge, catches it with both hands and hangs there. `at` is the edge i
 
 Pulls itself up over the edge that it hangs on, and stands on top. Its `contact` is the first foot on top.
 
+Written with `"type": "climb"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.read
 
 Holds what is in the front hand before the chest with both hands, and reads it.
 
+Written with `"type": "read"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.shrug
 
+Written with `"type": "shrug"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.beckon
+
+Written with `"type": "beckon"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **hand** f b [f, b]: The front or the back one of a pair.
 
 ## Action.stop
 
+Written with `"type": "stop"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.clap
+
+Written with `"type": "clap"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.think
 
+Written with `"type": "think"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.facepalm
+
+Written with `"type": "facepalm"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.bow
 
+Written with `"type": "bow"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.salute
+
+Written with `"type": "salute"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.cheer
 
+Written with `"type": "cheer"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.present
+
+Written with `"type": "present"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.count
 
 Shows the numbers from 1 to `n` on the fingers of one hand.
+
+Written with `"type": "count"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **n** integer `= 3`, 1 to 5 [1 to 5]: fingers
@@ -991,37 +1119,55 @@ Shows the numbers from 1 to `n` on the fingers of one hand.
 
 Hands, head and mouth in the rhythm of speech, for `duration` ticks.
 
+Written with `"type": "talk"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.cross_arms
+
+Written with `"type": "cross_arms"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.hands_on_hips
 
+Written with `"type": "hands_on_hips"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pray
+
+Written with `"type": "pray"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.plead
 
+Written with `"type": "plead"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.laugh
+
+Written with `"type": "laugh"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.cry
 
+Written with `"type": "cry"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.gasp
 
+Written with `"type": "gasp"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.tremble
+
+Written with `"type": "tremble"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -1029,9 +1175,13 @@ Hands, head and mouth in the rhythm of speech, for `duration` ticks.
 
 Sits on something half a leg high behind it, and stays there. The next move or whole-body action gets up.
 
+Written with `"type": "sit"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.kneel
+
+Written with `"type": "kneel"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -1039,45 +1189,65 @@ Sits on something half a leg high behind it, and stays there. The next move or w
 
 Against a wall behind, or with a hand on the place `on`.
 
+Written with `"type": "lean"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **on** Aim: An actor's head, or `x, y` on the canvas.
 
 ## Action.type
 
+Written with `"type": "type"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.phone
+
+Written with `"type": "phone"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.carry
 
+Written with `"type": "carry"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.push
+
+Written with `"type": "push"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pull
 
+Written with `"type": "pull"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.throw
+
+Written with `"type": "throw"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **to** Aim: An actor's head, or `x, y` on the canvas.
 
 ## Action.catch
 
+Written with `"type": "catch"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.drink
+
+Written with `"type": "drink"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.pose
 
 Goes into a pose of the library, such as "hero", and stays there.
+
+Written with `"type": "pose"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **name**! text [word]: a pose of the library, without `@`
@@ -1087,16 +1257,22 @@ Goes into a pose of the library, such as "hero", and stays there.
 
 `thrown` is how many pixels a blow carries it back through the air before it lies.
 
+Written with `"type": "fall"`.
+
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **thrown** number `= 0.0` [px]: flies back so far before it lies
 
 ## Action.get_up
+
+Written with `"type": "get_up"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.freeze
 
 Stops the actor for `duration` ticks. Everything after it on this actor comes that much later.
+
+Written with `"type": "freeze"`.
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
@@ -1110,12 +1286,12 @@ The ground is at `y` where the actor is at `x`.
 ## Play
 
 - **clip**! text [name]: a clip of the rig, or a motion
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **speed** number `= 1.0`, -1000 to 1000 [times]: 2 is twice as fast
 - **mode** once loop hold [word]: `hold` stays on the last tick
-- **weight** number `= 1.0`, 0 to 1 [share]: how much it counts
-- **fade_in** number `= 0.0`, 0 to 100000 [ticks]: time to come in
-- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: time to go
+- **weight** number `= 1.0`, 0 to 1 [share]: weight
+- **fade_in** number `= 0.0`, 0 to 100000 [ticks]: fade-in time
+- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: fade-out time
 - **duration** tick, 1 to 1e6 [ticks]: Ticks after `start` at which the entry stops. Without it a loop or hold never ends.
 
 ## Contact
@@ -1123,11 +1299,11 @@ The ground is at `y` where the actor is at `x`.
 Pins the end of an ik chain to a place for a while, whatever the keys say. With an actor in the target, `x, y` run along and across that bone or point, and the place moves with it. Without a target the end stays where it is on the canvas at `start`.
 
 - **ik**! text [name]: the limb: `hand_l`, `hand_r`, `foot_l`, `foot_r`
-- **start**! tick, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start**! tick, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration**! tick, 1 to 1e6 [ticks]: how long it lasts
 - **target** Target: A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canvas.
 - **fade_in** number `= 2.0`, 0 to 100000 [ticks]: Ticks to reach the target. Without a target there is no way to go.
-- **fade_out** number `= 2.0`, 0 to 100000 [ticks]: time to go
+- **fade_out** number `= 2.0`, 0 to 100000 [ticks]: fade-out time
 - **rotation** true/false `= true` [deg]: Hold the turn that the chain's foot has at `start`, counted from the target.
 
 ## Camera
@@ -1139,8 +1315,8 @@ Pins the end of an ik chain to a place for a while, whatever the keys say. With 
 
 ## CameraKey
 
-- **t**! tick, 0 to 1e6 [tick]: when the key counts
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **t**! tick, 0 to 1e6 [tick]: time of the key
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
 - **turn** shortest exact [word]: `exact` turns by the numbers
 - **x** number, -1e6 to 1e6 [px]: the place in the middle of the frame
@@ -1150,12 +1326,12 @@ Pins the end of an ik chain to a place for a while, whatever the keys say. With 
 
 ## Follow
 
-- **targets**! [FollowTarget]: whom to follow, with weights
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **targets**! [FollowTarget]: actors to follow, with weights
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration**! tick, 1 to 1e6 [ticks]: how long it lasts
-- **strength** number `= 1.0`, 0 to 1 [share]: how much of it counts
-- **follow_x** number `= 1.0`, 0 to 1 [share]: how much it answers across
-- **follow_y** number `= 1.0`, 0 to 1 [share]: how much it answers up and down
+- **strength** number `= 1.0`, 0 to 1 [share]: strength of the follow
+- **follow_x** number `= 1.0`, 0 to 1 [share]: how strongly it follows horizontally
+- **follow_y** number `= 1.0`, 0 to 1 [share]: how strongly it follows vertically
 - **offset_x** number `= 0.0`, -10000 to 10000 [px]: puts them beside the middle
 - **offset_y** number `= 0.0`, -10000 to 10000 [px]: puts them above or below the middle
 - **lag** number `= 10.0`, 0 to 500 [ticks]: how far it trails behind
@@ -1170,14 +1346,14 @@ Pins the end of an ik chain to a place for a while, whatever the keys say. With 
 ## FollowTarget
 
 - **actor**! text [name]: an actor
-- **weight** number `= 1.0`, 0 to 1 [share]: how much it counts
+- **weight** number `= 1.0`, 0 to 1 [share]: weight
 
 ## Motion
 
 A camera shake. An absent number takes the default of its `type`.
 
 - **type**! shake handheld wobble impact pulse [word]: which shake
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration** tick, 1 to 1e6 [ticks]: how long it lasts; without it 14 for an impact, 30 for the others
 - **strength** number, 0 to 3 [times]: of all of it; without it 1
 - **move_x** number, 0 to 5000 [px]: how far across; without it, by type: shake 14, handheld 4, wobble 6, impact 22, pulse 0
@@ -1191,7 +1367,7 @@ A camera shake. An absent number takes the default of its `type`.
 - **phase** number, -1e6 to 1e6 [deg]: where in its cycle it begins; without it 0
 - **fade_in** number, 0 to 100000 [ticks]: time to come in; without it, by type: shake 3, handheld 3, wobble 3, impact 0, pulse 0
 - **fade_out** number, 0 to 100000 [ticks]: time to go; without it, by type: shake 5, handheld 5, wobble 5, impact 0, pulse 0
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 
 ## ShotEnd
 
@@ -1221,13 +1397,13 @@ Keeps a bone tip, a point or the root of an actor, moved by `x, y` in the world,
 
 A hard cut at `start`. The shot runs until the next one, or to the end of the scene.
 
-- **start**! tick, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start**! tick, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **x** number, -1e6 to 1e6 [px]: The world point at the centre of the frame. Without it, the centre of the canvas.
-- **y** number, -1e6 to 1e6 [px]: place down
+- **y** number, -1e6 to 1e6 [px]: vertical position, downwards
 - **zoom** number `= 1.0`, 0.01 to 1000 [times]: 1 shows the whole canvas
 - **angle** number `= 0.0`, -1e6 to 1e6 [deg]: turn of the frame
 - **to** ShotEnd: Where a shot ends. What is absent stays as the shot began.
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
 - **duration** tick, 1 to 1e6 [ticks]: Ticks of the move to `to`, which is then held. Without it, the length of the shot.
 - **track** ShotTrack: Keeps a bone tip, a point or the root of an actor, moved by `x, y` in the world, at the centre.
@@ -1240,26 +1416,26 @@ What blows on every spring, in pixels per square tick. `x, y` hold until the fir
 - **x** number `= 0.0`, -100 to 100 [px/tick²]: to the right
 - **y** number `= 0.0`, -100 to 100 [px/tick²]: down
 - **gust** number `= 0.3`, 0 to 1 [share]: How much it swells, drops and flutters. 0 is a steady wind.
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 - **keys** [WindKey]: the keys, sorted by `t`
 
 ## WindKey
 
-- **t**! tick, 0 to 1e6 [tick]: when the key counts
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **t**! tick, 0 to 1e6 [tick]: time of the key
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
-- **x** number, -100 to 100 [px]: place across, to the right
-- **y** number, -100 to 100 [px]: place down
+- **x** number, -100 to 100 [px]: horizontal position, to the right
+- **y** number, -100 to 100 [px]: vertical position, downwards
 
 ## Effect
 
-- **id**! text [name]: its name, which others use for it
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **id**! text [name]: unique name; other parts refer to it
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration**! tick, 1 to 1e6 [ticks]: how long it lasts
 - **target**! Target: A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canvas.
 - **layer**! text [name]: the layer it is drawn on
 - **place** front behind [word]: before or behind its layer's actors
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 - **time_scale** number `= 1.0`, 0.05 to 8: Particles run this many times as fast.
 - **delay** number `= 0.0`, 0 to 10000 [ticks]: Ticks from `start` to the first particle.
 - **step** integer `= 1`, 1 to 4: Particles move on every tick, on twos, on threes or on fours.
@@ -1267,26 +1443,28 @@ What blows on every spring, in pixels per square tick. `x, y` hold until the fir
 - **prefill** true/false `= false`: The effect is in full swing when it starts.
 - **strength** number `= 1.0`, 0 to 1 [share]: How much of the effect shows, 0 to 1. A filter is mixed with the art that it was given.
 - **fade_in** number `= 0.0`, 0 to 100000 [ticks]: Ticks to grow to `strength` after the start, and to shrink from it before the end.
-- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: time to go
-- **kind**! EffectKind: which effect
+- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: fade-out time
+- **kind**! EffectKind: the effect type
 
 ## Target
 
 A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canvas.
 
 - **actor** text [name]: an actor
-- **bone** text [name]: its tip
+- **bone** text [name]: a bone; the effect sits at its tip
 - **point** text [name]: a `point` part of that actor
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: on the canvas, or along the bone
 - **y** number `= 0.0`, -1e6 to 1e6 [px]: on the canvas, or across the bone
 
 ## EffectKind.explosion
 
-- **style** fireball cartoon electric dust [word]: which kind
+Written with `"type": "explosion"`, and:
+
+- **style** fireball cartoon electric dust [word]: style
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **size** number `= 1.0`, 0.1 to 8 [times]: of the whole burst
-- **intensity** number `= 1.0`, 0 to 5 [times]: how large and strong it is
-- **density** number `= 1.0`, 0.05 to 6 [times]: how many pieces
+- **intensity** number `= 1.0`, 0 to 5 [times]: overall strength
+- **density** number `= 1.0`, 0.05 to 6 [times]: amount of particles
 - **debris** number `= 1.0`, 0 to 5 [times]: amount of pieces
 - **smoke** number `= 1.0`, 0 to 5 [times]: amount of smoke
 - **sparks** true/false `= true` [yes/no]: sparks
@@ -1297,12 +1475,14 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 ## EffectKind.aura
 
-- **style** fire electric ice shadow [word]: which kind
+Written with `"type": "aura"`, and:
+
+- **style** fire electric ice shadow [word]: style
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **size** number `= 1.0`, 0.1 to 5 [times]: of the flames
-- **intensity** number `= 1.0`, 0 to 5 [times]: how large and strong it is
-- **density** number `= 1.0`, 0.05 to 6 [times]: how many pieces
-- **turbulence** number `= 1.0`, 0 to 5 [times]: how much it swirls
+- **intensity** number `= 1.0`, 0 to 5 [times]: overall strength
+- **density** number `= 1.0`, 0.05 to 6 [times]: amount of particles
+- **turbulence** number `= 1.0`, 0 to 5 [times]: strength of the swirling
 - **width** number `= 1.0`, 0.1 to 5 [times]: size of the pieces
 - **height** number `= 1.0`, 0.1 to 5 [times]: how far they rise
 - **flames** true/false `= true` [yes/no]: the flames
@@ -1313,7 +1493,9 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 ## EffectKind.beam
 
-- **style** energy laser lightning [word]: which kind
+Written with `"type": "beam"`, and:
+
+- **style** energy laser lightning [word]: style
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **width** number `= 18.0`, 0.5 to 400 [px]: width of the beam
 - **charge** number `= 10.0`, 0 to 240 [ticks]: how long it gathers
@@ -1325,21 +1507,25 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 ## EffectKind.smoke
 
-- **style** soft cartoon dust [word]: which kind
+Written with `"type": "smoke"`, and:
+
+- **style** soft cartoon dust [word]: style
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **amount** number `= 2.5`, 0 to 100 [per tick]: puffs
 - **size** number, 1 to 600 [px]: a puff at birth
-- **opacity** number, 0 to 1 [share]: 0 is gone, 1 is solid
+- **opacity** number, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **rise** number `= 1.5`, -20 to 20 [px/tick]: how fast it goes up
 - **direction** number `= -90.0`, -1e6 to 1e6 [deg]: -90 is up, 0 is right
 - **wind** number `= 0.0`, -20 to 20 [px/tick]: drift across
 - **life** number `= 52.0`, 2 to 600 [ticks]: of a puff
-- **spread** number `= 18.0`, 0 to 360 [deg]: how wide it scatters
+- **spread** number `= 18.0`, 0 to 360 [deg]: angle over which it scatters
 - **growth** number `= 2.6`, 0.1 to 12 [times]: how much larger it ends
-- **turbulence** number `= 1.0`, 0 to 5 [times]: how much it swirls
+- **turbulence** number `= 1.0`, 0 to 5 [times]: strength of the swirling
 - **count** number `= 0.0`, 0 to 100000 [number]: puffs at once at the start
 
 ## EffectKind.emitter
+
+Written with `"type": "emitter"`, and:
 
 - **emitters**! [Emitter]: one or more sources
 
@@ -1347,11 +1533,13 @@ A place: a bone tip or point of an actor, moved by `x, y`; or `x, y` on the canv
 
 Drops, bodies and a surface that flow into each other. Everything counts from the target.
 
+Written with `"type": "liquid"`, and:
+
 - **emitters** [Emitter]: Their particles are the drops, as wide as `size`. Colours and looks do not count.
 - **bones** number `= 0.0`, 0 to 1000 [px]: Liquid this thick around every bone of the target.
 - **slots** [text] [names]: Slots of the target whose shapes are liquid.
 - **surface** Surface: The top of a liquid at rest at `y`. With `to` it rises or falls there in `duration` ticks.
-- **fill**! Paint [paint]: what fills it
+- **fill**! Paint [paint]: fill colour or gradient
 - **smoothing** number `= 0.5`, 0 to 1 [share]: How far things reach for each other, 0 to 1.
 - **threshold** number `= 1.0`, 0.1 to 3 [times]: Above 1 the liquid draws back, below 1 it swells.
 - **rim** Rim: Light along the edge of a liquid that looks toward `angle`.
@@ -1360,34 +1548,38 @@ Drops, bodies and a surface that flow into each other. Everything counts from th
 
 Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
+Written with `"type": "echo"`, and:
+
 - **copies** integer `= 3`, 1 to 12 [number]: how many
 - **every** tick `= 3`, 1 to 1e6 [ticks]: from copy to copy
-- **tint** text [colour]: laid over the art; its alpha says how much
-- **opacity** number `= 0.4`, 0 to 1 [share]: 0 is gone, 1 is solid
+- **tint** text [colour]: colour laid over the artwork; its alpha sets the strength
+- **opacity** number `= 0.4`, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **fade** true/false `= true` [yes/no]: later copies are weaker
 
 ## EffectKind.filter
 
-- **filter**! Filter: which one
+Written with `"type": "filter"`, and:
+
+- **filter**! Filter: the filter type
 
 ## Emitter
 
 - **burst** number `= 0.0`, 0 to 100000 [number]: Particles born at once. Used when `rate` is 0.
 - **rate** number `= 0.0`, 0 to 100000 [per tick]: Particles born per tick.
-- **delay** number `= 0.0`, 0 to 100000 [ticks]: wait before it
+- **delay** number `= 0.0`, 0 to 100000 [ticks]: delay before the start
 - **duration** number/text, 0 to 1e6 [ticks]: Ticks of emission for a `rate`. Without it, the length of the effect.
 - **life** [number], 1 to 10000 [ticks]: `[min, max]` ticks.
 - **speed** [number], -1000 to 1000 [px/tick]: `[min, max]` pixels per tick.
 - **direction** number `= -90.0`, -1e6 to 1e6 [deg]: -90 is up, 0 is right
-- **spread** number `= 360.0`, 0 to 360 [deg]: how wide it scatters
-- **gravity** number `= 0.0`, -1000 to 1000 [px/tick²]: pull down the canvas
-- **drag** number `= 0.0`, 0 to 1 [share]: speed lost in a tick
+- **spread** number `= 360.0`, 0 to 360 [deg]: angle over which it scatters
+- **gravity** number `= 0.0`, -1000 to 1000 [px/tick²]: downward acceleration
+- **drag** number `= 0.0`, 0 to 1 [share]: speed lost per tick
 - **size** [number], 0 to 10000 [px]: `[at birth, at death]` pixels.
 - **colors** [text] [colours]: from birth to end
-- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
+- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **look** disc puff streak ring shard bolt spark smoke petal [word]: what a piece is
-- **blend** normal add multiply screen overlay [word]: how it mixes with what lies behind
-- **turbulence** number `= 0.0`, -1000 to 1000 [times]: how much it swirls
+- **blend** normal add multiply screen overlay [word]: blend mode
+- **turbulence** number `= 0.0`, -1000 to 1000 [times]: strength of the swirling
 - **jitter** number `= 0.0`, 0 to 10000: Ticks over which a `burst` is born.
 - **trail** true/false `= true`: Particles stay where they were born. Without it they go along with the target.
 - **source** point bones [word]: one place, or all bones of the target
@@ -1401,8 +1593,10 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
 `angle` is for `directional`. `center_x, center_y` are shares of the canvas, for `zoom` and `radial`.
 
+Written with `"type": "blur"`, and:
+
 - **radius** number `= 5.0`, 0 to 200 [px]: radius
-- **mode** gaussian directional zoom radial [word]: which kind of it
+- **mode** gaussian directional zoom radial [word]: mode
 - **angle** number `= 0.0`, -1e6 to 1e6 [deg]: of a `directional` blur
 - **center_x** number `= 0.5`, -2 to 3 [share]: of the canvas, for `zoom` and `radial`
 - **center_y** number `= 0.5`, -2 to 3 [share]: of the canvas, for `zoom` and `radial`
@@ -1411,40 +1605,48 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
 `core_mix` moves the colour to `core_color` where the glow is strongest.
 
+Written with `"type": "glow"`, and:
+
 - **color** text `= "#8ab4ff"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **radius** number `= 14.0`, 0 to 200 [px]: radius
 - **intensity** number `= 1.0`, 0 to 5 [times]: how bright
 - **spread** number `= 0.0`, 0 to 100 [share]: how far it is full before it falls
 - **falloff** number `= 1.0`, 0.1 to 8 [times]: how fast it falls
-- **blend** normal add multiply screen overlay [word]: how it mixes with what lies behind
-- **mode** outer inner both [word]: which kind of it
+- **blend** normal add multiply screen overlay [word]: blend mode
+- **mode** outer inner both [word]: mode
 - **core_color** text `= "#ffffff"` [colour]: where it is strongest
 - **core_mix** number `= 0.0`, 0 to 1 [share]: how much of `core_color`
 - **source** color artwork [word]: Where a glow takes its colour from.
 
 ## Filter.shadow
 
+Written with `"type": "shadow"`, and:
+
 - **color** text `= "#000000"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **radius** number `= 10.0`, 0 to 200 [px]: radius
 - **offset_x** number `= 5.0`, -500 to 500 [px]: to the right
 - **offset_y** number `= 10.0`, -500 to 500 [px]: down
-- **opacity** number `= 0.4`, 0 to 1 [share]: 0 is gone, 1 is solid
+- **opacity** number `= 0.4`, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **spread** number `= 0.0`, 0 to 100 [share]: how far it is full before it falls
-- **mode** outer inner [word]: which kind of it
+- **mode** outer inner [word]: mode
 
 ## Filter.outline
 
 `only` leaves out the art itself. `softness` blurs the line, in pixels.
 
+Written with `"type": "outline"`, and:
+
 - **color** text `= "#1c1822"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **width** number `= 4.0`, 0 to 100 [px]: width
-- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
-- **mode** outside inside center [word]: which kind of it
+- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
+- **mode** outside inside center [word]: mode
 - **rounded** true/false `= true` [yes/no]: round corners
 - **only** true/false `= false` [yes/no]: leaves out the art
 - **softness** number `= 0.0`, 0 to 100 [px]: blurred edge
 
 ## Filter.tint
+
+Written with `"type": "tint"`, and:
 
 - **color** text `= "#8ab4ff"` [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **mix** number `= 0.6`, 0 to 1 [share]: how much
@@ -1454,55 +1656,55 @@ Earlier poses of the target actor, with all that hangs on it, drawn below it.
 
 A window on a line, in shares of its length. `offset` moves it along, and over the end back to the start.
 
-- **from** number `= 0.0`, 0 to 1 [share]: of the line's length
-- **to** number `= 1.0`, 0 to 1 [share]: of the line's length
-- **offset** number `= 0.0`, -1e6 to 1e6 [share]: moves the window along
-- **each** true/false `= false` [ticks]: Every subpath at the same time, instead of one after the other.
+- **from** number `= 0.0`, 0 to 1 [share]: start of the visible part, as a share of the length
+- **to** number `= 1.0`, 0 to 1 [share]: end of the visible part, as a share of the length
+- **offset** number `= 0.0`, -1e6 to 1e6 [share]: shifts the visible part along the line
+- **each** true/false `= false` [yes/no]: Every subpath at the same time, instead of one after the other.
 
 ## TrimPose
 
-- **from** number, 0 to 1 [share]: of the line's length
-- **to** number, 0 to 1 [share]: of the line's length
-- **offset** number, -1e6 to 1e6 [share]: moves the window along
+- **from** number, 0 to 1 [share]: start of the visible part, as a share of the length
+- **to** number, 0 to 1 [share]: end of the visible part, as a share of the length
+- **offset** number, -1e6 to 1e6 [share]: shifts the visible part along the line
 
 ## MorphPose
 
 `at` runs from 0, the attachment that the slot shows, to 1, the attachment `to`. A new `to` starts at 0 again, from where the last one ended.
 
 - **to** text [name]: the part to turn into
-- **at** number, 0 to 1 [share]: 0 is the beginning, 1 the end
+- **at** number, 0 to 1 [share]: position: 0 is the start, 1 the end
 
 ## Repeat
 
 Copies of one thing, the first of which is the thing itself. Each is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
 
-- **count**! integer, 1 to 4096 [number]: how many, the first one included
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
+- **count**! integer, 1 to 4096 [number]: total number, including the first
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
 - **radius** number `= 0.0`, -1e6 to 1e6 [px]: Pushes each copy out from the middle, the way it is turned. With `rotation` it makes a ring.
-- **scale** number `= 1.0`, 0 to 1000 [times]: size
-- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is gone, 1 is solid
+- **scale** number `= 1.0`, 0 to 1000 [times]: scale factor
+- **opacity** number `= 1.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **rows** Rows: The rows of a grid. Each is as long as the `count` around it.
 - **center** true/false `= false`: Lays the copies out around the place of the thing instead of from it on.
 - **delay** number `= 0.0`, 0 to 100000 [ticks]: Ticks that each copy trails the one before it.
 - **order** forward backward center random [word]: The order in which things that are alike take their turns.
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 
 ## Rows
 
 The rows of a grid. Each is as long as the `count` around it.
 
-- **count**! integer, 1 to 4096 [number]: how many, the first one included
-- **x** number `= 0.0`, -1e6 to 1e6 [px]: place across, to the right
-- **y** number `= 0.0`, -1e6 to 1e6 [px]: place down
-- **delay** number `= 0.0`, 0 to 100000 [ticks]: wait before it
+- **count**! integer, 1 to 4096 [number]: total number, including the first
+- **x** number `= 0.0`, -1e6 to 1e6 [px]: horizontal position, to the right
+- **y** number `= 0.0`, -1e6 to 1e6 [px]: vertical position, downwards
+- **delay** number `= 0.0`, 0 to 100000 [ticks]: delay before the start
 
 ## Matte
 
 Shows a thing only where another of its kind is: a slot of the same rig, an actor or a layer. The other is not drawn by itself.
 
-- **by**! text [name]: the thing that it shows through
+- **by**! text [name]: the shape that it is visible through
 - **mode** alpha luma invert [word]: What counts of a matte: its shape, its brightness, or where it is not.
 
 ## TextSpan
@@ -1512,22 +1714,22 @@ A style for part of a text: every place that says `match`, or the characters fro
 - **match** text [text]: the words that it changes
 - **from** integer [number]: first character
 - **to** integer [number]: the character after the last
-- **fill** Paint [paint]: what fills it
-- **stroke** Paint [paint]: the line around it
+- **fill** Paint [paint]: fill colour or gradient
+- **stroke** Paint [paint]: outline colour or gradient
 - **asset** text [name]: Another font, such as a heavier one.
-- **scale** number `= 1.0`, 0.01 to 100 [times]: size
+- **scale** number `= 1.0`, 0.01 to 100 [times]: scale factor
 
 ## Animate
 
 Text that comes in and goes out piece by piece. Nothing shows before `start`, nor from `end` on.
 
-- **by** char word line [word]: what moves by itself
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **by** char word line [word]: animate by character, word or line
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **end** tick, 0 to 1e6 [tick]: The tick at which the last piece is gone.
-- **in** TextIn: how it comes
-- **out** TextOut: how it goes
+- **in** TextIn: entrance animation
+- **out** TextOut: exit animation
 - **mask** true/false `= false`: Cuts each line at its own height, so that pieces rise from behind an edge.
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 
 ## TextIn
 
@@ -1543,7 +1745,7 @@ Text that comes in and goes out piece by piece. Nothing shows before `start`, no
 - **to** Away: How far a piece of text is from its place. It turns and grows about its own middle.
 - **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how it leaves; `expo_in` is usual
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
-- **each** number `= 1.0`, 0 to 10000 [ticks]: from one piece to the next
+- **each** number `= 1.0`, 0 to 10000 [ticks]: delay between one piece and the next
 - **duration** tick `= 10`, 1 to 1e6 [ticks]: how long it lasts
 - **order** forward backward center random [word]: The order in which things that are alike take their turns.
 
@@ -1553,9 +1755,9 @@ How far a piece of text is from its place. It turns and grows about its own midd
 
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: how far off it starts or ends
 - **y** number `= 0.0`, -1e6 to 1e6 [px]: how far off it starts or ends
-- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: turn, clockwise
-- **scale** number `= 1.0`, 0 to 1000 [times]: size
-- **opacity** number `= 0.0`, 0 to 1 [share]: 0 is gone, 1 is solid
+- **rotation** number `= 0.0`, -1e6 to 1e6 [deg]: rotation, clockwise
+- **scale** number `= 1.0`, 0 to 1000 [times]: scale factor
+- **opacity** number `= 0.0`, 0 to 1 [share]: 0 is invisible, 1 is opaque
 - **blur** number `= 0.0`, 0 to 128 [px]: blurred while away
 
 ## Count
@@ -1568,22 +1770,24 @@ A number that runs from `from` to `to`, in place of `text`. Its digits are all e
 - **prefix** text `= ""` [text]: before the number
 - **suffix** text `= ""` [text]: after the number
 - **group** text `= ""` [text]: What stands between thousands, such as ",".
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration** tick `= 24`, 1 to 1e6 [ticks]: how long it lasts
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
 
 ## TypeOn
 
 Text that is typed, one character after the other.
 
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **each** number `= 2.0`, 0 to 10000 [ticks]: Ticks for each character.
 - **caret** true/false `= true` [yes/no]: whether there is one
 - **color** text [colour]: The colour of the caret. Without it, the colour of the text.
 - **blink** number `= 12.0`, 0 to 10000 [ticks]: Ticks between two blinks once the text is there. 0 keeps the caret on.
 
 ## Form.box
+
+Written with `"type": "box"`, and:
 
 - **width**! number, 0 to 100000 [px]: width
 - **height**! number, 0 to 100000 [px]: height
@@ -1592,6 +1796,8 @@ Text that is typed, one character after the other.
 ## Form.prism
 
 A path or a text, pushed out of its plane. A text stands around the middle.
+
+Written with `"type": "prism"`, and:
 
 - **d** text [SVG path]: its front
 - **text** text [text]: its front as letters
@@ -1603,25 +1809,33 @@ A path or a text, pushed out of its plane. A text stands around the middle.
 
 Its axis is y, as for all that is round.
 
+Written with `"type": "cylinder"`, and:
+
 - **radius**! number, 0 to 100000 [px]: radius
 - **height**! number, 0 to 100000 [px]: along its axis
-- **sides** integer `= 48`, 3 to 128 [number]: faces around; more is rounder
+- **sides** integer `= 48`, 3 to 128 [number]: number of sides; more is rounder
 
 ## Form.sphere
 
+Written with `"type": "sphere"`, and:
+
 - **radius**! number, 0 to 100000 [px]: radius
-- **sides** integer `= 48`, 3 to 128 [number]: faces around; more is rounder
+- **sides** integer `= 48`, 3 to 128 [number]: number of sides; more is rounder
 
 ## Form.lathe
 
 A line of points `[distance from the axis, y]`, turned about the axis.
 
+Written with `"type": "lathe"`, and:
+
 - **profile**! [[number]] [px]: pairs of distance from the axis and y
-- **sides** integer `= 48`, 3 to 128 [number]: faces around; more is rounder
+- **sides** integer `= 48`, 3 to 128 [number]: number of sides; more is rounder
 
 ## Form.mesh
 
 Points `[x, y, z]`, and faces of point numbers that run clockwise as seen from outside.
+
+Written with `"type": "mesh"`, and:
 
 - **vertices**! [[number]] [px]: x, y, z
 - **faces**! [[integer]] [numbers]: corners, clockwise from outside
@@ -1647,7 +1861,7 @@ The top of a liquid at rest at `y`. With `to` it rises or falls there in `durati
 - **y**! number, -1e6 to 1e6 [px]: its level at first, under the target
 - **to** number, -1e6 to 1e6 [px]: its level at last
 - **duration** tick, 1 to 1e6 [ticks]: Without it, the length of the effect.
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
 - **left** number `= -100000.0`, -1e6 to 1e6 [px]: where it begins
 - **right** number `= 100000.0`, -1e6 to 1e6 [px]: where it ends
@@ -1662,13 +1876,13 @@ The top of a liquid at rest at `y`. With `to` it rises or falls there in `durati
 - **height**! number, -10000 to 10000 [px]: from the middle to the crest
 - **length** number `= 300.0`, 4 to 100000 [px]: from crest to crest
 - **speed** number `= 3.0`, -1000 to 1000 [px/tick]: to the right
-- **phase** number `= 0.0`, -1e6 to 1e6 [deg]: where in its cycle it begins
+- **phase** number `= 0.0`, -1e6 to 1e6 [deg]: starting point in the cycle
 
 ## Splash
 
 Something falls in at `x` at tick `t`, `strength` pixels deep. Its rings run off at `speed`.
 
-- **t**! tick, 0 to 1e6 [tick]: when the key counts
+- **t**! tick, 0 to 1e6 [tick]: time of the key
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: where
 - **strength** number `= 60.0`, -10000 to 10000 [px]: how high
 - **length** number `= 160.0`, 4 to 100000 [px]: from crest to crest
@@ -1696,26 +1910,26 @@ Light along the edge of a liquid that looks toward `angle`.
 
 An audio file on the timeline.
 
-- **id**! text [name]: its name, which others use for it
+- **id**! text [name]: unique name; other parts refer to it
 - **asset**! text [name]: an entry of `assets`
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **offset** number `= 0.0`, 0 to 100000 [ticks]: Ticks to skip at the beginning of the file.
 - **duration** tick, 1 to 1e6 [ticks]: Without it the track runs to the end of the file, or of the scene when it loops.
-- **volume** number `= 1.0`, 0 to 16 [times]: loudness; 1 is as recorded
+- **volume** number `= 1.0`, 0 to 16 [times]: volume; 1 is the original level
 - **pan** number `= 0.0`, -1 to 1 [-1 to 1]: -1 is left and 1 is right.
-- **fade_in** number `= 0.0`, 0 to 100000 [ticks]: time to come in
-- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: time to go
+- **fade_in** number `= 0.0`, 0 to 100000 [ticks]: fade-in time
+- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: fade-out time
 - **loop** true/false `= false` [yes/no]: Starts again from `offset` at the end of the file.
 - **duck** Duck: Makes one sound quieter while another is heard.
 - **keys** [TrackKey]: the keys, sorted by `t`
 
 ## TrackKey
 
-- **t**! tick, 0 to 1e6 [tick]: when the key counts
-- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: how the time to the next key of the same thing is shaped
+- **t**! tick, 0 to 1e6 [tick]: time of the key
+- **ease** linear hold in out inout auto pivot bezier back back_in back_inout elastic elastic_in elastic_inout bounce bounce_in bounce_inout spring spring_in spring_inout expo expo_in expo_inout [word]: easing up to the next key of the same property
 - **curve** [number] [4 numbers]: for `bezier`: x1, y1, x2, y2
-- **volume** number, 0 to 16 [times]: loudness; 1 is as recorded
-- **pan** number, -1 to 1 [-1 to 1]: left to right
+- **volume** number, 0 to 16 [times]: volume; 1 is the original level
+- **pan** number, -1 to 1 [-1 to 1]: stereo position, left to right
 
 ## Duck
 
@@ -1728,36 +1942,36 @@ Makes one sound quieter while another is heard.
 
 A sound made from nothing.
 
-- **start**! tick, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
-- **type**! whoosh hit boom sword step cloth wind rain fire drone riser sub_drop click pop chime type glitch magic heartbeat [word]: which sound
+- **start**! tick, 0 to 1e6 [tick]: start time; accepts a beat or a moment
+- **type**! whoosh hit boom sword step cloth wind rain fire drone riser sub_drop click pop chime type glitch magic heartbeat [word]: the sound
 - **pitch** number `= 0.0`, -48 to 48 [semitones]: Semitones up or down.
 - **length** number, 0.1 to 1e6 [ticks]: Ticks. Without it, the natural length of the sound.
-- **volume** number `= 1.0`, 0 to 16 [times]: loudness; 1 is as recorded
-- **pan** number `= 0.0`, -1 to 1 [-1 to 1]: left to right
+- **volume** number `= 1.0`, 0 to 16 [times]: volume; 1 is the original level
+- **pan** number `= 0.0`, -1 to 1 [-1 to 1]: stereo position, left to right
 - **brightness** number `= 0.5`, 0 to 1 [share]: 0 is dull and 1 is sharp.
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 
 ## Music
 
 A score, composed from a mood or written out in `notes`.
 
-- **start** tick `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
+- **start** tick `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
 - **duration** tick, 1 to 1e6 [ticks]: how long it lasts
 - **key** text [text]: `D minor`, `Bb major`, `E dorian`. Without it, one that suits the mood.
 - **tempo** number, 30 to 300 [beats/min]: Quarter notes in a minute.
-- **mood** calm tense heroic dark playful tender [word]: which kind of tune
+- **mood** calm tense heroic dark playful tender [word]: mood of the music
 - **layers** [pluck pad bass bell lead drum] [words]: The instruments that play. Without it, those that suit the mood.
 - **hits** true/false `= true` [yes/no]: Bends the tempo a little so that a bar starts on every named beat of the scene.
 - **notes** [MusicNote]: With `notes` and no `layers`, only these are heard.
-- **volume** number `= 1.0`, 0 to 16 [times]: loudness; 1 is as recorded
-- **fade_in** number `= 0.0`, 0 to 100000 [ticks]: time to come in
-- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: time to go
+- **volume** number `= 1.0`, 0 to 16 [times]: volume; 1 is the original level
+- **fade_in** number `= 0.0`, 0 to 100000 [ticks]: fade-in time
+- **fade_out** number `= 0.0`, 0 to 100000 [ticks]: fade-out time
 - **duck** Duck: Makes one sound quieter while another is heard.
-- **seed** integer `= 1`, 0 to 2147483647 [number]: another number gives another chance
+- **seed** integer `= 1`, 0 to 2147483647 [number]: a different number gives a different random result
 
 ## MusicNote
 
-- **t**! tick, 0 to 1e6 [tick]: when the key counts
+- **t**! tick, 0 to 1e6 [tick]: time of the key
 - **note**! text [text]: `C4`, `F#3` or `Bb2`. A drum can also be `kick`, `snare`, `hat`, `tom` or `crash`.
 - **length** number `= 12.0`, 0 to 100000 [px]: Ticks.
 - **instrument** pluck pad bass bell lead drum [word]: who plays it
@@ -1777,15 +1991,15 @@ Who speaks the `lines`. `bm voice` makes the recordings; nothing else ever calls
 
 Something that is spoken. Its id is also a beat, and so is its id with `.end`.
 
-- **id**! text [name]: its name, which others use for it
-- **text**! text [text]: the words; `\n` breaks a line
+- **id**! text [name]: unique name; other parts refer to it
+- **text**! text [text]: the text; `\n` starts a new line
 - **start** tick [tick]: Without it the line follows the one before it.
 - **gap** integer `= 6` [ticks]: Ticks of silence after the line before, for a line without `start`.
 - **actor** text [name]: Whose mouth moves.
 - **voice** text [text]: Another voice than the scene's.
 - **direction** text [deg]: Another direction than the voice's. An empty one is none.
 - **take** integer `= 1`: Another number is another recording of the same words, and the ones before it are kept.
-- **volume** number `= 1.0`, 0 to 16 [times]: loudness; 1 is as recorded
+- **volume** number `= 1.0`, 0 to 16 [times]: volume; 1 is the original level
 
 ## Take
 
@@ -1800,7 +2014,7 @@ The recording of a line inside the scene itself.
 Moves the mouth of an actor for some time.
 
 - **start** tick, 0 to 1e6 [tick]: Without it, the start of `track`.
-- **text** text [text]: the words; `\n` breaks a line
+- **text** text [text]: the text; `\n` starts a new line
 - **track** text [name]: An audio track whose loudness opens the mouth.
 - **duration** tick, 1 to 1e6 [ticks]: Without it, as long as the track, or as the text takes to say.
 - **style** talk whisper shout sing [word]: how it is said
@@ -1819,11 +2033,11 @@ Which slot is the mouth, what it shows for each sound, and which bone is the jaw
 Somebody drawn from a kind and a seed. What is left out is drawn by lot; the same seed is the same person.
 
 - **as**! robot woman man girl boy teen teacher scientist grandma grandpa fighter swordsman hero boss dog cat horse fox wolf bird spider puppy beagle golden husky corgi terrier dalmatian shepherd spaniel ginger tabby tuxedo siamese blackcat bay chestnut blackhorse grey palomino pinto [word]: the kind
-- **seed** tick, 0 to 9007199254740991 [number]: another number gives another chance
+- **seed** tick, 0 to 9007199254740991 [number]: a different number gives a different random result
 - **hair** antenna plait ponytail bob long bun curly spiky short swept buzz bald pigtails wisps topknot [word]: hair
-- **wear** plates overcoat apron pyjamas jacket cardigan tee hoodie suit dress gi coat lab vest [word]: clothes
+- **wear** plates overcoat apron pyjamas jacket cardigan tee hoodie suit dress gi coat lab vest [word]: clothing
 - **age** child teen adult old [word]: sets the proportions, the face and the back; without it, by the kind
-- **build** slim broad round tall small old [word]: body
+- **build** slim broad round tall small old [word]: body type
 - **extra** glasses beard moustache headband earrings scarf cap beanie nightcap big_beard peg_leg backpack or [glasses beard moustache headband earrings scarf cap beanie nightcap big_beard peg_leg backpack] [words]: one or more
 - **palette** {name: text} [colours]: Colours such as skin, hair, top, trim, shirt, pants, shoe, accent, iris
 
@@ -1832,13 +2046,13 @@ Somebody drawn from a kind and a seed. What is left out is drawn by lot; the sam
 A place on the canvas. Without y it is the ground.
 
 - **x** number [px]: place across
-- **y** number [px]: place down
+- **y** number [px]: vertical position, downwards
 
 ## Prop
 
 A thing, as an actor of its own or in a hand
 
-- **as**! goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern [word]: which thing
+- **as**! goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern [word]: the object
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Flight
@@ -1857,9 +2071,9 @@ One flight of a thing: thrown, kicked, dropped. It hops on when it comes down on
 
 A set with depth, its light and its ground, on which actors without a layer stand
 
-- **name**! meadow street room forest stage sky studio temple [word]: which set
-- **time** day sunset night dawn [word]: hour of the day
-- **seed** integer, 0 to 9007199254740991 [number]: another number gives another chance
+- **name**! meadow street room forest stage sky studio temple [word]: the set
+- **time** day sunset night dawn [word]: time of day
+- **seed** integer, 0 to 9007199254740991 [number]: a different number gives a different random result
 - **color** text [colour]: of its main surface
 - **ground** number: The height of the ground on the canvas
 
@@ -1867,9 +2081,9 @@ A set with depth, its light and its ground, on which actors without a layer stan
 
 A shot by name, with the camera, lines, flashes, pieces and stop that belong to it
 
-- **type**! flight wide follow two medium close push_in pull_out over_shoulder eyes whip impact speed_lines rush smear slow debris [word]: which shot
+- **type**! flight wide follow two medium close push_in pull_out over_shoulder eyes whip impact speed_lines rush smear slow debris [word]: the shot type
 - **on** text or [text] [name or names]: An actor, or the two of a two or eyes shot
-- **with** text [name]: the other one of a shot of two
+- **with** text [name]: the second actor in a two-shot
 - **over** text [name]: over whose shoulder
 - **start** tick, 0 to 1e6 [tick]: A tick, or a moment such as hello.end or cut.contact+6
 - **duration** tick, 0 to 1e6 [ticks]: A tick, or a moment such as hello.end or cut.contact+6
@@ -1881,17 +2095,17 @@ A shot by name, with the camera, lines, flashes, pieces and stop that belong to 
 - **by** number, 1 to 6 [times]: How many times as slowly
 - **side** text [left, right]: on which side it happens
 - **frame** true/false: Whether an impact has its frames of ink
-- **x** number [px]: place across, to the right
-- **y** number [px]: place down
+- **x** number [px]: horizontal position, to the right
+- **y** number [px]: vertical position, downwards
 - **to** medium close: Where a push_in ends
 
 ## Blow
 
 One blow of a fight and what it does
 
-- **by** text [name]: who strikes
-- **blow** punch kick slash thrust slam [word]: with what
-- **then** hit block dodge stagger shatter down [word]: what it does to the other
+- **by** text [name]: the attacker
+- **blow** punch kick slash thrust slam [word]: the type of blow
+- **then** hit block dodge stagger shatter down [word]: the reaction of the other fighter
 - **after** number: Ticks to wait before it
 - **strength** number, 0.1 to 3 [times]: how hard it is felt
 - **id** text [name]: Its moments are id.start, id.contact and so on; blow_1, blow_2 without it
@@ -1901,20 +2115,20 @@ One blow of a fight and what it does
 Two actors with a cast fight blow by blow: distances, timing, stops and camera follow from the list
 
 - **between**! [text] [2 names]: the two actors
-- **start** integer `= 0`, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
-- **camera** true/false `= true` [yes/no]: whether the fight is filmed by itself
+- **start** integer `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
+- **camera** true/false `= true` [yes/no]: whether `bm` films the fight
 - **blows**! [Blow]: in order
 
 ## Words
 
 A text that comes in by itself
 
-- **text**! text [text]: the words; `\n` breaks a line
+- **text**! text [text]: the text; `\n` starts a new line
 - **start** tick, 0 to 1e6 [tick]: A tick, or a moment such as hello.end or cut.contact+6
 - **end** tick, 0 to 1e6 [tick]: A tick, or a moment such as hello.end or cut.contact+6
-- **style** title plain party shout [word]: how it looks and comes in
-- **x** number [px]: place across, to the right
-- **y** number [px]: place down
+- **style** title plain party shout [word]: look and entrance animation
+- **x** number [px]: horizontal position, to the right
+- **y** number [px]: vertical position, downwards
 - **size** number, 0 to 100000 [px]: size of the letters
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 - **font** text [name]: An asset; without it one of the library
@@ -1923,8 +2137,8 @@ A text that comes in by itself
 
 Bars that grow one after the other: the actors bar_0, bar_1 and so on
 
-- **values**! [number] [numbers]: one bar for each
-- **labels** [text/number]: what stands under the bars
+- **values**! [number] [numbers]: one bar per value
+- **labels** [text/number]: labels below the bars
 - **title** text [text]: over the bars
 - **base** number: What was there before: the rest is named as gain, and a counter shows the sum
 - **start** tick or [tick], 0 to 1e6 [tick]: When the bars begin to grow, or a tick for each of the first ones
@@ -1932,8 +2146,8 @@ Bars that grow one after the other: the actors bar_0, bar_1 and so on
 - **prefix** text [text]: before the number
 - **suffix** text [text]: after the number
 - **unit** text: What labels that are numbers count, Year by default
-- **x** number [px]: place across, to the right
-- **y** number [px]: place down
+- **x** number [px]: horizontal position, to the right
+- **y** number [px]: vertical position, downwards
 - **width** number, 0 to 100000 [px]: width
 - **height** number, 0 to 100000 [px]: height
 - **colors** [text]: Of the base and of the gain

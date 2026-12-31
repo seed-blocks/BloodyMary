@@ -1,8 +1,10 @@
 # Animals
 
-Contents: [Decide](#decide) · [Animals](#animals)
+Read this for dogs, cats, foxes, wolves, horses and birds: how to make them walk, sit, bark and look around, and how to add an animal of your own.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Animal actions](#animal-actions)
+
+## Where to start
 
 - **One line:** `{"id": "rex", "cast": {"as": "puppy", "seed": 3}, "size": 460}`. `puppy` for cute, `dog` for a grown one, a breed by name. `size` is the height; an animal beside a person has 0.3 to 0.5 of the person's.
 - **Arriving:** two or three moves in a row, fast to slow, then the posture: `gallop`, `trot` for the last 2 body lengths, `sit`. A gallop straight into `sit` brakes too hard.
@@ -13,14 +15,18 @@ Contents: [Decide](#decide) · [Animals](#animals)
 - Colours of dogs, cats, foxes, wolves and horses: `coat dark light muzzle ear inner paw`. A name that the animal does not have changes nothing and gives no note: look at a still.
 - Do not cut to a close shot during a gallop: half of the horse was out of the picture, and the judges called it a serious fault.
 
-## Animals
+## Animal actions
+
+<!-- stills {"of": ["beagle", "husky", "corgi", "tabby", "siamese", "fox", "wolf", "palomino", "pinto", "bird", "spider"], "frame": 12, "alt": "Some of the animals of cast."} {"canvas": {"width": 640, "height": 480, "background": {"type": "solid", "color": "#dfe9d8"}}, "duration": 13, "layers": [{"id": "m"}], "actors": [{"id": "a", "cast": "@", "layer": "m", "size": 330, "keys": [{"t": 0, "x": 320, "y": 440}]}]} -->
 
 Animals take the same `actions` by roles of their own. Every animal of `cast` has them. The rig faces right at rest and stands on its origin, and `l` is the near side.
 
 <!-- shown: the roles of an animal of yours; those of `cast` have them -->
 ```json
-"roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
-          "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+{
+  "roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
+            "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+}
 ```
 
 - **Four legs:** the trunk runs from `hip`, the croup, to `chest`, the withers. Every bone between them bends, and so does every bone between the withers and the `head`. A back with two bones or more between croup and withers is supple.

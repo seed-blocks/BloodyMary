@@ -1,8 +1,10 @@
-# People: gestures, faces, holding on
+# People: gestures, faces and hands
 
-Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Hanging one actor on another](#hanging-one-actor-on-another) · [Feet that do not slide](#feet-that-do-not-slide)
+Read this when people act: gestures, facial expressions, gaze, moods, poses, holding things, and feet that stay in place.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Attach one actor to another](#attach-one-actor-to-another) · [Keep feet from sliding](#keep-feet-from-sliding)
+
+## Where to start
 
 | They should show | Take | Hold |
 |---|---|---|
@@ -12,7 +14,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 | a list | `count` with `n`, then `present` toward the words | the line |
 | not knowing, giving up | `shrug` | 1 s |
 | no | `shake_head`, stronger with `stop` | 1 s |
-| shock | `gasp`, `face` `surprise` 0.8 | 1 s before anything else moves |
+| shock | `gasp`, `face` `surprise` 0.8. `gasp` lifts both hands to the face: with a thing in the hand take the `face` alone, or `stare` | 1 s before anything else moves |
 | failure, shame | `facepalm`, then `mood` `sad` | 1.5 s |
 | victory | `cheer`, `"pose": "@triumph"` | 1.5 s |
 | thought | `think`, `gaze` away from us, then back at the answer | 1.5 to 2 s |
@@ -26,7 +28,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for a picture model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
 - A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to us.
 
-### Which mood, which pose
+### Moods and poses
 
 - `mood` is for a whole scene, `face` for a moment. `proud` for a winner or a boss, `tired` after work, `sad` for a loss, `happy` for a stroll, `angry` before a fight, `scared` in the dark, `sneaky` with the style `sneak`, `drunk` for comedy only. Begin with an `amount` of 0.6.
 - A pose with `@` is for a figure that is seen in it for a second or more, blended in over 8 to 12 ticks with `inout`. To stand: `stand`, `contrapposto` (at ease), `hero` (strong), `ready` (about to act), `lean_wall`, `relax`. To sit or lie: `sit_chair` (needs a chair of its height), `sit_floor`, `lie`, `slump` (given up). To speak without words: `think`, `cross_arms` (no), `hands_on_hips` (well?), `shrug`, `present`, `point`, `wave`, `salute`, `bow`, `facepalm`, `phone`. Large feelings: `triumph`, `star`, `dance`, `cower`, `pray`, `kneel`, `kneel_both`. In the middle of an action, for a still or a freeze: `run`, `walk`, `jump`, `land`, `lunge`, `crouch`, `sneak`, `fall`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `stretch`.
@@ -35,7 +37,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 
 - **Age and build make the person.** `"age": "old"` on any kind, `"build": "round"`, `"wear": "overcoat"`, `"extra": ["beanie", "peg_leg"]`, `"hair": "plait"`, `"big_beard"`: ask for them before you draw anything by hand. A part drawn by hand breaks in motion.
 
-### Hands on things
+### Hold and use things
 
 | Action | Use |
 |---|---|
@@ -43,7 +45,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 | `read stare` | reads what is in the hand; stops and looks at us |
 | `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
 
-### The decisive moment
+### The key moment
 
 - Show the act itself: the hand on the handle (`reach`), the cut, the catch (`hang`). Never put smoke, a dissolve or a cut in its place.
 - Time what follows by the act: `"start": "open.contact+8"`.
@@ -57,14 +59,17 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 
 ## Acting with the face, hands and body
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"bob","rig":"humanoid","layer":"main","keys":[{"t":0,"x":900,"y":600}]},{"id":"a","rig":"humanoid","layer":"main",@}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":140,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"bob","rig":"humanoid","layer":"main","keys":[{"t":0,"x":900,"y":600}]},{"id":"a","rig":"humanoid","layer":"main",@}]} -->
+<!-- clip: A tired figure looks at somebody, brightens up, opens a hand and ends in a hero pose. -->
 ```json
-"keys": [
-  {"t": 0, "x": 300, "y": 500, "mood": {"type": "tired", "amount": 0.6}, "gaze": {"actor": "bob"}},
-  {"t": 40, "face": {"joy": 0}},
-  {"t": 50, "face": {"joy": 0.8, "surprise": 0.3}, "hands": {"f": "open"}},
-  {"t": 90, "ease": "inout", "pose": "@hero", "gaze": {"camera": true}}
-]
+{
+  "keys": [
+    {"t": 0, "x": 300, "y": 500, "mood": {"type": "tired", "amount": 0.6}, "gaze": {"actor": "bob"}},
+    {"t": 40, "face": {"joy": 0}},
+    {"t": 50, "face": {"joy": 0.8, "surprise": 0.3}, "hands": {"f": "open"}},
+    {"t": 90, "ease": "inout", "pose": "@hero", "gaze": {"camera": true}}
+  ]
+}
 ```
 
 - **`face`** mixes `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk` and `focus`, each 0 to 1, and `closed` shuts the eyes. The parts move and the mouth changes its curve; the eyes start, then the brows, then the mouth. One that is not stated keeps its value, so write `"joy": 0` to end it.
@@ -74,11 +79,17 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - **`hands`** sets the front (`f`) and back (`b`) hand to `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace` or `claw`; the starter also has `three` and `four`.
 - **`pose`** with an `@` takes a pose of the library, on any rig with `roles`: `stand`, `hero`, `contrapposto`, `ready`, `lunge`, `crouch`, `fall`, `sit_floor`, `sit_chair`, `lean_wall`, `slump`, `triumph`, `think`, `cross_arms`, `hands_on_hips`, `salute`, `bow`, `kneel`, `kneel_both`, `pray`, `point`, `wave`, `shrug`, `run`, `walk`, `jump`, `land`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `cower`, `sneak`, `stretch`, `relax`, `lie`, `star`, `dance`, `present`, `phone`, `facepalm`. `"mirror": true` swaps the sides. They blend like your own poses. A mistyped name lists the near one.
 
+<!-- stills {"of": ["proud", "tired", "sad", "happy", "angry", "scared", "sneaky", "drunk"], "frame": 40, "alt": "The eight moods on one figure that only stands there."} {"canvas": {"width": 480, "height": 640, "background": {"type": "solid", "color": "#dfe9d8"}}, "duration": 42, "layers": [{"id": "m"}], "actors": [{"id": "a", "cast": {"as": "teen", "seed": 6}, "layer": "m", "view": "side", "size": 560, "keys": [{"t": 0, "x": 240, "y": 610, "mood": {"type": "@", "amount": 1}}], "actions": [{"type": "idle", "duration": 42}]}]} -->
+
+<!-- stills {"of": ["stand", "hero", "ready", "contrapposto", "sit_floor", "slump", "triumph", "think", "cross_arms", "hands_on_hips", "salute", "kneel", "guard", "cower", "dance", "facepalm"], "frame": 12, "alt": "Sixteen of the poses, written as @NAME."} {"canvas": {"width": 640, "height": 640, "background": {"type": "solid", "color": "#dfe9d8"}}, "duration": 13, "layers": [{"id": "m"}], "actors": [{"id": "a", "cast": {"as": "hero", "seed": 2}, "layer": "m", "view": "side", "size": 500, "keys": [{"t": 0, "x": 320, "y": 600}], "actions": [{"type": "pose", "name": "@", "duration": 12}]}]} -->
+
 A gesture is an action. While a `move` runs, only the upper body acts and the feet go on. Give it a `start` inside the move.
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
 ```json
-"actions": [{"type": "move", "to": 700}, {"type": "wave", "start": 14}, {"type": "sit", "start": 90}, {"type": "talk", "duration": 96}]
+{
+  "actions": [{"type": "move", "to": 700}, {"type": "wave", "start": 14}, {"type": "sit", "start": 90}, {"type": "talk", "duration": 96}]
+}
 ```
 
 | Actions | |
@@ -98,16 +109,18 @@ A rig of your own names its parts for this, as slots:
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"v","extends":"humanoid",@}],"actors":[{"id":"a","rig":"v","layer":"main","keys":[{"t":0,"face":{"joy":0.5}}]}]} -->
 ```json
-"face": {"head": "face", "brow_l": "brow_l", "brow_r": "brow_r", "eye_l": "eye_l", "eye_r": "eye_r", "pupil_l": "pupil_l", "pupil_r": "pupil_r",
-         "lid_l": {"upper": "lid_l", "lower": "under_l"}, "lid_r": {"upper": "lid_r", "lower": "under_r"}, "mouth": "mouth", "nose": "nose"},
-"hands": {"f": "fingers_l", "b": "fingers_r"}
+{
+  "face": {"head": "face", "brow_l": "brow_l", "brow_r": "brow_r", "eye_l": "eye_l", "eye_r": "eye_r", "pupil_l": "pupil_l", "pupil_r": "pupil_r",
+           "lid_l": {"upper": "lid_l", "lower": "under_l"}, "lid_r": {"upper": "lid_r", "lower": "under_r"}, "mouth": "mouth", "nose": "nose"},
+  "hands": {"f": "fingers_l", "b": "fingers_r"}
+}
 ```
 
 Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the bone whose `yaw` turns the head; put eyes, brows and mouth on bones of their own in front of it (`z`), and they stay on the face as it turns. Brows and pupils move as they are. For the rest, draw the form of a feeling as a part of the same slot, named `joy`, `sad` and so on, with the same path commands as the default part; a lid closes toward its part `closed`. A mouth for speech has the parts `rest`, `a`, `e`, `i`, `o`, `u`, `m`, `f` and `l`.
 
 `examples/acting.json` is a minute of all this.
 
-## Hanging one actor on another
+## Attach one actor to another
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"sword","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90 H0 Z","fill":{"type":"solid","color":"#ffffff"}}]}}]}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},@]} -->
 ```json
@@ -117,7 +130,7 @@ Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the
 
 `under` draws the sword just below that slot of the hero, so it sits between palm and fingers. A `point` must be in the parent's `default` skin. The child follows position, turn, mirror and scale unless you switch the last two off.
 
-## Feet that do not slide
+## Keep feet from sliding
 
 Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 8.054 pixels a tick, and its `run` 25.53. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
@@ -127,8 +140,10 @@ A contact pins the end of an IK chain to a place for a while, whatever the keys 
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"t","extends":"humanoid","bones":[{"id":"forearm","parent":"chest","length":40}]}],"actors":[{"id":"titan","rig":"t","layer":"main","keys":[{"t":0,"x":600,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
 ```json
-"contacts": [{"ik": "foot_l", "start": 10, "duration": 40,
-              "target": {"actor": "titan", "bone": "forearm", "x": -20, "y": -5}}]
+{
+  "contacts": [{"ik": "foot_l", "start": 10, "duration": 40,
+                "target": {"actor": "titan", "bone": "forearm", "x": -20, "y": -5}}]
+}
 ```
 
 - The place moves with the other actor's `bone` or `point`. `x, y` run along and across it and scale with that actor. Without an `actor` they are a place on the canvas.

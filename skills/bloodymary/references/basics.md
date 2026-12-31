@@ -1,8 +1,10 @@
-# Scene, time, keys
+# Scene, time and keys
 
-Contents: [Decide](#decide) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Changing a scene](#changing-a-scene)
+Read this before you write keys by hand. It covers the canvas, time, easing, fonts and colours, the smallest scene, which value wins, and `bm patch`.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Patch a scene](#patch-a-scene)
+
+## Where to start
 
 Rules marked *taste* are ours; the rest is measured by `bm critique` or fixed in the engine.
 
@@ -17,7 +19,7 @@ Rules marked *taste* are ours; the rest is measured by `bm critique` or fixed in
 | Loop | The last key lies on `duration` and equals the first; `turn` by one step of a pattern that repeats; `play` with `loop` | Make the scene one tick longer for a test, render `--frame 0` and `--frame DURATION` as PNG and compare the files: they must be equal. Waves come back when `speed` times `duration` is a whole number of `length`s; dashes when `dash_offset` moves by whole patterns, measured along the line; springs do not loop: key the swing. A GIF repeats for ever, and 20, 25 and 50 fps fit its clock |
 | Amount of keys | Actions first, then 2 or 3 keys of your own | Keys win over actions, so many of them quietly switch the acting off |
 
-### Which ease
+### Which ease to use
 
 | Move | Ease | Length |
 |---|---|---|
@@ -34,7 +36,7 @@ An ease stands on the key where the move **begins** and rules until the next key
 
 ## Files, fonts, paint
 
-- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters only. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
+- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
 - Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*taste*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.
@@ -70,7 +72,7 @@ An ease stands on the key where the move **begins** and rules until the next key
 }
 ```
 
-Most scenes do not need to write a rig at all: see [Use things again](rigs.md#use-things-again).
+Most scenes do not need to write a rig at all: see [Use things again](rigs.md#reuse-rigs-and-assets).
 
 A `background` paint on the canvas is optional. Without one, WebM, PNG, APNG and GIF are transparent.
 
@@ -106,7 +108,7 @@ One key states only what changes. Each property has its own track, so a key that
 
 `turns` go smoothly from one drawing to the next instead: `"turns": [{"yaw": 0, "attachment": "front"}, {"yaw": 40, "attachment": "quarter"}, {"yaw": 80, "attachment": "side"}]`. The drawings must be shapes with the same parts and the same path commands, and a yaw below zero turns them over. `also` gives one part to more slots: `{"slot": "hand_l", "also": ["hand_r"], "name": "fist", "shape": ...}`.
 
-## Changing a scene
+## Patch a scene
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
 
