@@ -644,7 +644,6 @@ priv fn heat(m: Mask, w: Web, bones: Vec<Bone>, tall: f64, mut near: Vec<u32>) -
     let warm: Vec<Vec<f64>> = [Vec.filled(n, 0.0) for _ in bones]
     let away: Vec<f64> = Vec.filled(bones.len(), 0.0)
     let reach = REACH * tall
-    let unseen: Vec<u32> = []
     for i in 0..n {
         let p = w.points[i]
         let least: f64 = 1.0e18
@@ -656,49 +655,24 @@ priv fn heat(m: Mask, w: Web, bones: Vec<Bone>, tall: f64, mut near: Vec<u32>) -
                 // A bone fills the figure as wide as that is around it, so the trunk keeps its sides to itself.
                 let thick = m.depth(q)
                 let real = p.dist(q)
-                // And it does not reach across a gap, such as to a hand beside the trunk.
-                let far = bm.num.max(0.0, real - thick) + 0.3 * real + if m.clear(p, q, SKIRT) { 0.0 } else { 1.0e6 }
+                // And it hardly reaches across a gap, such as to a hand beside the trunk. The tip of a finger, with a gap
+                // on its way to the hand, is still nearer to it than to the shoulder at the end of a clear line.
+                let far = bm.num.max(0.0, real - thick) + 0.3 * real + if m.clear(p, q, SKIRT) { 0.0 } else { 2.0 * real + 0.05 * tall }
                 d = bm.num.min(d, far)
             }
             away[b] = d
             if d < least { least = d; if i < near.len() { near[i] = b.to_u32() } else { near.push(b.to_u32()) } }
         }
-        // No bone is in sight, as in a curl behind a gap: what the place is joined to decides, below.
-        if least >= 1.0e6 { unseen.push(i.to_u32()) }
         // Around a joint, two bones are equally near, and share.
         let count: f64 = 0.0
         for d in away { if d <= least + 0.01 { count += 1.0 } }
         for b in 0..bones.len() { if away[b] <= least + 0.01 { warm[b][i] = 1.0 / count } }
         hold.push(0.866 * w.pitch * w.pitch / (reach * reach))
     }
-    if !unseen.is_empty() && unseen.len() < n { follow(w, unseen, mut near, mut warm) }
     let net = links(m, w, bones, near)
     let out: Vec<Vec<f64>> = []
     for b in 0..bones.len() { out.push(settle(net, hold, warm[b])) }
     out
-}
-
-/// Gives points that see no bone the bone of the nearest point that does, along the triangles.
-priv fn follow(w: Web, unseen: Vec<u32>, mut near: Vec<u32>, mut warm: Vec<Vec<f64>>) {
-    let next: Vec<Vec<u32>> = [[] for _ in w.points]
-    for (a, b, c) in w.triangles { for (p, q) in [(a, b), (b, c), (c, a)] { next[p.to_u64()].push(q); next[q.to_u64()].push(p) } }
-    let known: Vec<bool> = Vec.filled(w.points.len(), true)
-    for i in unseen { known[i.to_u64()] = false }
-    let line: Vec<u64> = []
-    for i in 0..known.len() { if known[i] && next[i].any({ k => !known[k.to_u64()] }) { line.push(i) } }
-    let at: u64 = 0
-    while at < line.len() {
-        let i = line[at]
-        at += 1
-        for k in next[i] {
-            let to = k.to_u64()
-            if known[to] { continue }
-            known[to] = true
-            near[to] = near[i]
-            for b in 0..warm.len() { warm[b][to] = if b == near[i].to_u64() { 1.0 } else { 0.0 } }
-            line.push(to)
-        }
-    }
 }
 
 /// Solves `(links + hold) x = hold * warm` by conjugate gradients.
