@@ -138,6 +138,8 @@ pub struct Trip {
     blend: f64
     front: Vec<Plant>
     back: Vec<Plant>
+    /// The tick at which it has stopped going the other way.
+    turned: f64
     /// Travelling against the way the actor faces.
     reverse: bool
     /// Leg length in canvas pixels, and ticks a second.
@@ -151,7 +153,7 @@ pub struct Trip {
 pub fn Trip.none() -> Trip {
     Trip {
         start: 0.0, up: 0.0, steady: 0.0, down: 0.0, x0: 0.0, x1: 0.0, way: 1.0, v0: 0.0, v: 0.0, rest: 0.0, flows: false,
-        phase: [], old: WALK, new: WALK, blend: 1.0, front: [], back: [], reverse: false, leg: 1.0, fps: 24.0, lean: 0.0,
+        phase: [], old: WALK, new: WALK, blend: 1.0, front: [], back: [], turned: 0.0, reverse: false, leg: 1.0, fps: 24.0, lean: 0.0,
         energy: 1.0, ground: [],
     }
 }
@@ -180,7 +182,7 @@ pub fn Trip.gone(p: Trip, t: f64) -> f64 {
 pub fn Trip.x(p: Trip, t: f64) -> f64 { p.x0 + p.way * p.gone(t) }
 
 /// Pixels a tick along the way.
-pub fn Trip.speed(p: Trip, t: f64) -> f64 { bm.num.max(0.0, p.gone(t + 0.5) - p.gone(t - 0.5)) }
+pub fn Trip.speed(p: Trip, t: f64) -> f64 { bm.num.abs(p.gone(t + 0.5) - p.gone(t - 0.5)) }
 
 pub fn Trip.style(p: Trip, t: f64) -> Gait {
     Gait.mix(p.old, p.new, bm.num.smooth((t - p.start) / p.blend))
@@ -189,7 +191,12 @@ pub fn Trip.style(p: Trip, t: f64) -> Gait {
 /// How much of the full gait shows: none at a stand.
 pub fn Trip.amount(p: Trip, t: f64) -> f64 {
     let g = p.style(t)
-    bm.num.smooth(p.speed(t) / (0.55 * bm.num.min(g.pace * p.leg / p.fps, bm.num.max(p.v, 0.000001))))
+    // A slow trip still takes whole steps, but a crawl is no gait.
+    let full = g.pace * p.leg / p.fps
+    // While it still goes the other way there is none either.
+    let speed = bm.num.max(0.0, p.gone(t + 0.5) - p.gone(t - 0.5))
+    let fresh = if p.v0 < 0.0 { bm.num.smooth((t - p.turned) / (0.3 * p.fps)) } else { 1.0 }
+    fresh * bm.num.smooth(speed / (0.75 * bm.num.clamp(p.v, 0.25 * full, full)))
 }
 
 /// Cycles a tick at `v` pixels a tick. Half of a change in speed is a longer step and half a quicker one.
@@ -273,6 +280,8 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
     let half = 0.5 + 0.5 * bm.num.unit((g.pace * speed - 1.5) / 3.0)
     p.up = half / cadence(g, v, s.leg, s.fps)
     if from.is_some() { p.up = bm.num.max(p.up, 0.75 / cadence(g, v, s.leg, s.fps)) }
+    // Turning back, it may drift on no farther than its standing leg reaches.
+    p.v0 = bm.num.max(p.v0, -0.6 * s.leg / p.up)
     p.down = if flows { 0.0 } else { p.up }
     if ticks is .Some(d) {
         // Finds the speed that arrives on time.
@@ -292,6 +301,9 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
     let went = (p.v0 + p.v) / 2.0 * p.up + p.v * p.steady + p.v / 2.0 * p.down
     p.rest = far - went
     p.blend = bm.num.max(1.0, bm.num.min(p.length(), 1.0 / cadence(g, p.v, s.leg, s.fps)))
+
+    p.turned = s.start
+    while p.v0 < 0.0 && p.turned < s.start + p.length() && p.gone(p.turned + 1.0) <= p.gone(p.turned) { p.turned += 1.0 }
 
     // The rear foot goes first. A phase of n is a landing of the front foot, n + 0.5 of the back one.
     let first_back = (s.front.x - s.back.x) * way >= 0.0
@@ -340,11 +352,16 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
             let m = p.when(on + here.stance / 2.0)
             let x = p.x(m) + way * here.shift * s.leg * p.amount(m) + s.face * home * (1.0 - 0.5 * p.amount(m))
             // The last landing of each foot is where it stands afterwards.
-            if !flows && on > end - 0.75 { x = to + s.face * home }
+            let down = on
+            if !flows && on > end - 0.75 {
+                x = to + s.face * home
+                // It stays in the air until the body is near enough to stand over it.
+                down = bm.num.clamp(p.at_phase(p.nears(x, 0.47 * s.leg)), on, end)
+            }
             // Not farther ahead than the leg can land.
             let most = p.x(t) + way * 0.5 * s.leg
             if flows || on <= end - 0.75 { x = if way > 0.0 { bm.num.min(x, most) } else { bm.num.max(x, most) } }
-            let next = Plant { on, off: on + here.stance, x }
+            let next = Plant { on: down, off: down + here.stance, x }
             next.off = p.let_go(next)
             list.push(next)
             on += 1.0
@@ -354,17 +371,27 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
     p
 }
 
+/// The first tick at which the body is within `reach` of `x`.
+pub fn Trip.nears(p: Trip, x: f64, reach: f64) -> f64 {
+    let (lo, hi) = (p.start, p.start + p.length())
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0
+        if p.way * (x - p.x(mid)) > reach { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
 /// The phase at which a foot leaves its stand: at the end of its share of the cycle, or sooner when
 /// the body runs away from it, as it does while one gait turns into another.
 pub fn Trip.let_go(p: Trip, k: Plant) -> f64 {
     let t = p.when(k.off)
     let g = p.style(t)
-    let trail = bm.num.min(0.68, 0.62 * g.stance * g.stride - g.shift + 0.06) * p.leg
-    if p.way * (p.x(t) - k.x) <= trail { return k.off }
+    let trail = bm.num.min(0.68, 0.55 * g.stance * g.stride - g.shift + 0.04) * p.leg
+    if bm.num.abs(p.x(t) - k.x) <= trail { return k.off }
     let (lo, hi) = (bm.num.max(p.start, p.when(k.on)), t)
     for _ in 0..24 {
         let mid = (lo + hi) / 2.0
-        if p.way * (p.x(mid) - k.x) <= trail { lo = mid } else { hi = mid }
+        if bm.num.abs(p.x(mid) - k.x) <= trail { lo = mid } else { hi = mid }
     }
     bm.num.max(k.on + 0.02, bm.num.min(k.off, p.at_phase(lo)))
 }
@@ -402,6 +429,9 @@ pub fn Trip.foot(p: Trip, side: u64, t: f64, flat: f64) -> Foot {
         out.y = bm.num.lerp(out.y, ground_at(p.ground, n.x, flat), e)
         let high = bm.num.lerp(0.6, 1.0, much) * (0.6 + 0.4 * p.energy)
         out.lift = p.leg * high * swing(g.rise, s)
+        // It rises before it goes and comes down where it is going, and never skims the ground.
+        let way = bm.num.min(bm.num.abs(out.x - now.x), bm.num.abs(n.x - out.x))
+        out.lift = bm.num.max(out.lift, bm.num.min(0.5 * way, 0.04 * p.leg))
     }
     out.pitch = much * cycle(g.pitch, if p.reverse { g.stance - at } else { at })
     out
