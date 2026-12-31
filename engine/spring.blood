@@ -450,11 +450,50 @@ pub fn apply(
         let base = bm.pose.Mat3.identity()
         if rest.parent >= 0 && rest.inherit { base = frames[rest.parent.to_u64()].end }
         let plane = svg.Transform { a: base.x.x, b: base.x.y, c: base.y.x, d: base.y.y, e: 0.0, f: 0.0 }
-        let v = bm.pose.span(rig, values, s.chain, link)
-        values[i].angle = bm.pose.heading_in(svg.tf_mul(basis, plane), turns[link]) - std.f64.atan2(v.y, v.x)
+        let way = svg.tf_mul(basis, plane)
+        let next: i32 = if link + 1 < s.chain.len() { s.chain[link + 1].to_i32() } else { -1 }
+        let v = values[i]
+        let flat = rig.strength == 0.0 && v.yaw == 0.0 && v.pitch == 0.0 && (next < 0 || values[next.to_u64()].z == 0.0)
+        if flat {
+            let q = bm.pose.span(rig, values, s.chain, link)
+            values[i].angle = bm.pose.heading_in(way, turns[link]) - std.f64.atan2(q.y, q.x)
+        } else {
+            aim(rig, held, i, next, turns[link], actor, basis, way, frames, mut values)
+        }
         let f = bm.pose.place(rig, held, values, actor, i, frames)
         frames[i] = f
     }
+}
+
+/// Turns bone `i` until its link shows the canvas heading `turn`. Depth bends the way from angle to
+/// heading, so this goes by steps. It starts at the keyed angle, which a rigid spring then keeps.
+priv fn aim(
+    rig: bm.model.Rig, held: bm.pose.Held, i: u64, next: i32, turn: f64, actor: svg.Transform,
+    basis: svg.Transform, way: svg.Transform, frames: Vec<bm.pose.Frame>, mut values: Vec<bm.pose.Bone>,
+) {
+    let want = bm.pose.heading_in(way, turn)
+    let (best, least) = (values[i].angle, 1.0e9f64)
+    for _ in 0..12 {
+        let f = bm.pose.place(rig, held, values, actor, i, frames)
+        let end = f.tip
+        if next >= 0 {
+            let o = values[next.to_u64()]
+            let d = f.end.apply(o.x, o.y, o.z)
+            end = bm.pose.Vec3 { x: end.x + d.x, y: end.y + d.y, z: end.z + d.z }
+        }
+        let (p, q) = (bm.pose.project(rig, f.start), bm.pose.project(rig, end))
+        // Seen from the tip, the link has no heading to correct.
+        if p.dist(q) < 0.000000001 { break }
+        let v = svg.Transform { e: 0.0, f: 0.0, ..basis }.apply(q.x - p.x, q.y - p.y)
+        let off = bm.num.shortest(bm.pose.heading_in(way, std.f64.atan2(v.y, v.x)), want)
+        if bm.num.abs(off) < least {
+            best = values[i].angle
+            least = bm.num.abs(off)
+        }
+        if least < 0.000000001 { break }
+        values[i].angle = bm.pose.clamp_angle(rig.bones[i], values[i].angle + off)
+    }
+    values[i].angle = best
 }
 
 /// Takes the chain to where the limits of its bones have left it.
