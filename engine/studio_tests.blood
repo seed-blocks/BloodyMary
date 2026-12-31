@@ -353,3 +353,26 @@ test "flights after a very long one are found in one walk through its keys" {
     let .Some(m) = c.model else { assert false; return }
     assert bm.act.below(m.actors[0], m.rigs[m.actors[0].rig.to_u64()], .X, 0, 201300.0, 0.0) == .Some(111.0)
 }
+
+test "what the scene says at the start counts, whatever its tick is called" {
+    let own = "{\"t\":\"begin\",\"x\":70,\"y\":90,\"scale\":0.3,\"flip_x\":false,\"gaze\":{},\"hands\":{\"f\":\"open\"}}"
+    for (who, first) in [("\"cast\":\"man\",\"facing\":\"left\",\"holds\":\"sword\"", "{\"t\":0},"), ("\"cast\":\"man\",\"facing\":\"left\",\"holds\":\"sword\"", ""), ("\"prop\":\"ball\"", "{\"t\":0},")] {
+        let person = ",\"gaze\":{},\"hands\":{\"f\":\"open\"}"
+        let mine = own.replace(person, if who.contains("prop") { "" } else { person })
+        let c = compiled(scene("\"beats\":{\"begin\":0},\"actors\":[{\"id\":\"a\",$who,\"keys\":[$first$mine]}]"))?
+        for n in c.notes { std.test.assert_eq("notes", "${n.path} ${n.message}", "") }
+        let .Some(m) = c.model else { assert false; return }
+        let rig = m.rigs[m.actors[0].rig.to_u64()]
+        let at: fn(bm.model.Model, bm.model.Prop) -> f64 = { m, p => bm.act.below(m.actors[0], m.rigs[m.actors[0].rig.to_u64()], p, 0, 0.0, 0.0) ?? 0.0 }
+        assert at(m, .X) == 70.0 && at(m, .Y) == 90.0 && at(m, .Scale) == 0.3 && at(m, .FlipX) == 0.0
+        if rig.hands[0] >= 0 { assert rig.names[(bm.act.below(m.actors[0], rig, .SlotName, rig.hands[0].to_u32(), 0.0, 0.0) ?? 0.0).to_u64()] == "open" }
+    }
+}
+
+test "a moment is worked out from the place that the scene gives, not from a made one" {
+    let at = "\"beats\":{\"begin\":0},\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"size\":100,\"keys\":[{\"t\":0},{\"t\":$$,\"x\":20}],\"actions\":[{\"type\":\"move\",\"id\":\"go\",\"to\":300}]}],\"effects\":[{\"id\":\"e\",\"start\":\"go.end\",\"duration\":5,\"target\":{\"x\":9,\"y\":9},\"layer\":\"stage\",\"kind\":{\"type\":\"smoke\"}}]"
+    let .Some(named) = compiled(scene(at.replace("$$", "\"begin\"")))?.model else { assert false; return }
+    let .Some(plain) = compiled(scene(at.replace("$$", "0")))?.model else { assert false; return }
+    assert named.effects[0].start == plain.effects[0].start
+    for x in named.moments { if x.name == "go.end" { assert x.tick.to_f64() == 0.0 + named.effects[0].start } }
+}
