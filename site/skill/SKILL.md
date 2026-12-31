@@ -36,7 +36,8 @@ bm render scene.json -o film.mp4               # the film with its sound
 | numbers that tell something | `chart`, `chart_bars` | `graphics.md` |
 | a transparent overlay, a lower third, a loop, a sticker | `lower_third`, `loop` | `setup.md` |
 | water, smoke, sparks, glow | `liquid` | `effects.md` |
-| a painted or photographed figure that should move | `bm rig` | `rigs.md` |
+| a painted or photographed figure that should move | `bm rig` | `rigs.md`, `sprites.md` |
+| painted art, and no picture yet | generate it with a brief from `prompts.md` | `prompts.md`, `sprites.md` |
 
 You say *what happens* ("walk to 700, then wave"); the engine does the anatomy, the planted feet, the lip sync, the footsteps and the mix. Your part is direction: timing, framing, words, colour, and who the figure is.
 

@@ -21,6 +21,7 @@ One line for each feature: what it is for, how it is written, and the file in `r
 | a voice and music | `lines`, `voice`, `audio.music` | `sound.md` |
 | my own picture to move | `bm rig`, `sprite`, `mesh` | `rigs.md` |
 | art cut into parts, a sprite sheet, a cut-out figure | `sprite` with `region`, a rig of parts, `bm rig` | `sprites.md`; to have it painted: `prompts.md` |
+| art from a picture model: a character, layers of a set, a mark, a wordmark | a brief to fill in, the prompts that worked, and what to change for each model | `prompts.md`, `prompt-originals.md`, `prompt-models.md` |
 | the same person in the next film | the same `cast` line, or `bm lib add` | `studio.md`, `rigs.md` |
 | to know whether it is good | `bm check`, `bm critique --full --strips look`, `--sheet` | `notes.md` |
 
