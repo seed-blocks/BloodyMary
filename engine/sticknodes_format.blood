@@ -1,0 +1,1223 @@
+/// The bytes of Stick Nodes files (`docs/spec/codecs.md` 6). Each record has one function that
+/// both reads and writes it, so the two directions cannot drift apart. Fields that mean nothing to
+/// us are passed over when reading and written as a neutral value, zero for most.
+/// No Stick Nodes app has confirmed the files we write. Only our own reader has.
+namespace bm.sticknodes
+
+/// A container version and its build. Files older than builds count as build 1, or 0 for a figure.
+@derive(Copy, std.Eq, std.Show)
+pub struct Version { v: i32, b: i32 }
+
+pub const LATEST: Version = Version { v: 431, b: 117 }
+
+pub const MAX_NODES: u64 = 10000
+pub const MAX_DEPTH: u32 = 1024
+pub const MAX_ASSETS: u64 = 20000
+pub const MAX_FRAMES: u64 = 100000
+pub const MAX_INSTANCES: u64 = 1000000
+pub const MAX_POSES: u64 = 5000000
+pub const MAX_PIXELS: u64 = 67108864
+const MAX_TEXT: u64 = 1048576
+
+/// One node of a figure. Colours are `0xRRGGBBAA`. The angle is in degrees, counts from the parent
+/// and turns with y up.
+@derive(Copy, std.Eq, std.Show)
+pub struct Node {
+    /// Index of the parent, or -1 for the root. Nodes are in depth-first order.
+    parent: i32 = -1
+    /// -1 root, 0 rounded segment, 1 segment, 2 circle, 3 triangle, 4 filled circle, 5 ellipse,
+    /// 6 trapezoid, 7 polygon.
+    kind: i32 = 0
+    /// Unique in the figure. Lower ones are drawn first.
+    id: i32 = 0
+    /// The node hangs from its parent by a connector, whose settings we do not keep.
+    linked: bool = false
+    fixed: bool = false
+    stretchy: bool = false
+    use_color: bool = false
+    outline: bool = false
+    hollow: bool = false
+    gradient: bool = false
+    use_scale: bool = false
+    scale: f64 = 1.0
+    length: f64 = 0.0
+    thickness: i32 = 0
+    curve: i32 = 0
+    half_arc: bool = false
+    right: i32 = 0
+    upside_down: bool = false
+    start: f64 = 0.0
+    end: f64 = 0.0
+    ratio: f64 = 0.0
+    round_start: bool = false
+    round_end: bool = false
+    vertices: i32 = 0
+    angle: f64 = 0.0
+    color: u32 = 255
+}
+
+@derive(std.Eq, std.Show)
+pub struct Polyfill { anchor: i32 = 0, color: u32 = 255, use_color: bool = false, ids: Vec<i32> = [] }
+
+@derive(std.Eq, std.Show)
+pub struct Figure {
+    version: Version = LATEST
+    /// Only figures inside a project have a name.
+    name: str = ""
+    scale: f64 = 1.0
+    color: u32 = 255
+    nodes: Vec<Node> = []
+    polyfills: Vec<Polyfill> = []
+    /// How many connector pairs the figure lists.
+    connections: u32 = 0
+}
+
+/// What a frame says about one node.
+@derive(Copy, std.Eq, std.Show)
+pub struct Pose {
+    use_color: bool = false
+    hollow: bool = false
+    use_scale: bool = false
+    scale: f64 = 1.0
+    length: f64 = 0.0
+    thickness: i32 = 0
+    angle: f64 = 0.0
+    color: u32 = 255
+    use_fill: bool = false
+    fill: u32 = 255
+}
+
+/// A picture, or a group of them when `group` is set.
+@derive(std.Eq, std.Show)
+pub struct Sprite {
+    name: str = ""
+    group: bool = false
+    /// Indexes into the project's sprites.
+    members: Vec<i32> = []
+    pivot_x: f64 = 0.5
+    pivot_y: f64 = 0.5
+    alpha: bool = true
+    width: i32 = 0
+    height: i32 = 0
+    /// Straight RGB, or RGBA when `alpha` is set, from the top row down.
+    pixels: Vec<u8> = []
+}
+
+pub const STYLE_FILTERS: [str; 9] = [
+    "blur", "motion blur", "saturation", "pixelation", "tint", "hue or invert", "glow", "outline", "shadow",
+]
+
+@derive(Copy, std.Eq, std.Show)
+pub struct Style {
+    opacity: f64 = 1.0
+    /// Bit `i` says that filter `i` of `STYLE_FILTERS` is on. Read, but never written.
+    filters: u32 = 0
+}
+
+/// One thing on a frame.
+@derive(std.Eq, std.Show)
+pub struct Instance {
+    /// 0 figure, 1 movie clip, 2 sprite, 3 sprite group.
+    kind: i32 = 0
+    /// Index into the figures, clips or sprites.
+    asset: i32 = 0
+    id: i32 = 0
+    style: Style = Style {}
+    x: f64 = 0.0
+    y: f64 = 0.0
+    scale: f64 = 1.0
+    /// Sprites have two scales in place of `scale`.
+    scale_x: f64 = 1.0
+    scale_y: f64 = 1.0
+    pivot_x: f64 = 0.0
+    pivot_y: f64 = 0.0
+    rotation: f64 = 0.0
+    color: u32 = 255
+    flip_x: bool = false
+    flip_y: bool = false
+    /// The frame a clip or a group shows.
+    frame: i32 = 0
+    /// The sprite's corners are pulled out of place. Read, but never written.
+    warped: bool = false
+    poses: Vec<Pose> = []
+}
+
+/// Hangs instance `child` (an index) from node `node` of the instance with ID `parent`.
+@derive(Copy, std.Eq, std.Show)
+pub struct Join { child: i32 = 0, parent: i32 = 0, node: i32 = 0 }
+
+/// `x, y` is the lower left corner of the view when `zoom` is 1.
+@derive(Copy, std.Eq, std.Show)
+pub struct View { zoom: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0, angle: f64 = 0.0 }
+
+pub const FRAME_EXTRAS: [str; 6] = [
+    "gradient backgrounds", "background images", "sounds", "slow motion", "repeated frames", "text",
+]
+
+/// A frame of the project or of a movie clip. A clip's frames hold only `items` and `joins`.
+@derive(std.Eq, std.Show)
+pub struct Frame {
+    tweened: bool = false
+    delayed: bool = false
+    seconds: f64 = 0.0
+    color: u32 = 0xffffffff
+    view: View = View {}
+    /// Bit `i` says that `FRAME_EXTRAS[i]` is used. Read, but never written.
+    extras: u32 = 0
+    items: Vec<Instance> = []
+    joins: Vec<Join> = []
+}
+
+@derive(std.Eq, std.Show)
+pub struct Clip { name: str = "", fps: i32 = 24, tweens: i32 = 0, frames: Vec<Frame> = [] }
+
+@derive(std.Eq, std.Show)
+pub struct Project {
+    version: Version = LATEST
+    name: str = ""
+    fps: i32 = 24
+    /// Ticks between a tweened frame and the next one.
+    tweens: i32 = 0
+    figures: Vec<Figure> = []
+    sounds: Vec<str> = []
+    sprites: Vec<Sprite> = []
+    clips: Vec<Clip> = []
+    frames: Vec<Frame> = []
+}
+
+// ---- the two-way cursor ----
+
+/// Reads into the fields it is given, or writes them out. The first fault sticks: every read after
+/// it gives zeros and every count is 0, so the record functions need no error path.
+pub struct Io {
+    reading: bool
+    src: std.bytes.Reader
+    out: std.bytes.Bytes
+    little: bool
+    v: i32
+    b: i32
+    fault: Option<bm.codec.CodecError>
+    /// A flag byte above 1 is a fault. Figure files only warn.
+    strict: bool
+    odd_flags: u32
+    frames: u64
+    instances: u64
+    poses: u64
+    /// For each figure, which nodes hang by a connector. A pose record's size depends on it.
+    links: Vec<Vec<bool>>
+    clips: u64
+    /// Which sprites are groups.
+    groups: Vec<bool>
+}
+
+fn Io.over(bytes: [u8], reading: bool, at: Version) -> Io {
+    Io {
+        reading, src: std.bytes.Reader.new(bytes), out: std.bytes.Bytes.new(), little: false, v: at.v, b: at.b,
+        fault: .None, strict: true, odd_flags: 0, frames: 0, instances: 0, poses: 0, links: [], clips: 0, groups: [],
+    }
+}
+
+fn Io.fail(mut c: Io, code: bm.codec.Code) {
+    if c.fault is .None { c.fault = .Some(bm.codec.CodecError { code, offset: c.src.pos() }) }
+}
+
+fn Io.stuck(c: Io) -> bool { c.fault is .Some(_) }
+
+fn Io.byte(mut c: Io, mut x: u8) {
+    if !c.reading { c.out.push_byte(x); return }
+    x = 0
+    if c.stuck() { return }
+    match c.src.u8() { .Some(v) => { x = v }, .None => c.fail(.Truncated) }
+}
+
+fn Io.word(mut c: Io, mut x: u32) {
+    if !c.reading {
+        if c.little { c.out.push_u32_le(x) } else { c.out.push_u32_be(x) }
+        return
+    }
+    x = 0
+    if c.stuck() { return }
+    match (if c.little { c.src.u32_le() } else { c.src.u32_be() }) {
+        .Some(v) => { x = v }
+        .None => c.fail(.Truncated)
+    }
+}
+
+fn Io.int(mut c: Io, mut x: i32) {
+    let w = x.to_u32()
+    c.word(mut w)
+    if c.reading { x = w.to_i32() }
+}
+
+fn Io.short(mut c: Io, mut x: i32) {
+    let w = x.to_u16()
+    if !c.reading {
+        if c.little { c.out.push_u16_le(w) } else { c.out.push_u16_be(w) }
+        return
+    }
+    x = 0
+    if c.stuck() { return }
+    match (if c.little { c.src.u16_le() } else { c.src.u16_be() }) {
+        .Some(v) => { x = v.to_i16().to_i32() }
+        .None => c.fail(.Truncated)
+    }
+}
+
+fn Io.real(mut c: Io, mut x: f64) {
+    let w = std.f32.to_bits(x.to_f32())
+    c.word(mut w)
+    if !c.reading { return }
+    x = std.f32.from_bits(w).to_f64()
+    if !bm.num.finite(x) {
+        x = 0.0
+        c.fail(.BadValue)
+    }
+}
+
+fn Io.flag(mut c: Io, mut x: bool) {
+    let w: u8 = if x { 1 } else { 0 }
+    c.byte(mut w)
+    if !c.reading { return }
+    x = w != 0
+    if w > 1 {
+        if c.strict { c.fail(.BadValue) } else { c.odd_flags = 1 }
+    }
+}
+
+/// The four bytes are alpha, blue, green, red.
+fn Io.color(mut c: Io, mut x: u32) {
+    let a = x.to_u8()
+    let b = (x >> 8).to_u8()
+    let g = (x >> 16).to_u8()
+    let r = (x >> 24).to_u8()
+    c.byte(mut a)
+    c.byte(mut b)
+    c.byte(mut g)
+    c.byte(mut r)
+    if c.reading { x = (r.to_u32() << 24) | (g.to_u32() << 16) | (b.to_u32() << 8) | a.to_u32() }
+}
+
+// Fields that are not kept. Each answers what it read, and writes what it is given.
+
+fn Io.skip_flags(mut c: Io, n: u64) -> bool {
+    let any = false
+    for _ in 0..n {
+        let x = false
+        c.flag(mut x)
+        any = any || x
+    }
+    any
+}
+
+fn Io.skip_int(mut c: Io, x: i32 = 0) -> i32 {
+    let w = x
+    c.int(mut w)
+    w
+}
+
+fn Io.skip_short(mut c: Io) {
+    let w: i32 = 0
+    c.short(mut w)
+}
+
+fn Io.skip_byte(mut c: Io) {
+    let w: u8 = 0
+    c.byte(mut w)
+}
+
+fn Io.skip_real(mut c: Io, x: f64 = 0.0) -> f64 {
+    let w = x
+    c.real(mut w)
+    w
+}
+
+fn Io.skip_reals(mut c: Io, n: u64) { for _ in 0..n { let _ = c.skip_real() } }
+
+fn Io.skip_color(mut c: Io, x: u32 = 0) {
+    let w = x
+    c.color(mut w)
+}
+
+fn Io.skip_bytes(mut c: Io, n: u64) {
+    if c.reading && !c.stuck() && c.src.skip(n) is .None { c.fail(.Truncated) }
+}
+
+/// A list's length: `have` when writing. A read one is at most `limit`, and the bytes that remain
+/// can hold that many items of `each` bytes.
+fn Io.count(mut c: Io, have: u64, limit: u64, each: u64) -> u64 {
+    let n = have.to_i32()
+    c.int(mut n)
+    if !c.reading { return have }
+    if c.stuck() { return 0 }
+    if n < 0 || n.to_u64() > limit { c.fail(.CountLimit); return 0 }
+    if n.to_u64() * each > c.src.remaining() { c.fail(.Truncated); return 0 }
+    n.to_u64()
+}
+
+/// A list of items we do not keep, `each` bytes long. Written empty.
+fn Io.skip_list(mut c: Io, each: u64) -> u64 {
+    let n = c.count(0, 16777216, each)
+    c.skip_bytes(n * each)
+    n
+}
+
+fn Io.text(mut c: Io, mut s: str) {
+    let n = c.count(s.len(), MAX_TEXT, 1)
+    if !c.reading { c.out.push_str(s); return }
+    s = ""
+    if c.stuck() { return }
+    let .Some(bytes) = c.src.take(n) else { c.fail(.Truncated); return }
+    match (try std.text.from_utf8_slice(bytes)) {
+        .Ok(t) => { s = t }
+        .Err(_) => c.fail(.BadValue)
+    }
+}
+
+/// Everything was read, and nothing is left.
+fn Io.close(c: Io) fails { bm.codec.CodecError } {
+    if c.fault is .Some(e) { fail e }
+    if c.src.remaining() > 0 {
+        fail bm.codec.CodecError { code: .TrailingBytes, offset: c.src.pos() }
+    }
+}
+
+// ---- figures (6.2) ----
+
+fn figure_header(mut c: Io, mut f: Figure) {
+    c.int(mut f.version.v)
+    if c.reading && !c.stuck() && (f.version.v < 1 || f.version.v > 100000) { c.fail(.Unsupported) }
+    if f.version.v >= 403 { c.int(mut f.version.b) } else { f.version.b = 0 }
+}
+
+/// A figure with its own version. The container's version is back in place afterwards.
+fn figure(mut c: Io, mut f: Figure) {
+    let outer = Version { v: c.v, b: c.b }
+    figure_header(mut c, mut f)
+    c.v = f.version.v
+    c.b = f.version.b
+    c.real(mut f.scale)
+    c.color(mut f.color)
+    nodes(mut c, mut f)
+    if c.v >= 230 {
+        let n = c.count(f.polyfills.len(), MAX_NODES, 13)
+        for i in 0..n {
+            if c.stuck() { break }
+            if c.reading { f.polyfills.push(Polyfill {}) }
+            polyfill(mut c, mut f.polyfills[i])
+        }
+    }
+    if c.b >= 38 {
+        let n = c.count(f.connections.to_u64(), MAX_NODES, 8)
+        f.connections = n.to_u32()
+        for _ in 0..n * 2 { let _ = c.skip_int() }
+    }
+    c.v = outer.v
+    c.b = outer.b
+}
+
+fn polyfill(mut c: Io, mut p: Polyfill) {
+    c.int(mut p.anchor)
+    c.color(mut p.color)
+    c.flag(mut p.use_color)
+    let n = c.count(p.ids.len(), MAX_NODES, 4)
+    for i in 0..n {
+        if c.reading { p.ids.push(0) }
+        c.int(mut p.ids[i])
+    }
+}
+
+/// A child whose record has not come yet.
+@derive(Copy)
+struct Due { parent: i32, linked: bool, depth: u32 }
+
+fn nodes(mut c: Io, mut f: Figure) {
+    let kids: Vec<Vec<bool>> = Vec.filled(if c.reading { 0 } else { f.nodes.len() }, [])
+    if !c.reading {
+        for n in f.nodes { if n.parent >= 0 { kids[n.parent.to_u64()].push(n.linked) } }
+    }
+    let ids: Set<i32> = Set.new()
+    let due: Vec<Due> = [Due { parent: -1, linked: false, depth: 0 }]
+    let i: u64 = 0
+    while !due.is_empty() && !c.stuck() {
+        let d = due[due.len() - 1]
+        due.truncate(due.len() - 1)
+        if c.reading { f.nodes.push(Node { parent: d.parent, linked: d.linked }) } else if i >= f.nodes.len() { break }
+        if d.linked { connector(mut c) }
+        node(mut c, mut f.nodes[i])
+        if c.reading && !c.stuck() {
+            if (f.nodes[i].kind == -1) != (i == 0) { c.fail(.BadValue) }
+            if !ids.insert(f.nodes[i].id) { c.fail(.BadReference) }
+        }
+        let have: u64 = if c.reading { 0 } else { kids[i].len() }
+        let n = c.count(have, MAX_NODES, 45)
+        if c.reading && n + due.len() + i >= MAX_NODES { c.fail(.CountLimit) }
+        if n > 0 && d.depth >= MAX_DEPTH { c.fail(.CountLimit) }
+        let first = due.len()
+        for k in 0..n {
+            let linked = if c.reading { false } else { kids[i][k] }
+            if c.b >= 38 { linked = c.skip_int(if linked { 1 } else { 0 }) != 0 }
+            due.push(Due { parent: i.to_i32(), linked, depth: d.depth + 1 })
+        }
+        // The last one pushed is the next one read.
+        let (lo, hi) = (first, due.len())
+        while lo + 1 < hi {
+            hi -= 1
+            let t = due[lo]
+            due[lo] = due[hi]
+            due[hi] = t
+            lo += 1
+        }
+        i += 1
+    }
+}
+
+fn connector(mut c: Io) {
+    c.skip_reals(3)
+    if c.b >= 44 { c.skip_reals(1) }
+    c.skip_reals(1)
+    let _ = c.skip_int()
+    let _ = c.skip_flags(1)
+    if c.b >= 65 { c.skip_reals(1) }
+}
+
+/// A thickness that was whole until build 64.
+fn width(mut c: Io, mut x: f64) {
+    if c.b >= 64 { c.real(mut x); return }
+    let w = x.to_i32()
+    c.int(mut w)
+    if c.reading { x = w.to_f64() }
+}
+
+fn node(mut c: Io, mut n: Node) {
+    let (v, b) = (c.v, c.b)
+    let kind = n.kind.to_u8()
+    c.byte(mut kind)
+    if c.reading { n.kind = kind.to_i8().to_i32() }
+    c.int(mut n.id)
+    if c.reading && (n.id < 0 || n.id > 1000000) { c.fail(.BadValue) }
+    c.flag(mut n.fixed)
+    c.flag(mut n.stretchy)
+    if b >= 48 { let _ = c.skip_flags(1) }
+    if v >= 248 { let _ = c.skip_flags(1) }
+    if v >= 252 { let _ = c.skip_flags(1) }
+    if b >= 50 { let _ = c.skip_flags(1) }
+    c.flag(mut n.use_color)
+    if v >= 256 { c.flag(mut n.outline) }
+    if b >= 21 { c.flag(mut n.hollow) }
+    if v >= 176 {
+        c.flag(mut n.gradient)
+        let _ = c.skip_flags(1)
+    }
+    if b >= 20 { c.skip_short() }
+    c.flag(mut n.use_scale)
+    c.skip_reals(2)
+    c.real(mut n.scale)
+    // The defaults that the editor resets to are what the node is.
+    let _ = c.skip_real(n.length)
+    c.real(mut n.length)
+    let _ = c.skip_int(n.thickness)
+    c.int(mut n.thickness)
+    if v >= 320 { c.int(mut n.curve) }
+    if b >= 20 { let _ = c.skip_flags(1) }
+    if b >= 21 { c.skip_short() }
+    if v >= 256 {
+        c.flag(mut n.half_arc)
+        c.short(mut n.right)
+    }
+    if v >= 300 { c.flag(mut n.upside_down) }
+    if b >= 36 {
+        width(mut c, mut n.start)
+        width(mut c, mut n.end)
+    }
+    if b == 36 {
+        let _ = c.skip_int()
+        let _ = c.skip_int()
+        let _ = c.skip_flags(2)
+    }
+    if v >= 256 && b != 36 { c.real(mut n.ratio) }
+    if b >= 36 {
+        c.flag(mut n.round_start)
+        c.flag(mut n.round_end)
+    }
+    if v >= 256 { c.short(mut n.vertices) }
+    if v >= 248 { let _ = c.skip_real(n.angle) }
+    c.real(mut n.angle)
+    if v >= 248 { c.skip_reals(1) }
+    c.color(mut n.color)
+    if v >= 176 { c.skip_color(n.color) }
+    if v >= 256 { c.skip_color(n.color) }
+    if b >= 39 { let _ = c.skip_flags(1) }
+    if b >= 39 && b <= 50 { c.skip_reals(1) }
+    if b >= 51 { let _ = c.skip_flags(1) }
+    if b >= 51 && b <= 56 { c.skip_reals(2) }
+    if b >= 57 { c.skip_reals(1) }
+    if b >= 63 { c.skip_reals(1) }
+    if b >= 67 { c.skip_reals(1) }
+    if b >= 63 { c.skip_byte() }
+    if b >= 39 { if b <= 40 { c.skip_short() } else { let _ = c.skip_flags(1) } }
+    if b >= 41 && b <= 45 { c.skip_short() }
+    if b >= 46 { c.skip_reals(1) }
+    if b >= 41 { let _ = c.skip_real(1.0) }
+    if b >= 41 && b <= 45 { c.skip_byte() }
+}
+
+// ---- poses (6.3) ----
+
+fn pose(mut c: Io, mut p: Pose, linked: bool) {
+    let (v, b) = (c.v, c.b)
+    let _ = c.skip_flags(1)
+    if b >= 48 { let _ = c.skip_flags(1) }
+    if v >= 248 && b < 22 { let _ = c.skip_flags(1) }
+    c.flag(mut p.use_color)
+    if v >= 256 { let _ = c.skip_flags(1) }
+    if b >= 21 { c.flag(mut p.hollow) }
+    if v >= 176 { let _ = c.skip_flags(2) }
+    if b >= 20 { c.skip_short() }
+    c.flag(mut p.use_scale)
+    c.real(mut p.scale)
+    c.real(mut p.length)
+    c.int(mut p.thickness)
+    c.real(mut p.angle)
+    if v >= 259 {
+        let _ = c.skip_real(p.angle)
+        c.skip_reals(1)
+    }
+    c.color(mut p.color)
+    if v >= 176 { c.skip_color(p.color) }
+    if v >= 256 { c.skip_color(p.color) }
+    if v >= 230 {
+        c.flag(mut p.use_fill)
+        c.color(mut p.fill)
+    }
+    if v >= 259 { c.skip_short() }
+    if v >= 320 { let _ = c.skip_int() }
+    if b >= 20 { let _ = c.skip_flags(1) }
+    if b >= 21 { c.skip_short() }
+    if v >= 320 {
+        if b >= 36 {
+            // Two whole or real numbers, both four bytes of zero when written.
+            if b < 64 {
+                let _ = c.skip_int()
+                let _ = c.skip_int()
+            } else {
+                c.skip_reals(2)
+            }
+            let _ = c.skip_flags(2)
+        }
+        if b != 36 { c.skip_reals(1) }
+    }
+    if b >= 41 {
+        if b <= 50 {
+            let _ = c.skip_flags(1)
+            c.skip_reals(1)
+        } else if b <= 56 {
+            let _ = c.skip_flags(2)
+            c.skip_reals(2)
+        } else if b <= 66 {
+            let _ = c.skip_flags(2)
+            c.skip_reals(1)
+            if b >= 63 {
+                c.skip_reals(1)
+                c.skip_byte()
+            }
+        } else {
+            c.skip_reals(1)
+        }
+        let _ = c.skip_flags(1)
+        if b <= 45 { c.skip_short() } else { c.skip_reals(1) }
+    }
+    if linked {
+        if b >= 43 { c.skip_reals(4) }
+        if b >= 65 { c.skip_reals(1) }
+    }
+}
+
+/// The bytes one pose record takes.
+pub fn pose_size(at: Version, linked: bool) -> u64 {
+    let c = Io.over([], false, at)
+    let p = Pose {}
+    pose(mut c, mut p, linked)
+    c.out.len()
+}
+
+// ---- instances (6.4) ----
+
+fn style(mut c: Io, mut s: Style) {
+    let (v, b) = (c.v, c.b)
+    let on: u32 = 0
+    if v >= 220 {
+        c.real(mut s.opacity)
+        if c.skip_real() != 0.0 { on = on | 1 }
+    }
+    if b >= 16 {
+        if c.skip_flags(2) { on = on | 2 }
+        let _ = c.skip_int()
+    } else if v >= 220 {
+        if c.skip_flags(2) { on = on | 2 }
+    }
+    if v >= 220 {
+        // The spec does not name the neutral saturation. A factor of 1 and an offset of 0 both change nothing.
+        let k = c.skip_real(1.0)
+        if k != 0.0 && k != 1.0 { on = on | 4 }
+    }
+    if b >= 16 && c.skip_int() > 1 { on = on | 8 }
+    if v >= 220 {
+        c.skip_color()
+        if c.skip_real() != 0.0 { on = on | 16 }
+    }
+    if v >= 303 && c.skip_real() != 0.0 { on = on | 32 }
+    if v >= 220 && c.skip_flags(1) { on = on | 32 }
+    if v >= 230 {
+        if c.skip_real() != 0.0 { on = on | 64 }
+        c.skip_color()
+    }
+    if v >= 242 { c.skip_reals(1) }
+    if b >= 32 {
+        c.skip_color()
+        let a = c.skip_real()
+        if c.skip_real() != 0.0 && a != 0.0 { on = on | 128 }
+    }
+    if v >= 330 {
+        c.skip_color()
+        if c.skip_real() != 0.0 { on = on | 256 }
+        let _ = c.skip_int()
+        let _ = c.skip_int()
+        c.skip_reals(1)
+    }
+    if c.reading { s.filters = on }
+}
+
+fn instance(mut c: Io, mut n: Instance, in_clip: bool) {
+    let (v, b) = (c.v, c.b)
+    if v >= 400 || (v >= 300 && !in_clip) { c.int(mut n.kind) }
+    c.int(mut n.asset)
+    c.int(mut n.id)
+    if c.stuck() { return }
+    match n.kind {
+        0 => {
+            if n.asset < 0 || n.asset.to_u64() >= c.links.len() { c.fail(.BadReference); return }
+            c.real(mut n.scale)
+            style(mut c, mut n.style)
+            c.real(mut n.x)
+            c.real(mut n.y)
+            c.color(mut n.color)
+            if v >= 126 { let _ = c.skip_flags(1) }
+            if v >= 180 { let _ = c.skip_flags(1) }
+            if b >= 15 { let _ = c.skip_flags(1) }
+            if v >= 230 {
+                let _ = c.skip_flags(1)
+                if b >= 78 { c.skip_byte() } else { let _ = c.skip_flags(1) }
+            }
+            if v >= 244 { let _ = c.skip_flags(1) }
+            if v >= 400 {
+                let _ = c.skip_flags(2)
+                let _ = c.skip_int()
+            }
+            if v >= 310 { let _ = c.skip_flags(1) }
+            if v >= 248 {
+                let _ = c.skip_int()
+                c.skip_reals(2)
+            }
+            let count = c.links[n.asset.to_u64()].len()
+            c.poses += count
+            if c.reading && c.poses > MAX_POSES { c.fail(.CountLimit) }
+            for i in 0..count {
+                if c.stuck() { break }
+                let linked = c.links[n.asset.to_u64()][i]
+                if c.reading { n.poses.push(Pose {}) }
+                pose(mut c, mut n.poses[i], linked)
+            }
+        }
+        1 => {
+            if in_clip || n.asset < 0 || n.asset.to_u64() >= c.clips { c.fail(.BadReference); return }
+            style(mut c, mut n.style)
+            if v >= 310 { let _ = c.skip_flags(1) }
+            c.real(mut n.scale)
+            c.real(mut n.x)
+            c.real(mut n.y)
+            c.int(mut n.frame)
+            let _ = c.skip_int()
+            let fx = c.skip_int(if n.flip_x { 1 } else { 0 })
+            let fy = c.skip_int(if n.flip_y { 1 } else { 0 })
+            n.flip_x = fx != 0
+            n.flip_y = fy != 0
+            let _ = c.skip_int()
+            c.skip_reals(1)
+            let _ = c.skip_flags(3)
+            if b >= 78 { c.skip_byte() }
+            if b >= 15 { let _ = c.skip_flags(1) }
+            c.real(mut n.rotation)
+            c.skip_reals(1)
+        }
+        2 | 3 => {
+            if n.asset < 0 || n.asset.to_u64() >= c.groups.len() { c.fail(.BadReference); return }
+            style(mut c, mut n.style)
+            let _ = c.skip_flags(1)
+            if b < 2 {
+                c.skip_byte()
+                c.skip_byte()
+            }
+            let _ = c.skip_real(1.0)
+            c.real(mut n.scale_x)
+            c.real(mut n.scale_y)
+            if b >= 110 { for _ in 0..8 { if c.skip_real() != 0.0 { n.warped = true } } }
+            c.real(mut n.pivot_x)
+            c.real(mut n.pivot_y)
+            c.real(mut n.x)
+            c.real(mut n.y)
+            c.real(mut n.rotation)
+            c.flag(mut n.flip_x)
+            c.flag(mut n.flip_y)
+            let _ = c.skip_flags(1)
+            if b >= 78 { c.skip_byte() }
+            if b >= 15 { let _ = c.skip_flags(1) }
+            let _ = c.skip_int()
+            if c.skip_int() != 0 { c.skip_reals(9) }
+            if n.kind == 3 { c.int(mut n.frame) }
+        }
+        _ => c.fail(.BadValue)
+    }
+}
+
+fn items(mut c: Io, mut f: Frame, in_clip: bool) {
+    let n = c.count(f.items.len(), MAX_INSTANCES, 8)
+    c.instances += n
+    if c.reading && c.instances > MAX_INSTANCES { c.fail(.CountLimit) }
+    let ids: Set<i32> = Set.new()
+    for i in 0..n {
+        if c.stuck() { break }
+        if c.reading { f.items.push(Instance {}) }
+        instance(mut c, mut f.items[i], in_clip)
+        if c.reading && !ids.insert(f.items[i].id) { c.fail(.BadReference) }
+    }
+    if !in_clip && c.v < 174 { return }
+    let k = c.count(f.joins.len(), MAX_INSTANCES, 12)
+    for i in 0..k {
+        if c.stuck() { break }
+        if c.reading { f.joins.push(Join {}) }
+        c.int(mut f.joins[i].child)
+        c.int(mut f.joins[i].parent)
+        c.int(mut f.joins[i].node)
+        if c.b >= 53 { c.skip_reals(1) }
+    }
+}
+
+// ---- projects (6.5) ----
+
+fn sprite(mut c: Io, mut s: Sprite, mut library: i32, in_movie: bool) {
+    let kind: u8 = if s.group { 1 } else { 0 }
+    c.byte(mut kind)
+    if c.reading { s.group = kind == 1 }
+    if kind > 1 { c.fail(.BadValue) }
+    c.text(mut s.name)
+    if in_movie { c.int(mut library) }
+    if s.group {
+        let n = c.count(s.members.len(), MAX_ASSETS, 4)
+        for i in 0..n {
+            if c.reading { s.members.push(0) }
+            c.int(mut s.members[i])
+        }
+        return
+    }
+    c.flag(mut s.alpha)
+    let _ = c.skip_flags(1)
+    c.real(mut s.pivot_x)
+    c.real(mut s.pivot_y)
+    c.skip_reals(2)
+    if c.b >= 9 { let _ = c.skip_flags(1) }
+    c.int(mut s.width)
+    c.int(mut s.height)
+    let size = c.skip_int(s.pixels.len().to_i32())
+    if !c.reading { c.out.push_bytes(s.pixels); return }
+    if c.stuck() { return }
+    if s.width < 1 || s.height < 1 { c.fail(.BadValue); return }
+    let area = s.width.to_u64() * s.height.to_u64()
+    if area > MAX_PIXELS { c.fail(.TooLarge); return }
+    if size < 0 || size.to_u64() != area * (if s.alpha { 4u64 } else { 3 }) { c.fail(.BadValue); return }
+    match c.src.take(size.to_u64()) {
+        .Some(bytes) => { s.pixels = bytes.to_vec() }
+        .None => c.fail(.Truncated)
+    }
+}
+
+/// Figures, sprites and what they need so that instances can refer to them.
+fn figures(mut c: Io, mut p: Project, n: u64) {
+    for i in 0..n {
+        if c.stuck() { break }
+        if c.reading { p.figures.push(Figure {}) }
+        c.text(mut p.figures[i].name)
+        figure(mut c, mut p.figures[i])
+        let links: Vec<bool> = [x.linked for x in p.figures[i].nodes]
+        c.links.push(move links)
+    }
+}
+
+fn sprites(mut c: Io, mut p: Project, n: u64, in_movie: bool) {
+    let library: Map<i32, i32> = Map.new()
+    for i in 0..n {
+        if c.stuck() { break }
+        if c.reading { p.sprites.push(Sprite {}) }
+        let id = i.to_i32()
+        sprite(mut c, mut p.sprites[i], mut id, in_movie)
+        c.groups.push(p.sprites[i].group)
+        library.insert(id, i.to_i32())
+    }
+    if !c.reading || c.stuck() { return }
+    // A movie clip's groups name library IDs. Ours are indexes.
+    for s in mut p.sprites {
+        for m in mut s.members {
+            match library.lookup(m) {
+                .Some(i) => { m = i }
+                .None => c.fail(.BadReference)
+            }
+        }
+    }
+}
+
+fn sounds(mut c: Io, mut p: Project, n: u64) {
+    for i in 0..n {
+        if c.stuck() { break }
+        if c.reading { p.sounds.push("") }
+        c.text(mut p.sounds[i])
+    }
+}
+
+fn frame_total(mut c: Io, n: u64) {
+    c.frames += n
+    if c.reading && c.frames > MAX_FRAMES { c.fail(.CountLimit) }
+}
+
+fn clip_frames(mut c: Io, mut k: Clip, n: u64) {
+    frame_total(mut c, n)
+    for i in 0..n {
+        if c.stuck() { break }
+        if c.reading { k.frames.push(Frame {}) }
+        let _ = c.skip_real(1.0)
+        if c.v >= 310 { c.skip_reals(2) }
+        if c.skip_int(-1) >= 0 { k.frames[i].extras = 4 }
+        items(mut c, mut k.frames[i], true)
+    }
+}
+
+/// Clip timing, two flags and the next ID.
+fn clip_timing(mut c: Io, mut k: Clip) {
+    c.int(mut k.fps)
+    c.int(mut k.tweens)
+    let _ = c.skip_flags(2)
+    let next: i32 = 1
+    for f in k.frames { for i in f.items { if i.id >= next && i.id < 2147483647 { next = i.id + 1 } } }
+    let _ = c.skip_int(next)
+}
+
+fn frame(mut c: Io, mut f: Frame) {
+    let v = c.v
+    let extra: u32 = 0
+    c.flag(mut f.tweened)
+    if v >= 140 && c.skip_flags(1) { extra = extra | 2 }
+    if v >= 200 && c.skip_flags(2) { extra = extra | 1 }
+    if v >= 160 { let _ = c.skip_flags(1) }
+    if v >= 200 {
+        c.flag(mut f.delayed)
+        c.real(mut f.seconds)
+    }
+    if v >= 310 {
+        if c.skip_flags(1) { extra = extra | 8 }
+        let _ = c.skip_int()
+    }
+    if v >= 330 {
+        if c.skip_flags(1) { extra = extra | 16 }
+        let _ = c.skip_int()
+        let _ = c.skip_int()
+        let _ = c.skip_flags(1)
+    }
+    if v >= 310 {
+        let _ = c.skip_flags(3)
+        c.skip_short()
+    }
+    c.color(mut f.color)
+    if v >= 200 { c.skip_color(f.color) }
+    if v >= 160 {
+        if c.skip_int(-1) >= 0 { extra = extra | 4 }
+        let _ = c.skip_real(1.0)
+    }
+    if v >= 310 { c.skip_reals(2) }
+    items(mut c, mut f, false)
+    if v >= 150 {
+        let n = c.count(0, MAX_INSTANCES, 24)
+        if n > 0 { extra = extra | 32 }
+        for _ in 0..n {
+            if c.stuck() { break }
+            caption(mut c)
+        }
+    }
+    view_of(mut c, mut f.view)
+    if c.reading { f.extras = extra }
+}
+
+/// A text on a frame, which we pass over.
+fn caption(mut c: Io) {
+    if c.v >= 176 { let _ = c.skip_int() }
+    if c.v >= 244 { let _ = c.skip_int() }
+    c.skip_reals(3)
+    let s = ""
+    c.text(mut s)
+    c.skip_color()
+    let _ = c.skip_int()
+    if c.v >= 237 { c.skip_reals(2) }
+    if c.v >= 310 { let _ = c.skip_flags(2) }
+    if c.v >= 242 {
+        let _ = c.skip_flags(1)
+        c.skip_color()
+    }
+}
+
+fn view_of(mut c: Io, mut w: View) {
+    let v = c.v
+    if v >= 170 {
+        c.real(mut w.zoom)
+        c.real(mut w.x)
+        c.real(mut w.y)
+    }
+    if v >= 230 { c.real(mut w.angle) }
+    if v >= 310 {
+        let _ = c.skip_flags(3)
+        let _ = c.skip_int()
+        c.skip_reals(2)
+    } else if v >= 230 {
+        let _ = c.skip_flags(1)
+        c.skip_reals(2)
+    }
+    if v >= 220 { let _ = c.skip_flags(if v < 244 { 2 } else { 1 }) }
+    if v >= 237 { let _ = c.skip_list(if v >= 300 { 49 } else { 45 }) }
+    if v >= 310 { let _ = c.skip_list(36) }
+}
+
+/// A list of the first `n` indexes: the order in which the library shows its items.
+fn library_order(mut c: Io, n: u64) {
+    let k = c.count(n, 16777216, 4)
+    for i in 0..k { let _ = c.skip_int(i.to_i32()) }
+}
+
+fn header(mut c: Io, mut p: Project) {
+    let v = c.v
+    if c.b >= 16 { let _ = c.skip_flags(1) }
+    if v >= 220 {
+        if v >= 244 { let _ = c.skip_flags(1) }
+        let credit = ""
+        c.text(mut credit)
+        c.skip_color()
+    }
+    c.int(mut p.fps)
+    if v >= 176 { c.int(mut p.tweens) }
+    if v >= 127 { let _ = c.skip_flags(1) }
+    if v >= 113 { let _ = c.skip_flags(1) }
+    let _ = c.skip_flags(1)
+    if v >= 220 { let _ = c.skip_flags(1) }
+    let _ = c.skip_flags(1)
+    if v >= 127 { let _ = c.skip_flags(1) }
+    if v >= 140 && v < 200 { let _ = c.skip_flags(1) }
+    let _ = c.skip_int()
+    if v >= 176 { let _ = c.skip_int() }
+    if v >= 300 {
+        let _ = c.skip_int()
+        let _ = c.skip_int()
+    }
+    if v >= 400 { let _ = c.skip_list(1) }
+    if v >= 300 {
+        library_order(mut c, p.figures.len())
+        library_order(mut c, p.clips.len())
+    }
+    if v >= 400 { library_order(mut c, p.sprites.len()) }
+    if v >= 300 {
+        let n = c.count(0, 16777216, 8)
+        for _ in 0..n {
+            if c.stuck() { break }
+            let _ = c.skip_int()
+            let m = c.count(0, 16777216, 8)
+            for _ in 0..m {
+                if c.stuck() { break }
+                let _ = c.skip_int()
+                let _ = c.skip_list(8)
+            }
+        }
+    }
+    if v >= 140 && v < 400 && c.skip_flags(1) {
+        if v < 170 { let _ = c.skip_flags(1) } else { c.skip_reals(2) }
+        let w = c.skip_int()
+        let h = c.skip_int()
+        if w < 0 || h < 0 { c.fail(.BadValue); return }
+        let area = w.to_u64() * h.to_u64()
+        if area > MAX_PIXELS { c.fail(.TooLarge); return }
+        c.skip_bytes(area * 3)
+    }
+}
+
+fn trailer(mut c: Io) {
+    let (v, b) = (c.v, c.b)
+    if v >= 237 { let _ = c.skip_list(if v >= 256 { 12 } else { 10 }) }
+    if v >= 251 {
+        let _ = c.skip_int()
+        c.skip_reals(5)
+        let _ = c.skip_int()
+        // Flags i, k, l, n, p, r, s and t are always there.
+        let n: u64 = 8
+        if v >= 300 { n += 2 }
+        if v >= 310 { n += 1 }
+        if b >= 84 { n += 1 }
+        let _ = c.skip_flags(n)
+        if b >= 79 { c.skip_byte() }
+        if b >= 84 { for _ in 0..7 { c.skip_color() } }
+    }
+    if v >= 319 { let _ = c.skip_list(8) }
+}
+
+/// The version, and the build from version `from` on.
+fn version(mut c: Io, mut at: Version, from: i32) {
+    c.int(mut at.v)
+    if c.reading && !c.stuck() && (at.v < 1 || at.v > 100000) { c.fail(.Unsupported) }
+    if at.v >= from { c.int(mut at.b) } else { at.b = 1 }
+    c.v = at.v
+    c.b = at.b
+}
+
+fn project(mut c: Io, mut p: Project) {
+    version(mut c, mut p.version, 401)
+    let v = c.v
+    c.text(mut p.name)
+    header(mut c, mut p)
+    let n = c.count(p.figures.len(), MAX_ASSETS, 20)
+    figures(mut c, mut p, n)
+    if v >= 160 {
+        let k = c.count(p.sounds.len(), MAX_ASSETS, 4)
+        sounds(mut c, mut p, k)
+    }
+    if v >= 400 {
+        let k = c.count(p.sprites.len(), MAX_ASSETS, 9)
+        sprites(mut c, mut p, k, false)
+    }
+    if v >= 300 {
+        let k = c.count(p.clips.len(), MAX_ASSETS, 26)
+        c.clips = k
+        for i in 0..k {
+            if c.stuck() { break }
+            if c.reading { p.clips.push(Clip {}) }
+            c.text(mut p.clips[i].name)
+            let m = c.count(p.clips[i].frames.len(), MAX_FRAMES, 16)
+            clip_timing(mut c, mut p.clips[i])
+            clip_frames(mut c, mut p.clips[i], m)
+            let _ = c.skip_int(i.to_i32())
+        }
+    }
+    let k = c.count(p.frames.len(), MAX_FRAMES, 9)
+    frame_total(mut c, k)
+    for i in 0..k {
+        if c.stuck() { break }
+        if c.reading { p.frames.push(Frame {}) }
+        frame(mut c, mut p.frames[i])
+    }
+    trailer(mut c)
+}
+
+/// A movie clip file (6.6) as a project with one clip and no frames of its own.
+fn movie(mut c: Io, mut p: Project) {
+    version(mut c, mut p.version, 402)
+    if c.reading { p.clips.push(Clip {}) }
+    c.text(mut p.name)
+    let counts: [i32; 4] = [
+        p.clips[0].frames.len().to_i32(), p.figures.len().to_i32(), p.sprites.len().to_i32(), p.sounds.len().to_i32(),
+    ]
+    for i in 0..4 { if i != 2 || c.v >= 400 { c.int(mut counts[i]) } else { counts[i] = 0 } }
+    for n in counts { if n < 0 { c.fail(.CountLimit) } }
+    let limit = MAX_ASSETS.to_i32()
+    if counts[0] > MAX_FRAMES.to_i32() || counts[1] > limit || counts[2] > limit || counts[3] > limit {
+        c.fail(.CountLimit)
+    }
+    let thumbs = c.skip_int()
+    let w = c.skip_int()
+    let h = c.skip_int()
+    if thumbs < 0 || w < 0 || h < 0 { c.fail(.BadValue) }
+    if c.stuck() { return }
+    let area = w.to_u64() * h.to_u64()
+    if area > MAX_PIXELS { c.fail(.TooLarge); return }
+    c.skip_bytes(area * 4 * thumbs.to_u64())
+    clip_timing(mut c, mut p.clips[0])
+    figures(mut c, mut p, counts[1].to_u64())
+    sprites(mut c, mut p, counts[2].to_u64(), true)
+    sounds(mut c, mut p, counts[3].to_u64())
+    clip_frames(mut c, mut p.clips[0], counts[0].to_u64())
+}
+
+// ---- whole files, without their compression ----
+
+/// `warned` says that some flag byte was above 1.
+pub struct FigureRead { figure: Figure, warned: bool }
+
+/// A standalone figure. Before version 160 the numbers are little-endian, which shows in the
+/// version itself: read the wrong way round, it is beyond any real one.
+pub fn read_figure(bytes: [u8]) -> FigureRead fails { bm.codec.CodecError } {
+    let c = Io.over(bytes, true, LATEST)
+    c.strict = false
+    if bytes.len() >= 4 && (bytes[0] != 0 || bytes[1] != 0) { c.little = true }
+    let f = Figure {}
+    figure(mut c, mut f)
+    c.close()?
+    FigureRead { figure: f, warned: c.odd_flags > 0 }
+}
+
+pub fn read_project(bytes: [u8]) -> Project fails { bm.codec.CodecError } {
+    let c = Io.over(bytes, true, LATEST)
+    let p = Project {}
+    project(mut c, mut p)
+    c.close()?
+    p
+}
+
+pub fn read_movie(bytes: [u8]) -> Project fails { bm.codec.CodecError } {
+    let c = Io.over(bytes, true, LATEST)
+    let p = Project {}
+    movie(mut c, mut p)
+    c.close()?
+    p
+}
+
+/// Writes in the layout of `f.version`, and little-endian before version 160.
+pub fn encode_figure(f: Figure) -> Vec<u8> {
+    let c = Io.over([], false, f.version)
+    c.little = f.version.v < 160
+    let g = f.clone()
+    figure(mut c, mut g)
+    std.bytes.Bytes.into_vec(c.out)
+}
+
+/// Writes in the layout of `p.version`. Each figure keeps its own version.
+pub fn encode_project(p: Project) -> Vec<u8> {
+    let c = Io.over([], false, p.version)
+    let q = p.clone()
+    project(mut c, mut q)
+    std.bytes.Bytes.into_vec(c.out)
+}
+
+pub fn encode_movie(p: Project) -> Vec<u8> {
+    let c = Io.over([], false, p.version)
+    let q = p.clone()
+    movie(mut c, mut q)
+    std.bytes.Bytes.into_vec(c.out)
+}
+
+/// Writes at version 431, build 117.
+pub fn write_figure(f: Figure) -> Vec<u8> { encode_figure(Figure { version: LATEST, ..f.clone() }) }
+
+/// Writes at version 431, build 117, with every figure at the same version.
+pub fn write_project(p: Project) -> Vec<u8> {
+    let q = p.clone()
+    q.version = LATEST
+    for f in mut q.figures { f.version = LATEST }
+    encode_project(q)
+}
+
+pub fn write_movie(p: Project) -> Vec<u8> {
+    let q = p.clone()
+    q.version = LATEST
+    for f in mut q.figures { f.version = LATEST }
+    encode_movie(q)
+}

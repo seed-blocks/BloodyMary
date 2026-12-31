@@ -1,0 +1,270 @@
+namespace bm.sticknodes_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+fn nibble(c: u8) -> u8 { if c <= '9' { c - '0' } else { c - 'A' + 10 } }
+
+/// Hex digits as bytes. Spaces are ignored.
+fn hex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let half: Option<u8> = .None
+    for i in 0..s.len() {
+        if s.byte(i) == ' ' { continue }
+        let d = nibble(s.byte(i))
+        if half is .Some(h) {
+            out.push(h * 16 + d)
+            half = .None
+        } else {
+            half = .Some(d)
+        }
+    }
+    out
+}
+
+/// Vector 8 of the spec: a root and one rounded segment, 80 long and 30 degrees up.
+const VECTOR8: str = "000000A0 3F800000 FF285ADC FF 00000000 00000100 00000000 00000000 3F800000 00000000 00000000 00000004 00000004 00000000 FF285ADC 00000001 00 00000007 00000100 00000000 00000000 3F800000 42A00000 42A00000 00000004 00000004 41F00000 FF285ADC 00000000"
+
+// ---- random files ----
+
+/// A quarter step, which an f32 holds exactly.
+fn some(mut t: std.Tape, span: i64) -> f64 { t.int_span(-span * 4, span * 4).to_f64() / 4.0 }
+
+fn paint(mut t: std.Tape) -> u32 { (t.pick(4096) * 1048573).to_u32() }
+
+fn any_figure(mut t: std.Tape, at: bm.sticknodes.Version, name: str) -> bm.sticknodes.Figure {
+    let f = bm.sticknodes.Figure { version: at, name: name.clone(), scale: some(mut t, 4), color: paint(mut t) }
+    f.nodes.push(bm.sticknodes.Node { kind: -1, color: paint(mut t) })
+    // Each parent is on the path to the last node, which keeps the order depth-first.
+    let path: Vec<i32> = [0]
+    let n = t.pick(9)
+    for i in 1..n + 1 {
+        let keep = t.pick(path.len()) + 1
+        path.truncate(keep)
+        let node = bm.sticknodes.Node {
+            parent: path[keep - 1], kind: t.pick(9).to_i32(), id: (n * 2 - i).to_i32() + 1,
+            linked: at.b >= 38 && t.pick(5) == 0, fixed: t.bool(), stretchy: t.bool(), use_color: t.bool(),
+            use_scale: t.bool(), scale: some(mut t, 3), length: some(mut t, 200), thickness: t.pick(40).to_i32(),
+            angle: some(mut t, 400), color: paint(mut t),
+        }
+        if at.v >= 256 {
+            node.outline = t.bool()
+            node.half_arc = t.bool()
+            node.right = t.pick(3).to_i32() - 1
+            node.vertices = t.pick(9).to_i32()
+            if at.b != 36 { node.ratio = some(mut t, 2) }
+        }
+        if at.v >= 320 { node.curve = t.pick(50).to_i32() }
+        if at.b >= 36 {
+            node.hollow = t.bool()
+            node.start = t.pick(30).to_f64()
+            node.end = t.pick(30).to_f64()
+            node.round_end = t.bool()
+        }
+        f.nodes.push(node)
+        path.push(i.to_i32())
+    }
+    if at.v >= 230 {
+        for _ in 0..t.pick(3) {
+            let ids: Vec<i32> = [f.nodes[t.pick(f.nodes.len())].id for _ in 0..t.pick(5)]
+            let anchor = f.nodes[t.pick(f.nodes.len())].id
+            f.polyfills.push(bm.sticknodes.Polyfill { anchor, color: paint(mut t), use_color: t.bool(), ids })
+        }
+    }
+    if at.b >= 38 { f.connections = t.pick(3).to_u32() }
+    f
+}
+
+fn any_pose(mut t: std.Tape, at: bm.sticknodes.Version) -> bm.sticknodes.Pose {
+    let p = bm.sticknodes.Pose {
+        use_color: t.bool(), use_scale: t.bool(), scale: some(mut t, 3), length: some(mut t, 200),
+        thickness: t.pick(40).to_i32(), angle: some(mut t, 400), color: paint(mut t),
+    }
+    if at.v >= 230 {
+        p.use_fill = t.bool()
+        p.fill = paint(mut t)
+    }
+    if at.b >= 21 { p.hollow = t.bool() }
+    p
+}
+
+fn any_frame(mut t: std.Tape, p: bm.sticknodes.Project, in_clip: bool) -> bm.sticknodes.Frame {
+    let v = p.version.v
+    let f = bm.sticknodes.Frame {}
+    if !in_clip {
+        f.tweened = t.bool()
+        f.color = paint(mut t)
+        if v >= 200 {
+            f.delayed = t.bool()
+            f.seconds = t.pick(9).to_f64() / 4.0
+        }
+        if v >= 170 {
+            f.view = bm.sticknodes.View { zoom: 1.0 + t.pick(8).to_f64() / 4.0, x: some(mut t, 90), y: some(mut t, 90) }
+        }
+        if v >= 230 { f.view.angle = some(mut t, 180) }
+    }
+    for k in 0..t.pick(4) {
+        let i = bm.sticknodes.Instance { id: k.to_i32() * 3 + 1, x: some(mut t, 900), y: some(mut t, 500) }
+        if v >= 220 { i.style.opacity = t.pick(5).to_f64() / 4.0 }
+        let kind = t.pick(4)
+        if kind == 1 && !in_clip && !p.clips.is_empty() {
+            i.kind = 1
+            i.asset = t.pick(p.clips.len()).to_i32()
+            i.scale = some(mut t, 3)
+            i.rotation = some(mut t, 180)
+            i.flip_x = t.bool()
+            i.frame = t.pick(3).to_i32()
+        } else if kind == 2 && !p.sprites.is_empty() {
+            i.asset = t.pick(p.sprites.len()).to_i32()
+            i.kind = if p.sprites[i.asset.to_u64()].group { 3 } else { 2 }
+            i.scale_x = some(mut t, 3)
+            i.scale_y = some(mut t, 3)
+            i.pivot_x = 0.5
+            i.pivot_y = 0.25
+            i.rotation = some(mut t, 180)
+            i.flip_y = t.bool()
+            if i.kind == 3 { i.frame = t.pick(3).to_i32() }
+        } else {
+            i.asset = t.pick(p.figures.len()).to_i32()
+            i.scale = some(mut t, 3)
+            i.color = paint(mut t)
+            for _ in p.figures[i.asset.to_u64()].nodes { i.poses.push(any_pose(mut t, p.version)) }
+        }
+        f.items.push(move i)
+    }
+    if in_clip || v >= 174 {
+        for k in 1..f.items.len() {
+            if t.pick(3) == 0 { continue }
+            f.joins.push(bm.sticknodes.Join { child: k.to_i32(), parent: t.pick(k).to_i32() * 3 + 1, node: t.pick(9).to_i32() })
+        }
+    }
+    f
+}
+
+fn any_project(mut t: std.Tape, at: bm.sticknodes.Version) -> bm.sticknodes.Project {
+    let p = bm.sticknodes.Project { version: at, name: "scène", fps: 1 + t.pick(30).to_i32() }
+    if at.v >= 176 { p.tweens = t.pick(4).to_i32() }
+    let own = bm.sticknodes.Version { v: at.v, b: if at.v >= 403 { at.b } else { 0 } }
+    for i in 0..t.pick(3) + 1 { p.figures.push(any_figure(mut t, own, "fig$i")) }
+    if at.v >= 160 && t.bool() { p.sounds.push("boom") }
+    if at.v >= 400 {
+        for i in 0..t.pick(3) {
+            let (w, h) = (t.pick(4) + 1, t.pick(4) + 1)
+            let alpha = t.bool()
+            let pixels: Vec<u8> = [t.pick(256).to_u8() for _ in 0..w * h * (if alpha { 4u64 } else { 3 })]
+            p.sprites.push(bm.sticknodes.Sprite { name: "s$i", alpha, width: w.to_i32(), height: h.to_i32(), pixels })
+        }
+        if !p.sprites.is_empty() { p.sprites.push(bm.sticknodes.Sprite { name: "g", group: true, members: [0, 0] }) }
+    }
+    if at.v >= 300 {
+        for i in 0..t.pick(3) {
+            let k = bm.sticknodes.Clip { name: "c$i", fps: 12, tweens: 1 }
+            for _ in 0..t.pick(3) { k.frames.push(any_frame(mut t, p, true)) }
+            p.clips.push(move k)
+        }
+    }
+    for _ in 0..t.pick(4) { p.frames.push(any_frame(mut t, p, false)) }
+    p
+}
+
+fn version(v: i32, b: i32) -> bm.sticknodes.Version { bm.sticknodes.Version { v, b } }
+
+// ---- bytes ----
+
+test "vector 8 is one rounded segment" {
+    let bytes = hex(VECTOR8)
+    assert bytes.len() == 110
+    let r = bm.sticknodes.read_figure(bytes)?
+    let f = r.figure
+    assert f.color == 0xdc5a28ff && f.nodes.len() == 2 && !r.warned
+    let n = f.nodes[1]
+    assert n.kind == 0 && n.id == 7 && n.parent == 0 && n.length == 80.0 && n.angle == 30.0 && n.thickness == 4
+    assert bm.sticknodes.encode_figure(f) == bytes
+}
+
+test "a pose record of version 417 build 35 takes 63 bytes" {
+    assert bm.sticknodes.pose_size(version(417, 35), false) == 63
+    // Counted by hand from the table: 23 bytes at 160, and 4 more for the connector's build 65 field.
+    assert bm.sticknodes.pose_size(version(160, 1), false) == 23
+    assert bm.sticknodes.pose_size(version(431, 117), true) - bm.sticknodes.pose_size(version(431, 117), false) == 20
+}
+
+/// A project of version 160, put together by hand from the spec: one figure on one frame.
+fn old_project() -> Vec<u8> {
+    let head = "000000A0 00000001 61 0000000C 000000000000 00000000 00 00000001 00000001 6D"
+    let frame = "00000000 00000001 000000 FFFFFFFF FFFFFFFF 3F800000 00000001 00000000 00000001 3F800000 42C80000 42480000 FF285ADC 00"
+    let pose = "000100 3F800000 00000000 00000004 00000000 FF285ADC 000100 3F800000 42A00000 00000004 42B40000 FF285ADC"
+    hex("$head$VECTOR8$frame$pose 00000000")
+}
+
+test "a hand-made project of version 160" {
+    let p = bm.sticknodes.read_project(old_project())?
+    assert p.name == "a" && p.fps == 12 && p.figures[0].name == "m" && p.frames.len() == 1
+    let i = p.frames[0].items[0]
+    assert i.id == 1 && i.x == 100.0 && i.y == 50.0 && i.poses.len() == 2 && i.poses[1].angle == 90.0
+    assert bm.sticknodes.encode_project(p) == old_project()
+}
+
+test "figures read back as written" {
+    verify.property(seed: 3, trials: 200) { mut t =>
+        let f = any_figure(mut t, bm.sticknodes.LATEST, "")
+        let back = try bm.sticknodes.read_figure(bm.sticknodes.write_figure(f))
+        match back { .Ok(r) => r.figure == f, .Err(_) => false }
+    }
+}
+
+test "projects read back as written" {
+    verify.property(seed: 4, trials: 200) { mut t =>
+        let p = any_project(mut t, bm.sticknodes.LATEST)
+        let back = try bm.sticknodes.read_project(bm.sticknodes.write_project(p))
+        match back { .Ok(q) => q == p, .Err(_) => false }
+    }
+}
+
+test "older layouts read back as written" {
+    let versions = [
+        version(60, 0), version(159, 0), version(160, 0), version(176, 0), version(230, 0), version(248, 0),
+        version(300, 0), version(320, 0), version(403, 1), version(417, 35), version(420, 36), version(425, 40),
+        version(425, 43), version(426, 50), version(427, 53), version(428, 60), version(429, 64), version(430, 84),
+        version(431, 117),
+    ]
+    verify.property(seed: 5, trials: 400) { mut t =>
+        let own = versions[t.pick(versions.len())]
+        let f = any_figure(mut t, own, "")
+        let good = match (try bm.sticknodes.read_figure(bm.sticknodes.encode_figure(f))) {
+            .Ok(r) => r.figure == f
+            .Err(_) => false
+        }
+        let p = any_project(mut t, version(own.v, std.num.max(own.b, 1)))
+        let same = match (try bm.sticknodes.read_project(bm.sticknodes.encode_project(p))) {
+            .Ok(q) => q == p
+            .Err(_) => false
+        }
+        good && same
+    }
+}
+
+test "movie clip files read back as written" {
+    verify.property(seed: 6, trials: 100) { mut t =>
+        let p = any_project(mut t, bm.sticknodes.LATEST)
+        p.clips = [bm.sticknodes.Clip { fps: 10, frames: [any_frame(mut t, p, true), any_frame(mut t, p, true)] }]
+        p.frames = []
+        p.tweens = 0
+        p.fps = 24
+        match (try bm.sticknodes.read_movie(bm.sticknodes.write_movie(p))) { .Ok(q) => q == p, .Err(_) => false }
+    }
+}
+
+test "damage is refused by name" {
+    let cut = hex(VECTOR8)
+    cut.truncate(60)
+    assert (try bm.sticknodes.read_figure(cut)) is .Err(bm.codec.CodecError { code: .Truncated, .. })
+    let long = hex(VECTOR8)
+    long.push(0)
+    assert (try bm.sticknodes.read_figure(long)) is .Err(bm.codec.CodecError { code: .TrailingBytes, offset: 110 })
+    let nan = hex(VECTOR8.replace("41F00000", "7FC00000"))
+    assert (try bm.sticknodes.read_figure(nan)) is .Err(bm.codec.CodecError { code: .BadValue, .. })
+    let twice = hex(VECTOR8.replace("00000007", "00000000"))
+    assert (try bm.sticknodes.read_figure(twice)) is .Err(bm.codec.CodecError { code: .BadReference, .. })
+    let many = hex(VECTOR8.replace("FF285ADC 00000001", "FF285ADC 7FFFFFFF"))
+    assert (try bm.sticknodes.read_figure(many)) is .Err(bm.codec.CodecError { code: .CountLimit, .. })
+}
