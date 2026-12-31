@@ -1,8 +1,5 @@
 namespace bm.check
 
-/// Path commands that the copies of all actors may take in a frame.
-const MAX_CROWD: f64 = 3000000.0
-
 pub fn Notes.copies(mut n: Notes, r: Option<bm.spec.Repeat>, at: str) -> Vec<bm.model.Copy> {
     let .Some(k) = r else { return [] }
     let before = n.errors
@@ -69,91 +66,28 @@ priv fn layer_mattes(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut layers: V
     for i in 0..layers.len() { if layers[i].hidden && layers[i].matte.is_some() { n.chain("/layers/$i/matte") } }
 }
 
-/// About how many path commands a part takes to draw.
-priv fn weight(a: bm.model.Attachment) -> f64 {
-    match a {
-        .Shape { parts, .. } => {
-            let sum: f64 = 5.0
-            for p in parts { sum += p.path.cmds.len().to_f64() }
-            sum
-        }
-        .Text { text } => {
-            let sum: f64 = 200.0
-            for u in text.units { for p in u.pieces { sum += 5.0 + p.path.cmds.len().to_f64() } }
-            sum
-        }
-        .Mesh { mesh } => 5.0 + mesh.triangles.len().to_f64() * 4.0,
-        .Brush { strokes } => {
-            let sum: f64 = 0.0
-            for s in strokes { sum += bm.brush.dabs(s).len().to_f64() * 4.0 }
-            sum
-        }
-        .Solid { solid } => {
-            let sum: f64 = 5.0
-            // A face costs about as much as a small shape.
-            for f in solid.body.faces { sum += 10.0; for l in f.loops { sum += l.len().to_f64() } }
-            sum
-        }
-        .Polygon { bones, .. } => 5.0 + bones.len().to_f64(),
-        _ => 10.0,
+/// Steps that a following camera may take before the first frame, to find all copies of its targets.
+const MAX_WALK: f64 = 100000000.0
+
+/// Refuses a scene whose copies, dashes, mattes and liquids add more to a frame than can be drawn. What
+/// a scene has without them is its own affair.
+priv fn check_cost(mut n: Notes, m: bm.model.Model) {
+    let c = bm.cost.frame(m)
+    if c.extra > bm.cost.MAX_EXTRA {
+        n.err(.OutOfRange, c.at, "with its copies, dashes, mattes and liquids a frame takes about ${(c.extra / 1000000.0).ceil().to_u64()} million steps, over ${(bm.cost.MAX_EXTRA / 1000000.0).to_u64()}",
+            "use fewer copies or liquids at a time, simpler shapes, longer dashes, or a delay that whole rows share")
     }
-}
-
-/// How often the copies change from one tick to another, each of which poses the rig once more.
-priv fn poses(list: Vec<bm.model.Copy>) -> f64 {
-    let sum: f64 = 0.0
-    for i in 0..list.len() { if list[i].delay != (if i == 0 { 0.0 } else { list[i - 1].delay }) { sum += 1.0 } }
-    sum
-}
-
-priv fn Notes.crowd(mut n: Notes, move at: str, steps: f64) {
-    n.err(.OutOfRange, at, "with its copies the scene takes about ${(steps / 1000000.0).ceil()} million drawing steps a frame",
-        "use fewer copies, simpler shapes, or a delay that whole rows share")
-}
-
-/// Refuses copies that together take too long to draw. A scene without copies is not looked at.
-priv fn check_crowds(
-    mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>, layers: Vec<bm.model.Layer>,
-) {
-    let any = false
-    for a in actors { any = any || !a.repeat.is_empty() }
-    for r in rigs { for s in r.slots { any = any || !s.repeat.is_empty() } }
-    if !any { return }
-    let sizes: Vec<f64> = []
-    for r in rigs {
-        let most: Vec<f64> = Vec.filled(r.slots.len(), 0.0)
-        for p in r.parts { most[p.slot.to_u64()] = bm.num.max(most[p.slot.to_u64()], weight(p.attachment)) }
+    for i in 0..m.camera.follows.len() {
+        let f = m.camera.follows[i]
         let sum: f64 = 0.0
-        for i in 0..r.slots.len() {
-            let list = r.slots[i].repeat
-            sum += most[i] * bm.num.max(1.0, list.len().to_f64()) + poses(list) * r.bones.len().to_f64() * 4.0
-            if r.slots[i].matte is .Some(m) {
-                sum += most[m.by.to_u64()] * bm.num.max(1.0, r.slots[m.by.to_u64()].repeat.len().to_f64())
-            }
+        for t in f.targets {
+            let a = m.actors[t.actor.to_u64()]
+            if a.repeat.is_empty() && !m.rigs[a.rig.to_u64()].slots.any({ s => !s.repeat.is_empty() }) { continue }
+            sum += bm.cost.reach(m, t.actor.to_u64())
         }
-        sizes.push(sum)
-    }
-    // What is tucked under a slot is copied with its parent, so children count first.
-    let whole: Vec<f64> = [sizes[a.rig.to_u64()] for a in actors]
-    let total: f64 = 0.0
-    let i = order.len()
-    while i > 0 {
-        i -= 1
-        let k = order[i].to_u64()
-        let list = actors[k].repeat
-        whole[k] = whole[k] * bm.num.max(1.0, list.len().to_f64()) + poses(list) * rigs[actors[k].rig.to_u64()].bones.len().to_f64() * 4.0
-        if actors[k].attach is .Some(j) && j.under >= 0 { whole[j.actor.to_u64()] += whole[k] }
-        total += whole[k]
-        if total > MAX_CROWD { n.crowd("/actors/$k", total); return }
-    }
-    // A matte is drawn once more for each thing that it cuts.
-    for i in 0..actors.len() {
-        if actors[i].matte is .Some(m) { total += whole[m.by.to_u64()] }
-        if total > MAX_CROWD { n.crowd("/actors/$i/matte", total); return }
-    }
-    for i in 0..layers.len() {
-        let .Some(m) = layers[i].matte else { continue }
-        for k in 0..actors.len() { if actors[k].layer == m.by { total += whole[k] } }
-        if total > MAX_CROWD { n.crowd("/layers/$i/matte", total); return }
+        if sum * (bm.num.min(f.duration, m.duration.to_f64()) + f.p.look_ahead) > MAX_WALK {
+            n.err(.OutOfRange, "/camera/follow/$i/targets", "the camera would have to find too many copies at every tick",
+                "follow an actor without copies, or give them one delay")
+        }
     }
 }

@@ -2,21 +2,44 @@
 /// is 1 at its own edge and fades around it. Where the fields add up to the threshold, the liquid ends.
 namespace bm.liquid
 
+/// A drop, and how far behind its middle its thin end trails.
 @derive(Copy)
-pub struct Drop { x: f64, y: f64, r: f64 }
+pub struct Drop { x: f64, y: f64, r: f64, tx: f64 = 0.0, ty: f64 = 0.0 }
 
-/// A straight piece of the edge of a body.
+/// A drop as large as a ball of radius `r` that came from `tx, ty` away in the last tick. The faster it
+/// is, the longer and thinner it gets.
+pub fn drop(x: f64, y: f64, r: f64, tx: f64, ty: f64) -> Drop {
+    let far = bm.num.hypot(tx, ty)
+    if !(far > 0.0) || !(r > 0.0) { return Drop { x, y, r } }
+    let long = bm.num.min(far, 2.4 * r)
+    Drop { x, y, r: r * bm.num.sqrt0(r / (r + 0.45 * long)), tx: tx * long / far, ty: ty * long / far }
+}
+
+/// A straight piece of the edge of a body, and the outline of it that it belongs to.
 @derive(Copy)
-pub struct Edge { a: bm.num.Vec2, b: bm.num.Vec2 }
+pub struct Edge { a: bm.num.Vec2, b: bm.num.Vec2, part: u32 = 0 }
 
-/// Lines with `radius` around them. With `filled` they are outlines, and what they go round is liquid too.
-pub struct Body { edges: Vec<Edge>, radius: f64, filled: bool }
+/// Lines with `radius` around them. `parts` holds the fill rule of each outline, and what any of them
+/// fills is liquid too. Lines alone have none.
+pub struct Body { edges: Vec<Edge>, radius: f64, parts: Vec<svg.FillRule> }
 
 /// Where the grid lies: `nx` by `ny` places, `cell` apart.
-priv struct Grid { x: f64, y: f64, cell: f64, nx: u64, ny: u64, f: Vec<f64> }
+/// `work` counts the distances that it took.
+priv struct Grid { x: f64, y: f64, cell: f64, nx: u64, ny: u64, f: Vec<f64>, work: f64 }
 
 /// Places at most. A larger picture gets larger cells.
-const MAX_PLACES: f64 = 400000.0
+pub const MAX_PLACES: f64 = 400000.0
+/// Distances to drops and edges that one picture of a liquid takes, about. More make the cells larger.
+pub const MAX_FIELD: f64 = 16000000.0
+/// Lines that the edge of a liquid has at most, before its cells get larger.
+pub const MAX_LINE: f64 = 20000.0
+
+/// How closely the outline of a body follows its curves: finer than the cells, whatever its size.
+pub fn fineness(p: svg.PathBuf) -> f64 {
+    let b = svg.path_bbox(p)
+    if !b.valid { return 1.0 }
+    bm.num.max(0.0001, bm.num.max(b.max_x - b.min_x, b.max_y - b.min_y) / 4000.0)
+}
 
 /// The field at distance `d` from an edge, which is negative inside.
 @inline
@@ -25,8 +48,17 @@ priv fn pull(d: f64, reach: f64) -> f64 {
     if !(k > 0.0) { return 0.0 }
     // Deep inside it stops growing, so that a large drop does not push its neighbours apart.
     let c = if k > 2.0 { 2.0 } else { k }
-    c * c
+    // A steep fall keeps the neck between two drops short: it tears while it is still thick, and never
+    // draws out into a thread.
+    c * c * c * c
 }
+
+/// What `pull` is the fourth power of. It runs evenly across an edge, so the edge can be placed by it.
+@inline
+priv fn root(f: f64) -> f64 { f.sqrt().sqrt() }
+
+/// The share of its radius that a flying drop has lost at its end.
+const TAPER: f64 = 0.65
 
 /// How far the field of a drop reaches beyond its edge.
 priv fn reach_of(r: f64, smoothing: f64) -> f64 { bm.num.max(0.001, r * 1.6 * bm.num.max(smoothing, 0.05)) }
@@ -42,17 +74,28 @@ priv fn Grid.span(g: Grid, lo: f64, hi: f64, from: f64, n: u64) -> (u64, u64) {
 priv fn Grid.drop(mut g: Grid, d: Drop, smoothing: f64) {
     let reach = reach_of(d.r, smoothing)
     let far = d.r + reach
-    let (x0, x1) = g.span(d.x - far, d.x + far, g.x, g.nx)
-    let (y0, y1) = g.span(d.y - far, d.y + far, g.y, g.ny)
+    let (x0, x1) = g.span(d.x + bm.num.min(0.0, d.tx) - far, d.x + bm.num.max(0.0, d.tx) + far, g.x, g.nx)
+    let (y0, y1) = g.span(d.y + bm.num.min(0.0, d.ty) - far, d.y + bm.num.max(0.0, d.ty) + far, g.y, g.ny)
+    let run = d.tx * d.tx + d.ty * d.ty
+    // How steeply the drop tapers. Its side faces a little backwards, so the ball that is nearest to a
+    // place beside it lies nearer to the thick end.
+    let slope = bm.num.div_or(d.r * TAPER, run.sqrt(), 0.0)
+    let lean = if slope < 1.0 { bm.num.div_or(slope, bm.num.sqrt0(1.0 - slope * slope), 0.0) } else { 0.0 }
+    let long = run > 0.0 && slope < 1.0
+    if x1 > x0 && y1 > y0 { g.work += ((x1 - x0) * (y1 - y0)).to_f64() }
     for j in y0..y1 {
         let dy = g.y + j.to_f64() * g.cell - d.y
         for i in x0..x1 {
             let dx = g.x + i.to_f64() * g.cell - d.x
-            let q = dx * dx + dy * dy
-            if q < far * far { g.f[j * g.nx + i] += pull(q.sqrt() - d.r, reach) }
+            let k = if long { bm.num.unit((dx * d.tx + dy * d.ty - bm.num.abs(dx * d.ty - dy * d.tx) * lean) / run) } else { 0.0 }
+            let (px, py) = (dx - d.tx * k, dy - d.ty * k)
+            let q = px * px + py * py
+            if q < far * far { g.f[j * g.nx + i] += pull(q.sqrt() - d.r * (1.0 - TAPER * k), reach) }
         }
     }
 }
+
+priv fn fills(rule: svg.FillRule, wind: i64) -> bool { if rule is .EvenOdd { wind % 2 != 0 } else { wind != 0 } }
 
 priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
     let far = b.radius + reach
@@ -60,10 +103,17 @@ priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
     for e in b.edges {
         let (ax, ay, dx, dy) = (e.a.x, e.a.y, e.b.x - e.a.x, e.b.y - e.a.y)
         let run = dx * dx + dy * dy
-        let (x0, x1) = g.span(bm.num.min(ax, e.b.x) - far, bm.num.max(ax, e.b.x) + far, g.x, g.nx)
         let (y0, y1) = g.span(bm.num.min(ay, e.b.y) - far, bm.num.max(ay, e.b.y) + far, g.y, g.ny)
         for j in y0..y1 {
             let v = g.y + j.to_f64() * g.cell - ay
+            // Only the piece of the edge that is near this row can be near a place on it.
+            let (k0, k1): (f64, f64) = if bm.num.abs(dy) < 0.000001 { (0.0, 1.0) } else {
+                let (p, q) = ((v - far) / dy, (v + far) / dy)
+                (bm.num.unit(bm.num.min(p, q)), bm.num.unit(bm.num.max(p, q)))
+            }
+            let (l, r) = (ax + dx * k0, ax + dx * k1)
+            let (x0, x1) = g.span(bm.num.min(l, r) - far, bm.num.max(l, r) + far, g.x, g.nx)
+            g.work += 1.0 + (if x1 > x0 { (x1 - x0).to_f64() } else { 0.0 })
             for i in x0..x1 {
                 let u = g.x + i.to_f64() * g.cell - ax
                 let k = if run > 0.0 { bm.num.unit((u * dx + v * dy) / run) } else { 0.0 }
@@ -73,23 +123,40 @@ priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
             }
         }
     }
-    let crossings: Vec<(f64, i64)> = []
-    for j in 0..g.ny {
-        crossings.clear()
-        let y = g.y + j.to_f64() * g.cell
-        if b.filled {
-            for e in b.edges {
+    // Where the outlines cross each row.
+    let rows: Vec<Vec<(f64, i64, u32)>> = [[] for _ in 0..if b.parts.is_empty() { 0 } else { g.ny }]
+    if !b.parts.is_empty() {
+        for e in b.edges {
+            if e.a.y == e.b.y { continue }
+            let (y0, y1) = g.span(bm.num.min(e.a.y, e.b.y) - g.cell, bm.num.max(e.a.y, e.b.y) + g.cell, g.y, g.ny)
+            for j in y0..y1 {
+                let y = g.y + j.to_f64() * g.cell
+                g.work += 1.0
                 if (e.a.y <= y) == (e.b.y <= y) { continue }
-                crossings.push((e.a.x + (e.b.x - e.a.x) * (y - e.a.y) / (e.b.y - e.a.y), if e.b.y > e.a.y { 1i64 } else { -1i64 }))
+                rows[j].push((e.a.x + (e.b.x - e.a.x) * (y - e.a.y) / (e.b.y - e.a.y), if e.b.y > e.a.y { 1i64 } else { -1i64 }, e.part))
             }
-            crossings.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { p.1.cmp(q.1) } }
         }
-        let (next, wind): (u64, i64) = (0, 0)
+    }
+    let empty: Vec<(f64, i64, u32)> = []
+    let winds: Vec<i64> = Vec.filled(b.parts.len(), 0)
+    g.work += g.f.len().to_f64()
+    for j in 0..g.ny {
+        let crossings = if b.parts.is_empty() { empty.clone() } else { std.mem.take(mut rows[j]) }
+        crossings.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { p.1.cmp(q.1) } }
+        // How many of the parts have this place inside.
+        let (next, inside): (u64, u64) = (0, 0)
+        for k in 0..winds.len() { winds[k] = 0 }
         for i in 0..g.nx {
             let x = g.x + i.to_f64() * g.cell
-            while next < crossings.len() && crossings[next].0 <= x { wind += crossings[next].1; next += 1 }
+            while next < crossings.len() && crossings[next].0 <= x {
+                let k = crossings[next].2.to_u64()
+                if fills(b.parts[k], winds[k]) { inside -= 1 }
+                winds[k] += crossings[next].1
+                if fills(b.parts[k], winds[k]) { inside += 1 }
+                next += 1
+            }
             let q = near[j * g.nx + i]
-            if wind != 0 { g.f[j * g.nx + i] += pull(-(q.sqrt()) - b.radius, reach) } else if q < far * far {
+            if inside > 0 { g.f[j * g.nx + i] += pull(-(q.sqrt()) - b.radius, reach) } else if q < far * far {
                 g.f[j * g.nx + i] += pull(q.sqrt() - b.radius, reach)
             }
         }
@@ -98,12 +165,17 @@ priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
 
 // ---- the surface ----
 
-/// How far over its level the surface stands at `x`, at tick `t`.
-pub fn height(s: bm.model.Surface, x: f64, t: f64) -> f64 {
+/// A moment of a surface, in the time of its effect: what its waves have run, how long it has been
+/// rising, and the age of each splash.
+pub struct Moment { t: f64, age: f64, splashes: Vec<f64> }
+
+/// How far over its level the surface stands at `x`.
+pub fn height(s: bm.model.Surface, x: f64, now: Moment) -> f64 {
     let sum: f64 = 0.0
-    for w in s.waves { sum += w.height * std.f64.sin((x - t * w.speed) / w.length * bm.num.TAU + w.phase) }
-    for k in s.splashes {
-        let age = t - k.t
+    for w in s.waves { sum += w.height * std.f64.sin((x - now.t * w.speed) / w.length * bm.num.TAU + w.phase) }
+    for i in 0..s.splashes.len() {
+        let k = s.splashes[i]
+        let age = now.splashes[i]
         if age <= 0.0 { continue }
         let d = bm.num.abs(x - k.x)
         let begun = 1.0 - std.f64.exp(-age / 1.5)
@@ -127,16 +199,17 @@ pub fn level(s: bm.model.Surface, age: f64) -> f64 {
     s.y + (s.to - s.y) * bm.ease.progress(s.ease, s.curve, age / s.duration)
 }
 
-priv fn Grid.surface(mut g: Grid, s: bm.model.Surface, t: f64, age: f64, reach: f64) {
-    let base = level(s, age)
+priv fn Grid.surface(mut g: Grid, s: bm.model.Surface, now: Moment, reach: f64) {
+    let base = level(s, now.age)
     let bottom = s.y + s.depth
     for i in 0..g.nx {
         let x = g.x + i.to_f64() * g.cell
         let side = bm.num.max(s.left - x, x - s.right)
+        g.work += g.ny.to_f64() + 3.0 * (s.waves.len() + s.splashes.len()).to_f64()
         if side >= reach { continue }
-        let top = base - height(s, x, t)
+        let top = base - height(s, x, now)
         // Across a steep place the edge is nearer than straight below.
-        let slope = (height(s, x + 1.0, t) - height(s, x - 1.0, t)) / 2.0
+        let slope = (height(s, x + 1.0, now) - height(s, x - 1.0, now)) / 2.0
         let k = 1.0 / bm.num.sqrt0(1.0 + slope * slope)
         for j in 0..g.ny {
             let y = g.y + j.to_f64() * g.cell
@@ -152,8 +225,7 @@ const NONE: u32 = 4294967295
 
 /// The edge of what is above the threshold, as closed smooth lines with the liquid on their left.
 priv fn Grid.trace(g: Grid, threshold: f64, mut out: svg.PathBuf) {
-    // The field falls off as a square, so its root is even, and the edge lands between places exactly.
-    let want = threshold.sqrt()
+    let want = root(threshold)
     let nx = g.nx
     // Side `2n` of a cell goes right from place `n`, and side `2n + 1` down from it.
     let next: Vec<u32> = Vec.filled(g.f.len() * 2, NONE)
@@ -199,7 +271,7 @@ priv fn Grid.trace(g: Grid, threshold: f64, mut out: svg.PathBuf) {
             next[e] = NONE
             let n = e / 2
             let m = if e % 2 == 0 { n + 1 } else { n + nx }
-            let (p, q) = (g.f[n].sqrt(), g.f[m].sqrt())
+            let (p, q) = (root(g.f[n]), root(g.f[m]))
             let k = bm.num.unit(bm.num.div_or(want - p, q - p, 0.5))
             let (x, y) = (g.x + (n % nx).to_f64() * g.cell, g.y + (n / nx).to_f64() * g.cell)
             line.push(if e % 2 == 0 { bm.num.vec2(x + k * g.cell, y) } else { bm.num.vec2(x, y + k * g.cell) })
@@ -220,41 +292,76 @@ priv fn smooth(p: Vec<bm.num.Vec2>, mut out: svg.PathBuf) {
     out.close()
 }
 
-/// The outline of a liquid at tick `t`, `age` ticks after it began, in the space of its target. `seen`
+/// An outline, and the distances that it took to find.
+pub struct Traced { path: svg.PathBuf, work: f64 }
+
+/// The distances to drops and edges in a grid with cells of this size, a little generously.
+priv fn labour(drops: Vec<Drop>, bodies: Vec<Body>, smoothing: f64, cell: f64, w: f64, h: f64) -> f64 {
+    let sum: f64 = 0.0
+    for d in drops {
+        let far = 2.0 * (d.r + reach_of(d.r, smoothing))
+        sum += (bm.num.min(w, far + bm.num.abs(d.tx)) / cell + 2.0) * (bm.num.min(h, far + bm.num.abs(d.ty)) / cell + 2.0)
+    }
+    for b in bodies {
+        let far = 2.0 * (b.radius + blend_of(smoothing))
+        for e in b.edges {
+            let (dx, dy) = (bm.num.abs(e.b.x - e.a.x), bm.num.abs(e.b.y - e.a.y))
+            // In one row only a piece of a steep edge is near.
+            let run = bm.num.min(dx, bm.num.div_or(dx * far, dy, dx))
+            sum += (bm.num.min(h, dy + far) / cell + 4.0) * (bm.num.min(w, run + far) / cell + 5.0)
+        }
+    }
+    sum
+}
+
+/// The outline of a liquid at a moment, in the space of its target. `seen`
 /// is the part of that space that the picture shows, and `zoom` the size of its pixels.
 pub fn outline(
-    l: bm.model.Liquid, drops: Vec<Drop>, bodies: Vec<Body>, surface: bool, t: f64, age: f64, seen: bm.camera.Box, zoom: f64,
-) -> svg.PathBuf {
+    l: bm.model.Liquid, drops: Vec<Drop>, bodies: Vec<Body>, surface: bool, now: Moment, seen: bm.camera.Box, zoom: f64,
+) -> Traced {
     let out = svg.path_buf_new(256)
     let blend = blend_of(l.smoothing)
     let around = bm.camera.Box.empty()
-    for d in drops { around = around.add(d.x, d.y, d.r + reach_of(d.r, l.smoothing)) }
+    for d in drops {
+        let far = d.r + reach_of(d.r, l.smoothing)
+        around = around.add(d.x, d.y, far).add(d.x + d.tx, d.y + d.ty, far)
+    }
     for b in bodies {
         for e in b.edges { around = around.add(e.a.x, e.a.y, b.radius + blend).add(e.b.x, e.b.y, b.radius + blend) }
     }
     if surface && l.surface is .Some(s) {
         around = around.add(bm.num.max(s.left, seen.x0), seen.y0, blend).add(bm.num.min(s.right, seen.x1), bm.num.min(seen.y1, s.y + s.depth), blend)
     }
-    if !around.valid { return out }
+    if !around.valid { return Traced { path: out, work: 0.0 } }
     let (x0, y0) = (bm.num.max(around.x0, seen.x0), bm.num.max(around.y0, seen.y0))
     let (x1, y1) = (bm.num.min(around.x1, seen.x1), bm.num.min(around.y1, seen.y1))
-    if !(x1 > x0) || !(y1 > y0) { return out }
+    if !(x1 > x0) || !(y1 > y0) { return Traced { path: out, work: 0.0 } }
     let cell = bm.num.max(1.5 / zoom, bm.num.sqrt0((x1 - x0) * (y1 - y0) / MAX_PLACES))
     // A thin strip has few cells across, but could have too many along.
     cell = bm.num.max(cell, bm.num.max(x1 - x0, y1 - y0) / 4000.0)
-    let (nx, ny) = (((x1 - x0) / cell).ceil().to_u64() + 3, ((y1 - y0) / cell).ceil().to_u64() + 3)
-    let g = Grid { x: x0 - cell, y: y0 - cell, cell, nx, ny, f: Vec.filled(nx * ny, 0.0) }
-    for d in drops {
-        // The grid would miss it, or make it blink.
-        if d.r < cell * 1.5 { svg.build_ellipse_path(mut out, d.x, d.y, d.r, d.r) } else { g.drop(d, l.smoothing) }
+    while labour(drops, bodies, l.smoothing, cell, x1 - x0, y1 - y0) > MAX_FIELD { cell *= 1.25 }
+    let work: f64 = 0.0
+    while true {
+        out.clear()
+        let (nx, ny) = (((x1 - x0) / cell).ceil().to_u64() + 3, ((y1 - y0) / cell).ceil().to_u64() + 3)
+        let g = Grid { x: x0 - cell, y: y0 - cell, cell, nx, ny, f: Vec.filled(nx * ny, 0.0), work: 0.0 }
+        let small: f64 = 0.0
+        for d in drops {
+            // The grid would miss it, or make it blink.
+            if d.r < cell * 1.5 { svg.build_ellipse_path(mut out, d.x, d.y, d.r, d.r); small = out.cmds.len().to_f64() } else { g.drop(d, l.smoothing) }
+        }
+        for b in bodies { g.body(b, blend) }
+        if surface && l.surface is .Some(s) { g.surface(s, now, blend) }
+        // The rim stays dry, so that every line closes.
+        for i in 0..nx { g.f[i] = 0.0; g.f[(ny - 1) * nx + i] = 0.0 }
+        for j in 0..ny { g.f[j * nx] = 0.0; g.f[j * nx + nx - 1] = 0.0 }
+        g.trace(l.threshold, mut out)
+        work += g.work
+        // An edge as rough as this shows nothing but noise.
+        if out.cmds.len().to_f64() - small <= MAX_LINE { break }
+        cell *= 1.5
     }
-    for b in bodies { g.body(b, blend) }
-    if surface && l.surface is .Some(s) { g.surface(s, t, age, blend) }
-    // The rim stays dry, so that every line closes.
-    for i in 0..nx { g.f[i] = 0.0; g.f[(ny - 1) * nx + i] = 0.0 }
-    for j in 0..ny { g.f[j * nx] = 0.0; g.f[j * nx + nx - 1] = 0.0 }
-    g.trace(l.threshold, mut out)
-    out
+    Traced { path: out, work }
 }
 
 /// Fills a liquid and lays light along the side of its edge that looks to the light.
