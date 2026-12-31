@@ -60,6 +60,7 @@ Everything that stays is exactly where it is in the source: same position, same 
 
 ## Rig it
 
+<!-- shown: the joints file of `bm rig` -->
 ```json
 {
   "id": "mary", "height": 640, "points": 5000, "whole": "whole.png",
@@ -78,7 +79,7 @@ Everything that stays is exactly where it is in the source: same position, same 
 - `arm_l`, `arm_r`, `leg_l`, `leg_r` are there for a person. `groups` makes more slots, `more` adds bones to a person, `springs` let hair and cloth follow.
 - `order` names every slot once, back to front, with `body` for the picture in the command.
 - The rig works with every action at once: `"actions": [{"type": "move", "to": 1200}]`.
-- **Then look**: `bm render mary.json -o rest.png --frame 0` beside the source, and every frame of a walk with `--sheet 8x9`. `examples/mary.json` is a finished one.
+- **Then look**: `bm render mary.json -o rest.png --frame 0` beside the source, and every frame of a walk with `--sheet 8x9`. `examples/mary/mary.json` is a finished one.
 
 **A second look on the same mesh** (a pencil sketch, a night coat): edit every fitted layer, put the edits back on their outline, and give the rig a skin with one part a slot, `{"slot": "arm_l", "name": "arm_l", "shape": {"type": "piece", "of": "arm_l", "asset": "sketch_arm_l"}}`. An actor wears it with `"skins": ["sketch"]`. A layer that you cut by its alpha alone still has the whole figure under its clear pixels, and the model draws all of it: clear their colour first.
 

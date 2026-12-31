@@ -274,3 +274,30 @@ Everything is in `BloodyMary-evidence/second/`, a folder that is not in this rep
 ### After the test
 
 The engine tested was a35dfc5. Later changes before the release: other default looks of effects, mouths that speak letters, camera and flicker repairs, and the advice in the skill on when not to use `bm`. None of them has been tested blind.
+
+## How often an agent has to guess, 1 January 2027
+
+Three fresh agents got only the skill folder and `bm`, and requests full of rarely used features: a walk in the rain past lamp posts, a looping shop sign, a comic burglary. Each kept a list of every moment at which it did not know a name, a value, a unit or a behaviour. Then the gaps were closed and three other fresh agents got the same requests.
+
+| | Before | After |
+|---|---|---|
+| Rain | 47 | 29 |
+| Sign | 33 | 32 |
+| Burglary | 51 | 45 |
+| Together | 131 | 106 |
+| Error lines from `bm` in the logs | 28 | 16 |
+| Searches in the binary with `strings` | 1 | 2 |
+| All six films made | yes | yes |
+
+- **The gain is overstated.** The skill was changed after reading the first lists, for the same requests; the agents count by their own measure; and before, the shell found an older `bm` without `bm features`. One run for each cell.
+- **What is left** is for a large part taste (colours, sizes, volumes) and sound that an agent cannot hear. The gaps in the documentation that the second lists name were closed afterwards, and no third round was run.
+
+## Do agents take `bm` when the skill is only listed? 1 January 2027
+
+With the skill of 0.1.1, 0 of 6 agents made their film with `bm`, although all of them read the skill: three cited its advice on when not to use it. The skill was rewritten to open with a first film in one command, with the advice against at the end.
+
+Six fresh requests that nobody had used (a hedgehog with a balloon, a lighthouse keeper in a storm, two children and a raccoon, a croissant that wakes up, waiting times in a chart, the opening of a podcast) then went to six fresh agents, one run each: **6 of 6 films were rendered by `bm`**, 7 to 12 seconds as asked, with sound. The requests did not name `bm`.
+
+- **Not the same requests** as in the first count, and the wording of the skill is what was changed, so this says that the text no longer turns agents away. It does not say that the films are better: nobody judged them blind.
+- **One line was added** to the skill for the test, with the path of the new program, because an older `bm` came first on the PATH of that machine. It may have nudged.
+- The only animation skill in the list was this one.

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Writes what agents read on bloodymary.dev from the repository, so that it cannot go stale:
-# llms.txt, llms-full.txt, schema.json, skill/, the table of the page and the security policy.
+# llms.txt, llms-full.txt, features.md, evidence.md, schema.json, skill/, .well-known/ (what `npx skills add bloodymary.dev` reads),
+# the table of the page and the security policy.
 # Then it puts what is to be deployed, and nothing else, into out/site.
 # Run it after every change of the README, the guide, the skill, the engine or a page.
 #
@@ -21,9 +22,10 @@ cd "$root"
 
 rm -rf site/skill
 mkdir -p site/skill out
-cp -R skills/bloodymary/SKILL.md skills/bloodymary/assets skills/bloodymary/references skills/bloodymary/scripts site/skill/
+cp -R skills/bloodymary/SKILL.md skills/bloodymary/recipes skills/bloodymary/references skills/bloodymary/scripts site/skill/
 find site/skill \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 "$BM" schema | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout, separators=(",", ":"), ensure_ascii=False)' > site/schema.json
+python3 -B tools/docs.py --book
 python3 -B site/make.py
 
 if [ "${1:-}" = film ]; then
@@ -37,6 +39,6 @@ fi
 
 rm -rf out/site
 cp -R site out/site
-rm out/site/make.sh out/site/make.py out/site/README.md
+rm out/site/make.sh out/site/skill-repo.sh out/site/make.py out/site/README.md
 find out/site \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
 [ -f site/film.mp4 ] || echo "site/make.sh: out/site has no film.mp4 yet: run site/make.sh film FILM.mp4 examples/launch" >&2
