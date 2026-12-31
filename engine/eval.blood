@@ -44,10 +44,8 @@ pub struct Ik {
     hold_y: f64
     /// The same for the rotation.
     hold_turn: f64
-    /// Some key has stated the mix.
-    mixed: bool
-    /// The position was held before the clip that is being laid on now.
-    held: bool
+    /// The clip that is being laid on now is the first to give a position.
+    first: bool
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
@@ -263,8 +261,7 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         }
         // A mix that comes with its target counts whole, because the target's weight is in its hold.
         .IkMix => {
-            put(mut s.iks[i].mix, k, v, if s.iks[i].mixed || s.iks[i].held { w } else { 1.0 })
-            s.iks[i].mixed = true
+            put(mut s.iks[i].mix, k, v, if s.iks[i].first { 1.0 } else { w })
         }
         .IkSpace => { if w >= 0.5 { s.iks[i].local = v >= 0.5 } }
         .CameraX | .CameraY | .CameraSpan | .CameraAngle => {}
@@ -386,14 +383,17 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
         slots: [Slot { part: -1, faced: false, z: q.z, opacity: q.opacity, tint: q.tint, width: 1.0 } for q in rig.slots],
         iks: Vec.filled(rig.iks.len(), Ik {
             x: 0.0, y: 0.0, rotation: 0.0, mix: 1.0, local: false, hold_x: 0.0, hold_y: 0.0, hold_turn: 0.0,
-            mixed: false, held: false, error: 0.0,
+            first: false, error: 0.0,
         }),
     }
     for play in a.plays {
         let clip = rig.clips[play.clip.to_u64()]
         let .Some((at, w)) = play_at(play, clip.duration, t) else { continue }
         if !(w > 0.0) { continue }
-        for k in 0..s.iks.len() { s.iks[k].held = bm.num.min(s.iks[k].hold_x, s.iks[k].hold_y) > 0.0 }
+        for k in 0..s.iks.len() { s.iks[k].first = false }
+        for c in clip.channels {
+            if c.prop is .IkX && c.keys[0].t <= at { s.iks[c.target.to_u64()].first = s.iks[c.target.to_u64()].hold_x == 0.0 }
+        }
         for c in clip.channels {
             if bm.channel.sample(c, at) is .Some(v) { s.set(c.prop, c.target, v, w) }
         }
