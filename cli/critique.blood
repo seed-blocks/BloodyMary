@@ -1,0 +1,39 @@
+/// `bm critique`: what is wrong with the motion, for a reader that cannot see it.
+namespace bmcli.critique
+
+priv fn line(f: bm.critique.Finding) -> str {
+    let level = if f.level is .Fault { "fault" } else { "warning" }
+    let part = if f.part.is_empty() { "" } else { "/${f.part}" }
+    "$level ${f.code.text()} ${f.actor}$part ${f.from}:${f.to}: ${f.message}\n  hint: ${f.hint}"
+}
+
+priv fn count(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+pub fn critique(a: bmcli.Critique) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let p = bmcli.command.load(a.scene)?
+    let last = p.model.duration.to_u64()
+    let (from, to) = (0u64, last)
+    if a.frames is .Some(r) {
+        let (x, y) = bmcli.command.pair(r, ":", "--frames")?
+        from = x
+        to = y
+    }
+    if from >= to || to > last {
+        fail bmcli.failure(bmcli.USAGE, "usage", "ticks $from to $to are not in the scene, which has ticks 0 to ${last - 1}")
+    }
+    let only: Option<u64> = .None
+    if a.actor is .Some(id) {
+        for i in 0..p.model.actors.len() { if p.model.actors[i].id == id { only = .Some(i) } }
+        if only is .None { fail bmcli.failure(bmcli.USAGE, "usage", "--actor names no actor of the scene: \"$id\"") }
+    }
+    let r = bm.critique.watch(p, from, to, only)
+    if a.json { bmcli.command.say(std.json.encode(r))? } else {
+        for f in r.findings { bmcli.command.say(line(f))? }
+        let faults = r.faults()
+        let more = if r.dropped > 0 { ", and ${r.dropped} more that are not listed" } else { "" }
+        bmcli.command.say("ticks ${r.from}:${r.to}: ${count(faults, "fault")}, ${count(r.findings.len() - faults, "warning")}$more")?
+        if r.to < to { bmcli.command.say("the scene is too large to watch at once: go on with --frames ${r.to}:$to")? }
+    }
+    // The report has said it all, so main must not print more.
+    if a.strict && r.faults() > 0 { fail bmcli.Failure { exit: bmcli.INVALID, error: "", message: "" } }
+}

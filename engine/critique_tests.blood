@@ -1,0 +1,192 @@
+namespace bm.critique_tests
+
+/// Two legs of 100, a trunk, a head and arms, with names that say nothing. The feet are at y 0.
+fn rig(clips: str) -> str {
+    let bones: Vec<str> = [
+        "{\"id\":\"b0\",\"y\":-98}", "{\"id\":\"b1\",\"parent\":\"b0\",\"length\":44,\"angle\":-88}",
+        "{\"id\":\"b2\",\"parent\":\"b1\",\"length\":24}",
+    ]
+    let ik: Vec<str> = []
+    for (i, k) in [("3", "k0"), ("4", "k1")] {
+        bones.push("{\"id\":\"p$i\",\"parent\":\"b0\",\"length\":50,\"angle\":90}")
+        bones.push("{\"id\":\"q$i\",\"parent\":\"p$i\",\"length\":50,\"angle\":2,\"limit\":{\"min\":0,\"max\":150}}")
+        bones.push("{\"id\":\"r$i\",\"parent\":\"q$i\",\"length\":14,\"angle\":-92}")
+        bones.push("{\"id\":\"s$i\",\"parent\":\"b1\",\"length\":34,\"angle\":176}")
+        ik.push("{\"id\":\"$k\",\"tip\":\"q$i\",\"bend\":-1,\"foot\":\"r$i\"}")
+    }
+    let slots: Vec<str> = []
+    let parts: Vec<str> = []
+    for b in ["b1", "b2", "p3", "q3", "r3", "s3", "p4", "q4", "r4", "s4"] {
+        slots.push("{\"id\":\"$b\",\"bone\":\"$b\",\"attachment\":\"a\"}")
+        parts.push("{\"slot\":\"$b\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"#123456\"}}")
+    }
+    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\"}],\"clips\":[$clips]}"
+}
+
+fn foot(t: u64, k: str, x: f64, y: f64) -> str {
+    "{\"t\":$t,\"ik\":{\"$k\":{\"x\":$x,\"y\":$y,\"rotation\":0,\"space\":\"actor\"}}}"
+}
+
+/// A cycle of `n` ticks in which each foot goes from `reach` to `-reach` on the ground in `down`
+/// ticks, and back in the air. The hip is `low` above the ground at the landings and `high` between.
+fn cycle(n: u64, down: u64, reach: f64, lift: f64, low: f64, high: f64, trunk: f64) -> str {
+    let keys: Vec<(u64, str)> = []
+    let half = n / 2
+    // Two rounds of keys, of which one cycle is kept.
+    let way: Vec<(u64, f64, f64)> = [(0, reach, 0.0), (down, -reach, 0.0), ((n + down) / 2, 0.0, -lift), (n, reach, 0.0)]
+    for (t, x, y) in way { keys.push((t, foot(t, "k0", x, y))) }
+    // The other foot half a cycle later. Its way is cut where the loop begins.
+    let mid = (n + down) / 2
+    let start: (f64, f64) = if half <= down { (reach - 2.0 * reach * half.to_f64() / down.to_f64(), 0.0) }
+        else if half <= mid { (bm.num.lerp(-reach, 0.0, (half - down).to_f64() / (mid - down).to_f64()), bm.num.lerp(0.0, -lift, (half - down).to_f64() / (mid - down).to_f64())) }
+        else { (0.0, -lift) }
+    keys.push((0, foot(0, "k1", start.0, start.1)))
+    if mid > half { keys.push((mid - half, foot(mid - half, "k1", 0.0, -lift))) }
+    keys.push((n - half, foot(n - half, "k1", reach, 0.0)))
+    if down < half { keys.push((half + down, foot(half + down, "k1", -reach, 0.0))) }
+    keys.push((n, foot(n, "k1", start.0, start.1)))
+    for (t, y) in [(0u64, low), (n / 4, high), (half, low), (half + n / 4, high), (n, low)] {
+        let arm: f64 = if t == half { 200.0 } else if t % half == 0 { 152.0 } else { 176.0 }
+        keys.push((t, "{\"t\":$t,\"ease\":\"inout\",\"bones\":{\"b0\":{\"y\":${-y}},\"b1\":{\"angle\":$trunk},\"s3\":{\"angle\":$arm},\"s4\":{\"angle\":${352.0 - arm}}}}"))
+    }
+    keys.sort_by { a, b => a.0.cmp(b.0) }
+    let list: Vec<str> = [k.1.clone() for k in keys]
+    "{\"id\":\"go\",\"duration\":$n,\"keys\":[${std.text.join(list, ",")}]}"
+}
+
+fn walk() -> str { cycle(24, 12, 24.0, 18.0, 96.0, 99.7, -87.0) }
+
+/// Feet at rest, and a trunk that breathes.
+const IDLE: str = "{\"id\":\"go\",\"duration\":48,\"keys\":[{\"t\":0,\"ik\":{\"k0\":{\"x\":12,\"y\":0,\"rotation\":0,\"space\":\"actor\"},\"k1\":{\"x\":-12,\"y\":0,\"rotation\":0,\"space\":\"actor\"}}},{\"t\":0,\"ease\":\"inout\",\"bones\":{\"b1\":{\"angle\":-88}}},{\"t\":24,\"ease\":\"inout\",\"bones\":{\"b1\":{\"angle\":-85}}},{\"t\":48,\"bones\":{\"b1\":{\"angle\":-88}}}]}"
+
+fn compiled(text: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return compiled(text)? }
+    bm.eval.prepare(move m)
+}
+
+fn scene(clip: str, ticks: u64, keys: str, plays: bool = true) -> bm.eval.Prepared fails { std.json.Bad } {
+    let play = if plays { "{\"clip\":\"go\"}" } else { "" }
+    compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":$ticks,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(clip)}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$keys],\"play\":[$play]}]}")?
+}
+
+/// The codes of a report, each once, with commas between.
+fn codes(p: bm.eval.Prepared) -> str {
+    let r = bm.critique.watch(p, 0, 1000000)
+    let out: Vec<str> = []
+    for f in r.findings { if !out.contains(f.code.text()) { out.push(f.code.text()) } }
+    let text = std.text.join(out, ",")
+    if out.len() > 1 { for f in r.findings { let _ = dbg("${f.code.text()} ${f.part} ${f.from}:${f.to} ${f.message}") } }
+    text
+}
+
+fn across(speed: f64, ticks: u64) -> str {
+    "{\"t\":0,\"x\":60,\"y\":300},{\"t\":$ticks,\"x\":${60.0 + speed * ticks.to_f64()}}"
+}
+
+const HERE: str = "{\"t\":0,\"x\":300,\"y\":300}"
+
+fn leap(ease: str) -> str { "{\"t\":0,\"x\":60,\"y\":300},{\"t\":40,\"x\":220,\"ease\":\"$ease\"},{\"t\":41,\"x\":270},{\"t\":96,\"x\":490}" }
+
+fn step(x: u64) -> str { "$HERE,{\"t\":0,\"ik\":{\"k0\":{\"x\":$x,\"y\":0,\"space\":\"actor\"}}}" }
+
+fn wave(ease: str) -> str { "$HERE,{\"t\":10,\"ease\":\"$ease\",\"bones\":{\"s3\":{\"angle\":176}}},{\"t\":34,\"bones\":{\"s3\":{\"angle\":60}}}" }
+
+fn face(end: u64) -> str { "$HERE,{\"t\":0,\"expression\":\"calm\"},{\"t\":20,\"expression\":\"wow\"},{\"t\":$end,\"expression\":\"calm\"}" }
+
+/// A standing figure that moves far in one tick, seen by a camera.
+fn filmed(camera: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let jump = "{\"t\":0,\"x\":200,\"y\":300},{\"t\":40,\"x\":200},{\"t\":41,\"x\":440}"
+    compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":80,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(IDLE)}],\"camera\":{\"keys\":[$camera]},\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$jump],\"play\":[{\"clip\":\"go\"}]}]}")?
+}
+
+fn feet(t: u64, y: i64) -> str { "{\"t\":$t,\"ik\":{\"k0\":{\"x\":12,\"y\":$y},\"k1\":{\"x\":-12,\"y\":$y}}}" }
+
+/// Feet up in 3 ticks, `held` ticks at one height, and down again, while the actor moves along.
+fn glide(held: u64) -> str {
+    let end = 26 + held
+    "{\"t\":0,\"x\":200,\"y\":300},${feet(0, 0)},{\"t\":20,\"x\":200},${feet(20, 0)},${feet(23, -20)},${feet(23 + held, -20)},{\"t\":$end,\"x\":${200 + held * 3}},${feet(end, 0)}"
+}
+
+test "a clean walk has no findings, and its measures are those of the clip" {
+    let p = scene(walk(), 96, across(4.0, 96))?
+    std.test.assert_eq("codes", codes(p), "")
+    let m = bm.critique.watch(p, 0, 96).metrics[0]
+    assert m.legs == 2 && m.leg_length == 100.0
+    assert bm.num.abs((m.stride ?? 0.0) - 0.96) < 0.05 && bm.num.abs((m.cadence ?? 0.0) - 120.0) < 6.0
+    assert bm.num.abs((m.contact ?? 0.0) - 0.5) < 0.08 && bm.num.abs((m.mean_speed ?? 0.0) - 0.96) < 0.02
+}
+
+test "an actor faster than its walk slides, and the hint gives the right speed" {
+    let p = scene(walk(), 60, across(6.0, 60))?
+    std.test.assert_eq("codes", codes(p), "foot_slide")
+    let f = bm.critique.watch(p, 0, 60).findings[0]
+    assert f.level is .Fault && f.hint.contains("move the actor at 4") && f.hint.contains("`ik.k")
+}
+
+test "a slope is ground too" {
+    let up = "{\"t\":0,\"x\":60,\"y\":320},{\"t\":96,\"x\":444,\"y\":250}"
+    std.test.assert_eq("climbs", codes(scene(cycle(24, 12, 24.0, 18.0, 96.0, 99.7, -87.0), 96, up)?), "")
+}
+
+test "a jump of one tick is a pop unless a hold key asks for it" {
+    std.test.assert_eq("linear", codes(scene(walk(), 96, leap("linear"))?), "pop")
+    std.test.assert_eq("hold", codes(scene(walk(), 96, leap("hold"))?), "")
+}
+
+test "a camera cut explains a jump, and a move of the camera does not" {
+    std.test.assert_eq("cut", codes(filmed("{\"t\":0,\"x\":200,\"ease\":\"hold\"},{\"t\":41,\"x\":440}")?), "")
+    std.test.assert_eq("move", codes(filmed("{\"t\":0,\"x\":300},{\"t\":80,\"x\":340}")?), "pop")
+}
+
+test "a target past the leg is an overreach" {
+    std.test.assert_eq("far", codes(scene(IDLE, 48, step(60))?), "overreach")
+    std.test.assert_eq("near", codes(scene(IDLE, 48, step(18))?), "")
+}
+
+test "gliding above the ground is a float, and a hop is not" {
+    std.test.assert_eq("glide", codes(scene(IDLE, 90, glide(36))?), "float")
+    std.test.assert_eq("hop", codes(scene(IDLE, 60, glide(3))?), "")
+}
+
+test "posture and knees of a walk" {
+    std.test.assert_eq("slouch", codes(scene(cycle(24, 12, 24.0, 18.0, 96.0, 99.7, -52.0), 96, across(4.0, 96))?), "slouch")
+    std.test.assert_eq("bent", codes(scene(cycle(24, 12, 24.0, 18.0, 82.0, 85.0, -87.0), 96, across(4.0, 96))?), "bent_knees")
+    std.test.assert_eq("stiff", codes(scene(cycle(24, 12, 20.0, 0.0, 98.0, 100.0, -87.0), 96, across(3.334, 96))?), "stiff_legs")
+}
+
+test "a run has both feet in the air between steps" {
+    std.test.assert_eq("always down", codes(scene(cycle(12, 6, 36.0, 26.0, 91.0, 95.0, -84.0), 44, across(12.0, 44))?), "no_flight")
+    std.test.assert_eq("flight", codes(scene(cycle(12, 4, 24.0, 26.0, 95.0, 97.0, -84.0), 44, across(12.0, 44))?), "")
+}
+
+test "a figure without any motion is frozen" {
+    std.test.assert_eq("still", codes(scene(IDLE, 40, HERE, false)?), "frozen")
+    std.test.assert_eq("breathing", codes(scene(IDLE, 40, HERE)?), "")
+}
+
+test "a long turn needs an ease" {
+    std.test.assert_eq("linear", codes(scene(IDLE, 60, wave("linear"))?), "linear")
+    std.test.assert_eq("inout", codes(scene(IDLE, 60, wave("inout"))?), "")
+}
+
+test "a figure has to be in frame and large enough" {
+    std.test.assert_eq("away", codes(scene(IDLE, 40, "{\"t\":0,\"x\":-300,\"y\":300}")?), "off_screen")
+    std.test.assert_eq("headless", codes(scene(IDLE, 40, "{\"t\":0,\"x\":300,\"y\":130}")?), "off_screen")
+    std.test.assert_eq("hidden", codes(scene(IDLE, 40, "{\"t\":0,\"x\":-300,\"y\":300,\"visible\":false}")?), "")
+    std.test.assert_eq("speck", codes(scene(IDLE, 40, "{\"t\":0,\"x\":300,\"y\":300,\"scale\":0.05}")?), "tiny")
+}
+
+test "an expression needs three ticks" {
+    std.test.assert_eq("two", codes(scene(IDLE, 40, face(22))?), "unread")
+    std.test.assert_eq("three", codes(scene(IDLE, 40, face(23))?), "")
+}
+
+test "the starters have no fault" {
+    for s in [bm.preset.humanoid(), bm.preset.stick()] {
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = move c.model else { assert false; return }
+        assert bm.critique.watch(bm.eval.prepare(move m), 0, 1000).faults() == 0
+    }
+}
