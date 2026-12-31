@@ -1,0 +1,279 @@
+/// Faults that are planted on purpose in clean scenes, at several strengths, to measure what the judges catch
+/// and what they cry out at for nothing. The limits were set on the seeds below 100, and are measured on others.
+namespace bmcli.validate_tests
+
+// ---- scenes ----
+
+/// Numbers that a seed gives, so that no two scenes of a set are alike.
+@derive(Copy)
+priv struct Dice { s: u64 }
+
+priv fn Dice.new(seed: u64) -> Dice { Dice { s: seed * 7919 + 17 } }
+priv fn Dice.next(mut d: Dice, lo: f64, hi: f64) -> f64 {
+    d.s = (d.s * 48271 + 11) % 2147483647
+    lo + (hi - lo) * (d.s % 10007).to_f64() / 10007.0
+}
+
+fn font() -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    for at in ["examples/assets/fonts/Anton-Regular.ttf", "../examples/assets/fonts/Anton-Regular.ttf"] {
+        if std.sys.Fs.exists(at)? { return std.sys.Fs.read(at)? }
+    }
+    []
+}
+
+/// Dark and light, and between them what can be read on the first.
+const GROUNDS: [(str, str, str); 5] = [("#101828", "#f4f1ea", "#1c2740"), ("#f4f1ea", "#20242c", "#e3dfd4"), ("#23423a", "#ffe9b8", "#2f5449"), ("#7a1f2b", "#ffffff", "#8a2d39"), ("#dfe8f2", "#1b2a49", "#cddaea")]
+
+/// What a visual scene is made of. Each fault changes one of these.
+priv struct Set {
+    ground: str
+    ink: str
+    /// Barely another colour than the ground.
+    near: str
+    ticks: u64 = 60
+    /// Keys and rows that a fault adds.
+    box_keys: str = ""
+    box_tint: str = ""
+    more: str = ""
+    effects: str = ""
+    text: str = "Hold the line"
+    text_size: f64 = 26.0
+    text_x: f64 = 160.0
+    text_y: f64 = 60.0
+    text_keys: str = ""
+    box_still: bool = false
+    bare: bool = false
+}
+
+fn built(mut d: Dice, s: Set, fonts: Vec<u8>) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let (x, y) = (d.next(30.0, 90.0), d.next(110.0, 150.0))
+    let go = if s.box_still { 0.0 } else { d.next(60.0, 150.0) }
+    let size = d.next(26.0, 44.0)
+    let parts = "{\"slot\":\"s\",\"name\":\"box\",\"shape\":${square(size, size, "#d9822b")}},{\"slot\":\"s\",\"name\":\"wall\",\"shape\":${square(700.0, 400.0, s.ink)}},{\"slot\":\"s\",\"name\":\"bar\",\"shape\":${square(120.0, 60.0, "#3f7d58")}},{\"slot\":\"s\",\"name\":\"text\",\"shape\":{\"type\":\"text\",\"asset\":\"f\",\"text\":\"${s.text}\",\"size\":${s.text_size},\"align\":\"center\",\"fill\":{\"type\":\"solid\",\"color\":\"$$ink\"}}}"
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"box\"}],\"palette\":{\"ink\":\"${s.ink}\"},\"skins\":[{\"id\":\"default\",\"parts\":[$parts]}]}"
+    let box = "{\"id\":\"box\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":$x,\"y\":$y,\"ease\":\"inout\"}${s.box_keys},{\"t\":${s.ticks - 1},\"x\":${x + go}}]}"
+    let title = "{\"id\":\"title\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":${s.text_x},\"y\":${s.text_y},\"slots\":{\"s\":{\"attachment\":\"text\"}}}${s.text_keys}]}"
+    let actors = if s.bare { "" } else { "$box,$title${s.more}" }
+    compiled("{\"canvas\":{$SMALL,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"${s.ground}\"}},$HALF\"duration\":${s.ticks},\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rig],\"actors\":[$actors],\"effects\":[${s.effects}]}", [("f", fonts.clone())])?
+}
+
+/// The scenes are laid out for 320 by 180. Unless they are measured, a camera halves them to save time.
+const SMALL: str = if MEASURE { "\"width\":320,\"height\":180" } else { "\"width\":160,\"height\":90" }
+const HALF: str = if MEASURE { "" } else { "\"camera\":{\"keys\":[{\"t\":0,\"x\":160,\"y\":90,\"zoom\":0.5}]}," }
+
+fn square(w: f64, h: f64, c: str) -> str {
+    "{\"type\":\"shape\",\"parts\":[{\"d\":\"M${-w / 2.0} ${-h / 2.0}h${w}v${h}h${-w}Z\",\"fill\":{\"type\":\"solid\",\"color\":\"$c\"}}]}"
+}
+
+fn compiled(text: str, files: Vec<(str, Vec<u8>)>) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let all = bm.check.Assets.none()
+    for (id, bytes) in files { all.files.insert(id.clone(), bytes.clone()) }
+    let got = bm.beats.read(text)?
+    for n in got.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(s) = move got.scene else { assert false; return compiled(text, files)? }
+    let c = bm.check.compile(s, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return compiled(text, files)? }
+    bm.eval.prepare(move m)
+}
+
+fn base(mut d: Dice, seed: u64) -> Set {
+    let (ground, ink, near) = GROUNDS[seed % 5]
+    let words = ["Hold the line", "Now or never", "Rain again", "The long way", "One more day"]
+    Set { ground: ground.clone(), ink: ink.clone(), near: near.clone(), text: words[seed / 5 % 5].clone(), text_size: d.next(24.0, 34.0), text_x: d.next(140.0, 180.0), text_y: d.next(50.0, 75.0) }
+}
+
+/// A clean scene with fault `code` in it. Strength 0 is weak, 1 clear and 2 gross.
+fn planted(code: bm.critique.Code, strength: u64, seed: u64, fonts: Vec<u8>) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    let s = base(mut d, seed)
+    let at = 20 + d.next(0.0, 18.0).to_u64()
+    let k = strength
+    match code {
+        .Flicker => {
+            let long = 1 + seed % 3
+            s.box_keys = match (seed % 2, k) {
+                (_, 0) => ",{\"t\":$at,\"opacity\":1,\"ease\":\"hold\"},{\"t\":${at + 1},\"opacity\":0.72,\"ease\":\"hold\"},{\"t\":${at + 1 + long},\"opacity\":1}",
+                (0, _) => ",{\"t\":$at,\"visible\":false},{\"t\":${at + long},\"visible\":true}",
+                _ => ",{\"t\":$at,\"opacity\":1,\"ease\":\"hold\"},{\"t\":${at + 1},\"opacity\":${if k == 1 { 0.35f64 } else { 0.0 }},\"ease\":\"hold\"},{\"t\":${at + 1 + long},\"opacity\":1}",
+            }
+        }
+        .Flash => {
+            let long = [1u64, 2, 1][k]
+            let o = [0.3f64, 0.8, 1.0][k]
+            s.more = ",{\"id\":\"wall\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":160,\"y\":90,\"opacity\":$o,\"visible\":false,\"slots\":{\"s\":{\"attachment\":\"wall\"}}},{\"t\":$at,\"visible\":true},{\"t\":${at + long},\"visible\":false}]}"
+        }
+        .Blank => {
+            let long = [14u64, 20, 60][k]
+            s.ticks = 100
+            s.box_keys = ",{\"t\":20,\"visible\":false},{\"t\":${20 + long},\"visible\":true}"
+            s.text_keys = s.box_keys.clone()
+        }
+        .Still => { s.ticks = [50u64, 72, 120][k]; s.box_still = true }
+        .TextCut => s.text_x = [12.0f64, 0.0, -20.0][k] + s.text_size * 1.2,
+        .TextSmall => s.text_size = [3.2f64, 2.5, 1.8][k],
+        .TextContrast => s.text_keys = ",{\"t\":0,\"tint\":\"${s.ground}${["b0", "e0", "f8"][k]}\"}",
+        .TextCovered => s.more = ",{\"id\":\"bar\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":${s.text_x + [90.0f64, 60.0, 30.0][k]},\"y\":${s.text_y - 10.0},\"slots\":{\"s\":{\"attachment\":\"bar\"}}}]}",
+        .TextBrief => s.text_keys = ",{\"t\":0,\"visible\":false},{\"t\":$at,\"visible\":true},{\"t\":${at + [18u64, 10, 5][k]},\"visible\":false}",
+        _ => {}
+    }
+    built(mut d, s, fonts)?
+}
+
+fn report(p: bm.eval.Prepared) -> bm.critique.Report needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    bmcli.validate.run(p, 0, p.model.duration.to_u64(), .None, false)?.report
+}
+
+fn has(r: bm.critique.Report, code: bm.critique.Code) -> bool { r.findings.any({ f => f.code == code }) }
+
+/// A figure of the starters on a plain ground, with its colours pulled toward that ground.
+fn figure(seed: u64, pull: str) -> bm.eval.Prepared {
+    let s = if seed % 3 == 0 { bm.preset.stick() } else { bm.preset.humanoid() }
+    let (ground, _, _) = GROUNDS[(seed + 1) % 5]
+    let ground = if seed % 3 == 0 { "#f4f1ea" } else { ground.clone() }
+    s.canvas.background = .Some(bm.spec.Paint.Solid { color: ground.clone() })
+    s.duration = 40
+    if !pull.is_empty() { s.actors[0].keys.insert(0, bm.spec.Key { t: 0, tint: .Some("$ground$pull") }) ?? {} }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return figure(seed, pull) }
+    bm.eval.prepare(move m)
+}
+
+/// Two bodies of liquid that drift along. For `long` ticks a thread of `thick` pixels joins them, or never.
+fn drops(seed: u64, long: u64, thick: f64) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let d = Dice.new(seed)
+    let (r, y) = (d.next(12.0, 18.0), d.next(70.0, 110.0))
+    let far = d.next(2.9, 3.6) * r
+    let ball = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M${-r} 0a$r $r 0 1 0 ${2.0 * r} 0a$r $r 0 1 0 ${-2.0 * r} 0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"}}]}"
+    let thread = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 ${-thick / 2.0}h${far}v${thick}h${-far}Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"}}]}"
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"a\"},{\"id\":\"b\",\"x\":$far}],\"slots\":[{\"id\":\"a\",\"bone\":\"a\",\"attachment\":\"x\"},{\"id\":\"b\",\"bone\":\"b\",\"attachment\":\"x\"},{\"id\":\"c\",\"bone\":\"a\",\"attachment\":\"\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"a\",\"name\":\"x\",\"shape\":$ball},{\"slot\":\"b\",\"name\":\"x\",\"shape\":$ball},{\"slot\":\"c\",\"name\":\"x\",\"shape\":$thread}]}]}"
+    let on = if long == 0 { "" } else { ",{\"t\":15,\"slots\":{\"c\":{\"attachment\":\"x\"}}},{\"t\":${15 + long},\"slots\":{\"c\":{\"attachment\":\"\"}}}" }
+    // In a clean scene the two run into each other for good, which is what a liquid is for.
+    let meet = if long > 0 || seed % 2 == 0 { "" } else { ",{\"t\":10,\"bones\":{\"b\":{\"x\":$far}}},{\"t\":30,\"bones\":{\"b\":{\"x\":$r}}}" }
+    let extra = "$on$meet"
+    compiled("{\"canvas\":{\"width\":320,\"height\":180,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#ffffff\"}},\"duration\":40,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rig],\"actors\":[{\"id\":\"w\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":${d.next(80.0, 120.0)},\"y\":$y}$extra,{\"t\":39,\"x\":${d.next(130.0, 170.0)}}]}],\"effects\":[{\"id\":\"wet\",\"layer\":\"l\",\"start\":0,\"duration\":40,\"target\":{\"actor\":\"w\"},\"kind\":{\"type\":\"liquid\",\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"},\"smoothing\":0.3,\"slots\":[\"a\",\"b\",\"c\"]}}]}", [])?
+}
+
+// ---- counting ----
+
+/// Caught of planted at each strength, and clean scenes with a finding of the same code.
+priv struct Tally { name: str, caught: [u64; 3], planted: [u64; 3], cried: u64, clean: u64 }
+
+priv fn Tally.new(name: str) -> Tally { Tally { name: name.clone(), caught: [0, 0, 0], planted: [0, 0, 0], cried: 0, clean: 0 } }
+
+priv fn Tally.line(t: Tally) -> str {
+    "RATE ${t.name}: weak ${t.caught[0]}/${t.planted[0]}, clear ${t.caught[1]}/${t.planted[1]}, gross ${t.caught[2]}/${t.planted[2]}, false ${t.cried}/${t.clean}"
+}
+
+/// The promise of the docs: nine of ten clear faults, and no more than one false alarm in twenty clean scenes.
+priv fn Tally.holds(t: Tally) -> bool {
+    t.caught[1] * 10 >= t.planted[1] * 9 && t.caught[2] * 10 >= t.planted[2] * 9 && t.cried * 20 <= t.clean
+}
+
+const FIRST: u64 = 100
+/// True measures: twenty scenes for each fault instead of two, and the weak ones too. It prints every rate by
+/// failing. Run it with `--release` after a change of a limit, and take the numbers over into docs/scene.md.
+const MEASURE: bool = false
+fn count() -> u64 { if MEASURE { 20 } else { 2 } }
+fn weakest() -> u64 { if MEASURE { 0 } else { 1 } }
+
+@timeout(ms: 240000)
+test "planted faults of the picture are caught, and clean scenes are left alone" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let fonts = font()?
+        assert !fonts.is_empty()
+        let codes: Vec<bm.critique.Code> = [.Flicker, .Flash, .Blank, .Still, .TextCut, .TextSmall, .TextContrast, .TextCovered, .TextBrief]
+        let list: Vec<Tally> = [Tally.new(c.text()) for c in codes]
+        let wrong = ""
+        for seed in FIRST..FIRST + count() {
+            let clean = report(planted(.Pop, 0, seed, fonts)?)?
+            for i in 0..codes.len() {
+                list[i].clean += 1
+                if has(clean, codes[i]) { list[i].cried += 1; wrong.push("\nFALSE $seed ${codes[i].text()}") }
+                for k in weakest()..3 {
+                    // Every scene with one fault is a clean one for the other checks, but some faults bring others along.
+                    let r = report(planted(codes[i], k, seed, fonts)?)?
+                    list[i].planted[k] += 1
+                    if has(r, codes[i]) { list[i].caught[k] += 1 } else if k > 0 { wrong.push("\nMISS $seed ${codes[i].text()} $k") }
+                }
+            }
+        }
+        // The table is the label, so that a run that fails shows every rate.
+        let fine = true
+        for t in list { wrong.push("\n${t.line()}"); if !t.holds() { fine = false } }
+        std.test.assert_eq(wrong, fine, !MEASURE)
+    }
+}
+
+@timeout(ms: 240000)
+test "figures that melt into their background, and threads between drops" {
+    provide { std.tasks.PoolTasks } {
+        let (alike, wet) = (Tally.new("merged"), Tally.new("threads"))
+        let wrong = ""
+        for seed in FIRST..FIRST + count() {
+            alike.clean += 1
+            if has(report(figure(seed, ""))?, .Merged) { alike.cried += 1 }
+            wet.clean += 1
+            let calm: Vec<bm.critique.Finding> = []
+            let cover = bm.critique.Coverage.new(0, 40, 40)
+            bm.look.threads(drops(seed, 0, 0.0)?, 0, 40, mut calm, mut cover)
+            if !calm.is_empty() { wet.cried += 1 }
+            for k in weakest()..3 {
+                alike.planted[k] += 1
+                if has(report(figure(seed, ["a0", "e8", "fc"][k]))?, .Merged) { alike.caught[k] += 1 }
+                wet.planted[k] += 1
+                let found: Vec<bm.critique.Finding> = []
+                bm.look.threads(drops(seed, 1 + seed % 3, [1.5f64, 4.0, 7.0][k])?, 0, 40, mut found, mut cover)
+                if !found.is_empty() { wet.caught[k] += 1 }
+            }
+        }
+        std.test.assert_eq("\n${alike.line()}\n${wet.line()}$wrong", alike.holds() && wet.holds(), !MEASURE)
+    }
+}
+
+@timeout(ms: 240000)
+test "the examples have no false fault" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, std.sys.SystemProcess, std.sys.Env.Empty } {
+        let dir = if std.sys.Fs.exists("examples")? { "examples" } else { "../examples" }
+        for name in ["humanoid", "stick", "showcase", "animals", "sound"] {
+            let p = bmcli.command.load("$dir/$name.json", .None)?
+            for f in report(p)?.findings { if f.level is .Fault { let _ = dbg("$name ${f.code.text()} ${f.from}:${f.to} ${f.message}"); assert false } }
+        }
+    }
+}
+
+fn asked(strict: bool, move strips: Option<str>) -> bmcli.Critique {
+    bmcli.Critique { scene: "/a.json", frames: .None, actor: .None, full: true, strips, strict, json: true, lib: .None }
+}
+
+test "strips are written into the folder, at most six, and named in the report" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/a.json", std.bytes.of_str(bm.spec.write(bm.preset.humanoid())))?
+        assert bmcli.critique.judge(asked(true, .Some("/look/here")), false)?.is_empty()
+        let files = std.sys.Fs.list("/look/here")?
+        assert files.len() >= 1 && files.len() <= 6
+        let said = std.json.Value.parse(std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim())?
+        let .Some(.List { items }) = said.get_view("strips") else { assert false; return }
+        assert items.len() == files.len()
+        for i in 0..items.len() {
+            let path = items[i].get_view("file")
+            let .Some(at) = path else { assert false; return }
+            assert image.decode(std.sys.Fs.read(at.as_str() ?? "")?, image.Caps.default())?.w > 600
+        }
+        assert said.get_view("coverage").is_some()
+        // A caller without a folder gets the same pictures in hand, and no file is written.
+        assert bmcli.critique.judge(asked(false, .None), true)?.len() == files.len() && std.sys.Fs.list("/look/here")?.len() == files.len()
+    }
+}
+
+test "a sound that nothing can decode is named, and the rest is judged" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let text = bm.spec.write(bm.preset.humanoid()).trim()
+        let with = "{\"assets\":[{\"id\":\"song\",\"type\":\"audio\",\"path\":\"song.mp3\"}],\"audio\":{\"tracks\":[{\"id\":\"song\",\"asset\":\"song\"}]},${text[1..]}"
+        std.sys.Fs.write("/a.json", std.bytes.of_str(with))?
+        std.sys.Fs.write("/song.mp3", std.bytes.of_str("ID3 but no music"))?
+        let _ = bmcli.critique.judge(asked(false, .None), false)?
+        let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes())
+        assert said.contains("no ffmpeg to decode") && said.contains("foot_slide")
+    }
+}

@@ -1,0 +1,239 @@
+/// `bm critique --full`: draws small frames of every tick, asks `bm.look` and `bm.listen` about them and the mix,
+/// and cuts strips out of the moments that are worth a look. The command and the MCP tool both end here.
+namespace bmcli.validate
+
+pub const MAX_STRIPS: u64 = 6
+/// Consecutive ticks on a strip, and how they lie.
+const TICKS: u64 = 12
+const COLS: u64 = 4
+const CELL: u32 = 320
+
+/// A picture of consecutive ticks, cut around one place.
+pub struct Strip { png: Vec<u8>, name: str, from: u64, to: u64, about: str }
+
+pub struct Full { report: bm.critique.Report, strips: Vec<Strip> }
+
+/// One of the threads' desks: all that it takes to draw.
+priv struct Desk {
+    renderer: bm.raster.Renderer
+    frame: bm.eval.Frame
+    items: Vec<bm.draw.Item>
+    pixels: Vec<u8>
+    more: Vec<Vec<u8>>
+    seen: Option<bm.look.Seen>
+}
+
+priv fn Desk.new(w: u32, h: u32, fit: svg.Transform) -> Desk fails { bmcli.Failure } {
+    let renderer = bm.raster.Renderer.fitted(w, h, fit) catch { e => fail bmcli.failure(bmcli.USAGE, "usage", "cannot draw at $w by $h: $e") }
+    Desk { renderer, frame: bm.eval.Frame.new(), items: [], pixels: [], more: [[], [], [], []], seen: .None }
+}
+
+priv fn Desk.shoot(mut d: Desk, p: bm.eval.Prepared, tick: u64) {
+    bm.eval.frame(p, tick.to_f64(), mut d.frame)
+    bm.draw.list(p, d.frame, mut d.items)
+    d.renderer.render(p, d.items, mut d.pixels)
+}
+
+/// The background alone, which is the first step of every frame that has one.
+priv fn Desk.ground(mut d: Desk, p: bm.eval.Prepared, tick: u64) -> Vec<u8> {
+    bm.eval.frame(p, tick.to_f64(), mut d.frame)
+    bm.draw.list(p, d.frame, mut d.items)
+    d.items.truncate(1)
+    let out: Vec<u8> = []
+    d.renderer.render(p, d.items, mut out)
+    out
+}
+
+/// Draws a subject's tick four ways and weighs it.
+priv fn Desk.probe(mut d: Desk, p: bm.eval.Prepared, s: bm.look.Subject, tick: u64, w: u32, h: u32) {
+    d.more[3].clear()
+    // Without effects there is nothing left when the actors are gone.
+    for k in 0..(if p.model.effects.is_empty() { 3u64 } else { 4 }) {
+        bm.eval.frame(p, tick.to_f64(), mut d.frame)
+        if k == 1 || k == 3 { s.part(mut d.frame, false) }
+        if k >= 2 { s.part(mut d.frame, true) }
+        if k < 2 { bm.draw.list(p, d.frame, mut d.items) } else { bm.draw.cast(p, d.frame, mut d.items) }
+        d.renderer.render(p, d.items, mut d.more[k])
+    }
+    d.seen = .Some(bm.look.weigh(d.more[0], d.more[1], d.more[2], d.more[3], w, h))
+}
+
+/// As many desks as there are processors, and memory for.
+priv fn desks(p: bm.eval.Prepared, w: u32, h: u32, count: u64) -> Vec<Desk> needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    let n = std.num.max(std.num.min(std.num.min(std.tasks.Tasks.width(), bmcli.render.room_for(p, w, h)), std.num.min(count, 32)), 1)
+    let out: Vec<Desk> = []
+    for _ in 0..n {
+        let d = Desk.new(w, h, svg.tf_scale(w.to_f64() / p.model.width.to_f64(), h.to_f64() / p.model.height.to_f64()))?
+        d.renderer.keep = std.num.min(d.renderer.keep, 1073741824 / n)
+        out.push(move d)
+    }
+    out
+}
+
+/// Everything there is to say about ticks `from` up to `to`, and with `look` the strips.
+pub fn run(
+    p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64>, look: bool,
+) -> Full needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    let r = bm.critique.watch(p, from, to, only)
+    let m = p.model
+    let found: Vec<bm.critique.Finding> = []
+
+    // Every tick, small.
+    let (w, h) = bm.look.size_for(p, bm.look.FILM_WIDTH)
+    let cast = bm.look.Cast.new(p)
+    let crew = desks(p, w, h, to - from)?
+    let film = bm.look.Film.new(w, h, from, if m.background.is_some() { crew[0].ground(p, from) } else { [] })
+    let t = from
+    while t < to {
+        let n = std.num.min(crew.len(), to - t)
+        let cells = crew.slice_mut(0, n)
+        std.tasks.par_for_chunks_mut(mut cells, 1, { i, mut cell => cell[0].shoot(p, t + i) })
+        for i in 0..n {
+            film.add(p, crew[i].frame, crew[i].pixels)
+            cast.see(p, crew[i].frame)
+        }
+        t += n
+    }
+    film.judge(p, mut found, mut r.coverage)
+    bm.look.threads(p, from, to, mut found, mut r.coverage)
+
+    // Texts and figures, larger, with and without them.
+    cast.lost(p, mut found)
+    let subjects = cast.subjects(p, mut r.coverage)
+    if only is .Some(i) { subjects.retain { s => s.actor.to_u64() == i } }
+    let (pw, ph) = bm.look.size_for(p, bm.look.PROBE_WIDTH, true)
+    let total = subjects.len() * bm.look.SAMPLES
+    if total > 0 {
+        let hands = desks(p, pw, ph, total)?
+        let seen: Vec<bm.look.Seen> = []
+        let k: u64 = 0
+        while k < total {
+            let n = std.num.min(hands.len(), total - k)
+            let cells = hands.slice_mut(0, n)
+            std.tasks.par_for_chunks_mut(mut cells, 1, { i, mut cell =>
+                let s = subjects[(k + i) / bm.look.SAMPLES]
+                cell[0].probe(p, s, s.tick((k + i) % bm.look.SAMPLES), pw, ph)
+            })
+            for i in 0..n { if hands[i].seen is .Some(q) { seen.push(q.clone()) } }
+            k += n
+        }
+        for i in 0..subjects.len() {
+            let three: Vec<bm.look.Seen> = [seen[i * bm.look.SAMPLES + q].clone() for q in 0..bm.look.SAMPLES]
+            bm.look.verdict(p, subjects[i], three, mut found, mut r.coverage)
+        }
+    }
+
+    if only.is_none() { bm.listen.judge(p, mut found, mut r.coverage) } else {
+        r.coverage.skip(bm.critique.Skip { check: "sound", actor: "", from, to, why: "--actor asks about one actor, and the mix is of all" })
+    }
+    found.retain { f => f.from < to && f.to > from }
+    if only is .Some(i) { found.retain { f => f.actor.is_empty() || f.actor == m.actors[i].id } }
+    r.include(move found)
+    let strips: Vec<Strip> = if look { cut(p, r, film.change, from, to)? } else { [] }
+    Full { report: r, strips }
+}
+
+// ---- strips ----
+
+/// A moment to look at: its middle tick, the place, and why.
+priv struct Moment { tick: u64, place: Option<bm.critique.Place>, name: str, about: str }
+
+/// Where an actor is on the screen from one tick to another.
+priv fn around(p: bm.eval.Prepared, actor: str, from: u64, to: u64) -> Option<bm.critique.Place> {
+    let m = p.model
+    let .Some(i) = m.actors.find_index({ a => a.id == actor }) else { return .None }
+    let all = bm.camera.Box.empty()
+    let f = bm.eval.Frame.new()
+    for t in from..to {
+        bm.eval.frame(p, t.to_f64(), mut f)
+        let b = f.actors[i].bounds
+        if !b.valid { continue }
+        let view = bm.eval.layer_transform(p, f, bm.eval.root_layer(m, i.to_u32()))
+        for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
+            let q = view.apply(x, y)
+            all = all.add(q.x, q.y, 0.0)
+        }
+    }
+    if !all.valid { return .None }
+    .Some(bm.critique.Place { x: all.x0, y: all.y0, width: all.x1 - all.x0, height: all.y1 - all.y0 })
+}
+
+/// The first tick of a strip that has `tick` in it, a little before its middle.
+priv fn begin(tick: u64, from: u64, to: u64) -> u64 {
+    let last = if to > TICKS { std.num.max(to - TICKS, from) } else { from }
+    std.num.min(std.num.max(if tick > TICKS / 2 - 1 { tick - (TICKS / 2 - 1) } else { 0 }, from), last)
+}
+
+priv fn cut(
+    p: bm.eval.Prepared, r: bm.critique.Report, change: Vec<f64>, from: u64, to: u64,
+) -> Vec<Strip> needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    let list: Vec<Moment> = []
+    // The findings come with the worst first. What a still shows as well needs no strip.
+    for f in r.findings {
+        if list.len() >= MAX_STRIPS - 1 { break }
+        let moment = f.code is .Flicker | .Flash | .Pop | .Threads | .FootSlide | .Unread | .BackwardJoint | .Float | .OffSync | .Unheard
+        if !moment || list.any({ q => q.tick < f.from + 8 && f.from < q.tick + 8 }) { continue }
+        let part = if f.part.is_empty() { "" } else { "/${f.part}" }
+        let who = if f.actor.is_empty() { "" } else { " of ${f.actor}$part" }
+        list.push(Moment { tick: f.from, place: if f.place.is_some() { f.place } else { around(p, f.actor, begin(f.from, from, to), begin(f.from, from, to) + TICKS) }, name: f.code.text(), about: "${f.code.text()}$who: ${f.message}" })
+    }
+    // Then the ticks that change most. A cut changes everything once and shows nothing in between.
+    let order: Vec<u64> = [i for i in 1..change.len()]
+    order.sort_by { a, b => if change[a] > change[b] { .Less } else if change[a] < change[b] { .Greater } else { a.cmp(b) } }
+    for i in order {
+        if list.len() >= MAX_STRIPS || change[i] < 0.002 { break }
+        let next = if i + 1 < change.len() { change[i + 1] } else { change[i - 1] }
+        if change[i] > 4.0 * bm.num.max(change[i - 1], next) { continue }
+        let at = from + i
+        if list.any({ q => q.tick < at + TICKS && at < q.tick + TICKS }) { continue }
+        list.push(Moment { tick: at, place: .None, name: "fast", about: "one of the fastest moments: ${(change[i] * 1000.0).round() / 10.0}% of the picture changes in a tick" })
+    }
+    list.sort_by { a, b => a.tick.cmp(b.tick) }
+    let out: Vec<Strip> = []
+    for i in 0..list.len() { out.push(strip(p, list[i], i + 1, from, to)?) }
+    out
+}
+
+/// Draws the ticks around a moment side by side, cut to its place.
+priv fn strip(p: bm.eval.Prepared, q: Moment, number: u64, from: u64, to: u64) -> Strip needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    let (w, h) = (p.model.width.to_f64(), p.model.height.to_f64())
+    let first = begin(q.tick, from, to)
+    let count = std.num.min(TICKS, to - first)
+    // The place with some air, never less than a quarter of the frame, and of its shape.
+    let (cx, cy, size) = (w / 2.0, h / 2.0, 1.0f64)
+    if q.place is .Some(b) {
+        size = bm.num.clamp(1.5 * bm.num.max(b.width / w, b.height / h), 0.25, 1.0)
+        cx = bm.num.clamp(b.x + b.width / 2.0, size * w / 2.0, w - size * w / 2.0)
+        cy = bm.num.clamp(b.y + b.height / 2.0, size * h / 2.0, h - size * h / 2.0)
+    }
+    let k = bm.num.min(CELL.to_f64() / w, CELL.to_f64() / h)
+    let (cw, ch) = (bm.num.max((w * k).round(), 1.0).to_u32(), bm.num.max((h * k).round(), 1.0).to_u32())
+    let fit = svg.tf_mul(svg.tf_scale(cw.to_f64() / (size * w), ch.to_f64() / (size * h)), svg.tf_translate(size * w / 2.0 - cx, size * h / 2.0 - cy))
+    let crew: Vec<Desk> = []
+    for _ in 0..count { crew.push(Desk.new(cw, ch, fit)?) }
+    let cells = crew.slice_mut(0, count)
+    std.tasks.par_for_chunks_mut(mut cells, 1, { i, mut cell => cell[0].shoot(p, first + i) })
+
+    let gap: u64 = 2
+    let rows = (count + COLS - 1) / COLS
+    let (sw, sh) = (COLS * (cw.to_u64() + gap) + gap, rows * (ch.to_u64() + gap) + gap)
+    let pixels: Vec<u8> = Vec.filled(sw * sh * 4, 128)
+    for i in 0..sw * sh { pixels[i * 4 + 3] = 255 }
+    for n in 0..count {
+        let (x, y) = (gap + (n % COLS) * (cw.to_u64() + gap), gap + (n / COLS) * (ch.to_u64() + gap))
+        let cell = crew[n].pixels
+        for j in 0..ch.to_u64() {
+            for i in 0..cw.to_u64() {
+                let (a, b) = ((j * cw.to_u64() + i) * 4, ((y + j) * sw + x + i) * 4)
+                let over = cell[a + 3].to_u32()
+                for c in 0..3u64 { pixels[b + c] = ((cell[a + c].to_u32() * over + 255 * (255 - over) + 127) / 255).to_u8() }
+            }
+        }
+    }
+    let png = (try image.png_encode(image.Image { w: sw.to_u32(), h: sh.to_u32(), pixels })).ok() ?? { fail bmcli.failure(bmcli.ENCODER, "encoder", "the strip could not be encoded") }
+    let place = if size >= 1.0 { "the whole frame" } else { "${(size * 100.0).round().to_i64()}% of the frame around ${cx.round().to_i64()}, ${cy.round().to_i64()}" }
+    Strip {
+        png, name: "0${number}_${q.name}_${q.tick}.png", from: first, to: first + count,
+        about: "${q.about}. Ticks $first to ${first + count - 1}, row by row, $COLS in a row; $place",
+    }
+}
