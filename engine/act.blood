@@ -93,7 +93,7 @@ priv fn rest_frames(rig: bm.model.Rig) -> Vec<bm.pose.Frame> {
 pub struct Arm { upper: u64, fore: i32, hand: i32, ik: u32, base: f64, x: f64, y: f64, side: f64 = 1.0 }
 
 @derive(Copy)
-pub struct Leg { ik: u32, thigh: u64, base: f64, joint: bm.num.Vec2, ankle: bm.num.Vec2, foot: i32, flat: f64 }
+pub struct Leg { ik: u32, thigh: u64, base: f64, joint: bm.num.Vec2, ankle: bm.num.Vec2, foot: i32, flat: f64, long: f64 }
 
 /// The measures of a rig, from its rest pose. Angles in degrees, lengths in the rig's own pixels.
 pub struct Body {
@@ -107,6 +107,8 @@ pub struct Body {
     front_leg: Leg
     back_leg: Leg
     leg: f64
+    /// How much longer the front and the back leg are than that, in leg lengths, with the height of their joints.
+    longer: (f64, f64)
     sole: f64
     /// The ground below the root.
     ground: f64
@@ -128,6 +130,12 @@ priv fn arm(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32) -> Arm {
     }
 }
 
+priv fn chain_length(rig: bm.model.Rig, ik: u32) -> f64 {
+    let sum: f64 = 0.0
+    for c in rig.iks[ik.to_u64()].chain { sum += rig.bones[c.to_u64()].length }
+    sum
+}
+
 priv fn leg(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32) -> Leg {
     let k = rig.iks[ik.to_u64()]
     let thigh = k.chain[0].to_u64()
@@ -136,6 +144,7 @@ priv fn leg(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32) -> Leg {
         ik, thigh, base: base_of(rig, f, thigh), joint: bm.num.vec2(f[thigh].start.x, f[thigh].start.y),
         ankle: bm.num.vec2(shin.tip.x, shin.tip.y), foot: k.foot,
         flat: if k.foot >= 0 { bm.num.deg(f[k.foot.to_u64()].m.heading()) } else { 0.0 },
+        long: chain_length(rig, ik),
     }
 }
 
@@ -143,11 +152,7 @@ pub fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
     let f = rest_frames(rig)
     let a = leg(rig, f, r.foot_f)
     let b = leg(rig, f, r.foot_b)
-    let long: f64 = 0.0
-    for c in rig.iks[r.foot_f.to_u64()].chain { long += rig.bones[c.to_u64()].length }
-    let other: f64 = 0.0
-    for c in rig.iks[r.foot_b.to_u64()].chain { other += rig.bones[c.to_u64()].length }
-    long = bm.num.max(0.001, bm.num.min(long, other))
+    let long = bm.num.max(0.001, bm.num.min(a.long, b.long))
     let low = (a.ankle.y + b.ankle.y) / 2.0
     // A rig usually stands on its origin, so the ankle's height above it is the foot's.
     let on = low < 0.0 && -low < 0.3 * long
@@ -157,6 +162,7 @@ pub fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
     Body {
         roles: r, rest: rig.bones.clone(), hip_base: base_of(rig, f, r.hip.to_u64()), hip: bm.num.vec2(h.x, h.y),
         front_arm: arm(rig, f, r.hand_f), back_arm: Arm { side: if r.front { -1.0 } else { 1.0 }, ..arm(rig, f, r.hand_b) }, front_leg: a, back_leg: b, leg: long, sole,
+        longer: (bm.num.max(0.0, a.long - long + (a.joint.y - b.joint.y) / 2.0) / long, bm.num.max(0.0, b.long - long + (b.joint.y - a.joint.y) / 2.0) / long),
         ground: if on { 0.0 } else { low + sole }, toe: 0.75 * foot, heel: 0.35 * foot,
     }
 }
@@ -747,7 +753,7 @@ priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Op
         }
         let set = Setting {
             start: t, x: s.now.x + v, v, face: s.face, leg: s.reach(), fps: s.fps, front: s.now.front, back: s.now.back,
-            home_front: s.home(true), home_back: s.home(false), about: s.face != was,
+            home_front: s.home(true), home_back: s.home(false), joint_front: s.body.front_leg.joint.x * s.scale, joint_back: s.body.back_leg.joint.x * s.scale, longer: s.body.longer, feet: s.body.front_leg.foot >= 0 && s.body.back_leg.foot >= 0, about: s.face != was,
         }
         let ticks = trip_ticks(s, to, style, speed)
         if (c.duration ?? 0).to_f64() + t > MAX_TICKS || (c.duration.is_none() && ticks + t > MAX_TICKS) {
@@ -1190,8 +1196,9 @@ priv fn Stage.seat(s: Stage, mut out: Shown) {
         let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
         // A foot that has left the ground behind the body follows it, and hardly holds it back.
         let slack = if (h.x - ankle.x) * (out.x - s.now.x) > 0.0 { 30.0 } else { 8.0 }
+        let own = 0.999 * l.long * s.scale / unit
         let flat = bm.num.abs(h.x - ankle.x) / unit
-        let high = bm.num.sqrt0(0.999 * 0.999 - flat * flat)
+        let high = bm.num.sqrt0(own * own - flat * flat)
         // A foot in the air may trail behind the leg's reach a little, and lets go as it rises.
         let room = (out.y + s.scale * (s.body.ground - s.body.sole) - ankle.y) / unit + high + slack * f.lift / unit
         out.pose[1] = soft_min(out.pose[1], bm.num.max(0.4, room), 0.006)
@@ -1203,8 +1210,8 @@ const CLOSE: f64 = 0.4
 
 /// Keeps a lifted foot a little inside the reach of its leg, so the knee never snaps straight.
 priv fn Stage.soften(s: Stage, mut f: Foot, front: bool, out: Shown) {
-    let unit = s.reach()
     let l = if front { s.body.front_leg } else { s.body.back_leg }
+    let unit = l.long * s.scale
     let h = s.joint(l, Pose.of(out.pose), if front { 1.0 } else { -1.0 }, out.x, out.y)
     let o = s.body.roll(f.pitch)
     let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
