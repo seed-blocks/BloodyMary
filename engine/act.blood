@@ -253,6 +253,8 @@ priv struct Stage {
     hung: bool
     own: Vec<bm.model.Channel>
     outs: Vec<Out>
+    /// The own hand targets, near side first. Nothing is written to these.
+    grips: Vec<Out>
     runs: Vec<Run>
     /// Per group: the run that has it, or -1; and whether anything here has moved it yet.
     holder: Vec<i64>
@@ -380,6 +382,12 @@ priv fn outputs(b: Body, own: Vec<bm.model.Channel>) -> Vec<Out> {
         out.push(Out { prop, target, group, own: mine, keys: [] })
     }
     out
+}
+
+priv fn grip(m: Arm, group: u64, own: Vec<bm.model.Channel>) -> Out {
+    let mine: Option<bm.model.Channel> = .None
+    for c in own { if c.prop is .IkX && c.target == m.ik { mine = .Some(c.clone()) } }
+    Out { prop: .IkX, target: m.ik.to_i32(), group, own: mine, keys: [] }
 }
 
 /// The first output of each part of a pose.
@@ -997,8 +1005,8 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
         v.push(if m.hand >= 0 { bm.num.rad(b.turn(m.hand.to_u64()) - wrist) } else { 0.0 })
     }
     v.push(if r.weapon >= 0 { bm.num.rad(b.turn(r.weapon.to_u64()) - p.blade) } else { 0.0 })
-    v.push(0.0)
-    v.push(0.0)
+    // The arms follow their angles, unless an own key sends the hand somewhere.
+    for k in s.grips { v.push(if k.kept(t, s.since(k.group)) { 1.0 } else { 0.0 }) }
     for (m, side) in [(b.front_arm, 1.0f64), (b.back_arm, -1.0)] {
         let o = within(side * p.twist * 0.04 * b.leg, 0.0, m.base)
         v.push(m.x + o.x)
@@ -1052,7 +1060,7 @@ pub fn write(
     let still = Foot { x: 0.0, y: 0.0, lift: 0.0, pitch: 0.0 }
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
-        outs: outputs(body, a.channels), body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
+        outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
         runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
