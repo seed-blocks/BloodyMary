@@ -1,0 +1,114 @@
+namespace bm.debris_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+fn throw(n: u32) -> bm.debris.Throw {
+    bm.debris.Throw {
+        vx: bm.num.lerp(-20.0, 20.0, bm.brush.rand(n, 0, 7)), vy: bm.num.lerp(-25.0, 12.0, bm.brush.rand(n, 1, 7)),
+        gravity: bm.num.lerp(0.05, 1.5, bm.brush.rand(n, 2, 7)), drag: if n % 3 == 0 { 0.08 } else { 0.0 },
+        drop: if n % 5 == 0 { 0.0 } else { bm.num.lerp(0.0, 300.0, bm.brush.rand(n, 3, 7)) },
+        bounce: if n % 7 == 0 { 1.0 } else { bm.brush.rand(n, 4, 7) }, keep: bm.brush.rand(n, 5, 7), life: 200.0,
+    }
+}
+
+/// The same throw worked out hop after hop.
+fn walked(w: bm.debris.Throw, land: f64, t: f64) -> bm.num.Vec2 {
+    let slow = std.f64.exp(-w.drag * land)
+    let x = bm.fx.travel(w.vx, 0.0, w.drag, land)
+    let vx = w.vx * slow * w.keep
+    let up = w.bounce * (w.vy * slow + (if w.drag == 0.0 { w.gravity * land } else { w.gravity * (1.0 - slow) / w.drag }))
+    let left = t - land
+    while up * up / (2.0 * w.gravity) >= 0.5 {
+        let hop = 2.0 * up / w.gravity
+        if left < hop { return bm.num.vec2(x + vx * left, w.drop - up * left + 0.5 * w.gravity * left * left) }
+        x += vx * hop
+        left -= hop
+        vx *= w.keep
+        up *= w.bounce
+    }
+    bm.num.vec2(x, w.drop)
+}
+
+test "the sum of the hops is the place that hop after hop gives" {
+    let (bounced, rested) = (0u64, 0u64)
+    for n in 1..400u32 {
+        let w = throw(n)
+        let f = w.fall()
+        for k in 0..100u64 {
+            let t = k.to_f64() * 2.0 + 0.3
+            let at = w.at(f, t)
+            assert at.y <= w.drop + 0.000001
+            if t <= f.land { continue }
+            let want = walked(w, f.land, t)
+            assert near(at.x, want.x, 0.001) && near(at.y, want.y, 0.001)
+            if t < f.rest { bounced += 1 } else { rested += 1 }
+        }
+    }
+    assert bounced > 1000 && rested > 1000
+}
+
+/// One burst of 24 pieces with a floor at y 100, thrown from y 40.
+fn burst(look: str, more: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let e = "{\"burst\":24,\"life\":[200,200],\"speed\":[2,9],\"gravity\":0.5,\"size\":[10,10],\"look\":\"$look\"$more}"
+    let c = bm.check.compile(bm.spec.parse("{\"canvas\":{\"width\":99,\"height\":99},\"duration\":200,\"layers\":[{\"id\":\"l\"}],\"effects\":[{\"id\":\"e\",\"duration\":200,\"layer\":\"l\",\"target\":{\"x\":50,\"y\":40},\"kind\":{\"type\":\"emitter\",\"emitters\":[$e]}}]}")?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return burst(look, "")? }
+    bm.eval.prepare(move m)
+}
+
+/// The box of each drawn piece, with its line width.
+fn boxes(p: bm.eval.Prepared, t: f64) -> Vec<bm.camera.Box> {
+    let items: Vec<bm.draw.Item> = []
+    bm.fx.draw(p, t, 0, svg.tf_identity(), mut items)
+    let out: Vec<bm.camera.Box> = []
+    for i in items {
+        let (b, r) = match i {
+            .Fill { path, .. } => (svg.path_bbox(path), 0.0f64),
+            .Stroke { path, style, .. } => (svg.path_bbox(path), style.width / 2.0),
+            _ => continue,
+        }
+        out.push(bm.camera.Box.empty().add(b.min_x, b.min_y, r).add(b.max_x, b.max_y, r))
+    }
+    out
+}
+
+test "no piece of any look is drawn below its floor, turbulence included" {
+    for look in ["disc", "puff", "streak", "ring", "shard", "bolt", "spark", "smoke", "petal"] {
+        let p = burst(look, ",\"floor\":100,\"turbulence\":3,\"outline\":\"#000000\",\"spin\":[-30,30]")?
+        let low: f64 = 0.0
+        for t in 0..60u64 { for b in boxes(p, t.to_f64() * 2.0 + 1.0) { low = bm.num.max(low, b.y1) } }
+        assert low <= 100.000001 && low > 98.0
+    }
+}
+
+test "shards turn by their spin until they rest, and then lie still" {
+    let p = burst("shard", ",\"floor\":100,\"spin\":[20,20]")?
+    let free = burst("shard", ",\"spin\":[20,20]")?
+    let (a, b) = (boxes(p, 150.0), boxes(p, 190.0))
+    for i in 0..24u64 { assert near(a[i].x0, b[i].x0, 0.0000001) && near(a[i].y0, b[i].y0, 0.0000001) }
+    // Half a turn later, a shard in the air has the same width again. After a quarter it does not.
+    let (c, d, q) = (boxes(free, 100.0), boxes(free, 109.0), boxes(free, 102.0))
+    let other: u64 = 0
+    for i in 0..24u64 {
+        assert near(c[i].x1 - c[i].x0, d[i].x1 - d[i].x0, 0.0001)
+        if !near(c[i].x1 - c[i].x0, q[i].x1 - q[i].x0, 0.1) { other += 1 }
+    }
+    assert other > 12
+}
+
+test "a spark is as long as it is fast" {
+    let c = bm.check.compile(bm.spec.parse("{\"canvas\":{\"width\":99,\"height\":99},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"effects\":[{\"id\":\"e\",\"duration\":60,\"layer\":\"l\",\"target\":{\"x\":0,\"y\":0},\"kind\":{\"type\":\"emitter\",\"emitters\":[{\"burst\":1,\"life\":[60,60],\"speed\":[20,20],\"drag\":0.1,\"size\":[2,2],\"look\":\"spark\",\"direction\":0,\"spread\":0}]}}]}")?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let long: Vec<f64> = []
+    for t in [3.0f64, 13.0, 23.0] { let b = boxes(p, t)[0]; long.push(b.x1 - b.x0 - 2.0) }
+    // Ten ticks of this drag leave 1/e of the speed.
+    assert near(long[1] / long[0], 0.36788, 0.0001) && near(long[2] / long[1], 0.36788, 0.0001)
+}
+
+test "debris numbers out of range are found in their emitter" {
+    let e = "{\"burst\":1,\"bounce\":1.2,\"friction\":-1,\"spin\":[1],\"floor\":2000000}"
+    let c = bm.check.compile(bm.spec.parse("{\"canvas\":{\"width\":99,\"height\":99},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"effects\":[{\"id\":\"e\",\"duration\":9,\"layer\":\"l\",\"target\":{},\"kind\":{\"type\":\"emitter\",\"emitters\":[$e]}}]}")?, bm.check.Assets.none())
+    let at: Vec<str> = [n.path.replace("/effects/0/kind/emitters/0/", "") for n in c.notes]
+    at.sort()
+    assert at == ["bounce", "floor", "friction", "spin"]
+}
