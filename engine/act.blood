@@ -1,0 +1,775 @@
+/// Acting: turns an actor's `actions` into keys before a scene is evaluated. Everything here works
+/// from the rig's roles, in leg lengths, so one move suits any figure that faces right at rest.
+///
+/// A foot on the ground is a place on the canvas that does not change until the foot lifts. The hips
+/// are then set so that the leg reaches it, which is why feet cannot slide.
+namespace bm.act
+
+/// Longest acting of one actor.
+const MAX_TICKS: f64 = 20000.0
+
+// ---- what the scene says ----
+
+@derive(Copy)
+pub struct Common { start: Option<i64>, duration: Option<i64>, intensity: f64 }
+
+pub fn Common.of(a: bm.spec.Action) -> Common {
+    match a {
+        .Move { start, duration, .. } => Common { start, duration, intensity: 1.0 },
+        .Freeze { start, duration } => Common { start: .Some(start), duration: .Some(duration), intensity: 1.0 },
+    }
+}
+
+priv fn rest_frames(rig: bm.model.Rig) -> Vec<bm.pose.Frame> {
+    let out: Vec<bm.pose.Frame> = []
+    let free = bm.pose.Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1) }
+    bm.pose.forward(rig, free, [bm.pose.Bone.rest(b) for b in rig.bones], svg.tf_identity(), mut out)
+    out
+}
+
+// ---- the body ----
+
+@derive(Copy)
+priv struct Arm { upper: u64, fore: i32, hand: i32, ik: u32, base: f64, x: f64, y: f64 }
+
+@derive(Copy)
+priv struct Leg { ik: u32, thigh: u64, base: f64, joint: bm.num.Vec2, ankle: bm.num.Vec2, foot: i32, flat: f64 }
+
+/// The measures of a rig, from its rest pose. Angles in degrees, lengths in the rig's own pixels.
+priv struct Body {
+    roles: bm.model.Roles
+    rest: Vec<bm.model.BoneRest>
+    /// The heading that the hip's own offset counts from.
+    hip_base: f64
+    hip: bm.num.Vec2
+    front_arm: Arm
+    back_arm: Arm
+    front_leg: Leg
+    back_leg: Leg
+    leg: f64
+    sole: f64
+    /// The ground below the root.
+    ground: f64
+    toe: f64
+    heel: f64
+}
+
+priv fn base_of(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, b: u64) -> f64 {
+    if rig.bones[b].parent < 0 { return 0.0 }
+    bm.num.deg(f[rig.bones[b].parent.to_u64()].end.heading())
+}
+
+priv fn arm(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32) -> Arm {
+    let k = rig.iks[ik.to_u64()]
+    let upper = k.chain[0].to_u64()
+    Arm {
+        upper, fore: if k.chain.len() > 1 { k.chain[k.chain.len() - 1].to_i32() } else { -1 }, hand: k.foot, ik,
+        base: base_of(rig, f, upper), x: rig.bones[upper].x, y: rig.bones[upper].y,
+    }
+}
+
+priv fn leg(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32) -> Leg {
+    let k = rig.iks[ik.to_u64()]
+    let thigh = k.chain[0].to_u64()
+    let shin = f[k.chain[k.chain.len() - 1].to_u64()]
+    Leg {
+        ik, thigh, base: base_of(rig, f, thigh), joint: bm.num.vec2(f[thigh].start.x, f[thigh].start.y),
+        ankle: bm.num.vec2(shin.tip.x, shin.tip.y), foot: k.foot,
+        flat: if k.foot >= 0 { bm.num.deg(f[k.foot.to_u64()].m.heading()) } else { 0.0 },
+    }
+}
+
+priv fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
+    let f = rest_frames(rig)
+    let a = leg(rig, f, r.foot_f)
+    let b = leg(rig, f, r.foot_b)
+    let long: f64 = 0.0
+    for c in rig.iks[r.foot_f.to_u64()].chain { long += rig.bones[c.to_u64()].length }
+    let other: f64 = 0.0
+    for c in rig.iks[r.foot_b.to_u64()].chain { other += rig.bones[c.to_u64()].length }
+    long = bm.num.max(0.001, bm.num.min(long, other))
+    let low = (a.ankle.y + b.ankle.y) / 2.0
+    // A rig usually stands on its origin, so the ankle's height above it is the foot's.
+    let on = low < 0.0 && -low < 0.3 * long
+    let sole = if r.sole >= 0.0 { r.sole } else if on { -low } else { 0.08 * long }
+    let foot = if a.foot >= 0 { 0.0 + rig.bones[a.foot.to_u64()].length } else { 0.0 }
+    let h = f[r.hip.to_u64()].start
+    Body {
+        roles: r, rest: rig.bones.clone(), hip_base: base_of(rig, f, r.hip.to_u64()), hip: bm.num.vec2(h.x, h.y),
+        front_arm: arm(rig, f, r.hand_f), back_arm: arm(rig, f, r.hand_b), front_leg: a, back_leg: b, leg: long, sole,
+        ground: if on { 0.0 } else { low + sole }, toe: 0.75 * foot, heel: 0.35 * foot,
+    }
+}
+
+priv fn Body.turn(b: Body, bone: u64) -> f64 { bm.num.deg(0.0 + b.rest[bone].angle) }
+
+/// A step in the actor's space as an offset in the frame of a parent that heads `base` degrees.
+priv fn within(x: f64, y: f64, base: f64) -> bm.num.Vec2 {
+    let a = bm.num.rad(base)
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    bm.num.vec2(x * c + y * s, y * c - x * s)
+}
+
+/// A foot on the canvas: the ground under the ankle of the flat foot, how far it is off the ground,
+/// and its pitch. A pitched foot rolls over its ball or its heel, so `x` stays while it stands.
+@derive(Copy)
+pub struct Foot { x: f64, y: f64, lift: f64, pitch: f64 }
+
+/// The ankle of a foot with this pitch: ahead of the flat one and above the ground.
+priv fn Body.roll(b: Body, pitch: f64) -> bm.num.Vec2 {
+    // Without a foot bone there is nothing to roll over.
+    if b.toe <= 0.0 { return bm.num.vec2(0.0, b.sole) }
+    let a = bm.num.rad(pitch)
+    let (s, c) = (std.f64.sin(a), std.f64.cos(a))
+    let from = if pitch >= 0.0 { b.toe } else { -b.heel }
+    bm.num.vec2(from * (1.0 - c) + b.sole * s, from * s + b.sole * c)
+}
+
+// ---- outputs ----
+
+const ROOT_X: u64 = 0
+const ROOT_Y: u64 = 1
+const HIP: u64 = 2
+const SPINE: u64 = 3
+const CHEST: u64 = 4
+const HEAD: u64 = 5
+const ARM_F: u64 = 6
+const ARM_B: u64 = 7
+const LEG_F: u64 = 8
+const LEG_B: u64 = 9
+const GROUPS: u64 = 10
+
+/// The group of each part of a pose.
+const GROUP: [u64; 15] = [2, 2, 2, 2, 3, 4, 4, 5, 6, 6, 6, 7, 7, 7, 6]
+
+/// One written property. `target` is -1 when the rig has nothing for it.
+priv struct Out {
+    prop: bm.model.Prop
+    target: i32
+    group: u64
+    own: Option<bm.model.Channel>
+    keys: Vec<bm.model.ChannelKey>
+}
+
+/// Whether the actor's own keys hold this property at `t` over an action that began at `since`.
+/// An action takes a property back once it starts after the last of them.
+priv fn Out.kept(o: Out, t: f64, since: f64) -> bool {
+    let .Some(c) = o.own else { return false }
+    let last: f64 = c.keys[c.keys.len() - 1].t
+    if t < c.keys[0].t { return false }
+    // Keys at the very tick that an action starts place the actor for it.
+    let root = o.group <= ROOT_Y
+    !(since > last || (root && since == last))
+}
+
+priv fn Out.put(mut o: Out, t: f64, v: f64) {
+    let n = o.keys.len()
+    let key = bm.model.ChannelKey { t: bm.num.Coord.check(t) ?? 0.0, v: bm.num.Val.check(v) ?? 0.0 }
+    if n >= 2 && o.keys[n - 1].v == key.v && o.keys[n - 2].v == key.v && o.keys[n - 1].ease is .Linear {
+        // A value that rests needs only its first and last key.
+        o.keys[n - 1] = key
+        return
+    }
+    o.keys.push(key)
+}
+
+// ---- the actions while they run ----
+
+priv struct Run {
+    start: f64
+    end: f64
+    claims: Vec<bool>
+    trip: Trip
+    /// The height of the root without named ground.
+    y0: f64
+    face: f64
+    still: Pose
+}
+
+/// The way from the last action into this one: an offset that fades, with its speed.
+@derive(Copy)
+priv struct Ease { o: f64 = 0.0, v: f64 = 0.0, from: f64 = 0.0, ticks: f64 = 1.0 }
+
+/// The way in from `now`, one tick before `t`, to a move that is at `a` at `t` and at `b` a tick later.
+/// The first tick goes on as the last one went.
+priv fn way_in(now: f64, past: f64, a: f64, b: f64, t: f64, ticks: f64) -> Ease {
+    Ease { o: now + (now - past) - a, v: now - past - (b - a), from: t, ticks }
+}
+
+priv fn Ease.at(e: Ease, t: f64) -> f64 {
+    let u = (t - e.from) / e.ticks
+    if u >= 1.0 || (e.o == 0.0 && e.v == 0.0) { return 0.0 }
+    let u2 = u * u
+    let u3 = u2 * u
+    e.o * (1.0 - 3.0 * u2 + 2.0 * u3) + e.v * e.ticks * (u - 2.0 * u2 + u3)
+}
+
+/// What was shown at a tick.
+@derive(Copy)
+priv struct Shown { x: f64, y: f64, pose: [f64; 15], front: Foot, back: Foot }
+
+priv struct Stage {
+    body: Body
+    fps: f64
+    scale: f64
+    /// The actor hangs on another, so its feet count from its own root.
+    hung: bool
+    own: Vec<bm.model.Channel>
+    outs: Vec<Out>
+    runs: Vec<Run>
+    /// Per group: the run that has it, or -1; and whether anything here has moved it yet.
+    holder: Vec<i64>
+    moved: Vec<bool>
+    now: Shown
+    past: Shown
+    face: f64
+    x_in: Ease
+    y_in: Ease
+    pose_in: Vec<Ease>
+    feet_in: Vec<Ease>
+}
+
+pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze> }
+
+// ---- reading what the actor shows without its actions ----
+
+/// The value of a property from the own keys, the clips or the rest pose.
+priv fn below(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, target: u32, t: f64, rest: f64) -> Option<f64> {
+    let out: Option<f64> = .None
+    for p in a.plays {
+        let clip = rig.clips[p.clip.to_u64()]
+        let .Some((at, w)) = bm.eval.play_at(p, clip.duration, t) else { continue }
+        for c in clip.channels {
+            if c.prop == prop && c.target == target && bm.channel.sample(c, at) is .Some(v) {
+                out = .Some(bm.channel.blend(prop.kind(), out ?? rest, v, w))
+            }
+        }
+    }
+    for c in a.channels {
+        if c.prop == prop && c.target == target && bm.channel.sample(c, t) is .Some(v) { out = .Some(v) }
+    }
+    out
+}
+
+priv fn turn_of(a: bm.model.Actor, rig: bm.model.Rig, bone: u64, t: f64) -> f64 {
+    let rest: f64 = rig.bones[bone].angle
+    bm.num.deg(below(a, rig, .BoneAngle, bone.to_u32(), t, rest) ?? rest)
+}
+
+priv fn bent(a: bm.model.Actor, rig: bm.model.Rig, bone: u64, t: f64) -> f64 {
+    bm.num.deg(bm.num.wrap_pi(bm.num.rad(turn_of(a, rig, bone, t)) - rig.bones[bone].angle))
+}
+
+/// The lift, elbow and wrist of an arm under a trunk that leans `body` degrees.
+priv fn limb(a: bm.model.Actor, rig: bm.model.Rig, m: Arm, body: f64, t: f64) -> (f64, f64, f64) {
+    let up = bm.num.deg(bm.num.wrap_pi(bm.num.rad(90.0 - m.base - body - turn_of(a, rig, m.upper, t))))
+    let elbow = if m.fore >= 0 { bm.num.deg(bm.num.wrap_pi(bm.num.rad(-turn_of(a, rig, m.fore.to_u64(), t)))) } else { 0.0 }
+    (up, elbow, if m.hand >= 0 { -bent(a, rig, m.hand.to_u64(), t) } else { 0.0 })
+}
+
+/// A foot where a clip or key targets it, or where it is at rest.
+priv fn standing(s: Stage, a: bm.model.Actor, rig: bm.model.Rig, l: Leg, x: f64, y: f64, t: f64) -> Foot {
+    let floor = y + s.body.ground * s.scale
+    let out = Foot { x: x + s.face * s.scale * l.ankle.x, y: floor, lift: 0.0, pitch: 0.0 }
+    let .Some(ix) = below(a, rig, .IkX, l.ik, t, 0.0) else { return out }
+    let .Some(iy) = below(a, rig, .IkY, l.ik, t, 0.0) else { return out }
+    let local = (below(a, rig, .IkSpace, l.ik, t, 0.0) ?? 0.0) >= 0.5
+    let (ax, ay) = if local { (x + s.face * s.scale * ix, y + s.scale * iy) } else { (ix, iy) }
+    if below(a, rig, .IkRotation, l.ik, t, 0.0) is .Some(turn) {
+        let way = if local || s.face > 0.0 { bm.num.deg(turn) } else { 180.0 - bm.num.deg(turn) }
+        out.pitch = bm.num.deg(bm.num.wrap_pi(bm.num.rad(way - l.flat)))
+    }
+    let o = s.body.roll(out.pitch)
+    out.x = ax - s.face * s.scale * o.x
+    out.lift = bm.num.max(0.0, floor - ay - s.scale * o.y)
+    out
+}
+
+/// The pose that the own keys and clips give, as near as a pose here can say it.
+priv fn seen(s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) -> Shown {
+    let b = s.body
+    let r = b.roles
+    let p = Pose { spine: bent(a, rig, r.spine.to_u64(), t), chest: bent(a, rig, r.chest.to_u64(), t), tilt: bent(a, rig, r.hip.to_u64(), t), head: bent(a, rig, r.head.to_u64(), t) }
+    if r.neck >= 0 { p.head += bent(a, rig, r.neck.to_u64(), t) }
+    let body = p.tilt + p.spine + p.chest
+    let (uf, ef, wf) = limb(a, rig, b.front_arm, body, t)
+    let (ub, eb, wb) = limb(a, rig, b.back_arm, body, t)
+    p.up_f = uf
+    p.elbow_f = ef
+    p.wrist_f = wf
+    p.up_b = ub
+    p.elbow_b = eb
+    p.wrist_b = wb
+    let h = r.hip.to_u64()
+    let rx: f64 = rig.bones[h].x
+    let ry: f64 = rig.bones[h].y
+    let (dx, dy) = ((below(a, rig, .BoneX, r.hip, t, rx) ?? rx) - rx, (below(a, rig, .BoneY, r.hip, t, ry) ?? ry) - ry)
+    let q = within(dx, dy, -b.hip_base)
+    let joint = (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
+    p.hx = q.x / b.leg
+    p.hy = (b.ground - b.sole - joint - q.y) / b.leg
+    let x = below(a, rig, .X, 0, t, 0.0) ?? 0.0
+    let y = below(a, rig, .Y, 0, t, 0.0) ?? 0.0
+    Shown { x, y, pose: p.list(), front: standing(s, a, rig, b.front_leg, x, y, t), back: standing(s, a, rig, b.back_leg, x, y, t) }
+}
+
+// ---- the stage ----
+
+priv fn outputs(b: Body, own: Vec<bm.model.Channel>) -> Vec<Out> {
+    let out: Vec<Out> = []
+    let r = b.roles
+    let (af, ab, lf, lb) = (b.front_arm, b.back_arm, b.front_leg, b.back_leg)
+    let list: Vec<(bm.model.Prop, i32, u64)> = [
+        (.X, 0, ROOT_X), (.Y, 0, ROOT_Y), (.FlipX, 0, ROOT_X), (.BoneX, r.hip.to_i32(), HIP), (.BoneY, r.hip.to_i32(), HIP),
+        (.BoneAngle, r.hip.to_i32(), HIP), (.BoneAngle, r.spine.to_i32(), SPINE), (.BoneAngle, r.chest.to_i32(), CHEST),
+        (.BoneAngle, r.neck, HEAD), (.BoneAngle, r.head.to_i32(), HEAD),
+        (.BoneAngle, af.upper.to_i32(), ARM_F), (.BoneAngle, af.fore, ARM_F), (.BoneAngle, af.hand, ARM_F),
+        (.BoneAngle, ab.upper.to_i32(), ARM_B), (.BoneAngle, ab.fore, ARM_B), (.BoneAngle, ab.hand, ARM_B),
+        (.BoneAngle, r.weapon, ARM_F), (.IkMix, af.ik.to_i32(), ARM_F), (.IkMix, ab.ik.to_i32(), ARM_B),
+        (.BoneX, af.upper.to_i32(), CHEST), (.BoneY, af.upper.to_i32(), CHEST), (.BoneX, ab.upper.to_i32(), CHEST),
+        (.BoneY, ab.upper.to_i32(), CHEST), (.BoneX, lf.thigh.to_i32(), HIP), (.BoneY, lf.thigh.to_i32(), HIP),
+        (.BoneX, lb.thigh.to_i32(), HIP), (.BoneY, lb.thigh.to_i32(), HIP),
+        (.IkX, lf.ik.to_i32(), LEG_F), (.IkY, lf.ik.to_i32(), LEG_F), (.IkRotation, lf.ik.to_i32(), LEG_F),
+        (.IkSpace, lf.ik.to_i32(), LEG_F), (.IkMix, lf.ik.to_i32(), LEG_F),
+        (.IkX, lb.ik.to_i32(), LEG_B), (.IkY, lb.ik.to_i32(), LEG_B), (.IkRotation, lb.ik.to_i32(), LEG_B),
+        (.IkSpace, lb.ik.to_i32(), LEG_B), (.IkMix, lb.ik.to_i32(), LEG_B),
+    ]
+    for (prop, target, group) in list {
+        let mine: Option<bm.model.Channel> = .None
+        for c in own { if target >= 0 && c.prop == prop && c.target == target.to_u32() { mine = .Some(c.clone()) } }
+        out.push(Out { prop, target, group, own: mine, keys: [] })
+    }
+    out
+}
+
+/// The first output of each part of a pose.
+const FIRST: [u64; 15] = [3, 4, 5, 23, 6, 7, 19, 9, 10, 11, 12, 13, 14, 15, 16]
+
+priv fn Stage.since(s: Stage, group: u64) -> f64 {
+    if s.holder[group] < 0 { return 1.0e9 }
+    s.runs[s.holder[group].to_u64()].start
+}
+
+/// Whether the own keys and clips are what shows of a group, by one of its outputs.
+priv fn Stage.shows(s: Stage, g: u64, o: u64, t: f64) -> bool { !s.moved[g] || s.outs[o].kept(t, s.since(g)) }
+
+/// Fills what the actor's own keys and clips show, wherever they show at `t`.
+priv fn Stage.refresh(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
+    for (back, at) in [(false, t), (true, t - 1.0)] {
+        let from = seen(s, a, rig, bm.num.max(0.0, at))
+        let to = if back { s.past } else { s.now }
+        if s.shows(ROOT_X, 0, t) { to.x = from.x }
+        if s.shows(ROOT_Y, 1, t) { to.y = from.y }
+        for i in 0..POSE { if s.shows(GROUP[i], FIRST[i], t) { to.pose[i] = from.pose[i] } }
+        if s.shows(LEG_F, 27, t) { to.front = from.front }
+        if s.shows(LEG_B, 32, t) { to.back = from.back }
+        if back { s.past = to } else { s.now = to }
+    }
+}
+
+priv fn Stage.reach(s: Stage) -> f64 { s.body.leg * s.scale }
+
+/// How far ahead of the root each foot stands.
+priv fn Stage.home(s: Stage, front: bool) -> f64 {
+    let b = s.body
+    let l = if front { b.front_leg } else { b.back_leg }
+    (l.joint.x + (if front { 0.07 } else { -0.07 }) * b.leg) * s.scale
+}
+
+priv fn all(on: bool) -> Vec<bool> { Vec.filled(GROUPS, on) }
+
+priv fn Stage.trip_now(s: Stage, t: f64) -> i64 {
+    let i = s.runs.len()
+    while i > 0 {
+        i -= 1
+        if s.runs[i].start <= t && (s.runs[i].end > t || (s.runs[i].trip.flows && s.runs[i].end == t)) { return i.to_i64() }
+    }
+    -1
+}
+
+/// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into.
+priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
+    let .Move { origin, duration, to, style, speed, lean, energy, face, path, .. } = a else { return t }
+    let trip = s.trip_now(t)
+    let v = s.now.x - s.past.x
+    if trip < 0 { v = 0.0 }
+    if origin is .Some(x) {
+        // The trip starts somewhere else, so the feet go there at once.
+        let dx = x - s.now.x
+        s.now.x += dx
+        s.past.x = s.now.x
+        s.now.front.x += dx
+        s.now.back.x += dx
+        s.past.front = s.now.front
+        s.past.back = s.now.back
+        v = 0.0
+        trip = -1
+    }
+    let was = s.face
+    if face is .Some(f) { s.face = if f is .Left { -1.0 } else { 1.0 } }
+        else if bm.num.abs(to - s.now.x) > 0.01 * s.reach() { s.face = if to < s.now.x { -1.0 } else { 1.0 } }
+    if s.face != was {
+        let swap = s.now.front
+        s.now.front = s.now.back
+        s.now.back = swap
+        swap = s.past.front
+        s.past.front = s.past.back
+        s.past.back = swap
+    }
+    // One trip runs on into the next when that starts where this one ends, the same way.
+    let flows = false
+    if next is .Some(b) && b is .Move { start: then, origin: again, to: on, face: look, .. } {
+        let ahead = (on - to) * (to - s.now.x) > 0.0
+        let same = if look is .Some(f) { (f is .Left) == (s.face < 0.0) } else { (on < to) == (s.face < 0.0) }
+        flows = then.is_none() && again.is_none() && ahead && same
+    }
+    let from: Option<Trip> = .None
+    if trip >= 0 {
+        let q = s.runs[trip.to_u64()].trip
+        if (to - s.now.x) * q.way > 0.0 && s.runs[trip.to_u64()].face == s.face { from = .Some(q.clone()) }
+    }
+    if bm.num.abs(to - s.now.x) <= 0.02 * s.reach() {
+        // It is there already.
+        if trip >= 0 { s.runs[trip.to_u64()].end = t }
+        return t
+    }
+    let ticks = trip_ticks(s, to, style, speed)
+    if (duration ?? 0).to_f64() + t > MAX_TICKS || (duration.is_none() && ticks + t > MAX_TICKS) {
+        n.err(.OutOfRange, at.clone(), "this move ends after tick $MAX_TICKS, the most that one actor can act", "move faster or less far")
+        return t
+    }
+    let set = Setting {
+        start: t, x: s.now.x + v, v, face: s.face, leg: s.reach(), fps: s.fps, front: s.now.front, back: s.now.back,
+        home_front: s.home(true), home_back: s.home(false),
+    }
+    let claims = all(true)
+    claims[ROOT_Y] = !path.is_empty()
+    let way = plan(set, to, duration, gait(style), speed, lean, energy, path, flows, from)
+    let end = (t + way.length()).ceil()
+    s.runs.push(Run { start: t, end, claims, trip: way, y0: s.now.y, face: s.face, still: Pose {} })
+    end
+}
+
+priv fn trip_ticks(s: Stage, to: f64, style: bm.spec.Style, speed: f64) -> f64 {
+    bm.num.abs(to - s.now.x) * s.fps / (speed * gait(style).pace * s.reach())
+}
+
+// ---- one tick ----
+
+/// What a trip wants of the root and the pose at `t`.
+priv fn Stage.wish(s: Stage, r: Run, t: f64) -> Shown {
+    let out = Shown { x: r.trip.x(t), y: r.y0, pose: r.trip.pose(t, r.still, false).list(), front: s.now.front, back: s.now.back }
+    let floor = s.body.ground * s.scale
+    if !r.trip.ground.is_empty() { out.y = ground_at(r.trip.ground, out.x, r.y0 + floor) - floor }
+    out
+}
+
+/// The hip joint of a leg on the canvas.
+priv fn Stage.joint(s: Stage, l: Leg, p: Pose, side: f64, x: f64, y: f64) -> bm.num.Vec2 {
+    let b = s.body
+    let drop = b.ground - b.sole - p.hy * b.leg - (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
+    let px = l.joint.x - b.hip.x + side * p.turn * 0.035 * b.leg
+    let py = l.joint.y - b.hip.y
+    let a = bm.num.rad(p.tilt)
+    let (sin, cos) = (std.f64.sin(a), std.f64.cos(a))
+    let lx = b.hip.x + p.hx * b.leg + px * cos - py * sin
+    let ly = b.hip.y + drop + px * sin + py * cos
+    bm.num.vec2(x + s.face * s.scale * lx, y + s.scale * ly)
+}
+
+const SOFT: f64 = 0.96
+
+/// The smaller of two, rounded off where they meet.
+priv fn soft_min(a: f64, b: f64, k: f64) -> f64 {
+    let h = bm.num.max(0.0, k - bm.num.abs(a - b)) / k
+    bm.num.min(a, b) - h * h * k / 4.0
+}
+
+/// Lowers the hips until each standing leg reaches its foot.
+priv fn Stage.seat(s: Stage, mut out: Shown) {
+    let p = Pose.of(out.pose)
+    if bm.num.abs(p.tilt) > 30.0 { return }
+    let unit = s.reach()
+    for (front, f) in [(true, out.front), (false, out.back)] {
+        let l = if front { s.body.front_leg } else { s.body.back_leg }
+        let h = s.joint(l, p, if front { 1.0 } else { -1.0 }, out.x, out.y)
+        let o = s.body.roll(f.pitch)
+        let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
+        let flat = bm.num.abs(h.x - ankle.x) / unit
+        let high = bm.num.sqrt0(0.999 * 0.999 - flat * flat)
+        // A foot in the air may trail behind the leg's reach a little, and lets go as it rises.
+        let room = (out.y + s.scale * (s.body.ground - s.body.sole) - ankle.y) / unit + high + 5.0 * f.lift / unit
+        out.pose[1] = soft_min(out.pose[1], bm.num.max(0.4, room), 0.006)
+    }
+}
+
+/// Keeps a lifted foot a little inside the reach of its leg, so the knee never snaps straight.
+priv fn Stage.soften(s: Stage, mut f: Foot, front: bool, out: Shown) {
+    let unit = s.reach()
+    let l = if front { s.body.front_leg } else { s.body.back_leg }
+    let h = s.joint(l, Pose.of(out.pose), if front { 1.0 } else { -1.0 }, out.x, out.y)
+    let o = s.body.roll(f.pitch)
+    let ankle = bm.num.vec2(f.x + s.face * s.scale * o.x, f.y - f.lift - s.scale * o.y)
+    let far = h.dist(ankle) / unit
+    if far <= SOFT { return }
+    let give = 1.0 - SOFT
+    let near = 1.0 - give * std.f64.exp((SOFT - far) / give)
+    let k = (near / far - 1.0) * bm.num.unit(f.lift / (0.08 * unit))
+    f.x += k * (ankle.x - h.x)
+    f.lift = bm.num.max(0.0, f.lift - k * (ankle.y - h.y))
+}
+
+/// Finds who has each group at `t`, and starts the way over where that changes.
+priv fn Stage.hand_over(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
+    let next: Vec<i64> = Vec.filled(GROUPS, -1)
+    for i in 0..s.runs.len() {
+        let r = s.runs[i]
+        if r.start > t || r.end < t { continue }
+        for g in 0..GROUPS {
+            if !r.claims[g] { continue }
+            next[g] = i.to_i64()
+        }
+    }
+    let same = true
+    for g in 0..GROUPS { if next[g] != s.holder[g] && next[g] >= 0 { same = false } }
+    if same { s.holder = next; return }
+    s.refresh(a, rig, t - 1.0)
+    let wishes: Vec<Option<(Shown, Shown)>> = Vec.filled(s.runs.len(), .None)
+    let pairs: Vec<(u64, i64)> = [(g, next[g]) for g in 0..GROUPS]
+    for (g, who) in pairs {
+        if who < 0 || who == s.holder[g] { continue }
+        let i = who.to_u64()
+        if wishes[i].is_none() {
+            let w = (s.wish(s.runs[i], t), s.wish(s.runs[i], t + 1.0))
+            wishes[i] = .Some(w)
+        }
+        let .Some((w0, w1)) = wishes[i] else { continue }
+        let r = s.runs[i]
+        let ticks = bm.num.max(4.0, 0.3 * s.fps)
+        if g == ROOT_X { s.x_in = way_in(s.now.x, s.past.x, w0.x, w1.x, t, ticks) }
+        else if g == ROOT_Y { s.y_in = way_in(s.now.y, s.past.y, w0.y, w1.y, t, ticks) }
+        else if g == LEG_F || g == LEG_B {
+            let front = g == LEG_F
+            let (now, past) = if front { (s.now.front, s.past.front) } else { (s.now.back, s.past.back) }
+            let (f0, f1) = (s.foot(r, front, t), s.foot(r, front, t + 1.0))
+            let at: u64 = if front { 0 } else { 4 }
+            let airborne = now.lift > 0.004 * s.reach()
+            // It should be over before the foot comes down. `tick` keeps the foot up if it is not.
+            let left = bm.num.min(ticks, bm.num.max(3.0, r.trip.landing(if front { 0 } else { 1 }, t)))
+            let none = Ease {}
+            let way = bm.num.max(bm.num.abs(now.x - f0.x), bm.num.abs(now.lift - f0.lift)) / s.reach()
+            left = bm.num.max(left, s.fps * bm.num.sqrt0(6.0 * way / 25.0))
+            s.feet_in[at] = if airborne { way_in(now.x, past.x, f0.x, f1.x, t, left) } else { none }
+            s.feet_in[at + 1] = if airborne { way_in(now.y, past.y, f0.y, f1.y, t, left) } else { none }
+            s.feet_in[at + 2] = if airborne { way_in(now.lift, past.lift, f0.lift, f1.lift, t, left) } else { none }
+            s.feet_in[at + 3] = way_in(now.pitch, past.pitch, f0.pitch, f1.pitch, t, bm.num.max(3.0, left))
+        } else {
+            for k in 0..POSE {
+                if GROUP[k] != g { continue }
+                let e = way_in(s.now.pose[k], s.past.pose[k], w0.pose[k], w1.pose[k], t, ticks)
+                if k == TILT { e.o = bm.num.deg(bm.num.wrap_pi(bm.num.rad(e.o))) }
+                // A long way takes longer, or the joint would snap.
+                let most: f64 = if k < 2 { 12.0 } else if k == TILT { 2600.0 } else { 5200.0 }
+                e.ticks = bm.num.max(e.ticks, s.fps * bm.num.sqrt0(6.0 * bm.num.abs(e.o) / most))
+                s.pose_in[k] = e
+            }
+        }
+        s.moved[g] = true
+    }
+    s.holder = next
+}
+
+priv fn Stage.foot(s: Stage, r: Run, front: bool, t: f64) -> Foot { r.trip.foot(if front { 0 } else { 1 }, t, r.y0 + s.body.ground * s.scale) }
+
+/// Works out tick `t` and writes its keys.
+priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
+    s.hand_over(a, rig, t)
+    let out = s.now
+    let wishes: Vec<Option<Shown>> = Vec.filled(s.runs.len(), .None)
+    for g in 0..GROUPS {
+        if s.holder[g] < 0 { continue }
+        let i = s.holder[g].to_u64()
+        if wishes[i].is_none() {
+            let w = s.wish(s.runs[i], t)
+            wishes[i] = .Some(w)
+        }
+        let .Some(w) = wishes[i] else { continue }
+        if g == ROOT_X { out.x = w.x + s.x_in.at(t) }
+        if g == ROOT_Y { out.y = w.y + s.y_in.at(t) }
+        for k in 0..POSE { if GROUP[k] == g { out.pose[k] = w.pose[k] + s.pose_in[k].at(t) } }
+    }
+    for (g, front, at) in [(LEG_F, true, 0u64), (LEG_B, false, 4u64)] {
+        if s.holder[g] < 0 { continue }
+        let f = s.foot(s.runs[s.holder[g].to_u64()], front, t)
+        f.x += s.feet_in[at].at(t)
+        f.y += s.feet_in[at + 1].at(t)
+        // A foot that still has some way to go does not touch the ground.
+        let astray = bm.num.abs(s.feet_in[at].at(t)) + bm.num.abs(s.feet_in[at + 1].at(t))
+        f.lift = bm.num.max(bm.num.min(0.3 * astray, 0.06 * s.reach()), f.lift + s.feet_in[at + 2].at(t))
+        f.pitch += s.feet_in[at + 3].at(t)
+        if front { out.front = f } else { out.back = f }
+    }
+    if s.holder[HIP] >= 0 && s.moved[LEG_F] { s.seat(mut out) }
+    if s.holder[LEG_F] >= 0 {
+        let (f, b) = (out.front, out.back)
+        s.soften(mut f, true, out)
+        s.soften(mut b, false, out)
+        out.front = f
+        out.back = b
+    }
+    s.past = s.now
+    s.now = out
+    s.emit(t)
+}
+
+priv fn Stage.emit(mut s: Stage, t: f64) {
+    let b = s.body
+    let r = b.roles
+    let p = Pose.of(s.now.pose)
+    let body = p.tilt + p.spine + p.chest
+    let drop = b.ground - b.sole - p.hy * b.leg - (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
+    let hip = within(p.hx * b.leg, drop, b.hip_base)
+    let h = r.hip.to_u64()
+    let neck: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
+    let v: Vec<f64> = [
+        s.now.x, s.now.y, if s.face < 0.0 { 1.0 } else { 0.0 }, b.rest[h].x + hip.x, b.rest[h].y + hip.y, bm.num.rad(b.turn(h) + p.tilt),
+        bm.num.rad(b.turn(r.spine.to_u64()) + p.spine), bm.num.rad(b.turn(r.chest.to_u64()) + p.chest),
+        if r.neck >= 0 { bm.num.rad(b.turn(r.neck.to_u64()) + neck * p.head) } else { 0.0 }, bm.num.rad(b.turn(r.head.to_u64()) + (1.0 - neck) * p.head),
+    ]
+    for (m, up, elbow, wrist) in [(b.front_arm, p.up_f, p.elbow_f, p.wrist_f), (b.back_arm, p.up_b, p.elbow_b, p.wrist_b)] {
+        let carried = if b.rest[m.upper].inherit { m.base + body } else { 0.0 }
+        v.push(bm.num.rad(90.0 - up - carried))
+        v.push(-bm.num.rad(bm.num.clamp(elbow, 0.0, 150.0)))
+        v.push(if m.hand >= 0 { bm.num.rad(b.turn(m.hand.to_u64()) - wrist) } else { 0.0 })
+    }
+    v.push(if r.weapon >= 0 { bm.num.rad(b.turn(r.weapon.to_u64()) - p.blade) } else { 0.0 })
+    v.push(0.0)
+    v.push(0.0)
+    for (m, side) in [(b.front_arm, 1.0f64), (b.back_arm, -1.0)] {
+        let o = within(side * p.twist * 0.04 * b.leg, 0.0, m.base)
+        v.push(m.x + o.x)
+        v.push(m.y + o.y)
+    }
+    for (l, side) in [(b.front_leg, 1.0f64), (b.back_leg, -1.0)] {
+        let o = within(side * p.turn * 0.035 * b.leg, 0.0, l.base)
+        v.push(b.rest[l.thigh].x + o.x)
+        v.push(b.rest[l.thigh].y + o.y)
+    }
+    for (l, f) in [(b.front_leg, s.now.front), (b.back_leg, s.now.back)] {
+        let o = b.roll(f.pitch)
+        let x = f.x + s.face * s.scale * o.x
+        let y = f.y - f.lift - s.scale * o.y
+        let turn = l.flat + f.pitch
+        if s.hung {
+            v.push(s.face * (x - s.now.x) / s.scale)
+            v.push((y - s.now.y) / s.scale)
+            v.push(bm.num.rad(turn))
+            v.push(1.0)
+        } else {
+            v.push(x)
+            v.push(y)
+            v.push(bm.num.rad(if s.face < 0.0 { 180.0 - turn } else { turn }))
+            v.push(0.0)
+        }
+        v.push(1.0)
+    }
+    for i in 0..s.outs.len() {
+        let g = s.outs[i].group
+        if s.outs[i].target < 0 || s.holder[g] < 0 { s.outs[i].rest(t); continue }
+        // An own key inside a trip moves the root away from its feet, but it was asked for.
+        if s.outs[i].kept(t, s.since(g)) { s.outs[i].rest(t); continue }
+        s.outs[i].put(t, v[i])
+    }
+}
+
+/// Holds the last key from here on.
+priv fn Out.rest(mut o: Out, _: f64) {
+    let n = o.keys.len()
+    if n > 0 { o.keys[n - 1].ease = .Hold }
+}
+
+/// Writes the keys of one actor's actions. Values are checked already.
+pub fn write(
+    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, at: str,
+) -> Written {
+    let out = Written { channels: [], freezes: [] }
+    let .Some(roles) = rig.roles else { return out }
+    let body = Body.of(rig, roles)
+    let still = Foot { x: 0.0, y: 0.0, lift: 0.0, pitch: 0.0 }
+    let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
+    let s = Stage {
+        outs: outputs(body, a.channels), body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
+        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, x_in: Ease {},
+        y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
+    }
+    // Freezes stop the actor's own clock, so nothing else here needs to know of them.
+    for i in 0..list.len() {
+        if list[i] is .Freeze { start, duration } {
+            out.freezes.push(bm.model.Freeze { start: bm.num.Coord.check(start.to_f64()) ?? 0.0, ticks: bm.num.Coord.check(duration.to_f64()) ?? 0.0 })
+        }
+    }
+    let last = bm.num.min(scene.duration.to_f64(), MAX_TICKS)
+    let t: f64 = 0.0
+    let ends: f64 = 0.0
+    for i in 0..list.len() {
+        if list[i] is .Freeze { start, .. } { ends = bm.num.max(ends, start.to_f64()); continue }
+        let start = if Common.of(list[i]).start is .Some(v) { v.to_f64() } else { ends }
+        while t < start && t <= last {
+            if !s.runs.is_empty() { s.tick(a, rig, t) }
+            t += 1.0
+        }
+        if start > last { break }
+        // The scale and side that the own keys give when the action starts.
+        s.scale = bm.num.max(0.0001, below(a, rig, .Scale, 0, t, 1.0) ?? 1.0)
+        if !s.moved[ROOT_X] || s.outs[2].kept(t, s.since(ROOT_X)) || s.outs[2].own.is_some() {
+            if below(a, rig, .FlipX, 0, t, 0.0) is .Some(v) && !s.moved[ROOT_X] { s.face = if v >= 0.5 { -1.0 } else { 1.0 } }
+        }
+        s.refresh(a, rig, if s.runs.is_empty() { t } else { t - 1.0 })
+        // Keys at this very tick put the actor where the action begins.
+        s.place(a, rig, t)
+        let next: u64 = i + 1
+        let follow = if next < list.len() { Option.Some(list[next].clone()) } else { Option<bm.spec.Action>.None }
+        let before = n.errors
+        ends = s.begin(list[i], follow, t, mut n, "$at/$i")
+        if n.errors > before { return out }
+    }
+    let stop: f64 = 0.0
+    for r in s.runs { stop = bm.num.max(stop, r.end) }
+    while t <= stop && t <= last {
+        s.tick(a, rig, t)
+        t += 1.0
+    }
+    for i in 0..s.outs.len() {
+        s.outs[i].rest(t)
+        if s.outs[i].keys.is_empty() { continue }
+        out.channels.push(bm.model.Channel { prop: s.outs[i].prop, target: s.outs[i].target.to_u32(), keys: s.outs[i].keys.clone() })
+    }
+    out
+}
+
+/// Takes the root and feet along when an own key at `t` puts the actor somewhere new.
+priv fn Stage.place(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
+    for i in 0..2u64 {
+        let .Some(c) = s.outs[i].own else { continue }
+        let set = false
+        for k in c.keys { set = set || k.t == t }
+        if !set { continue }
+        let v = bm.channel.sample(c, t) ?? 0.0
+        let d = v - (if i == 0 { s.now.x } else { s.now.y })
+        if i == 0 {
+            s.now.x += d
+            s.past.x = s.now.x
+            s.now.front.x += d
+            s.now.back.x += d
+            s.past.front.x += d
+            s.past.back.x += d
+        } else {
+            s.now.y += d
+            s.past.y = s.now.y
+            s.now.front.y += d
+            s.now.back.y += d
+            s.past.front.y += d
+            s.past.back.y += d
+        }
+    }
+}

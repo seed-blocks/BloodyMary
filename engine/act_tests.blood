@@ -1,0 +1,249 @@
+namespace bm.act_tests
+
+fn limb(id: str, parent: str, length: f64, angle: f64) -> bm.spec.Bone {
+    bm.spec.Bone { id: id.clone(), parent: if parent.is_empty() { .None } else { .Some(parent.clone()) }, length, angle }
+}
+
+/// Three figures: the starter, a long-legged one with other names and few parts, and a squat one.
+fn figure(kind: u64) -> bm.spec.Rig {
+    let r = bm.preset.humanoid_rig()
+    if kind == 0 { return r }
+    if kind == 2 {
+        for b in mut r.bones {
+            if b.id.starts_with("thigh") { b.length = 30.0 }
+            if b.id.starts_with("shin") { b.length = 26.0 }
+            if b.id.starts_with("upper_arm") || b.id.starts_with("forearm") { b.length = 60.0 }
+            if b.id == "hip" { b.y = -64.0 }
+        }
+        return r
+    }
+    // No neck, hands, feet or slots of its own, and its origin is at the hips.
+    bm.spec.Rig {
+        id: "humanoid",
+        bones: [
+            limb("pelvis", "", 0.0, 0.0), limb("back", "pelvis", 50.0, -90.0), limb("ribs", "back", 40.0, 0.0), limb("skull", "ribs", 40.0, 0.0),
+            limb("arm1", "ribs", 60.0, 180.0), limb("arm1b", "arm1", 55.0, 0.0), limb("arm2", "ribs", 60.0, 180.0), limb("arm2b", "arm2", 55.0, 0.0),
+            limb("leg1", "pelvis", 110.0, 90.0), limb("leg1b", "leg1", 100.0, 0.0), limb("leg2", "pelvis", 110.0, 90.0), limb("leg2b", "leg2", 100.0, 0.0),
+        ],
+        slots: [bm.spec.Slot { id: "s", bone: "back", attachment: .Some("a") }],
+        skins: [bm.spec.Skin { id: "default", parts: [bm.spec.Part { slot: "s", name: "a", shape: bm.spec.Attachment.Capsule { width: 9.0, color: "#336699", cap: .Round } }] }],
+        ik: [
+            bm.spec.Ik { id: "h1", tip: "arm1b", bend: 1 }, bm.spec.Ik { id: "h2", tip: "arm2b", bend: 1 },
+            bm.spec.Ik { id: "f1", tip: "leg1b", bend: -1 }, bm.spec.Ik { id: "f2", tip: "leg2b", bend: -1 },
+        ],
+        roles: .Some(bm.spec.Roles { hip: "pelvis", spine: "back", chest: "ribs", head: "skull", hand_f: "h1", hand_b: "h2", foot_f: "f1", foot_b: "f2" }),
+    }
+}
+
+fn stage(move rig: bm.spec.Rig, actions: str, keys: str, duration: i64, fps: i64) -> bm.spec.Scene fails { std.json.Bad } {
+    let text = "{\"canvas\":{\"width\":640,\"height\":360,\"fps\":$fps},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[$keys],\"actions\":[$actions]}]}"
+    let s = bm.spec.parse(text)?
+    s.rigs.push(rig)
+    s
+}
+
+fn errors(c: bm.check.Compiled) -> str { std.text.join(["${n.code.text()} ${n.path} ${n.message} ${n.hint}" for n in c.notes if n.level is .Error], "\n") }
+
+fn play(kind: u64, actions: str, keys: str, duration: i64, fps: i64) -> Option<bm.eval.Prepared> fails { std.json.Bad } {
+    let c = bm.check.compile(stage(figure(kind), actions, keys, duration, fps)?, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { return .None }
+    .Some(bm.eval.prepare(m.clone()))
+}
+
+fn shown(p: bm.eval.Prepared, t: f64) -> bm.eval.Actor {
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut all)
+    all[0].clone()
+}
+
+fn bone(p: bm.eval.Prepared, id: str) -> u64 { p.model.rigs[0].bone_names.find_index { n => n == id } ?? 0 }
+
+fn tip(a: bm.eval.Actor, b: u64) -> bm.num.Vec2 {
+    let q = a.world.apply(a.bones[b].tip.x, a.bones[b].tip.y)
+    bm.num.vec2(q.x, q.y)
+}
+
+const START: str = "{\"t\":0,\"x\":100,\"y\":300}"
+
+fn fail_with(e: std.json.Bad) -> Option<bm.eval.Prepared> {
+    let _ = dbg("$e")
+    .None
+}
+
+/// The shins and the feet of a figure, near side first, and its measures below the ankle.
+struct Legs { shin: [u64; 2], thigh: [u64; 2], foot: [i64; 2], sole: f64, toe: f64, heel: f64, long: f64 }
+
+fn legs(p: bm.eval.Prepared, kind: u64) -> Legs {
+    if kind == 1 {
+        return Legs { shin: [bone(p, "leg1b"), bone(p, "leg2b")], thigh: [bone(p, "leg1"), bone(p, "leg2")], foot: [-1, -1], sole: 16.8, toe: 0.0, heel: 0.0, long: 210.0 }
+    }
+    Legs {
+        shin: [bone(p, "shin_l"), bone(p, "shin_r")], thigh: [bone(p, "thigh_l"), bone(p, "thigh_r")],
+        foot: [bone(p, "foot_l").to_i64(), bone(p, "foot_r").to_i64()], sole: 10.0, toe: 16.5, heel: 7.7, long: if kind == 0 { 122.0 } else { 56.0 },
+    }
+}
+
+/// The heel and the ball of a foot on the canvas.
+fn sole(a: bm.eval.Actor, l: Legs, side: u64) -> [bm.num.Vec2; 2] {
+    let at = tip(a, l.shin[side])
+    if l.foot[side] < 0 { return [bm.num.vec2(at.x, at.y + l.sole * a.scale), bm.num.vec2(at.x, at.y + l.sole * a.scale)] }
+    let f = a.bones[l.foot[side].to_u64()].m
+    let out: [bm.num.Vec2; 2] = [at, at]
+    for (i, x) in [(0u64, -l.heel), (1, l.toe)] {
+        let q = f.apply(x, l.sole, 0.0)
+        out[i] = bm.num.vec2(at.x + a.world.a * q.x, at.y + a.world.d * q.y)
+    }
+    out
+}
+
+@derive(Copy)
+struct Trip { slide: f64, apart: u64, ends: f64, sunk: f64 }
+
+/// Follows both feet over a trip: the farthest that a point of a sole moves while it stays on the
+/// ground, and the ticks with both feet off it.
+fn follow(p: bm.eval.Prepared, kind: u64, ticks: u64, floor: f64) -> Trip {
+    let l = legs(p, kind)
+    let out = Trip { slide: 0.0, apart: 0, ends: 0.0, sunk: 0.0 }
+    let since: Vec<Option<(u64, f64)>> = Vec.filled(4, .None)
+    let last: Vec<f64> = Vec.filled(4, 0.0)
+    for t in 0..=ticks {
+        let a = shown(p, t.to_f64())
+        let high = 1.0e9
+        for side in 0..2u64 {
+            let s = sole(a, l, side)
+            for k in 0..2u64 {
+                let i = side * 2 + k
+                let up = floor - s[k].y
+                high = bm.num.min(high, up)
+                out.sunk = bm.num.max(out.sunk, -up)
+                if up > 0.02 * l.long * a.scale * 0.1 + 0.05 { since[i] = .None; continue }
+                // The first and last tick of a stand are still on their way down or up.
+                match since[i] {
+                    .None => { since[i] = .Some((t, 0.0)) }
+                    .Some(q) => {
+                        if t == q.0 + 1 { since[i] = .Some((q.0, s[k].x)) } else {
+                            out.slide = bm.num.max(out.slide, bm.num.abs(last[i] - q.1))
+                            last[i] = s[k].x
+                        }
+                    }
+                }
+                last[i] = s[k].x
+            }
+        }
+        if high > 1.0 { out.apart += 1 }
+        out.ends = a.world.e
+    }
+    out
+}
+
+@timeout(ms: 280000)
+test "sampled: a foot on the ground stays where it is, in every style, at every speed, on three figures" {
+    verify.property(seed: 41, trials: 400) { mut t =>
+        let kind = t.pick(3)
+        let style = ["walk", "run", "sneak", "march", "sprint"][t.pick(5)]
+        let speed = 0.4 + t.pick(13).to_f64() / 10.0
+        let scale = [0.5f64, 1.0, 1.7][t.pick(3)]
+        let to = 100.0 + (if t.pick(2) == 0 { -1.0 } else { 1.0 }) * ((30.0 + t.pick(900).to_f64()) * (if kind == 2 { 0.4 } else { 1.0 }) * scale)
+        let face = ["", ",\"face\":\"left\"", ",\"face\":\"right\""][t.pick(3)]
+        let fps = [12i64, 24, 30, 60][t.pick(4)]
+        let text = "{\"type\":\"move\",\"to\":$to,\"style\":\"$style\",\"speed\":$speed$face}"
+        let keys = "{\"t\":0,\"x\":100,\"y\":300,\"scale\":$scale}"
+        let .Some(p) = (play(kind, text, keys, 4000, fps) catch { e => fail_with(e) }) else { return false }
+        let ground = 300.0 + if kind == 1 { 226.8 * scale } else { 0.0 }
+        let end = p.model.actors[0].channels.fold(0.0) { m, c => bm.num.max(m, 0.0 + c.keys[c.keys.len() - 1].t) }
+        let r = follow(p, kind, end.to_u64() + 3, ground)
+        if r.slide >= 0.5 || r.sunk > 0.6 { let _ = dbg("$kind $text $scale $fps slide ${r.slide} sunk ${r.sunk}") }
+        r.slide < 0.5 && r.sunk < 0.6 && bm.num.abs(r.ends - to) < 0.001
+    }
+}
+
+test "a walk straightens the knee it stands on and never leaves the ground, a run does" {
+    for kind in 0..3u64 {
+        let floor = 300.0 + if kind == 1 { 226.8 } else { 0.0 }
+        let .Some(p) = play(kind, "{\"type\":\"move\",\"to\":1500}", START, 400, 24)? else { assert false; return }
+        assert follow(p, kind, 60, floor).apart == 0
+        let l = legs(p, kind)
+        let least = 180.0
+        for t in 20..60u64 {
+            let a = shown(p, t.to_f64())
+            for side in 0..2u64 {
+                // The standing foot is the one that is flat on the ground.
+                let s = sole(a, l, side)
+                if floor - s[0].y > 0.1 || floor - s[1].y > 0.1 { continue }
+                let bend = bm.num.abs(bm.num.wrap_pi(a.bones[l.shin[side]].m.heading() - a.bones[l.thigh[side]].m.heading()))
+                least = bm.num.min(least, bm.num.deg(bend))
+            }
+        }
+        assert least < 15.0
+        let .Some(q) = play(kind, "{\"type\":\"move\",\"to\":3000,\"style\":\"run\"}", START, 400, 24)? else { assert false; return }
+        assert follow(q, kind, 60, floor).apart >= 10
+    }
+}
+
+fn found(text: str, rig: bm.spec.Rig) -> str fails { std.json.Bad } { errors(bm.check.compile(stage(rig.clone(), text, START, 60, 24)?, bm.check.Assets.none())) }
+
+const MOVE: str = "{\"type\":\"move\",\"to\":400}"
+
+test "an action needs roles, and roles need names that exist" {
+    let bare = figure(0)
+    bare.roles = .None
+    let none = found(MOVE, bare)?
+    assert none.starts_with("unknown_ref /actors/0/actions ") && none.contains("\"hand_f\"")
+    let typo = figure(0)
+    if typo.roles is .Some(r) {
+        let fixed = r.clone()
+        fixed.foot_b = "foot_x"
+        typo.roles = .Some(fixed)
+    }
+    let wrong = found(MOVE, typo)?
+    assert wrong.starts_with("unknown_ref /rigs/0/roles/foot_b ") && wrong.contains("did you mean \"foot_")
+    assert found("{\"type\":\"move\",\"to\":400,\"speed\":0}", figure(0))?.starts_with("out_of_range /actors/0/actions/0/speed ")
+    assert found("{\"type\":\"move\",\"start\":30,\"to\":400},{\"type\":\"move\",\"start\":9,\"to\":1}", figure(0))?.starts_with("key_order /actors/0/actions/1/start ")
+    assert found("{\"type\":\"move\",\"to\":900000,\"speed\":0.1}", figure(0))?.starts_with("out_of_range /actors/0/actions/0 ")
+}
+
+test "own keys win, place the actor, and give way to a later action" {
+    let keys = "{\"t\":0,\"x\":100,\"y\":300,\"bones\":{\"upper_arm_l\":{\"angle\":90}}},{\"t\":60,\"bones\":{\"spine\":{\"angle\":-70}}}"
+    let .Some(p) = play(0, "$MOVE,{\"type\":\"move\",\"start\":100,\"to\":100}", keys, 200, 24)? else { assert false; return }
+    let (up, chest, spine) = (bone(p, "upper_arm_l"), bone(p, "chest"), bone(p, "spine"))
+    for t in [5.0f64, 30.0, 60.0] {
+        let a = shown(p, t)
+        assert bm.num.abs(bm.num.wrap_pi(a.bones[up].m.heading() - a.bones[chest].m.heading()) - bm.num.PI / 2.0) < 0.000001
+    }
+    assert bm.num.abs(bm.num.deg(shown(p, 60.0).bones[spine].m.heading()) + 70.0) < 0.000001
+    assert shown(p, 99.0).world.e == 400.0
+    // The second trip starts after the last key, so its arms swing.
+    let (a, b) = (shown(p, 115.0), shown(p, 121.0))
+    assert bm.num.abs(a.bones[up].m.heading() - b.bones[up].m.heading()) > 0.1
+}
+
+test "a trip to the left turns the figure round, and one that faces right walks backwards" {
+    let .Some(p) = play(0, "{\"type\":\"move\",\"to\":-300}", START, 200, 24)? else { assert false; return }
+    assert shown(p, 30.0).world.a < 0.0 && shown(p, 199.0).world.e == -300.0
+    let .Some(q) = play(0, "{\"type\":\"move\",\"to\":-300,\"face\":\"right\"}", START, 200, 24)? else { assert false; return }
+    assert shown(q, 30.0).world.a > 0.0 && shown(q, 199.0).world.e == -300.0
+}
+
+test "a freeze stops the actor and makes the rest of its scene late" {
+    let two = "$MOVE,{\"type\":\"move\",\"start\":90,\"to\":600}"
+    let .Some(p) = play(0, two, START, 300, 24)? else { assert false; return }
+    let .Some(q) = play(0, "$MOVE,{\"type\":\"freeze\",\"start\":20,\"duration\":7},{\"type\":\"move\",\"start\":90,\"to\":600}", START, 300, 24)? else { assert false; return }
+    let hand = bone(p, "hand_l")
+    for t in 0..160u64 {
+        let late = if t <= 20 { t } else if t < 27 { 20 } else { t - 7 }
+        assert tip(shown(q, t.to_f64()), hand) == tip(shown(p, late.to_f64()), hand)
+    }
+}
+
+test "a walk that turns into a run keeps its pace, and named ground carries the feet" {
+    let .Some(p) = play(0, "$MOVE,{\"type\":\"move\",\"to\":1500,\"style\":\"run\"}", START, 300, 24)? else { assert false; return }
+    let slow = 100.0
+    for t in 20..70u64 { slow = bm.num.min(slow, shown(p, t.to_f64() + 1.0).world.e - shown(p, t.to_f64()).world.e) }
+    assert slow > 6.0
+    let hill = "{\"type\":\"move\",\"to\":700,\"path\":[{\"x\":100,\"y\":300},{\"x\":400,\"y\":240},{\"x\":700,\"y\":260}]}"
+    let .Some(q) = play(0, hill, START, 300, 24)? else { assert false; return }
+    let l = legs(q, 0)
+    let end = shown(q, 299.0)
+    assert end.world.f == 260.0 && bm.num.abs(sole(end, l, 0)[0].y - 260.0) < 0.6
+}
