@@ -124,9 +124,10 @@ priv fn limits(crests: Vec<f32>, drive: f64, ceiling: f64) -> Vec<f32> {
     }
     // Slow to come back, and then the mean of the last `ahead` gains, none of which is over what this sample needs.
     let back = 1.0 - std.f64.exp(-1.0 / (0.12 * bm.synth.SR))
-    let g: f64 = 1.0
-    let ring: Vec<f64> = Vec.filled(ahead, 1.0)
-    let sum = ahead.to_f64()
+    // Before the first sample it has been where that one needs it, so a peak at the very start is held too.
+    let g = if n > 0 { out[0].to_f64() } else { 1.0 }
+    let ring: Vec<f64> = Vec.filled(ahead, g)
+    let sum = g * ahead.to_f64()
     for i in 0..n {
         g = bm.num.min(out[i].to_f64(), g + (1.0 - g) * back)
         let k = i % ahead
@@ -172,6 +173,15 @@ pub fn master(mut s: bm.wav.Stereo, target: f64, volume: f64, ceiling: f64, most
         let g = drive * gains[i].to_f64()
         s.l[i] = (soft * bm.num.clamp(s.l[i].to_f64() * g, -ceiling, ceiling)).to_f32()
         s.r[i] = (soft * bm.num.clamp(s.r[i].to_f64() * g, -ceiling, ceiling)).to_f32()
+    }
+    // Where the gain moves, the wave between two samples can still come out a hair higher than was worked out.
+    let top = true_peak(s)
+    if top > soft * ceiling {
+        let g = soft * ceiling / top
+        for i in 0..n {
+            s.l[i] = (s.l[i].to_f64() * g).to_f32()
+            s.r[i] = (s.r[i].to_f64() * g).to_f32()
+        }
     }
     lufs(s, 0, n) ?? -200.0
 }

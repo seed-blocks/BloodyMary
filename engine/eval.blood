@@ -27,8 +27,8 @@ pub struct Prepared {
     holds: Vec<Vec<Option<Hold>>>
     /// The centre at each tick of each shot that tracks an actor. Empty for the others.
     framed: Vec<Vec<bm.num.Vec2>>
-    /// How the gaze has turned the head of each actor at each tick. Empty for one that never gazes.
-    turns: Vec<Vec<bm.face.Turn>>
+    /// How the gaze has turned the head of each actor. Empty for one that never gazes.
+    turns: Vec<bm.face.Turns>
     /// The actors that each actor holds under its slots.
     tucked: Vec<Vec<u32>>
 }
@@ -187,36 +187,46 @@ pub fn part_box(a: bm.model.Attachment) -> bm.camera.Box {
 
 /// The way that the head of an actor turns with its gaze through the scene. A neck has a speed, so that
 /// depends on the ticks before.
-priv fn gaze_turns(p: Prepared, i: u64) -> Vec<bm.face.Turn> {
+priv fn gaze_turns(p: Prepared, i: u64) -> bm.face.Turns {
+    let .Some(way) = bm.gaze.way(p.model, i) else { return bm.face.Turns { from: 0, list: [] } }
     let a = p.model.actors[i]
     let rig = p.model.rigs[a.rig.to_u64()]
-    if rig.face.is_none() || rig.roles.is_none() || !bm.face.gazes(a, rig) { return [] }
-    let line: Vec<u64> = [i]
-    while p.model.actors[line[line.len() - 1]].attach is .Some(j) { line.push(j.actor.to_u64()) }
-    line.reverse()
     let done: Vec<Actor> = [blank() for _ in p.model.actors]
     let scratch = bm.pose.Scratch.new()
     let bare = Walk { bare: true, ..Walk.none() }
-    let (want, held, fresh): (Vec<bm.face.Turn>, Vec<bool>, Vec<bool>) = ([], [], [])
-    let (own, seen) = (-1.0f64, true)
-    for n in 0..p.model.duration.to_u64() + 1 {
+    // Without a gaze the head wants to be straight.
+    let want: Vec<bm.face.Turn> = Vec.filled(way.on.len() - way.first, bm.face.Turn {})
+    let last = way.first
+    for n in way.at {
         let now = n.to_f64()
-        for k in line {
+        for k in way.line {
             if k == i { continue }
             let q = evaluate(p, k, now, done, mut scratch, mut bare)
             done[k] = move q
         }
         let look = Walk { aim: true, ..Walk.none() }
         let _ = evaluate(p, i, now, done, mut scratch, mut look)
-        want.push(look.turn)
-        let t = a.time(now)
+        want[n - way.first] = look.turn
+        // Only the breath moves it in between.
+        if way.on[last] {
+            let was = want[last - way.first]
+            for t in last + 1..n { if way.on[t] { want[t - way.first] = was.toward(look.turn, (t - last).to_f64() / (n - last).to_f64()) } }
+        }
+        last = n
+    }
+    let (held, fresh): (Vec<bool>, Vec<bool>) = ([], [])
+    let (own, seen) = (-1.0f64, true)
+    for n in (if way.first > 0 { way.first - 1 } else { 0 })..way.on.len() {
+        let t = a.time(n.to_f64())
         let shows = (bm.act.below(a, rig, .Visible, 0, t, 1.0) ?? 1.0) >= 0.5
-        held.push(t == own)
-        fresh.push(shows && !seen)
+        if n >= way.first {
+            held.push(t == own)
+            fresh.push(shows && !seen)
+        }
         own = t
         seen = shows
     }
-    bm.face.swivels(want, held, fresh, p.model.fps.to_f64())
+    bm.face.Turns { from: way.first, list: bm.face.swivels(want, held, fresh, way.first == 0, p.model.fps.to_f64()) }
 }
 
 pub fn prepare(move m: bm.model.Model) -> Prepared {
@@ -240,7 +250,7 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         if m.actors[i].attach is .Some(j) && j.under >= 0 { tucked[j.actor.to_u64()].push(i.to_u32()) }
     }
     let p = Prepared { model: m, rigs, paths, follows: [], tracks: [], holds: [], framed: [], turns: [], tucked }
-    let turns: Vec<Vec<bm.face.Turn>> = [gaze_turns(p, i) for i in 0..p.model.actors.len()]
+    let turns: Vec<bm.face.Turns> = [gaze_turns(p, i) for i in 0..p.model.actors.len()]
     p.turns = turns
     walk(mut p)
     // Each follow sees the keyed camera and the actors, never the other follows.

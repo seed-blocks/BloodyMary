@@ -430,7 +430,7 @@ A stated `start` always holds: whatever still runs then, even a flight or a leap
 ```
 
 - **`face`** mixes `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk` and `focus`, each 0 to 1, and `closed` shuts the eyes. The parts move and the mouth changes its curve; the eyes start, then the brows, then the mouth. One that is not stated keeps its value, so write `"joy": 0` to end it.
-- **`gaze`** is `{"actor"}`, `{"x", "y"}` or `{"camera": true}`. The eyes leap first, then the head turns, then the chest. `"head": 0` moves the eyes alone, and `{}` ends it. The head can look back over its shoulder.
+- **`gaze`** is `{"actor"}`, `{"x", "y"}` or `{"camera": true}`. The eyes leap first, then the head turns, then the chest. `"head": 0` moves the eyes alone, and `{}` ends it, which also saves work in a long scene. The head can look back over its shoulder.
 - A face blinks, darts its eyes and breathes by itself. `"alive": false` stops that, and no `freeze` holds a blink.
 - **`mood`** is `proud`, `tired`, `sad`, `happy`, `angry`, `scared`, `sneaky` or `drunk`. It changes posture and face from its key on, over time when a later key has another amount, and the pace and swing of every `move` that starts under it.
 - **`hands`** sets the front (`f`) and back (`b`) hand to `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace` or `claw`; the starter also has `three` and `four`.

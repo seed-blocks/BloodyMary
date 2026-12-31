@@ -232,3 +232,36 @@ test "a head turns no faster than a neck can when what it looks at leaps, and st
         assert shown(p, 0, 30.0).bones[f].m.x.z * shown(p, 0, 80.0).bones[f].m.x.z < 0.0
     }
 }
+
+test "what a gaze takes to prepare is counted before a scene is accepted" {
+    let s = bm.spec.parse("{\"canvas\":{\"width\":800,\"height\":600},\"duration\":1000000,\"layers\":[{\"id\":\"l\"}],\"actors\":[]}")?
+    // The springs of hair have a budget of their own.
+    let rig = bm.preset.humanoid_rig()
+    rig.springs = []
+    s.rigs.push(rig)
+    for i in 0..100u64 { s.actors.push(std.json.decode<bm.spec.Actor>("{\"id\":\"a$i\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":400,\"y\":560,\"gaze\":{\"x\":700,\"y\":300}}]}")?) }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert c.model.is_none() && c.notes.any({ n => n.code is .OutOfRange && n.path == "/duration" && n.message.contains("gaze") })
+}
+
+test "a gaze that is only sampled while the figure stands still turns the head the same" {
+    // The gaze begins, goes over to somebody else, ends, and comes back from a frozen clock.
+    let keys = "{\"t\":0,\"x\":400,\"y\":560},{\"t\":30,\"gaze\":{\"x\":60,\"y\":300}},{\"t\":120,\"gaze\":{\"actor\":\"b\"}},{\"t\":200,\"gaze\":{}},{\"t\":300,\"gaze\":{\"x\":700,\"y\":200}}"
+    let other = ",{\"id\":\"b\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":700,\"y\":560},{\"t\":140,\"x\":700},{\"t\":150,\"x\":600}]}"
+    let still = play(keys, other, 400)?
+    // A finger's breadth at the end of an arm makes every tick count.
+    let moving = play("$keys,{\"t\":398}".replace("{\"t\":0,", "{\"t\":0,\"bones\":{\"hand_l\":{\"angle\":0}},").replace("{\"t\":398}", "{\"t\":398,\"bones\":{\"hand_l\":{\"angle\":0.001}}}"), other, 400)?
+    let (few, all) = (bm.gaze.way(still.model, 0), bm.gaze.way(moving.model, 0))
+    let .Some(few) = few else { assert false; return }
+    let .Some(all) = all else { assert false; return }
+    assert few.first == 30 && few.at.len() * 2 < all.at.len() + 20
+    assert !few.on[250] && few.on[210]
+    let h = still.model.rigs[0].bone_names.find_index({ n => n == "head" }) ?? 0
+    for t in 0..401u64 {
+        let (a, b): (Vec<bm.eval.Actor>, Vec<bm.eval.Actor>) = ([], [])
+        bm.eval.actors(still, t.to_f64(), mut a)
+        bm.eval.actors(moving, t.to_f64(), mut b)
+        let (p, q) = (a[0].bones[h], b[0].bones[h])
+        assert bm.num.abs(p.tip.x - q.tip.x) < 0.1 && bm.num.abs(p.tip.y - q.tip.y) < 0.1 && bm.num.abs(p.m.x.z - q.m.x.z) < 0.003
+    }
+}

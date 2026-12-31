@@ -348,6 +348,20 @@ priv fn turned(l: Look, eye: bm.num.Vec2, back: svg.Transform, yaw: f64) -> (f64
 @derive(Copy)
 pub struct Turn { yaw: f64 = 0.0, nod: f64 = 0.0, bow: f64 = 0.0 }
 
+pub fn Turn.toward(a: Turn, b: Turn, w: f64) -> Turn {
+    Turn { yaw: bm.num.lerp(a.yaw, b.yaw, w), nod: bm.num.lerp(a.nod, b.nod, w), bow: bm.num.lerp(a.bow, b.bow, w) }
+}
+
+/// A turn as it is kept for every tick.
+@derive(Copy)
+pub struct Kept { yaw: f32, nod: f32, bow: f32 }
+
+/// The turns at the ticks from `from` on. The head is straight before them.
+pub struct Turns { from: u64, list: Vec<Kept> }
+
+/// Ticks at 24 a second until head and chest have followed a gaze.
+pub const TURNING: f64 = 20.0
+
 /// The turn of a head that is where its gaze wants it, however fast that takes it there. The eyes left first.
 pub fn aim(
     p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, t: f64, now: f64, world: svg.Transform, frames: Vec<bm.pose.Frame>,
@@ -361,7 +375,10 @@ pub fn aim(
     let eye = centre(rig, f, frames, world)
     let own = bones[f.bone.to_u64()].yaw
     let (yaw, nod, bow) = (0.0f64, 0.0f64, 0.0f64)
-    for from in turns {
+    // Whatever came before a look that has been followed all the way counts no more.
+    let first = turns.len() - 1
+    while first > 0 && turns[first] > 0.0 && (t - turns[first]) / k < TURNING { first -= 1 }
+    for from in turns[first..turns.len()] {
         let l = goal(p, a, rig, from, now)
         let (y, n) = turned(l, eye, back, own)
         // Someone who looks from the first tick on has looked there all along.
@@ -379,6 +396,13 @@ pub fn aim(
 const YAW: (f64, f64) = (18.0, 8.0)
 const NOD: (f64, f64) = (9.0, 4.5)
 
+priv fn Turn.kept(a: Turn) -> Kept { Kept { yaw: a.yaw.to_f32(), nod: a.nod.to_f32(), bow: a.bow.to_f32() } }
+
+priv fn Turns.at(a: Turns, tick: u64) -> Turn {
+    let k = a.list[tick - a.from]
+    Turn { yaw: k.yaw.to_f64(), nod: k.nod.to_f64(), bow: k.bow.to_f64() }
+}
+
 /// One tick toward `want` from `at`, which went `v` in the last one. It brakes in time to stop there.
 priv fn swivel(at: f64, v: f64, want: f64, most: (f64, f64), k: f64) -> f64 {
     let (fast, change) = (bm.num.rad(most.0) / k, bm.num.rad(most.1) / (k * k))
@@ -388,33 +412,32 @@ priv fn swivel(at: f64, v: f64, want: f64, most: (f64, f64), k: f64) -> f64 {
 }
 
 /// The turns that a neck makes of the ones that a gaze wants, tick by tick. `held` ticks are frozen, and at
-/// `fresh` ones the actor comes into sight and has looked there all along.
-pub fn swivels(want: Vec<Turn>, held: Vec<bool>, fresh: Vec<bool>, fps: f64) -> Vec<Turn> {
+/// `fresh` ones the actor comes into sight and has looked there all along. Unless the first tick is the one that the
+/// scene `begins` with, the head was straight before it.
+pub fn swivels(want: Vec<Turn>, held: Vec<bool>, fresh: Vec<bool>, begins: bool, fps: f64) -> Vec<Kept> {
     let k = fps / 24.0
-    let out: Vec<Turn> = []
-    let v = Turn {}
+    let out: Vec<Kept> = Vec.with_capacity(want.len())
+    let (at, v) = (Turn {}, Turn {})
     for i in 0..want.len() {
-        if i == 0 || fresh[i] { out.push(want[i]); v = Turn {}; continue }
-        let at = out[i - 1]
-        if held[i] { out.push(at); continue }
+        if (i == 0 && begins) || fresh[i] { at = want[i]; v = Turn {}; out.push(at.kept()); continue }
+        if held[i] { out.push(at.kept()); continue }
         v = Turn {
             yaw: swivel(at.yaw, v.yaw, want[i].yaw, YAW, k), nod: swivel(at.nod, v.nod, want[i].nod, NOD, k), bow: swivel(at.bow, v.bow, want[i].bow, NOD, k),
         }
-        out.push(Turn { yaw: at.yaw + v.yaw, nod: at.nod + v.nod, bow: at.bow + v.bow })
+        at = Turn { yaw: at.yaw + v.yaw, nod: at.nod + v.nod, bow: at.bow + v.bow }
+        out.push(at.kept())
     }
     out
 }
 
 /// Turns chest, neck and head by what the neck has made of the gaze at a tick of the scene.
-pub fn follow(turns: Vec<Turn>, rig: bm.model.Rig, now: f64, mut bones: Vec<bm.pose.Bone>) {
+pub fn follow(turns: Turns, rig: bm.model.Rig, now: f64, mut bones: Vec<bm.pose.Bone>) {
     let .Some(f) = rig.face else { return }
     let .Some(r) = rig.roles else { return }
-    if turns.is_empty() { return }
-    let last = (turns.len() - 1).to_f64()
-    let at = bm.num.clamp(now, 0.0, last)
-    let (a, b) = (turns[at.floor().to_u64()], turns[at.ceil().to_u64()])
-    let w = at - at.floor()
-    let (yaw, nod, bow) = (bm.num.lerp(a.yaw, b.yaw, w), bm.num.lerp(a.nod, b.nod, w), bm.num.lerp(a.bow, b.bow, w))
+    if turns.list.is_empty() || now <= turns.from.to_f64() - 1.0 { return }
+    let at = bm.num.min(now, (turns.from + turns.list.len() - 1).to_f64())
+    let a = if at < turns.from.to_f64() { Turn {} } else { turns.at(at.floor().to_u64()) }
+    let Turn { yaw, nod, bow } = a.toward(turns.at(at.ceil().to_u64()), at - at.floor())
     bones[f.bone.to_u64()].yaw += yaw
     let share: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
     if r.neck >= 0 { bones[r.neck.to_u64()].angle += share * nod }
