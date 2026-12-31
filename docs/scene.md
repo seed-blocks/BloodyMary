@@ -37,7 +37,7 @@ The tools are `schema`, `new`, `patch`, `check`, `critique`, `pose`, `sheet`, `r
 
 ## The short way: look, cast, place, shots
 
-One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them, and what you write yourself wins.
+One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
 
 ```json
 {
@@ -64,7 +64,7 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 - **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys and actions count from its own beginning; the names of moments and lines still mean what they say.
 - **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower` or `lantern` in the front hand.
 - **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
-- **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
+- **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
 - **`place`**: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio` or `temple`, or `{"name", "time", "seed", "color", "ground"}`. `time` is `day`, `sunset`, `night` or `dawn`. It brings its light. Actors without a `layer` stand in it, on the layer `stage`.
 - **`shots`** are `{"type", "on", "start", "duration", "zoom", "strength"}`. `start` can be a moment such as `"finish.contact"`.
 
