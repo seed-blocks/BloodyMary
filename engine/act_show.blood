@@ -1256,6 +1256,28 @@ priv fn unknown_pose(mut n: bm.check.Notes, name: str, at: str) {
     n.err(.UnknownRef, "$at/name", "the library has no pose \"$name\"", "it has ${std.text.join([s.clone() for s in STANCES], ", ")}")
 }
 
+/// Whether the actor's own keys have said something of a property since a gesture began. They have the last word then.
+priv fn stated(a: bm.model.Actor, prop: bm.model.Prop, target: u32, from: f64, t: f64) -> bool {
+    for c in a.channels {
+        if c.prop != prop || c.target != target { continue }
+        let n = bm.channel.upto(c.keys, t)
+        return n > 0 && c.keys[n - 1].t >= from
+    }
+    false
+}
+
+/// How a property that is given back at `t` goes on to the actor's next own key.
+priv fn onward(a: bm.model.Actor, prop: bm.model.Prop, target: u32, t: f64) -> bm.spec.Ease {
+    for c in a.channels {
+        if c.prop != prop || c.target != target { continue }
+        let n = bm.channel.upto(c.keys, t)
+        if n == 0 || n == c.keys.len() { return .Hold }
+        // Half of a curve is no curve of its kind, so the rest of the way is even.
+        return if c.keys[n - 1].ease is .Hold { .Hold } else { .Linear }
+    }
+    .Hold
+}
+
 /// Writes what the shows set besides angles.
 priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.model.Rig, mut out: Vec<bm.model.Channel>) {
     let keys: Vec<(bm.model.Prop, u32, bm.model.ChannelKey)> = []
@@ -1272,6 +1294,7 @@ priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.mod
                 if bm.eval.lookup(rig, a.skins, slot.to_u32(), name.to_u32()) < 0 { continue }
                 v = name.to_f64()
             }
+            if f.part != LIPS && stated(a, .SlotName, slot.to_u32(), p.start, t) { continue }
             keys.push((if f.part == LIPS { .Babble } else { .SlotName }, slot.to_u32(), key_at(t, v, .Hold)))
         }
         let first: [bool; 9] = [true; 9]
@@ -1286,10 +1309,11 @@ priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.mod
                         // It grows from what was felt before, and goes back there after the end.
                         first[i.to_u64()] = false
                         let from = bm.num.max(p.start, t - 7.0 * p.pace)
-                        if from < t { keys.push((.Feeling, i, key_at(from, below(a, rig, .Feeling, i, from, 0.0) ?? 0.0, .InOut))) }
+                        if from < t && !stated(a, .Feeling, i, p.start, from) { keys.push((.Feeling, i, key_at(from, below(a, rig, .Feeling, i, from, 0.0) ?? 0.0, .InOut))) }
                         let end = bm.num.max(t + 1.0, p.end)
-                        keys.push((.Feeling, i, key_at(end, below(a, rig, .Feeling, i, end, 0.0) ?? 0.0, .Hold)))
+                        if !stated(a, .Feeling, i, p.start, end) { keys.push((.Feeling, i, key_at(end, below(a, rig, .Feeling, i, end, 0.0) ?? 0.0, onward(a, .Feeling, i, end)))) }
                     }
+                    if stated(a, .Feeling, i, p.start, t) { continue }
                     keys.push((.Feeling, i, key_at(t, bm.num.max(v, own * (if v > 0.0 { 1.0 } else { 0.0 })), .InOut)))
                 }
                 .Yaw { v } => {
@@ -1297,27 +1321,29 @@ priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.mod
                     let rest: f64 = rig.bones[f.bone.to_u64()].yaw
                     if !yaws {
                         yaws = true
-                        keys.push((.BoneYaw, f.bone, key_at(p.start, below(a, rig, .BoneYaw, f.bone, p.start, rest) ?? rest, .InOut)))
+                        if !stated(a, .BoneYaw, f.bone, p.start, p.start) { keys.push((.BoneYaw, f.bone, key_at(p.start, below(a, rig, .BoneYaw, f.bone, p.start, rest) ?? rest, .InOut))) }
                     }
-                    keys.push((.BoneYaw, f.bone, key_at(t, (below(a, rig, .BoneYaw, f.bone, t, rest) ?? rest) + bm.num.rad(v), .InOut)))
+                    if stated(a, .BoneYaw, f.bone, p.start, t) { continue }
+                    keys.push((.BoneYaw, f.bone, key_at(t, (below(a, rig, .BoneYaw, f.bone, t, rest) ?? rest) + bm.num.rad(v), if v == 0.0 { onward(a, .BoneYaw, f.bone, t) } else { .InOut })))
                 }
                 .Over { on } => {
                     if when > 1.0e5 { continue }
                     for (slot, up) in arm_slots(rig, b) {
+                        if stated(a, .SlotZ, slot, p.start, t) { continue }
                         let rest: f64 = rig.slots[slot.to_u64()].z
                         let own = below(a, rig, .SlotZ, slot, t, rest) ?? rest
                         keys.push((.SlotZ, slot, key_at(t, own + (if on { up } else { 0.0 }), .Hold)))
                     }
                 }
                 .Look { x, y, head } => {
-                    if rig.face.is_none() { continue }
+                    if rig.face.is_none() || stated(a, .Gaze, 0, p.start, t) { continue }
                     let kind = if p.look >= 0 { bm.model.GAZE_ACTOR } else { bm.model.GAZE_PLACE }
                     for (prop, v) in [(bm.model.Prop.Gaze, kind), (.GazeX, if p.look >= 0 { p.look.to_f64() } else { x }), (.GazeY, y), (.GazeHead, head)] {
                         keys.push((prop, 0, key_at(t, v, .Hold)))
                     }
                 }
                 .LookOut => {
-                    if rig.face.is_none() { continue }
+                    if rig.face.is_none() || stated(a, .Gaze, 0, p.start, t) { continue }
                     for prop in [bm.model.Prop.Gaze, .GazeX, .GazeY, .GazeHead] { keys.push((prop, 0, key_at(t, below(a, rig, prop, 0, t, 0.0) ?? 0.0, .Hold))) }
                 }
             }

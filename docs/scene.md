@@ -404,7 +404,7 @@ A gesture is an action. While a `move` runs, only the upper body acts and the fe
 | `bow`, `cheer`, `push`, `pull`, `throw`, `catch`, `drink`, `carry` | `throw` takes `to` and lets go 16 ticks in at 24 a second; `catch` closes after 13 |
 | `sit`, `kneel`, `lean`, `pose` | stay until the next move or whole-body action. The seat is 0.45 leg lengths behind and half a leg high. `lean` takes `on`, a place for the hand; `pose` takes `name` and `mirror` |
 
-`intensity` 0 to 2 sets how large all of this is.
+`intensity` 0 to 2 sets how large all of this is. A key of your own for a hand, the face or the gaze, from the start of a gesture on, stays through the rest of that gesture.
 
 A rig of your own names its parts for this, as slots:
 
