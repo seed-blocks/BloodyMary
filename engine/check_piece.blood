@@ -62,6 +62,8 @@ priv fn take_pieces(mut n: Notes, r: bm.spec.Rig, scope: Scope, rn: RigNames, mu
     }
     // What others have taken of each part, by triangle. The parts keep all of it until the end.
     let taken: Map<u32, Vec<bool>> = Map.new()
+    // How much of each triangle the pieces of a part hold together.
+    let shared: Map<u32, Vec<f64>> = Map.new()
     let late: Vec<u64> = []
     for o in order {
         let p = list[o.to_u64()]
@@ -91,6 +93,7 @@ priv fn take_pieces(mut n: Notes, r: bm.spec.Rig, scope: Scope, rn: RigNames, mu
             along.push(far)
         }
         let gone = taken.lookup(p.from.to_u32()) ?? Vec.filled(whole.triangles.len(), false)
+        let pull = shared.lookup(p.from.to_u32()) ?? Vec.filled(whole.triangles.len(), 0.0)
         let mine: Vec<(i64, bm.model.Tri)> = []
         for i in 0..whole.triangles.len() {
             let t = whole.triangles[i]
@@ -98,8 +101,10 @@ priv fn take_pieces(mut n: Notes, r: bm.spec.Rig, scope: Scope, rn: RigNames, mu
             let low = bm.num.min(held[a], bm.num.min(held[b], held[c]))
             if low > least { mine.push((((along[a] + along[b] + along[c]) * 1000.0).to_i64(), t)) }
             if low >= SHARED { gone[i] = true }
+            pull[i] += held[a] + held[b] + held[c]
         }
         taken.insert(p.from.to_u32(), move gone)
+        shared.insert(p.from.to_u32(), move pull)
         if mine.is_empty() {
             n.err(.BadWeights, "${p.at}/bones", "no triangle is held by these bones more than $least")
             continue
@@ -114,14 +119,18 @@ priv fn take_pieces(mut n: Notes, r: bm.spec.Rig, scope: Scope, rn: RigNames, mu
         let gone = taken.lookup(p.from.to_u32()) ?? continue
         if taken.lookup(p.part.to_u32()) is .Some(own) { for i in 0..own.len() { gone[i] = gone[i] || own[i] } }
         taken.insert(p.part.to_u32(), move gone)
+        if shared.lookup(p.from.to_u32()) is .Some(pull) { shared.insert(p.part.to_u32(), pull.clone()) }
     }
     for id in taken.keys_view() {
         let k = id.to_u64()
         let gone = taken.lookup(id) ?? []
         let .Mesh { mesh } = rig.parts[k].attachment else { continue }
-        let left: Vec<bm.model.Tri> = []
-        for i in 0..mesh.triangles.len() { if !gone[i] { left.push(mesh.triangles[i]) } }
-        rig.parts[k].attachment = .Mesh { mesh: with_triangles(mesh, left) }
+        // What moves with a piece lies under the rest, or shreds of a shoulder would cross the trunk.
+        let pull = shared.lookup(id) ?? Vec.filled(gone.len(), 0.0)
+        let left: Vec<(i64, bm.model.Tri)> = []
+        for i in 0..mesh.triangles.len() { if !gone[i] { left.push((-(pull[i] * 1000.0).to_i64(), mesh.triangles[i])) } }
+        left.sort_by { a, b => a.0.cmp(b.0) }
+        rig.parts[k].attachment = .Mesh { mesh: with_triangles(mesh, [t.1 for t in left]) }
     }
 }
 
