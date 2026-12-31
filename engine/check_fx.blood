@@ -57,7 +57,15 @@ priv fn emitter(mut n: Notes, e: bm.spec.Emitter, length: bm.num.Coord, at: str)
         opacity: n.unit(e.opacity, at, "opacity"), look: e.look, blend: e.blend,
         turbulence: n.gain(e.turbulence, at, "turbulence"), bones: e.source is .Bones,
         outline: if e.outline is .Some(c) { n.rgba(c, at, "outline") } else { 0 },
+        floor: if e.floor is .Some(y) { .Some(n.coord(y, at, "floor")) } else { .None },
+        bounce: n.unit(e.bounce, at, "bounce"), friction: n.unit(e.friction, at, "friction"), spin: spin_of(mut n, e.spin, at),
     }
+}
+
+priv fn spin_of(mut n: Notes, v: Vec<f64>, at: str) -> Option<(bm.num.Rad, bm.num.Rad)> {
+    if v.is_empty() { return .None }
+    let (a, b) = pair(mut n, v, -360.0, 360.0, at, "spin")
+    .Some((bm.num.Rad.check(bm.num.rad(a)) ?? 0.0, bm.num.Rad.check(bm.num.rad(b)) ?? 0.0))
 }
 
 priv fn filter(mut n: Notes, f: bm.spec.Filter, at: str) -> bm.model.Filter {
@@ -148,6 +156,7 @@ priv fn compile_effects(
         let emitters: Vec<bm.model.Emitter> = []
         let beam: Option<bm.model.Beam> = .None
         let fil: Option<bm.model.Filter> = .None
+        let echo: Option<bm.model.Echo> = .None
         // A preset made from numbers out of range would only repeat the same notes.
         let list: Vec<bm.spec.Emitter> = if n.errors > before { [] } else { bm.fx.emitters(e.kind, tint) }
         for k in 0..list.len() { emitters.push(emitter(mut n, list[k], duration, "$kind/emitters/$k")) }
@@ -161,14 +170,18 @@ priv fn compile_effects(
                     aim: target(mut n, aim, s, scope, rigs, names, "$kind/aim"),
                 })
             }
+            .Echo { copies, every, tint: over, opacity, fade } => {
+                echo = .Some(compile_echo(mut n, e.target, copies, every, over, opacity, fade, at))
+            }
             .Filter { filter: f } => { fil = .Some(filter(mut n, f, "$kind/filter")) }
             _ => { if bm.fx.halo(e.kind, tint) is .Some(f) { fil = .Some(filter(mut n, f, kind)) } }
         }
         out.push(bm.model.Effect {
             id: e.id.clone(), start: n.tick(e.start, at, "start"), duration, target: where_at,
             layer: n.find(scope.layers, e.layer, "layer", at, "layer") ?? 0, behind: e.place is .Behind,
-            seed: n.seed(e.seed, at), emitters, beam, filter: fil,
+            seed: n.seed(e.seed, at), emitters, beam, filter: fil, echo,
         })
     }
+    limit_echoes(mut n, out)
     out
 }

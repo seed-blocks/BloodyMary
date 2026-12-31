@@ -1,0 +1,87 @@
+namespace bm.echo_tests
+
+/// A bar with one bar on its own layer behind and one tucked below its slot. All move and turn.
+fn text(echo: str) -> str {
+    let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":26,\"angle\":-90}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":9,\"color\":\"$$ink\"}}],\"palette\":{\"ink\":\"#cc3311\"}}"
+    let hero = "{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":10,\"y\":70,\"ease\":\"in\"},{\"t\":20,\"x\":190,\"y\":60,\"rotation\":80}]}"
+    let cape = "{\"id\":\"cape\",\"rig\":\"r\",\"layer\":\"l\",\"palette\":{\"ink\":\"#1133cc\"},\"attach\":{\"actor\":\"a\",\"bone\":\"b\"},\"keys\":[{\"t\":0,\"z\":-1}]}"
+    let sword = "{\"id\":\"sword\",\"rig\":\"r\",\"layer\":\"l\",\"palette\":{\"ink\":\"#11aa33\"},\"attach\":{\"actor\":\"a\",\"under\":\"s\"},\"keys\":[{\"t\":0,\"rotation\":120},{\"t\":20,\"rotation\":-60}]}"
+    "{\"canvas\":{\"width\":240,\"height\":120},\"duration\":30,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rig],\"actors\":[$hero,$cape,$sword],\"effects\":[$echo]}"
+}
+
+fn effect(more: str) -> str {
+    "{\"id\":\"e\",\"duration\":30,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\"$more}}"
+}
+
+fn ready(s: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let c = bm.check.compile(bm.spec.parse(s)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return ready(s)? }
+    bm.eval.prepare(move m)
+}
+
+fn shot(p: bm.eval.Prepared, t: f64) -> Vec<u8> fails { svg.Error } {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 240, 120)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+/// Pixels that are clear in `over` and drawn in `under`, and how many of those differ in `both`.
+fn compare(both: Vec<u8>, over: Vec<u8>, under: Vec<u8>) -> (u64, u64) {
+    let (shown, wrong) = (0u64, 0u64)
+    for i in 0..over.len() / 4 {
+        let at = i * 4
+        if over[at + 3] == 255 { for k in 0..4u64 { if both[at + k] != over[at + k] { wrong += 1; break } } }
+        if over[at + 3] > 0 { continue }
+        if under[at + 3] > 0 { shown += 1 }
+        for k in 0..4u64 { if both[at + k] != under[at + k] { wrong += 1; break } }
+    }
+    (shown, wrong)
+}
+
+test "an echo is the earlier pose, with what hangs on the actor, below all of it" {
+    let plain = ready(text(""))?
+    let p = ready(text(effect(",\"copies\":1,\"every\":4,\"opacity\":1")))?
+    for t in [6.0f64, 13.0, 20.0] {
+        let (shown, wrong) = compare(shot(p, t)?, shot(plain, t)?, shot(plain, t - 4.0)?)
+        assert shown > 100 && wrong == 0
+    }
+}
+
+test "older copies are fainter, and each is as many ticks back" {
+    let p = ready(text(effect("")))?
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 12.0, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let faint: Vec<f64> = []
+    for i in items { if i is .Push { group } { faint.push((group.opacity * 1000.0).round()) } }
+    assert faint == [133.0, 267.0, 400.0]
+}
+
+test "the trail starts with its effect, and a tint covers it" {
+    let late = "{\"id\":\"e\",\"start\":10,\"duration\":9,\"layer\":\"l\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\",\"copies\":2,\"every\":3,\"opacity\":1,\"tint\":\"#ffffff\"}}"
+    let (p, plain) = (ready(text(late))?, ready(text(""))?)
+    assert shot(p, 12.0)? == shot(plain, 12.0)? && shot(p, 19.0)? == shot(plain, 19.0)?
+    let (both, over) = (shot(p, 15.0)?, shot(plain, 15.0)?)
+    let ghost: u64 = 0
+    for i in 0..over.len() / 4 {
+        let at = i * 4
+        if over[at + 3] > 0 || both[at + 3] == 0 { continue }
+        ghost += 1
+        assert both[at] == 255 && both[at + 1] == 255 && both[at + 2] == 255
+    }
+    assert ghost > 100
+}
+
+test "an echo needs a whole actor, and echoes have a limit together" {
+    let c = bm.check.compile(bm.spec.parse(text("{\"id\":\"e\",\"duration\":9,\"layer\":\"l\",\"target\":{\"x\":3},\"kind\":{\"type\":\"echo\"}}"))?, bm.check.Assets.none())
+    assert c.notes.len() == 1 && c.notes[0].path == "/effects/0/target"
+    let many: Vec<str> = [effect(",\"copies\":12").replace("\"e\"", "\"e$i\"") for i in 0..22]
+    let d = bm.check.compile(bm.spec.parse(text(std.text.join(many, ",")))?, bm.check.Assets.none())
+    assert d.notes.len() == 1 && d.notes[0].path == "/effects/21/kind/copies"
+}

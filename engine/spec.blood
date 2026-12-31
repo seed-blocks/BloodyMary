@@ -9,6 +9,9 @@ pub struct Scene {
     bm: i64 = 1
     canvas: Canvas
     duration: i64
+    /// Named ticks. Wherever a tick is asked for, a beat such as "impact" or "impact+12" can stand.
+    @std.Json(omit_empty)
+    beats: Map<str, i64> = Map.new()
     @std.Json(omit_empty)
     assets: Vec<Asset> = []
     @std.Json(omit_empty)
@@ -64,6 +67,10 @@ pub enum Blend { Normal, Add, Multiply, Screen, Overlay }
 @std.Json(deny_unknown_fields)
 pub struct Parallax { x: f64 = 1.0, y: f64 = 1.0 }
 
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum LayerSpace { World, Screen }
+
 @derive(std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
 pub struct Layer {
@@ -75,6 +82,10 @@ pub struct Layer {
     blend: Blend = .Normal
     @std.Json(omit_empty)
     parallax: Option<Parallax> = .None
+    /// `screen` leaves the camera out wholly, with its shakes.
+    space: LayerSpace = .World
+    /// The share of the camera's zoom that the layer answers: it grows by `zoom ^ depth`.
+    depth: f64 = 1.0
 }
 
 /// A motion path: SVG path data in canvas coordinates.
@@ -181,6 +192,10 @@ pub struct Slot {
     bone: str
     @std.Json(omit_empty)
     attachment: Option<str> = .None
+    /// The default part, written here instead of in the skin `default`. It is named by `attachment`,
+    /// or else by the slot.
+    @std.Json(omit_empty)
+    shape: Option<Attachment> = .None
     z: f64 = 0.0
     opacity: f64 = 1.0
     @std.Json(omit_empty)
@@ -677,9 +692,67 @@ pub struct Motion {
     seed: i64 = 1
 }
 
+/// Where a shot ends. What is absent stays as the shot began.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ShotEnd {
+    @std.Json(omit_empty)
+    x: Option<f64> = .None
+    @std.Json(omit_empty)
+    y: Option<f64> = .None
+    @std.Json(omit_empty)
+    zoom: Option<f64> = .None
+    @std.Json(omit_empty)
+    angle: Option<f64> = .None
+}
+
+/// Keeps a bone tip, a point or the root of an actor, moved by `x, y` in the world, at the centre.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct ShotTrack {
+    actor: str
+    @std.Json(omit_empty)
+    bone: Option<str> = .None
+    @std.Json(omit_empty)
+    point: Option<str> = .None
+    x: f64 = 0.0
+    y: f64 = 0.0
+    /// Ticks that the camera trails behind. A shot starts without it.
+    lag: f64 = 0.0
+}
+
+/// A hard cut at `start`. The shot runs until the next one, or to the end of the scene.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Shot {
+    start: i64
+    /// The world point at the centre of the frame. Without it, the centre of the canvas.
+    @std.Json(omit_empty)
+    x: Option<f64> = .None
+    @std.Json(omit_empty)
+    y: Option<f64> = .None
+    zoom: f64 = 1.0
+    angle: f64 = 0.0
+    @std.Json(omit_empty)
+    to: Option<ShotEnd> = .None
+    ease: Ease = .InOut
+    @std.Json(omit_empty)
+    curve: Vec<f64> = []
+    /// Ticks of the move to `to`, which is then held. Without it, the length of the shot.
+    @std.Json(omit_empty)
+    duration: Option<i64> = .None
+    @std.Json(omit_empty)
+    track: Option<ShotTrack> = .None
+    /// The strength of a hand-held sway through the shot.
+    handheld: f64 = 0.0
+}
+
 @derive(std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
 pub struct Camera {
+    /// Cuts. While a shot runs, `keys` and `follow` do nothing; `motion` still shakes it.
+    @std.Json(omit_empty)
+    shots: Vec<Shot> = []
     @std.Json(omit_empty)
     keys: Vec<CameraKey> = []
     @std.Json(omit_empty)
@@ -754,7 +827,7 @@ pub enum SmokeStyle { Soft, Cartoon, Dust }
 
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
-pub enum Look { Disc, Puff, Streak, Ring, Shard, Bolt }
+pub enum Look { Disc, Puff, Streak, Ring, Shard, Bolt, Spark, Smoke, Petal }
 
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
@@ -790,6 +863,16 @@ pub struct Emitter {
     source: Source = .Point
     @std.Json(omit_empty)
     outline: Option<str> = .None
+    /// The y at which particles land and bounce, on the effect's layer.
+    @std.Json(omit_empty)
+    floor: Option<f64> = .None
+    /// The share of its speed that a particle keeps upwards at each landing.
+    bounce: f64 = 0.3
+    /// The share of its speed along the floor that it loses at each landing.
+    friction: f64 = 0.5
+    /// `[min, max]` degrees per tick for shards and petals, until they rest.
+    @std.Json(omit_empty)
+    spin: Vec<f64> = []
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -829,6 +912,8 @@ pub enum EffectKind {
         spread: f64 = 12.0, growth: f64 = 3.0, turbulence: f64 = 1.0
     }
     Emitter { emitters: Vec<Emitter> }
+    /// Earlier poses of the target actor, with all that hangs on it, drawn below it.
+    Echo { copies: i64 = 3, every: i64 = 3, tint: Option<str> = .None, opacity: f64 = 0.4, fade: bool = true }
     Filter { filter: Filter }
 }
 
@@ -845,8 +930,9 @@ pub struct Effect {
     kind: EffectKind
 }
 
-pub fn schema() -> std.json.Value { std.JsonSchema.json_schema<Scene>() }
+pub fn schema() -> std.json.Value { bm.beats.describe(std.JsonSchema.json_schema<Scene>()) }
 
+/// Decodes a scene whose ticks are all numbers. `bm.beats.read` also takes beats.
 pub fn parse(text: str) -> Scene fails { std.json.Bad } { std.json.decode<Scene>(text)? }
 
 pub fn write(s: Scene) -> str { std.json.encode(s) }

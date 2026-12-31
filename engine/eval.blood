@@ -21,6 +21,8 @@ pub struct Prepared {
     tracks: Vec<Vec<bm.spring.Track>>
     /// What each contact of each actor holds. `.None` until its start is reached.
     holds: Vec<Vec<Option<Hold>>>
+    /// The centre at each tick of each shot that tracks an actor. Empty for the others.
+    framed: Vec<Vec<bm.num.Vec2>>
 }
 
 /// Where the end of a chain was at the start of its contact, on the canvas, and the turn of its
@@ -99,6 +101,8 @@ pub struct Frame {
     /// The camera before shakes, which is what parallax answers to.
     calm: bm.camera.View
     actors: Vec<Actor>
+    /// An earlier pose, drawn for an echo. It has no echoes of its own.
+    echo: bool = false
 }
 
 pub fn Frame.new() -> Frame {
@@ -154,7 +158,7 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         rigs.push(RigData { held, rest, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
-    let p = Prepared { model: m, rigs, paths, follows: [], tracks: [], holds: [] }
+    let p = Prepared { model: m, rigs, paths, follows: [], tracks: [], holds: [], framed: [] }
     walk(mut p)
     // Each follow sees the keyed camera and the actors, never the other follows.
     let steps: Vec<Vec<bm.camera.Step>> = []
@@ -172,7 +176,46 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         steps.push(bm.camera.follow(f.p, subjects, views, p.model.width.to_f64(), p.model.height.to_f64()))
     }
     p.follows = steps
+    let tracks: Vec<Vec<bm.num.Vec2>> = []
+    for s in p.model.camera.shots { tracks.push(track(p, s, mut scratch)) }
+    p.framed = tracks
     p
+}
+
+/// Walks the actor of one shot, from its cut to the next one and no further either way.
+priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> Vec<bm.num.Vec2> {
+    let .Some(k) = s.track else { return [] }
+    let places: Vec<bm.num.Vec2> = []
+    let a = k.target.actor.to_u64()
+    let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
+    let l = p.model.layers[root_layer(p.model, a.to_u32()).to_u64()]
+    let (w, h) = (p.model.width.to_f64() / 2.0, p.model.height.to_f64() / 2.0)
+    for i in 0..bm.num.max(1.0, bm.num.min(s.end, p.model.duration.to_f64()) - s.start).to_u64() {
+        one(p, a, s.start + i.to_f64(), mut scratch)
+        let q = place_of(rig, scratch[a], k.target.bone, k.target.slot, k.target.name)
+        places.push(bm.num.vec2(
+            bm.camera.facing(q.e + k.target.x, l.parallax_x, w), bm.camera.facing(q.f + k.target.y, l.parallax_y, h),
+        ))
+    }
+    bm.camera.trail(places, k.lag)
+}
+
+/// The camera of the shot that runs at `t`, or `.None` before the first cut. It looks at no other shot.
+priv fn shot_view(p: Prepared, t: f64) -> Option<bm.camera.View> {
+    let shots = p.model.camera.shots
+    let n = shots.len()
+    while n > 0 && shots[n - 1].start > t { n -= 1 }
+    if n == 0 { return .None }
+    let v = view_at(shots[n - 1].channels, p.model, t)
+    let places = p.framed[n - 1]
+    if !places.is_empty() {
+        let age = t - shots[n - 1].start
+        let i = std.num.min(age.floor().to_u64(), places.len() - 1)
+        let c = places[i].lerp(places[std.num.min(i + 1, places.len() - 1)], age - age.floor())
+        v.x = c.x
+        v.y = c.y
+    }
+    .Some(v)
 }
 
 priv fn subject(f: bm.model.Follow, actors: Vec<Actor>) -> bm.camera.Subject {
@@ -190,9 +233,11 @@ priv fn subject(f: bm.model.Follow, actors: Vec<Actor>) -> bm.camera.Subject {
     bm.camera.Subject { valid: true, x: x / total, y: y / total, w: all.x1 - all.x0, h: all.y1 - all.y0 }
 }
 
-priv fn keyed_view(m: bm.model.Model, t: f64) -> bm.camera.View {
+priv fn keyed_view(m: bm.model.Model, t: f64) -> bm.camera.View { view_at(m.camera.channels, m, t) }
+
+priv fn view_at(channels: Vec<bm.model.Channel>, m: bm.model.Model, t: f64) -> bm.camera.View {
     let v = bm.camera.View { x: m.width.to_f64() / 2.0, y: m.height.to_f64() / 2.0, span: 1.0, angle: 0.0 }
-    for c in m.camera.channels {
+    for c in channels {
         let .Some(x) = bm.channel.sample(c, t) else { continue }
         match c.prop {
             .CameraX => { v.x = x }
@@ -847,6 +892,26 @@ pub fn one(p: Prepared, actor: u64, t: f64, mut out: Vec<Actor>) {
     some(p, t, marks, mut out)
 }
 
+/// One actor at `t` with those it hangs on, as `one` does it, and all that hang on it. `members` gets
+/// the actor and those below it.
+pub fn family(p: Prepared, actor: u32, t: f64, mut out: Vec<Actor>, mut members: Vec<u32>) {
+    let inside = Vec.filled(p.model.actors.len(), false)
+    let marks = Vec.filled(p.model.actors.len(), false)
+    inside[actor.to_u64()] = true
+    mark(p.model, actor.to_u64(), mut marks)
+    members.clear()
+    members.push(actor)
+    for i in p.model.order {
+        let c = i.to_u64()
+        let .Some(j) = p.model.actors[c].attach else { continue }
+        if !inside[j.actor.to_u64()] { continue }
+        inside[c] = true
+        members.push(i)
+        mark(p.model, c, mut marks)
+    }
+    some(p, t, marks, mut out)
+}
+
 /// Every actor at `t`, by index, before the camera.
 pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
     some(p, t, Vec.filled(p.model.actors.len(), true), mut out)
@@ -877,17 +942,40 @@ priv fn blank() -> Actor {
 pub fn frame(p: Prepared, t: f64, mut out: Frame) {
     out.tick = t
     actors(p, t, mut out.actors)
-    out.calm = bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
-    out.view = bm.camera.shake(out.calm, p.model.camera.motions, p.model.fps.to_f64(), t)
+    let (calm, view) = views(p, t)
+    out.calm = calm
+    out.view = view
+}
+
+/// The camera at `t`, before and after its shakes.
+priv fn views(p: Prepared, t: f64) -> (bm.camera.View, bm.camera.View) {
+    let calm = shot_view(p, t) ?? bm.camera.travel(keyed_view(p.model, t), p.model.camera.follows, p.follows, t)
+    (calm, bm.camera.shake(calm, p.model.camera.motions, p.model.fps.to_f64(), t))
 }
 
 /// Canvas space to screen space for a layer, with its parallax.
-pub fn layer_transform(p: Prepared, f: Frame, layer: u32) -> svg.Transform {
+pub fn layer_transform(p: Prepared, f: Frame, layer: u32) -> svg.Transform { seen_by(p, f.calm, f.view, layer) }
+
+priv fn seen_by(p: Prepared, calm: bm.camera.View, shaken: bm.camera.View, layer: u32) -> svg.Transform {
     let (w, h) = (p.model.width.to_f64(), p.model.height.to_f64())
     let l = p.model.layers[layer.to_u64()]
-    let dx = bm.camera.parallax(l.parallax_x, f.calm.x, w / 2.0)
-    let dy = bm.camera.parallax(l.parallax_y, f.calm.y, h / 2.0)
-    svg.tf_mul(f.view.transform(w, h), svg.tf_translate(dx, dy))
+    if l.screen { return svg.tf_identity() }
+    let dx = bm.camera.parallax(l.parallax_x, calm.x, w / 2.0)
+    let dy = bm.camera.parallax(l.parallax_y, calm.y, h / 2.0)
+    let v = if l.depth == 1.0 { shaken } else { bm.camera.distant(calm, shaken, l.depth) }
+    svg.tf_mul(v.transform(w, h), svg.tf_translate(dx, dy))
+}
+
+/// Canvas space of layer `from` to canvas space of layer `to` at `t`, or `.None` when they are one.
+/// Layers that differ only in parallax count as one, because their art is placed in the same world.
+pub fn between(p: Prepared, from: u32, to: u32, t: f64) -> Option<svg.Transform> {
+    let a = p.model.layers[from.to_u64()]
+    let b = p.model.layers[to.to_u64()]
+    if from == to || (a.screen && b.screen) { return .None }
+    if !a.screen && !b.screen && a.depth == 1.0 && b.depth == 1.0 { return .None }
+    let (calm, view) = views(p, t)
+    let .Some(back) = seen_by(p, calm, view, to).invert() else { return .None }
+    .Some(svg.tf_mul(back, seen_by(p, calm, view, from)))
 }
 
 /// The layer whose parallax an actor has: that of the first actor in its chain of attachments.

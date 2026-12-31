@@ -1,0 +1,313 @@
+/// Named moments. A scene says `"beats": {"impact": 96}` once, and every tick in it can then be
+/// `"impact"`, `"impact+12"` or `"burst-impact"`. The names are gone before the scene is decoded:
+/// they are resolved on the plain JSON, by the name of the field, so nothing after this knows of them.
+namespace bm.beats
+
+/// The fields that hold ticks, wherever they are in a scene.
+const TICKS: [str; 5] = ["t", "start", "duration", "end", "every"]
+/// Objects whose members are named by the scene and hold text of their own.
+const NAMED: [str; 2] = ["palette", "slots"]
+
+const PATTERN: str = "^[A-Za-z_][A-Za-z0-9_]*( *[+-] *[A-Za-z0-9_]+)*$"
+const FORM: str = "write a beat and what to add to it, as in \"impact\", \"impact+12\" or \"burst-impact\""
+
+const MAX_TERMS: u64 = 16
+/// Far past every tick a scene can have, so that sums cannot overflow and checks still refuse them.
+const FAR: i64 = 1000000000000
+
+/// A scene as read. `scene` is absent when a beat is wrong, and `notes` then says why.
+pub struct Read { scene: Option<bm.spec.Scene>, notes: Vec<bm.check.Note> }
+
+/// The text is not a scene. The message says where.
+pub struct Malformed { message: str }
+
+priv enum Term { Beat { name: str, minus: bool }, Ticks { n: i64 } }
+
+priv enum Fault { Form, Unknown { name: str }, Silent }
+
+priv struct Beats { names: bm.check.Names, values: Vec<Option<i64>> }
+
+priv fn word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || digit(c) || c == '_'
+}
+
+priv fn among(list: [str], s: str) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_name(s: str) -> bool {
+    if s.is_empty() || digit(s.byte(0)) { return false }
+    for i in 0..s.len() { if !word(s.byte(i)) { return false } }
+    true
+}
+
+/// The terms of `a+b-12`, which starts with a beat, or `.None` when the text is something else.
+priv fn terms(s: str) -> Option<Vec<Term>> {
+    let out: Vec<Term> = []
+    let i: u64 = 0
+    let minus = false
+    while true {
+        while i < s.len() && s.byte(i) == ' ' { i += 1 }
+        let from = i
+        while i < s.len() && word(s.byte(i)) { i += 1 }
+        let text = s[from..i].clone()
+        if is_name(text) { out.push(.Beat { name: text, minus }) } else {
+            if out.is_empty() || text.is_empty() || text.len() > 9 { return .None }
+            let n: i64 = 0
+            for k in 0..text.len() {
+                if !digit(text.byte(k)) { return .None }
+                n = n * 10 + (text.byte(k) - '0').to_i64()
+            }
+            out.push(.Ticks { n: if minus { -n } else { n } })
+        }
+        while i < s.len() && s.byte(i) == ' ' { i += 1 }
+        if i == s.len() { return .Some(out) }
+        if (s.byte(i) != '+' && s.byte(i) != '-') || out.len() == MAX_TERMS { return .None }
+        minus = s.byte(i) == '-'
+        i += 1
+    }
+    .None
+}
+
+priv fn Beats.sum(b: Beats, list: Vec<Term>) -> i64 fails { Fault } {
+    let total: i64 = 0
+    for x in list {
+        match x {
+            .Ticks { n } => { total += n }
+            .Beat { name, minus } => {
+                let .Some(i) = b.names.index.lookup(name) else { fail Fault.Unknown { name: name.clone() } }
+                let .Some(v) = b.values[i.to_u64()] else { fail Fault.Silent }
+                total += if minus { -v } else { v }
+            }
+        }
+    }
+    std.num.min(std.num.max(total, -FAR), FAR)
+}
+
+priv fn note(b: Beats, f: Fault, text: str, move path: str, mut n: bm.check.Notes) {
+    match f {
+        .Form => n.err(.OutOfRange, path, "\"$text\" is not a tick", FORM.clone()),
+        .Unknown { name } => n.err(.UnknownRef, path, "there is no beat \"$name\"", b.names.near(name)),
+        // The beat it stands on has a note of its own.
+        .Silent => {}
+    }
+}
+
+/// Reads the beats, which can stand on each other, in an order that has each after those it needs.
+priv fn gather(v: std.json.Value, mut n: bm.check.Notes) -> Beats {
+    let b = Beats { names: bm.check.Names.new(), values: [] }
+    let .Some(.Object { keys, values }) = v.get_view("beats") else { return b }
+    let sums: Vec<Vec<Term>> = []
+    for i in 0..keys.len() {
+        if b.names.index.contains(keys[i]) { continue }
+        let at = "/beats/${bm.check.esc(keys[i])}"
+        let _ = b.names.intern(keys[i])
+        let sum: Vec<Term> = []
+        let value: Option<i64> = values[i].as_i64()
+        name_ok(keys[i], mut n)
+        if value is .Some(x) { value = .Some(std.num.min(std.num.max(x, -FAR), FAR)) }
+        if values[i].as_str_view() is .Some(text) {
+            match terms(text) {
+                .Some(list) => { sum = list.clone() }
+                .None => note(b, .Form, text, at, mut n),
+            }
+        }
+        b.values.push(value)
+        sums.push(move sum)
+    }
+    // Each beat waits for those it names, and the last one to come wakes it.
+    let wakes: Vec<Vec<u64>> = [[] for _ in 0..sums.len()]
+    let waits: Vec<u64> = Vec.filled(sums.len(), 0)
+    for i in 0..sums.len() {
+        for x in sums[i] {
+            if x is .Beat { name, .. } {
+                if b.names.index.lookup(name) is .Some(k) {
+                    wakes[k.to_u64()].push(i)
+                    waits[i] += 1
+                } else { note(b, .Unknown { name: name.clone() }, "", "/beats/${bm.check.esc(b.names.list[i])}", mut n) }
+            }
+        }
+    }
+    let ready: Vec<u64> = [i for i in 0..sums.len() if waits[i] == 0]
+    let next: u64 = 0
+    while next < ready.len() {
+        let i = ready[next]
+        next += 1
+        if !sums[i].is_empty() {
+            let sum: Option<i64> = try b.sum(sums[i])
+            b.values[i] = sum
+        }
+        for k in wakes[i] {
+            waits[k] -= 1
+            if waits[k] == 0 { ready.push(k) }
+        }
+    }
+    // What still waits is in a loop, or stands on one. Those that nobody waits for are not in it.
+    let stuck: Vec<u64> = [i for i in 0..sums.len() if waits[i] > 0]
+    let held: Vec<u64> = [[k for k in list if waits[k] > 0].len() for list in wakes]
+    let outside: Vec<u64> = [i for i in stuck if held[i] == 0]
+    next = 0
+    while next < outside.len() {
+        for x in sums[outside[next]] {
+            if x is .Beat { name, .. } {
+                if b.names.index.lookup(name) is .Some(k) {
+                    let j = k.to_u64()
+                    if waits[j] > 0 {
+                        held[j] -= 1
+                        if held[j] == 0 { outside.push(j) }
+                    }
+                }
+            }
+        }
+        next += 1
+    }
+    for i in stuck {
+        if held[i] > 0 { n.err(.Cycle, "/beats/${bm.check.esc(b.names.list[i])}", "beat \"${b.names.list[i]}\" stands on itself") }
+    }
+    b
+}
+
+/// A copy of `v` with numbers in place of beats. `count` grows by one for each. A path is built only
+/// for a note, from the inside out.
+priv fn put(v: std.json.Value, b: Beats, named: bool, mut count: u64, mut n: bm.check.Notes) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                let before = n.items.len()
+                out.push(put(items[i], b, false, mut count, mut n))
+                for k in before..n.items.len() { n.items[k].path = "/$i${n.items[k].path}" }
+            }
+            .List(move out)
+        }
+        .Object { keys, values } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                let before = n.items.len()
+                if !named && among(TICKS, keys[i]) && values[i] is .Str { value: s } {
+                    count += 1
+                    out.push(std.json.Value.from_i64(tick(b, s, mut n)))
+                } else if keys[i] == "beats" { out.push(settled(values[i], b, mut count)) } else { out.push(put(values[i], b, among(NAMED, keys[i]), mut count, mut n)) }
+                for k in before..n.items.len() { n.items[k].path = "/${bm.check.esc(keys[i])}${n.items[k].path}" }
+            }
+            .Object { keys: keys.clone(), values: move out }
+        }
+        _ => v.clone(),
+    }
+}
+
+/// The beats as the numbers they came to. Those that are wrong have their notes already.
+priv fn settled(v: std.json.Value, b: Beats, mut count: u64) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        let known: Option<i64> = if b.names.index.lookup(keys[i]) is .Some(k) { b.values[k.to_u64()] } else { .None }
+        if !(values[i] is .Str { .. }) { out.push(values[i].clone()); continue }
+        count += 1
+        out.push(std.json.Value.from_i64(known ?? 0))
+    }
+    .Object { keys: keys.clone(), values: move out }
+}
+
+/// The number that `text` stands for, or a note and 0.
+priv fn tick(b: Beats, text: str, mut n: bm.check.Notes) -> i64 {
+    let .Some(list) = terms(text) else { note(b, .Form, text, "", mut n); return 0 }
+    b.sum(list) catch { f => { note(b, f, text, "", mut n); 0 } }
+}
+
+/// A scene that uses no beat in its ticks, though it may name some.
+priv fn numbers(move s: bm.spec.Scene) -> Read {
+    let n = bm.check.Notes { items: [], errors: 0 }
+    for id in s.beats.keys_view() { name_ok(id, mut n) }
+    if n.errors > 0 { return Read { scene: .None, notes: n.items } }
+    Read { scene: .Some(move s), notes: [] }
+}
+
+priv fn name_ok(id: str, mut n: bm.check.Notes) {
+    if is_name(id) { return }
+    n.err(.DuplicateId, "/beats/${bm.check.esc(id)}", "\"$id\" cannot name a beat", "use letters, digits and _, with no digit first")
+}
+
+/// Reads a scene file, with its beats turned into ticks.
+pub fn read(text: str) -> Read fails { Malformed } {
+    let why = ""
+    match move (try std.json.decode<bm.spec.Scene>(text)) {
+        .Ok(s) => return numbers(move s),
+        .Err(e) => { why = e.format_in(std.bytes.of_str(text)) }
+    }
+    let v = std.json.Value.parse(text) catch { _ => fail Malformed { message: why } }
+    let n = bm.check.Notes { items: [], errors: 0 }
+    let b = gather(v, mut n)
+    let count: u64 = 0
+    let ticked = put(v, b, false, mut count, mut n)
+    if n.errors > 0 { return Read { scene: .None, notes: n.items } }
+    if count == 0 { fail Malformed { message: why } }
+    let scene = std.json.decode<bm.spec.Scene>(ticked.encode()) catch {
+        // Its place in the text is lost, so the field has to do.
+        e => fail Malformed { message: "in \"${e.path() ?? ""}\": expected ${e.expected}" }
+    }
+    Read { scene: .Some(move scene), notes: [] }
+}
+
+/// A JSON Schema that also says that every tick can be a beat.
+pub fn describe(schema: std.json.Value) -> std.json.Value {
+    match schema {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(describe(items[i])) }
+            .List(move out)
+        }
+        .Object { keys, values } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                out.push(if keys[i] == "properties" { ticks(values[i]) } else { describe(values[i]) })
+            }
+            .Object { keys: keys.clone(), values: move out }
+        }
+        _ => schema.clone(),
+    }
+}
+
+/// The properties of one object of the scene.
+priv fn ticks(properties: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = properties else { return properties.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        out.push(if keys[i] == "beats" { beats_schema(values[i]) }
+            else if among(TICKS, keys[i]) { or_beat(values[i]) }
+            else { describe(values[i]) })
+    }
+    .Object { keys: keys.clone(), values: move out }
+}
+
+priv fn beats_schema(schema: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = schema else { return schema.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        out.push(if keys[i] == "additionalProperties" { or_beat(values[i]) } else { values[i].clone() })
+    }
+    .Object { keys: keys.clone(), values: move out }
+}
+
+/// A whole number, or a beat as text. `pattern` says nothing about numbers.
+priv fn or_beat(schema: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = schema else { return schema.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        if keys[i] != "type" { out.push(values[i].clone()); continue }
+        let both = std.buf.new<std.json.Value>()
+        match values[i] {
+            .List { items } => { for k in 0..items.len() { both.push(items[k].clone()) } }
+            _ => both.push(values[i].clone()),
+        }
+        both.push(.Str("string"))
+        out.push(.List(move both))
+    }
+    let names = keys.clone()
+    names.push("pattern")
+    out.push(.Str(PATTERN))
+    .Object { keys: names, values: move out }
+}

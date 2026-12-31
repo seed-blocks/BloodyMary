@@ -1,0 +1,120 @@
+/// Where a thrown piece is after some ticks, when there is a floor to bounce on. Nothing is stepped:
+/// the hops are a geometric series, so any tick costs the same.
+namespace bm.debris
+
+const NEVER: f64 = 1000000000000000000.0
+/// Pixels. A hop lower than this is not made.
+const LOWEST_HOP: f64 = 0.5
+/// A pull under this moves nothing by a pixel in the longest life.
+const WEAKEST_PULL: f64 = 0.000000001
+
+/// A throw from the origin, with y down. `drop` is how far below it the floor is, at least 0.
+@derive(Copy)
+pub struct Throw {
+    vx: f64
+    vy: f64
+    gravity: f64
+    drag: f64
+    drop: f64
+    /// The share of its speed that a piece keeps upwards, and along the floor, at each landing.
+    bounce: f64
+    keep: f64
+    life: f64
+}
+
+/// What follows from the first landing. Drag ends there, and the floor takes the speed instead.
+@derive(Copy)
+pub struct Fall {
+    /// Ticks to the first landing, and to the end of the last hop. Either can be never.
+    land: f64
+    rest: f64
+    /// Speeds after the first landing.
+    vx: f64
+    up: f64
+    /// Ticks of the first hop, and how many hops there are.
+    hop: f64
+    hops: f64
+}
+
+pub fn Fall.none() -> Fall { Fall { land: NEVER, rest: NEVER, vx: 0.0, up: 0.0, hop: 0.0, hops: 0.0 } }
+
+priv fn power(r: f64, n: f64) -> f64 {
+    if n <= 0.0 { return 1.0 }
+    if r <= 0.0 { 0.0 } else { std.f64.exp(n * std.f64.ln(r)) }
+}
+
+/// `1 + r + r^2 + ...`, `n` terms.
+priv fn series(r: f64, n: f64) -> f64 {
+    if 1.0 - r < 0.000000001 { n } else { (1.0 - power(r, n)) / (1.0 - r) }
+}
+
+priv fn speed(v: f64, pull: f64, drag: f64, t: f64) -> f64 {
+    if drag < 0.000001 { return v + pull * t }
+    let q = std.f64.exp(-drag * t)
+    v * q + pull * (1.0 - q) / drag
+}
+
+/// The tick of the first landing, or `NEVER` when the piece does not land in its life.
+priv fn landing(w: Throw) -> f64 {
+    // The height is only monotone on one side of its turning point, so look on the side that falls.
+    let turn = NEVER
+    if w.gravity * w.vy < 0.0 {
+        let k = -w.vy / w.gravity
+        turn = if w.drag < 0.000001 { k } else { std.f64.ln(1.0 + k * w.drag) / w.drag }
+    }
+    let (lo, hi) = (0.0f64, w.life)
+    if w.gravity > 0.0 {
+        if w.vy < 0.0 { lo = turn }
+    } else if w.vy > 0.0 { hi = bm.num.min(hi, turn) } else { return NEVER }
+    if lo >= hi || bm.fx.travel(w.vy, w.gravity, w.drag, hi) < w.drop { return NEVER }
+    for _ in 0..52 {
+        let mid = (lo + hi) / 2.0
+        if bm.fx.travel(w.vy, w.gravity, w.drag, mid) < w.drop { lo = mid } else { hi = mid }
+    }
+    hi
+}
+
+pub fn Throw.fall(w: Throw) -> Fall {
+    let land = landing(w)
+    if land == NEVER { return Fall.none() }
+    let up = w.bounce * bm.num.max(0.0, speed(w.vy, w.gravity, w.drag, land))
+    let vx = w.keep * speed(w.vx, 0.0, w.drag, land)
+    let out = Fall { land, rest: NEVER, vx, up, hop: 0.0, hops: 0.0 }
+    if w.gravity < WEAKEST_PULL {
+        // Nothing brings it back in its life, so it only rests when it does not leave.
+        if w.gravity > -WEAKEST_PULL && up < 0.000001 { out.rest = land }
+        return out
+    }
+    let least = bm.num.sqrt0(2.0 * w.gravity * LOWEST_HOP)
+    if up < least { out.rest = land; return out }
+    out.hop = 2.0 * up / w.gravity
+    out.hops = NEVER
+    // Hop `i` leaves at `up * bounce^i`.
+    if 1.0 - w.bounce >= 0.000000001 {
+        out.hops = (std.f64.ln(least / up) / std.f64.ln(w.bounce)).floor() + 1.0
+        out.rest = land + out.hop * series(w.bounce, out.hops)
+    }
+    out
+}
+
+/// The place after `t` ticks, counted from where it was thrown.
+pub fn Throw.at(w: Throw, f: Fall, t: f64) -> bm.num.Vec2 {
+    if t < f.land { return bm.num.vec2(bm.fx.travel(w.vx, 0.0, w.drag, t), bm.fx.travel(w.vy, w.gravity, w.drag, t)) }
+    let x = bm.fx.travel(w.vx, 0.0, w.drag, f.land)
+    // The floor takes speed along it at each landing, and each hop is shorter than the last.
+    let along = w.keep * w.bounce
+    if t >= f.rest { return bm.num.vec2(x + f.vx * f.hop * series(along, f.hops), w.drop) }
+    let after = t - f.land
+    if f.hops == 0.0 { return bm.num.vec2(x + f.vx * after, w.drop - f.up * after + 0.5 * w.gravity * after * after) }
+    let share = after / f.hop
+    let n = if f.hops == NEVER { share.floor() } else {
+        (std.f64.ln(bm.num.max(0.000000000001, 1.0 - share * (1.0 - w.bounce))) / std.f64.ln(w.bounce)).floor()
+    }
+    n = bm.num.clamp(n, 0.0, f.hops - 1.0)
+    let up = f.up * power(w.bounce, n)
+    let s = bm.num.clamp(after - f.hop * series(w.bounce, n), 0.0, 2.0 * up / w.gravity)
+    bm.num.vec2(
+        x + f.vx * (f.hop * series(along, n) + power(w.keep, n) * s),
+        w.drop - bm.num.max(0.0, up * s - 0.5 * w.gravity * s * s),
+    )
+}
