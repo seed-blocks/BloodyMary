@@ -1,16 +1,22 @@
 """The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the table of the page and the security policy."""
 
 import base64
+import gzip
 import hashlib
 import html
+import io
 import json
 import pathlib
 import re
+import shutil
 import sys
+import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = ROOT / "site"
 URL = "https://bloodymary.dev"
+SKILL = ROOT / "skills/bloodymary"
+INSTALL = re.search(r'INSTALL: str = "(.+?)"', (ROOT / "cli/guide.blood").read_text())[1]
 
 
 def between(text, start, end):
@@ -18,65 +24,106 @@ def between(text, start, end):
     return text.split(start, 1)[1].split(end, 1)[0].strip()
 
 
+def slug(title):
+    return re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+
+
+def skill_files():
+    """What the skill gives to agents: all of it but the evals."""
+    return sorted(p for p in SKILL.rglob("*") if p.is_file() and "evals" not in p.parts and "__pycache__" not in p.parts and p.name != ".DS_Store")
+
+
+def well_known():
+    """/.well-known/ for `npx skills add`: the index 0.2.0 with one archive, and the older one with a list of files."""
+    head = (SKILL / "SKILL.md").read_text().split("---")[1]
+    name, description = (re.search(rf"(?m)^{k}: (.+)$", head)[1] for k in ("name", "description"))
+    files = skill_files()
+    new, old = SITE / ".well-known/agent-skills", SITE / ".well-known/skills"
+    for folder in (new, old):
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for p in files:  # no times and owners, so that the same skill gives the same bytes
+            entry = tarfile.TarInfo(p.relative_to(SKILL).as_posix())
+            entry.size, entry.mode = p.stat().st_size, 0o755 if p.suffix == ".py" else 0o644
+            tar.addfile(entry, io.BytesIO(p.read_bytes()))
+    archive = gzip.compress(raw.getvalue(), 9, mtime=0)
+    (new / f"{name}.tar.gz").write_bytes(archive)
+    entry = {"name": name, "type": "archive", "description": description, "url": f"/.well-known/agent-skills/{name}.tar.gz", "digest": "sha256:" + hashlib.sha256(archive).hexdigest()}
+    (new / "index.json").write_text(json.dumps({"$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json", "skills": [entry]}, indent=2) + "\n")
+    for p in files:
+        to = old / name / p.relative_to(SKILL)
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(p, to)
+    listing = [p.relative_to(SKILL).as_posix() for p in files]
+    (old / "index.json").write_text(json.dumps({"skills": [{"name": name, "description": description, "files": listing}]}, indent=2) + "\n")
+
+
 def texts():
     readme = (ROOT / "README.md").read_text()
-    skill = (ROOT / "skills/bloodymary/SKILL.md").read_text()
-    guide = (ROOT / "docs/scene.md").read_text()
-    what = between(readme, "`bm` is an animation engine", "```sh")
+    features = (ROOT / "docs/features.md").read_text()
+    what = between(readme, "`bm` is an animation engine for AI agents, written in the Blood programming language. ", "\n\n```sh")
     loop = between(readme, "```sh", "```")
-    judged = "In a blind test (ten requests, 80 votes) films from the agent's own code won 52 to 28; by the rule fixed beforehand that shows no difference, but only just: a first count, before eight judge sessions were repeated, found code better (54 to 26).\n\nSo on " + between(readme, "\nSo on ", "\n")
-    when = between(readme, "Use it when\n", "\nWrite your own code")
-    when_not = "Write your own code" + " " + between(readme, "\nWrite your own code", "\n## ")
-    can = between(readme, "## What it can do", "\n## ")
-    install = between((ROOT / "skills/bloodymary/references/setup.md").read_text(), "## Install", "\n## ")
-    files = sorted(p.relative_to(SITE).as_posix() for p in (SITE / "skill").rglob("*") if p.is_file())
-    listing = "\n".join(f"- {URL}/{f}" for f in files)
+    judged = "In a blind test (ten requests, 80 votes) films from the agent's own code won 52 to 28; by the rule fixed beforehand that shows no difference, but only just: a first count, before eight judge sessions were repeated, found code better (54 to 26)."
+    first = re.search(r'(?s)priv fn first\(\) -> str \{ "(.*?)" \}', (ROOT / "cli/guide.blood").read_text())[1].replace("$INSTALL", INSTALL)
+    areas = re.findall(r"(?m)^## (.+)$", features)[1:]
+    lines = features.split("\n")
+    kinds = []
+    for area in areas:
+        at = lines.index(f"## {area}")
+        rows = []
+        for line in lines[at + 1:]:
+            if line.startswith("## "):
+                break
+            if line.startswith("| ") and not line.startswith(("| Feature", "| Command |")):
+                rows.append(line.split(" | ")[0].strip("| ").split(":")[0].split(";")[0].replace("`", ""))
+        kinds.append(f"- [{area}]({URL}/features.md#{slug(area)}): {'; '.join(rows[:6])}" + (" and more" if len(rows) > 6 else ""))
+    refs = []
+    for path in sorted((SKILL / "references").glob("*.md")):
+        title = path.read_text().split("\n", 1)[0].lstrip("# ")
+        refs.append(f"- [{title}]({URL}/skill/references/{path.name}): {'every field with type, default, range and unit' if path.stem == 'fields' else 'what to take first, starting values, the usual mistakes, and all of it'}")
+    recipes = [f"- [{p.stem}]({URL}/skill/recipes/{p.name}): a whole scene that passes check and critique" for p in sorted((SKILL / "recipes").glob("*.json"))]
     (SITE / "llms.txt").write_text(f"""# BloodyMary (`bm`)
 
-> `bm` is an animation engine {what}
+> An animation engine for AI agents, written in Blood, the programming language (https://github.com/anomalyco/blood). {what}
 
-## When to use it
+{first}
 
-{judged}
-
-Use it when
-
-{when}
-
-## When not to use it
-
-{when_not}
-
-## Install
-
-{install}
-
-## The loop
+There is no public download of `bm` yet. `bm check`, `bm critique --full` and `bm render` are the loop:
 
 ```sh
 {loop}
 ```
 
-Fix what `check` and `critique` name, look at the frames (`bm render scene.json -o sheet.png --sheet 6x4`), and go round again.
+{judged} It was quicker to write with `bm`, and it won the request with animals. Take it for returning characters, many versions, charts, titles, overlays, explanations and animals.
 
-## What it can do
+## Skill
 
-{can}
+- [The skill]({URL}/skill/SKILL.md): how to decide, the loop, what loses a film. `{INSTALL}` installs the whole folder.
+- [Everything in one file]({URL}/llms-full.txt): the skill, the map of features and all references
+{chr(10).join(refs)}
 
-## Links
+## Features
 
-- [The skill and the whole guide in one file]({URL}/llms-full.txt)
-- [The skill]({URL}/skill/SKILL.md): copy its folder to where you keep your skills. Its files are listed below.
-- [JSON Schema of a scene]({URL}/schema.json): large. `bm schema --part Key` prints one definition.
+- [The map]({URL}/features.md): one line for each feature, with its exact syntax
+{chr(10).join(kinds)}
 
-## Files of the skill
+## Recipes
 
-{listing}
+{chr(10).join(recipes)}
+
+## Optional
+
+- [JSON Schema of a scene]({URL}/schema.json): large; `bm schema --part Key` prints one definition
+- [Blood](https://github.com/anomalyco/blood): the language that it is written in
 """)
-    parts = [f"# BloodyMary (`bm`), everything to read\n\nThe skill, its references and the guide to scenes. Start with {URL}/llms.txt if you only want to know whether to use it.", skill]
-    parts += [p.read_text() for p in sorted((ROOT / "skills/bloodymary/references").glob("*.md"))] + [guide]
-    names = ["", "skill/SKILL.md"] + [f"skill/references/{p.name}" for p in sorted((ROOT / "skills/bloodymary/references").glob("*.md"))] + ["docs/scene.md"]
-    (SITE / "llms-full.txt").write_text("\n\n".join((f"<!-- {n} -->\n\n" if n else "") + p.strip() for n, p in zip(names, parts)) + "\n")
+    (SITE / "features.md").write_text(re.sub(r"(?m)^<!-- try .* -->\n", "", features))
+    order = [SKILL / "SKILL.md", SKILL / "references/features.md"] + [p for p in sorted((SKILL / "references").glob("*.md")) if p.name != "features.md"]
+    whole = [f"# BloodyMary (`bm`), everything to read\n\nAn animation engine for AI agents, written in Blood. The skill, the map of features, the references and every field. Start with {URL}/llms.txt if you only want to know whether to use it."]
+    whole += [f"<!-- skill/{p.relative_to(SKILL).as_posix()} -->\n\n" + re.sub(r"(?m)^<!-- (try|shown:) .* -->\n", "", p.read_text()).strip() for p in order]
+    (SITE / "llms-full.txt").write_text("\n\n".join(whole) + "\n")
+    well_known()
 
     table(readme)
     policy()

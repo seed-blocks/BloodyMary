@@ -1,63 +1,68 @@
 ---
 name: bloodymary
-description: Make animated video, motion graphics and animated characters from one JSON scene with the `bm` command (BloodyMary, bloodymary.dev), which checks, criticises, voices and renders its own work without a window. Use it whenever someone wants a finished clip rather than an interface - a promo or launch video, an explainer with a character that talks and gestures, animals that walk or run, kinetic type, an animated chart or counter, a logo that morphs, a fight or action scene, liquids, a sound mix with captions and voice-over, or a transparent overlay (WebM, GIF, APNG, PNG frames) for another video editor - and whenever a `bm` scene file or a character from an earlier video turns up, even if they never name the tool. Not for photoreal footage, real 3D scenes, editing recorded video, or animation inside a web page.
+description: Make animated video, motion graphics and animated characters from one JSON scene with the `bm` command (BloodyMary, bloodymary.dev, an engine written in Blood), which checks, criticises, voices and renders its own work without a window. Use it whenever someone wants a finished clip rather than an interface - a promo or launch video, an explainer with a character that talks and gestures, animals that walk or run, kinetic type, an animated chart or counter, a logo that morphs, a fight or action scene, liquids, a sound mix with captions and voice-over, or a transparent overlay (WebM, GIF, APNG, PNG frames) for another video editor - and whenever a `bm` scene file or a character from an earlier video turns up, even if they never name the tool. Not for photoreal footage, real 3D scenes, editing recorded video, or animation inside a web page.
 compatibility: The `bm` binary on the PATH. ffmpeg for MP4, WebM and sounds that are not WAV. Vois Studio for spoken lines (optional).
+license: Modified MIT
+metadata:
+  tags: "blood, blood-lang, animation, motion-graphics, video, ai-agents, agent-skills, mcp, lip-sync, kinetic-typography"
+  homepage: "https://bloodymary.dev"
 ---
 
 # BloodyMary (`bm`)
 
-One JSON file goes in; a checked, voiced, rendered film comes out. You describe *what happens* ("walk to 700, then wave"), and the engine does the anatomy, the planted feet, the lip sync, the footsteps and the mix. Your value is direction: timing, framing, words, colour. Spend your effort there.
+One JSON file goes in; a checked, voiced, rendered film comes out. You say *what happens* ("walk to 700, then wave"), and the engine does the anatomy, the planted feet, the lip sync, the footsteps and the mix. Your part is direction: timing, framing, words, colour.
+
+**Never guess.** `bm features WORD` finds any feature with its exact syntax, and any part (`Shot`, `Emitter`) or field (`lag`) with type, default, range and unit. `references/features.md` is the same map to read whole: everything that `bm` can do, one line each, starting from what you want.
 
 ## Start here
 
 ```sh
-bm --version || echo "not installed: see references/setup.md"
-S=<folder of this skill>
-bm new explainer -o scene.json    # or fight, story, promo, talk, or a kind such as teacher, robot, puppy, horse: change the nearest
-python3 $S/scripts/fields.py Key SlotPose Shot                 # any part of the format, one line a field; no name: all names
+bm --version                                   # not there? references/setup.md
+cp SKILL/recipes/presenter.json scene.json     # the nearest recipe; SKILL is the folder of this file. Or: bm new explainer -o scene.json
 bm check scene.json
+bm critique scene.json --full --strips look    # then open the pictures in look/
+bm render scene.json -o film.mp4
 ```
 
-| They want | Start from | Read before you write |
+| They want | Recipe | Read first |
 |---|---|---|
-| a person who explains, presents, talks to us | `bm new explainer`, `talk` or `promo` | `references/characters.md`, Make one |
-| people or animals who act a story | `bm new story`, or a kind | `references/characters.md`, Make one |
-| a fight, a chase, stunts | `bm new fight` | `references/characters.md`, Fights |
-| a figure that is one picture (a mascot, a painting) | `bm rig` | `references/characters.md`, A figure from a picture |
-| an animal | `bm new puppy`, `tabby`, `horse`, `fox` | `references/characters.md`, Animals |
-| words that move, a title | `$S/assets/type.json` (copy `$S/assets/fonts` too) | `references/graphics.md` |
-| numbers that tell a story | `$S/assets/chart.json`, or `chart` in one line | `references/graphics.md`, Charts |
-| morphs, liquids, solids, masks, patterns | `type.json` | `references/graphics.md` |
-| a voice, music, captions | any | `references/sound.md` |
-| a still, a transparent overlay, frames for an editor | any | `references/setup.md`, Outputs |
+| a person who explains, presents, talks to us | `presenter`, `vertical` | `characters.md` |
+| people who talk with each other, a small story | `dialogue` | `characters.md`, `camera.md` |
+| an animal | `dog` | `animals.md` |
+| a fight, a chase, stunts | `fight` | `actions.md` |
+| words that move, a title, a promo | `promo`, `logo`, `product` | `graphics.md` |
+| numbers that tell something | `chart`, `chart_bars` | `graphics.md` |
+| a transparent overlay, a lower third, a sticker | `lower_third`, `loop` | `setup.md` |
+| water, smoke, sparks, glow | `liquid` | `effects.md` |
+| a voice, music, captions | any | `sound.md` |
+| a figure that is one picture | `bm rig` | `rigs.md` |
 
-`fields.py` replaces guessing and long printouts: `bm schema` alone is 600 KB. The names that come up most: `Key BonePose SlotPose IkPose`, `Attachment.text Animate TextIn Count TextSpan`, `Attachment.shape ShapePart`, `Shot Motion Layer`, `EffectKind.explosion`, `Action.move`, `Sound Music AudioTrack`.
-
-**More than about ten things on screen?** Write a short `build.py` instead of the JSON: copy `$S/scripts/bmkit.py` beside it (`scene, text, path, art, put, rise, save`; its first lines show how). Leave both with the film, so that the next change is one line.
+All in `recipes/` and `references/`. Each reference begins with **Decide**: what to take first, with values that work, and how to tell that it is right. One or two of them are enough for a film. For every film: `basics.md` (time, keys, eases), `studio.md` (look, cast, place, words), `camera.md` (shots), `notes.md` (what a finding means and the first repair).
 
 ## The loop
 
-1. **Reuse.** `bm lib list` first. Somebody from `cast` comes back by the same line: copy the actor with its `cast`, `seed` and `size`; there is nothing to put into the library. A rig of your own or from a picture belongs there: `bm lib add ana.json`, then `"use": ["lib:ana"]`. Change it with `"extends"` and a `palette`; do not copy a rig into the scene, because a rig is 100 KB and a variant is one line.
-2. **Write small.** Get every shot blocked with plain shapes and actions, then add. Tie things to names, not to numbers: `beats`, lines (`hello`, `hello.end`) and actions with an `id` (`cut.contact`) can stand wherever a tick is asked for, with an offset (`"cut.contact-6"`). When the voice changes length, everything follows.
-3. **`bm check scene.json`** names the errors with their places, often with a hint. Fix them all in one go.
-4. **Voice before polish.** `bm voice scene.json` makes the recordings, and real lengths replace guesses. Without Vois, see `references/sound.md`.
-5. **`bm critique scene.json --full --strips look`** finds sliding feet, popped limbs, covered or tiny text, flicker, a voice under the music, sounds off their blow. Fix each fault or say why it stays. `references/notes.md` explains the codes.
-6. **Look.** `bm render scene.json -o sheet.png --sheet 6x4`, open it, then open the strips in `look/`. The critic measures defects, not taste: only your eyes tell whether the frame is empty, the pose is weak or a card is overfull. Check full-size stills (`--frame N`) for text, faces and the moment of each contact; `scripts/moment.py` tells the tick of a name like `cut.contact`.
-7. **`bm render scene.json -o out.mp4`**, and give the owner the file, with one line on what was not perfect.
+1. **Say the film in one sentence**, and the moment that it is for. That moment gets the closest shot, half a second of quiet before it, and a second after it.
+2. **Reuse.** `bm lib list`; the `cast` line or the library item of an earlier film.
+3. **Write small.** `look`, `place`, `cast`, actions, `shots`, `words`. Tie times to names (`hello.end`, `cut.contact-6`), not to numbers: when the voice changes, everything follows.
+4. **`bm check`** until it is silent.
+5. **`bm voice`** before polish: real lengths replace guesses. Without Vois, see `sound.md`.
+6. **`bm critique --full --strips look`**: repair every fault.
+7. **Look**: `bm render scene.json -o sheet.png --sheet 6x4`, the strips, one full-size still for each text and each contact. The critic measures defects, not taste.
+8. **Render**, and give the owner the file with one line on what is not perfect.
 
-All of it takes seconds, so go round again rather than guess. Two or three rounds are normal.
+All of it takes seconds, so go round again rather than guess. Two or three rounds are normal. More than about ten things on screen: write a short `build.py` with `scripts/bmkit.py` beside it, and leave both with the film.
 
-## What makes it look good
+## What loses a film
 
-The engine keeps you from being wrong; these keep you from being dull. They are what first drafts lack most often.
+From blind tests, in the order in which it cost votes:
 
-- **Fill the frame.** `size` is the height in pixels: 0.5 to 0.7 of the frame for whole figures. Somebody who talks to us alone is close by default; leave it so. A close shot (`camera.shots` with `zoom` 1.8 on the face) sells a feeling better than any gesture.
-- **Give it a place and a look.** `"place"` (`meadow street room forest stage sky studio temple`, with a `time`) and `"look"` (`soft3d ink night paper print flat`) are one line each, and nothing changes a film more. Choose both for the mood, not the first that works.
-- **Cast, do not recolour.** `"cast": {"as": "teacher", "seed": 3}`: another seed is another person. Try a few with `--frame`.
-- **Cut, but never away from the action.** Every 2 to 4 seconds a new shot, a push-in or a new card. Do not jump to a close-up during a run or a gallop, and check that a close shot does not crop the board or the hand that points at it.
-- **One idea on screen at a time**, at least a second for each 25 characters, and out before the next comes in.
-- **Hold the end.** Leave 1 to 1.5 s after the last word or move: `"duration": "last.end+30"`.
-- **Sound carries half.** `"audio": {"auto": true}` and a `music` mood cost one line.
+1. **Figures that move like puppets**, or limbs and hair that break: use actions, not bone keys; read the strips of every fast move.
+2. **The moment that the film is for is skipped, hidden or falls flat**: no smoke, flash, cut or word over it.
+3. **Words or numbers cut off or covered**: type on a `screen` layer, no push-in on a list, old words out before new ones come.
+4. **The figure is not the person asked for**: age, build, hair and clothes in `cast`; look at a still and try three seeds.
+5. **Everything flat from the side**: a wide, a medium and a close shot at least.
+
+What made films win: big readable faces, a small story that a child can follow, one idea at a time, a last picture that is held for 1 to 1.5 s, and a place with a look instead of a blank sheet.
 
 ## When not to use `bm`
 
@@ -70,15 +75,13 @@ Say so and take the better tool:
 - one single film that stands or falls with the acting of drawn people: a drama, a chase, a joke told by a face. In a blind test the same agent's own canvas code was liked better there. In the same test `bm` won the one request with animals, was level on type and data, and took a fifth less writing, but cost no less. It also lost all 8 votes on a character in two films, both made in one run: the woman looked young and stiff, so look hard at who your figure is. Use `bm` for animals, type and data, for explanations when time counts (code won those narrowly, 5 votes to 3), for changes to come, and when the same figure must return exactly in later films;
 - a single static diagram, or one shape that slides once: a few lines of SVG are quicker.
 
-A painted or photographed figure can act too, when `bm --help` lists `rig`: see `references/characters.md`, A figure from a picture.
-
 ## Traps
 
-- y points **down**; positive angles turn clockwise; times are ticks (`fps` a second).
-- An actor's origin is the ground between its feet: `y` is the floor line.
-- List actions by time. One without `start` follows the one before it. An action is a pair of names, `sit.start` and `sit.end`; only a line or a beat stands alone (`hello`).
-- Text sits on its baseline at the bone, and fonts must be TrueType (`.ttf`).
-- `mood` and `hands` are for people. `gaze` and `face` also work on dogs, cats, foxes and wolves, not on horses, birds and spiders.
-- `text_covered` on `@captions/edge`, or on a shadow or outline copy that you put behind a text, is a false alarm: it lies behind its own letters. Look at the frame once and go on.
-- Keep the lowest 15% of the frame free when there are captions. In a close shot, frame the person from the chest up or move them aside, or the words lie on their legs.
-- Poses are `"@hero"` in a key, and `{"type": "pose", "name": "hero"}` as an action.
+- y points **down**; angles turn clockwise; times are ticks (`fps` of them a second).
+- An actor stands on its `y`, at the ground between its feet. In a `place` leave `y` out.
+- An ease stands on the key where the move begins, and a key wins over an action.
+- Actions stand in the order of time. One without `start` follows the one before it. An action has two names, `sit.start` and `sit.end`; a line or a beat stands alone (`hello`).
+- A pose is `"@hero"` in a key and `{"type": "pose", "name": "hero"}` as an action.
+- `mood` and `hands` are for people; `gaze` and `face` also for dogs, cats, foxes and wolves.
+- Barks and howls make no sound; captions cannot be moved; `--frame` takes a number, and `python3 scripts/moment.py scene.json cut.contact` tells it.
+- Fonts are TrueType, or `lib:round`, `lib:serif`, `lib:sans`, `lib:poster`.

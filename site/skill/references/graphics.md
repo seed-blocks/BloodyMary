@@ -1,92 +1,141 @@
-# Type, charts, shapes, liquids, solids, camera
+# Type, charts, shapes, solids, brushes
 
-Contents: [Helpers](#two-small-rigs) · [Moving text](#moving-text) · [A promo](#a-promo) · [Charts](#charts) · [Lines and morphs](#lines-and-morphs) · [Copies and masks](#copies-and-masks) · [Liquids](#liquids) · [Solids](#solids) · [Camera](#camera) · [Effects and filters](#effects-and-filters)
+Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Shapes that turn into others](#shapes-that-turn-into-others) · [Solids](#solids) · [Many copies of one thing](#many-copies-of-one-thing) · [Mattes](#mattes)
 
-## Two small rigs
+## Decide
 
-Everything on screen is an actor with a rig. For graphics, a rig is one bone and one slot:
+| I want | Take |
+|---|---|
+| a headline, now | `words` with `title`, `plain`, `party` or `shout` |
+| type with its own font, place and motion | a rig with one bone, one slot and a `text` |
+| bars for a story of 3 to 8 numbers | `chart`; it names the first and the last value |
+| a number on every bar, single colours, a line chart | strokes with `trim` (`recipes/chart_bars.json`) |
+| one large number | `count` |
+| a logo | its paths as a `shape`; a `morph` or a `trim` to bring it in (`recipes/logo.json`) |
+| a phone, a card, a box | a `solid` with a small `depth`; flat art on a bone before its front (`recipes/product.json`) |
+| a pattern, confetti in order, a wave | `repeat` |
 
-```json
-{"id": "title", "bones": [{"id": "b"}], "slots": [{"id": "t", "bone": "b", "attachment": "t"}],
- "skins": [{"id": "default", "parts": [{"slot": "t", "name": "t", "shape": {"type": "text", "asset": "font", "text": "HELLO", "size": 200, "align": "center", "fill": {"type": "solid", "color": "#ffffff"}}}]}]}
-```
+### Type that can be read
 
-Swap the `shape` for `{"type": "shape", "parts": [{"d": "M0 0 H400 V200 H0 Z", "fill": ...}]}` and it is a card. Move the actor by keys `x, y, scale, rotation, opacity`. When there are more than about ten of them, write the JSON with a short script: the rigs differ only in text and size. The font comes from `"assets": [{"id": "font", "type": "font", "path": "lib:poster"}]`; `lib:round`, `lib:serif`, `lib:sans` and `lib:poster` come with `bm`, and any TrueType file beside the scene will do.
+| | 1920x1080 | 1080x1920 | 1080x1080 |
+|---|---|---|---|
+| headline, up to 4 words a line | 130 to 230 px | 110 to 190 px | 110 to 170 px |
+| second line | 60 to 90 px | 60 to 80 px | 56 to 76 px |
+| the smallest | 36 px | 44 px | 40 px |
 
-## Moving text
+The sizes are *taste*, tried in the recipes. The limits are measured: critique reports letters under 1.6% of the frame's height, a contrast under 3 to 1, and texts that stand shorter than **0.25 s plus 1 s for each 25 characters**, counted from when all letters are there. So 3 words need about 1 s, a line of 50 characters 2.25 s.
 
-```json
-"animate": {"by": "char", "mask": true, "start": "one", "end": "two-2",
-  "in": {"from": {"y": 160}, "ease": "expo", "each": 1, "duration": 14},
-  "out": {"to": {"y": -160}, "ease": "expo_in"}}
-```
+- `lib:poster` at size 230 is about 97 px wide for each letter, spaces counted; `lib:sans` at 120 about 72. Check with one still.
+- **In:** `by` `char` for up to 3 words, `word` for a sentence, `line` for a list. `each` 1 to 1.5 for letters, 3 for words, 8 to 10 for lines, `duration` 14, `expo`, `mask` true, `from` `y` about the size of the text.
+- **Out before in.** The old words leave (`end`) 2 to 4 ticks before the new ones start. Two texts at one place read as "ot 9 seconds?".
+- **One idea at a time**, one accent colour, for one word.
+- Text hangs on its baseline at the bone. Without `x, y` the art of `align` `center` is centred across, not down.
 
-- `by` `char word line`; `from`/`to` `x y rotation scale blur opacity`; `order` `forward backward center random`; `mask` makes letters rise from behind an edge. `start` is when the first piece sets off, `end` when the last has gone. Leave the entry (`each` x pieces + `duration`) plus a second for reading.
-- `spans` colours some words: `"spans": [{"match": "FAST", "fill": {...}}]`. `tracking`, `leading`, `width` (wraps), `stroke`.
-- `type_on {"start", "each"}` types with a caret.
-- `count` replaces `text`: `{"from": 0, "to": 1284.5, "decimals": 1, "group": ",", "prefix": "$", "suffix": "M", "start": 0, "duration": 60, "ease": "expo"}`.
-- Eases: `expo` for entries, `expo_in` for exits, `back`, `spring`, `elastic` and `bounce` for a landing with character, `inout` for moves.
+### A promo
 
-Anton at size 230 is about 1100 px wide for 14 letters. Check with a still.
+What hurts, the product doing its one thing, the name. The product is on screen, with its real words in it, for a third of the time or more. One picture carries the idea through the cut into the logo. Names are written as the owner writes them, capitals too. No word stands longer than 1.5 s without something moving. The name is held for 1.5 to 2 s.
 
-## A promo
+### A chart
 
-Say what hurts, show the product doing its one thing, end on the name. The product itself has to be on screen, as a drawn phone or card with the real words in it, for at least a third of the time; type alone could sell anything. Make the picture carry the idea (coins that stack up for a savings app) and let it run through the cut into the logo. Write names exactly as the owner does, capitals too. Let the old words leave before the new ones arrive, and do not hold one word for longer than 1.5 s without something moving.
+1. One headline for each part of the story, one colour for the point that matters, one for the rest.
+2. A `beat` for every turn; bars 5 to 9 ticks apart, each growing for about 20 with `expo`.
+3. True numbers only: let the number fade in when the bar has landed. A counter that runs while the bar grows shows false values for a moment.
+4. Heights by one scale from zero; check two bars against the data.
+5. The last frame is the one people photograph: it still says why the line fell and rose.
+6. The camera stays out of it: at most a push to 1.05.
 
-## Charts
+A bar of your own is a thick stroke that draws itself, on a bone with `"angle": -90`:
 
-Read `assets/chart.json`. A bar is a thick stroke that draws itself, so its height is exact and it grows from the base:
-
+<!-- try {"duration":60,"canvas":{"width":1280,"height":720},"layers":[{"id":"m"}],"rigs":[{"id":"r","palette":{"bar":"#4cc9f0"},"bones":[{"id":"b","angle":-90}],"slots":[{"id":"jan","bone":"b","attachment":"bar"}],"skins":[{"id":"default","parts":[@]}]}],"actors":[{"id":"a","rig":"r","layer":"m","keys":[{"t":0,"x":300,"y":600}]}]} -->
 ```json
 {"slot": "jan", "name": "bar", "shape": {"type": "shape", "parts": [{"d": "M0 0 H240", "stroke": {"type": "solid", "color": "$bar"}, "stroke_width": 130, "cap": "butt"}]}}
 ```
 
-on a bone with `"angle": -90`; key `"slots": {"jan": {"trim": {"to": 0}}}` with `"ease": "expo"`, then `{"trim": {"to": 1}}` 20 ticks later. A line chart is one path with `"join": "round"` and the same `trim`. (A `capsule` with square ends grows past its bone by half its width: do not use it for bars.)
+Key `trim` from `{"to": 0}` to `{"to": 1}`. A `capsule` with square ends grows past its bone by half its width: not for bars.
 
-Tell the story, not the table: one headline for each part of the story, one colour for the point that matters and grey or one hue for the rest, the numbers on the bars instead of a grid, and a `beat` for each turn. Work out heights with one scale from zero, and check two bars against the data. Generate the scene with a script when there are more than five values.
+### Brushes
 
-What went wrong in our tests: numbers that count up while the bar grows show false values for a moment (fade the true number in when the bar lands); a moving prop runs over a label (keep props off the text, look at the strips); and the last frame, the one people photograph, no longer says why the line fell and rose. Leave a small label at each event until the end.
+For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
 
-## Lines and morphs
+### Which solid
 
-- `trim {from, to, offset}` on strokes, capsules and rings draws lines on; `dash` and `dash_offset` make them march.
-- Morph: give the slot several named shapes, then `{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}}, {"t": 34, "slots": {"icon": {"morph": {"at": 1}}}}`. Use the same number of parts in the same order. Texts morph into texts.
+`box` for phones, cards, books and packs; `prism` for thick letters and logos (`depth` a quarter of the `size`); `cylinder` for cans, coins and wheels; `sphere` for balls and planets; `lathe` for bottles, vases and lamps; `mesh` only for a file that you already have. `shine` 0.2 to 0.4 for plastic, 0.6 and more for metal. Turn by 15 to 40 degrees of `yaw`: from the front a solid looks flat.
 
-## Copies and masks
+## Moving text
 
-- `"repeat": {"count": 24, "x": 60, "rows": {"count": 12, "y": 60, "delay": 1.5}, "center": true, "delay": 1.5, "order": "center"}` on an actor or slot: grids, rings (`rotation`, `radius`), waves out of one set of keys.
-- `"matte": {"by": "title"}` shows an actor, slot or layer only where another is: a picture inside letters, wipes (`mode` `alpha luma invert`).
+`text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
 
-## Liquids
-
-An effect of kind `liquid`: `surface` (a level that rises, with `waves` and `splashes`), `emitters` (drops), `slots` (a text or shape that melts), `smoothing`, `rim`. `bm schema --part Effect` has the fields. To fill a glass, put the liquid on a layer and matte that layer by one with the shape of the glass.
-
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"display","type":"font","path":"lib:poster"},{"id":"font","type":"font","path":"lib:poster"}],"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":@}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":300}]}]} -->
 ```json
-{"id": "sea", "layer": "main", "start": 0, "duration": 120, "target": {"x": 960, "y": 820}, "kind": {
-  "type": "liquid", "fill": {"type": "solid", "color": "#2563ff"}, "smoothing": 0.5,
-  "surface": {"y": 300, "to": 0, "duration": 50, "waves": [{"height": 14, "length": 520, "speed": 5}, {"height": 8, "length": 260, "speed": -3}]}}}
+{"type": "text", "asset": "display", "text": "MOVE EVERY LETTER", "size": 180, "fill": {"type": "solid", "color": "#ffffff"},
+ "spans": [{"match": "EVERY", "fill": {"type": "solid", "color": "#ff5533"}}],
+ "animate": {"by": "char", "mask": true, "start": 10, "end": 90,
+   "in": {"from": {"y": 200}, "ease": "expo", "each": 1.2, "duration": 18},
+   "out": {"to": {"y": -200}, "ease": "expo_in"}}}
 ```
+
+- **`animate`** moves a text `by` `char`, `word` or `line`. Each piece sets off `each` ticks after the one before it, in the `order` `forward`, `backward`, `center` or `random`. `from` and `to` say how far away it is: `x, y, rotation, scale, blur` and `opacity`, which is 0 unless you say otherwise. Nothing shows before `start`; from `end` on all of it is gone. `mask` cuts each line at its own height, so that letters rise from behind an edge.
+- **`count`** stands in place of `text`: `{"from": 0, "to": 1284.5, "decimals": 1, "group": ",", "prefix": "$", "suffix": "M", "start": 0, "duration": 60, "ease": "expo"}`.
+- **`type_on`** types a text with a caret: `{"start": 6, "each": 1.5}`. `color` colours the caret, `blink` sets its beat, and `"caret": false` leaves it out.
+
+Their ticks are those of the scene.
+
+## Lines that draw themselves
+
+A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
+
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"route","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"route","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[@]}]} -->
+```json
+{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+```
+
+Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
+
+## Shapes that turn into others
+
+A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
+
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"icon","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"icon","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"star","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"heart","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[@]}]} -->
+```json
+{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+```
+
+`to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
 
 ## Solids
 
-`{"type": "solid", "form": {"type": "box", "width": 300, "height": 600, "depth": 40}, "fill": ..., "picture": "screen", "shine": 0.3}` with `"perspective": {"strength": 0.5}` on the rig; turn the bone by `yaw` and `pitch`. Forms: `box prism cylinder sphere lathe mesh`. One `light` for the scene. Good for a phone, a card, thick letters; not for a room.
+A `solid` stands around the start of its bone and turns with the bone's `yaw`, `pitch` and `angle`. Give the rig a `perspective` to see it in depth.
 
-## Camera
-
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"display","type":"font","path":"lib:poster"},{"id":"font","type":"font","path":"lib:poster"}],"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":@}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":300}]}]} -->
 ```json
-"camera": {"shots": [
-  {"start": 0, "to": {"zoom": 1.08}},
-  {"start": "price", "x": 1300, "y": 480, "zoom": 1.6},
-  {"start": "end", "track": {"actor": "ana", "bone": "head", "y": 60, "lag": 4}, "zoom": 2, "handheld": 0.3}],
- "motion": [{"type": "impact", "start": "cut.contact", "duration": 12}]}
+{"type": "solid", "form": {"type": "prism", "text": "SOLID", "asset": "display", "size": 300, "depth": 90},
+ "fill": {"type": "solid", "color": "#c2410c"}, "front": {"type": "solid", "color": "#ffd166"}, "shine": 0.3}
 ```
 
-A shot is a hard cut; `to` moves within it (`duration` for how long). `x, y` is the point in the middle. `keys` and `follow` make one continuous move instead. Layers take `parallax {x, y}`. The camera moves type too: put titles over a zoom only if they should grow with it, or give their layer `"space": "screen"` (see `bm schema --part Layer`).
+- **`form`** is `box` (`width, height, depth`), `prism` (a path `d` or a `text` with its font, and a `depth`), `cylinder` (`radius, height`), `sphere` (`radius`), `lathe` (a `profile` of `[distance from the axis, y]`) or `mesh` (`vertices` and `faces`, whose corners run clockwise as seen from outside). Round forms stand upright on the y axis and take `sides`.
+- `fill` paints every face; `front`, `side` and `back` can differ. `picture` lays an image over the front of a box or prism, for phones and cards. `edge` draws the edges.
+- One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up. Without a `color` it is white, or has the colour of the `look`.
+- `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
 
-## Effects and filters
+## Many copies of one thing
 
-`{"id", "layer", "start", "duration", "target": {"actor", "bone"} or {"x","y"}, "kind": {"type": ...}}` with `explosion {style: fireball|cartoon|electric|dust, size}`, `aura {style: fire|electric|ice|shadow}`, `beam {style: energy|laser|lightning, aim}`, `smoke {style: soft|cartoon|dust}`, `emitter`, `echo {copies, every}`, `liquid`, `filter`. A filter (`blur glow shadow outline tint`) on an actor wraps the actor, on a place its whole layer:
+`repeat` on an actor or a slot draws it `count` times, without more actors. Each copy is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
 
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"dot","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90 H0 Z","fill":{"type":"solid","color":"#ffffff"}}]}}]}],"actors":[@]} -->
 ```json
-{"id": "sh", "layer": "main", "start": 0, "duration": 120, "target": {"actor": "card"}, "kind": {"type": "filter", "filter": {"type": "shadow", "radius": 24, "offset_y": 12, "opacity": 0.35}}}
+{"id": "dots", "rig": "dot", "layer": "main", "repeat": {
+  "count": 24, "x": 60, "rows": {"count": 12, "y": 60, "delay": 1.5},
+  "center": true, "delay": 1.5, "order": "center"}}
 ```
+
+`delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot. Its trails, and a matte that hangs on the same actor, go along.
+
+`bm check` refuses a scene when its copies, dashes, mattes and liquids could add more than 3 million drawing steps to a frame, and names what adds the most. Copies multiply: those of a slot count in every copy of its actor, and in every echo.
+
+## Mattes
+
+`"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own, and the look of the scene leaves it unlit, so that no shadow or outline adds to it.
