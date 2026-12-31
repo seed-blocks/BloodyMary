@@ -15,7 +15,8 @@ def show(s,start,tall,short):
     camera=s['camera']
     camera['keys'].append(k(start,cx,cy,zoom=1,ease='hold'))
     def actor(name,model,a,b,keys,layer='players',**attrs):
-        item=dict(id=name,layer=layer,keys=[k(0,visible=False),k(a,visible=True),*keys,k(b,visible=False)],**attrs)
+        cues=[k(0,visible=False),k(a,visible=True),*keys,k(b,visible=False)]
+        item=dict(id=name,layer=layer,keys=sorted(cues,key=lambda p:p['t']),**attrs)
         if model:item['rig']=model
         actors.append(item);return item
     def prop(name,art,a,b,keys,layer='players',**attrs):
@@ -178,10 +179,11 @@ def show(s,start,tall,short):
                 keys=[k(t,-152,foot-172,1.9),k(t+15,scale=2.67,ease='in'),k(end-1,scale=5.25)]
                 move=dict(type='fly',to=w+538,duration=30,start=t,height=232)
             else:
-                keys=[k(t,at(187,129),foot,2.14)]
-                move=dict(type='move',style=gait,to=cx+at(91,-80),duration=32,start=t)
+                # Enter already stalking: keep the head clear of the torn edge.
+                keys=[k(t-8,at(187,194),foot,2.14)]
+                move=dict(type='move',style=gait,to=cx+at(91,19),duration=40,start=t-8)
             actor('animal'+str(i),None,t,end,keys,cast=kind,size=sz,look='paper',actions=[move],ahead=0)
-            label('gait'+str(i),gait.capitalize(),f'\"cast\": \"{kind}\"',t,end)
+            label('gait'+str(i),'Flight' if i==0 else 'Stalk',f'\"cast\": \"{kind}\"',t,end)
             sound(t,'whoosh' if not i else 'cloth',.42,6-i*5)
         t=start+285
         label('gait2','Bound','"cast": "wolf"',t,t+30)

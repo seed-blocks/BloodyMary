@@ -114,6 +114,8 @@ def picture(tall=False,short=False):
         for group in ('rigs','actors'):
             s[group]=[obj for obj in s[group] if not obj['id'].startswith(('sub_','slip_'))]
         fresh_titles(s,tall)
+        for cue in s['audio']['sounds']:
+            if cue['type']=='whoosh' and cue['start']==740:cue['start']=737
         retime(s,lambda t:t+LENGTH if t>=START else t)
         s['duration']+=LENGTH
         for line in s['lines']:
