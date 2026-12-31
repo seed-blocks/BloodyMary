@@ -1,0 +1,187 @@
+/// Sampled checks over random scenes. They find faults; they prove nothing beyond their samples.
+namespace bm.properties_tests
+
+fn num(mut t: std.Tape, lo: i64, hi: i64) -> f64 { lo.to_f64() + t.pick((hi - lo).to_u64() * 10 + 1).to_f64() / 10.0 }
+
+fn ease(mut t: std.Tape) -> bm.spec.Ease {
+    [bm.spec.Ease.Linear, .Hold, .In, .Out, .InOut, .Auto, .Pivot][t.pick(7)]
+}
+
+/// A random scene that must compile: one to three rigs' worth of bones, limits, stretch, IK, clips and keys.
+fn random_scene(mut t: std.Tape, fixed: bool) -> bm.spec.Scene {
+    let n = if t.pick(8) == 0 { 64 } else { t.pick(9) + 2 }
+    let long = t.pick(2) == 0
+    let bones: Vec<bm.spec.Bone> = []
+    for i in 0..n {
+        // A long chain hangs each bone on the last; otherwise any earlier bone will do.
+        let parent: Option<str> = if i == 0 { .None } else { .Some("b${if long || n == 64 { i - 1 } else { t.pick(i) }}") }
+        let b = bm.spec.Bone { id: "b$i", parent, length: num(mut t, 0, 80), angle: num(mut t, -180, 180) }
+        if t.pick(4) == 0 { b.x = num(mut t, -20, 20); b.y = num(mut t, -20, 20) }
+        if t.pick(5) == 0 { b.bend = num(mut t, -200, 200) }
+        if t.pick(5) == 0 { b.yaw = num(mut t, -90, 90); b.z = num(mut t, -400, 400) }
+        if t.pick(4) == 0 { let lo = num(mut t, -170, 0); b.limit = .Some(bm.spec.Range { min: lo, max: lo + num(mut t, 0, 170) }) }
+        if !fixed && t.pick(3) == 0 { b.stretch = .Some(bm.spec.Range { min: 0.0, max: 10.0 }) }
+        bones.push(b)
+    }
+    let slots: Vec<bm.spec.Slot> = []
+    let parts: Vec<bm.spec.Part> = []
+    for i in 0..n {
+        slots.push(bm.spec.Slot { id: "s$i", bone: "b$i", attachment: .Some("a"), z: num(mut t, -2, 2) })
+        parts.push(bm.spec.Part { slot: "s$i", name: "a", shape: bm.spec.Attachment.Capsule { width: num(mut t, 0, 20), color: "#336699" } })
+    }
+    let rig = bm.spec.Rig {
+        id: "r", bones, slots, skins: [bm.spec.Skin { id: "default", parts }],
+        perspective: if t.pick(3) == 0 { .Some(bm.spec.Perspective { strength: 0.9, distance: 200.0 }) } else { .None },
+    }
+    let reach = if long || n == 64 { t.pick(n) + 1 } else { 1 }
+    rig.ik.push(bm.spec.Ik {
+        id: "k", tip: if long || n == 64 { "b${n - 1}" } else { "b0" }, length: reach.to_i64(), bend: t.pick(3).to_i64() - 1,
+        stretch: !fixed && t.pick(2) == 0,
+    })
+    let keys: Vec<bm.spec.Key> = []
+    let tick: i64 = 0
+    for _ in 0..t.pick(5) + 1 {
+        let k = bm.spec.Key { t: tick, ease: ease(mut t), x: .Some(num(mut t, -500, 500)), y: .Some(num(mut t, -500, 500)) }
+        if t.pick(3) == 0 { k.rotation = .Some(num(mut t, -400, 400)); k.scale = .Some(num(mut t, 0, 5)) }
+        if t.pick(4) == 0 { k.flip_x = .Some(true) }
+        let b = t.pick(n)
+        k.bones.insert("b$b", bm.spec.BonePose { angle: .Some(num(mut t, -720, 720)), length: .Some(num(mut t, 0, 9000)) })
+        if t.pick(2) == 0 {
+            k.ik.insert("k", bm.spec.IkPose { x: .Some(num(mut t, -900, 900)), y: .Some(num(mut t, -900, 900)), mix: .Some(num(mut t, 0, 1)) })
+        }
+        keys.push(k)
+        tick += t.pick(9).to_i64() + 1
+    }
+    bm.spec.Scene {
+        canvas: bm.spec.Canvas { width: 320, height: 240 }, duration: 50, rigs: [rig], layers: [bm.spec.Layer { id: "l" }],
+        actors: [bm.spec.Actor { id: "a", rig: "r", layer: "l", keys }],
+        camera: .Some(bm.spec.Camera {
+            follow: [bm.spec.Follow { targets: [bm.spec.FollowTarget { actor: "a" }], duration: 50, zoom_fit: 0.5 }],
+            motion: [bm.spec.Motion { kind: .Shake }],
+        }),
+    }
+}
+
+fn prepared(mut t: std.Tape, fixed: bool) -> Option<bm.eval.Prepared> {
+    let c = bm.check.compile(random_scene(mut t, fixed), bm.check.Assets.none())
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { return .None }
+    .Some(bm.eval.prepare(move m))
+}
+
+fn whole(f: bm.eval.Frame) -> bool {
+    let ok = bm.num.finite(f.view.x) && bm.num.finite(f.view.y) && bm.num.finite(f.view.span) && f.view.span > 0.0
+    for a in f.actors {
+        ok = ok && a.world.is_finite()
+        for b in a.bones {
+            for v in [b.start, b.tip] { ok = ok && bm.num.finite(v.x) && bm.num.finite(v.y) && bm.num.finite(v.z) }
+            ok = ok && bm.num.finite(b.length) && bm.num.finite(b.m.heading())
+        }
+        for k in a.iks { ok = ok && bm.num.finite(k.error) }
+    }
+    ok
+}
+
+test "sampled: valid scenes give finite frames at any tick" {
+    verify.property(seed: 11, trials: 500) { mut t =>
+        let .Some(p) = prepared(mut t, false) else { return false }
+        let f = bm.eval.Frame.new()
+        let ok = true
+        for _ in 0..4 {
+            bm.eval.frame(p, t.pick(1000).to_f64() / 20.0, mut f)
+            ok = ok && whole(f)
+        }
+        ok
+    }
+}
+
+test "sampled: a frame alone equals the frame after all before it" {
+    verify.property(seed: 12, trials: 500) { mut t =>
+        let .Some(p) = prepared(mut t, false) else { return false }
+        let last = t.pick(50)
+        let (walked, alone) = (bm.eval.Frame.new(), bm.eval.Frame.new())
+        for i in 0..=last { bm.eval.frame(p, i.to_f64(), mut walked) }
+        bm.eval.frame(p, last.to_f64(), mut alone)
+        let a = walked.actors[0]
+        let b = alone.actors[0]
+        let same = walked.view.x == alone.view.x && walked.view.span == alone.view.span && a.order == b.order
+        for i in 0..a.bones.len() { same = same && a.bones[i].tip.x == b.bones[i].tip.x && a.bones[i].tip.y == b.bones[i].tip.y }
+        same
+    }
+}
+
+test "sampled: bones without a stretch range keep their length" {
+    verify.property(seed: 13, trials: 500) { mut t =>
+        let .Some(p) = prepared(mut t, true) else { return false }
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(p, t.pick(50).to_f64(), mut f)
+        let rig = p.model.rigs[0]
+        let ok = true
+        for i in 0..rig.bones.len() {
+            let b = f.actors[0].bones[i]
+            let chord = bm.pose.arc(rig.bones[i].length, b.bend)
+            let want = bm.num.hypot(chord.x, chord.y)
+            let (dx, dy, dz) = (b.tip.x - b.start.x, b.tip.y - b.start.y, b.tip.z - b.start.z)
+            ok = ok && b.length == rig.bones[i].length && bm.num.abs(bm.num.sqrt0(dx * dx + dy * dy + dz * dz) - want) < 0.000001
+        }
+        ok
+    }
+}
+
+test "sampled: every ease rises from 0 to 1, and a bezier meets its ends" {
+    verify.property(seed: 14, trials: 500) { mut t =>
+        let u = t.pick(100001).to_f64() / 100000.0
+        let v = t.pick(100001).to_f64() / 100000.0
+        let (lo, hi) = (bm.num.min(u, v), bm.num.max(u, v))
+        let e = ease(mut t)
+        let a = bm.ease.progress(e, bm.model.Curve {}, lo)
+        let b = bm.ease.progress(e, bm.model.Curve {}, hi)
+        let c = [t.pick(101).to_f64() / 100.0, t.pick(101).to_f64() / 100.0, t.pick(101).to_f64() / 100.0, t.pick(101).to_f64() / 100.0]
+        a >= 0.0 && a <= b + 0.000000001 && b <= 1.0 && bm.ease.bezier(c[0], c[1], c[2], c[3], 0.0) == 0.0 &&
+            bm.ease.bezier(c[0], c[1], c[2], c[3], 1.0) == 1.0
+    }
+}
+
+test "sampled: the two-bone triangle and the step-by-step solver reach the same end" {
+    verify.property(seed: 15, trials: 500) { mut t =>
+        let (a, b) = (num(mut t, 5, 60), num(mut t, 5, 60))
+        let turn = num(mut t, -180, 180)
+        let start: Vec<bm.num.Vec2> = [
+            bm.num.vec2(0.0, 0.0), bm.num.vec2(a, 0.0),
+            bm.num.vec2(a + b * std.f64.cos(bm.num.rad(turn)), b * std.f64.sin(bm.num.rad(turn))),
+        ]
+        // A joint of no length in the middle sends the same limb through the general solver.
+        let longer: Vec<bm.num.Vec2> = [start[0], start[1], start[1], start[2]]
+        let goal = bm.num.vec2(num(mut t, -130, 130), num(mut t, -130, 130))
+        let (p, q): (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) = ([], [])
+        let exact = bm.ik.solve(start, [a, b].to_vec(), goal, .Right, mut p)
+        let steps = bm.ik.solve(longer, [a, 0.0, b].to_vec(), goal, .Right, mut q)
+        // Thirty-two passes may not be enough near full stretch or fold, so there the reported error must own up.
+        let far = p[2].dist(q[3])
+        far <= steps.error + exact.error + 0.0001
+    }
+}
+
+test "sampled: any bytes as a scene are answered, never a trap" {
+    let source = bm.spec.write(bm.preset.stick())
+    verify.property(seed: 16, trials: 500) { mut t =>
+        let bytes = std.bytes.of_str(source)
+        for _ in 0..t.pick(4) + 1 {
+            let i = t.pick(bytes.len())
+            bytes[i] = b"0123456789-.eE\"{}[],:truefalsn"[t.pick(30)]
+        }
+        let text = std.text.from_utf8_lossy(bytes)
+        if (try bm.spec.parse(text)) is .Ok(s) {
+            let c = bm.check.compile(s, bm.check.Assets.none())
+            let refused = c.model.is_none()
+            if c.model is .Some(m) {
+                let p = bm.eval.prepare(m.clone())
+                let f = bm.eval.Frame.new()
+                bm.eval.frame(p, 0.0, mut f)
+                return whole(f)
+            }
+            return refused && !c.notes.is_empty()
+        }
+        true
+    }
+}
