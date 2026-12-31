@@ -251,24 +251,38 @@ priv fn parent_heading(rig: bm.model.Rig, frames: Vec<Frame>, i: u64) -> f64 {
 /// The length and lean of the rigid line from bone `i`'s start to the next bone's start, or to
 /// the tip for the last bone. The lean counts from the bone's own heading.
 priv fn link(rig: bm.model.Rig, values: Vec<Bone>, k: bm.model.Ik, frames: Vec<Frame>, i: u64) -> (f64, f64) {
-    let b = k.chain[i].to_u64()
+    let v = far_end(rig, values, k.chain, i)
+    // A bone that leaves the plane is as long as its shadow.
+    let m = frames[k.chain[i].to_u64()].m
+    let sx = m.x.x * v.x + m.y.x * v.y
+    let sy = m.x.y * v.x + m.y.y * v.y
+    let len = bm.num.hypot(sx, sy)
+    if len < 0.000000001 { return (0.0, 0.0) }
+    (len, bm.num.wrap_pi(std.f64.atan2(sy, sx) - m.heading()))
+}
+
+/// Where the bone after `chain[i]` starts, or where the last one ends, in the bone's own plane.
+priv fn far_end(rig: bm.model.Rig, values: Vec<Bone>, chain: Vec<u32>, i: u64) -> bm.num.Vec2 {
+    let b = chain[i].to_u64()
     let v = values[b]
     let a = arc(bm.num.clamp(v.length, rig.bones[b].min_length, rig.bones[b].max_length), v.bend)
     let x = a.x
     let y = a.y
-    if i + 1 < k.chain.len() {
-        let o = values[k.chain[i + 1].to_u64()]
+    if i + 1 < chain.len() {
+        let o = values[chain[i + 1].to_u64()]
         let (s, c) = (std.f64.sin(v.bend), std.f64.cos(v.bend))
         x += c * o.x - s * o.y
         y += s * o.x + c * o.y
     }
-    // A bone that leaves the plane is as long as its shadow.
-    let m = frames[b].m
-    let sx = m.x.x * x + m.y.x * y
-    let sy = m.x.y * x + m.y.y * y
-    let len = bm.num.hypot(sx, sy)
-    if len < 0.000000001 { return (0.0, 0.0) }
-    (len, bm.num.wrap_pi(std.f64.atan2(sy, sx) - m.heading()))
+    bm.num.vec2(x, y)
+}
+
+/// The same end after the bone's yaw and pitch, in the plane that its angle turns.
+pub fn span(rig: bm.model.Rig, values: Vec<Bone>, chain: Vec<u32>, i: u64) -> bm.num.Vec2 {
+    let q = far_end(rig, values, chain, i)
+    let v = values[chain[i].to_u64()]
+    let t = Mat3.identity().yaw(v.yaw).pitch(v.pitch).apply(q.x, q.y, 0.0)
+    bm.num.vec2(t.x, t.y)
 }
 
 /// Points nearer than the actor grow and points farther shrink. Strength 0 leaves all at 1.
