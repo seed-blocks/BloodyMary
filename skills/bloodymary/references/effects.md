@@ -1,5 +1,7 @@
 # Effects, particles, liquids, filters
 
+Read it for fire, smoke, sparks, beams, petals, water and drops, and for blur, glow, shadow, outline and tint.
+
 Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 
 ## Decide
@@ -35,6 +37,7 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 `rate` for something that goes on (0.3 to 3 a tick), `burst` for something that happens (10 to 60, `jitter` 0 to 4 ticks). `life`, `speed` and `size` are `[least, most]`; `size` runs from birth to end. `direction` -90 is up.
 
 <!-- try {"duration":90,"canvas":{"width":1920,"height":1080},"place":"forest","actors":[{"id":"ana","cast":"woman","keys":[{"t":0}]}],"effects":[@]} -->
+<!-- clip: Pink petals drift down over a woman in a forest. -->
 ```json
 {"id": "petals", "layer": "stage", "start": 0, "duration": 90, "target": {"x": 960, "y": -40}, "kind": {"type": "emitter", "emitters": [
   {"rate": 0.6, "look": "petal", "life": [120, 180], "speed": [2, 4], "direction": 100, "spread": 50, "turbulence": 1.5, "size": [16, 14], "colors": ["#ffb7c5", "#ffd6e0"], "opacity": 0.9}]}, "prefill": true}
@@ -50,7 +53,8 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 
 An effect of the kind `liquid` lets drops, bodies and a surface run into each other. Everything counts from the target.
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"effects":[@]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":120,"layers":[{"id":"main"}],"effects":[@]} -->
+<!-- clip: A blue sea rises with waves, and drops splash from it. -->
 ```json
 {"id": "sea", "layer": "main", "start": 0, "duration": 120, "target": {"x": 960, "y": 820}, "kind": {
   "type": "liquid", "fill": {"type": "solid", "color": "#2563ff"}, "smoothing": 0.5, "rim": {"width": 8, "angle": -110},

@@ -1,5 +1,7 @@
 # Camera, shots, depth
 
+Read it when you place shots, cuts, pushes, shakes or layers in depth.
+
 Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene-by-name) · [By hand](#by-hand) · [Depth and layers](#depth-and-layers)
 
 ## Decide
@@ -12,6 +14,8 @@ Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene
 - **Shake:** `impact` at a blow, `strength` 0.5 to 1; `handheld` 0.2 to 0.4 on a shot that should feel close; `shake` only for quakes and engines; `wobble` for a ship or a dizzy head; `pulse` on a beat of music. All of it at once hides the picture.
 
 ## Shots of the scene, by name
+
+<!-- stills {"of": ["wide", "medium", "close"], "frame": 20, "alt": "One moment in three sizes."} {"canvas": {"width": 1280, "height": 720}, "duration": 24, "place": {"name": "street", "time": "sunset"}, "look": "soft3d", "actors": [{"id": "a", "cast": {"as": "grandpa", "seed": 5}, "view": "side", "size": 420, "keys": [{"t": 0, "x": 640}]}], "shots": [{"type": "@", "on": "a"}]} -->
 
 | Shot | Shows | Starting values |
 |---|---|---|

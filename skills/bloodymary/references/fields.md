@@ -1,5 +1,7 @@
 # Every field of a scene
 
+Read it when you write a field: its type, default, range and unit, for every part of a scene.
+
 Written by `tools/docs.py` from the schema and from what `bm check` answers; do not change it by hand. `bm features NAME` prints one part of it.
 
 Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.

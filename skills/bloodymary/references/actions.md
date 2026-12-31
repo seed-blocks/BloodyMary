@@ -1,5 +1,7 @@
 # Moving, jumping, fighting: actions and their moments
 
+Read it when somebody walks, runs, jumps, climbs, takes something or fights, and when anything else should happen at the moment of a step or a blow.
+
 Contents: [Decide](#decide) · [Actions](#actions)
 
 ## Decide
@@ -36,21 +38,26 @@ Contents: [Decide](#decide) · [Actions](#actions)
 
 An action asks for acting in one line, and the engine writes the keys.
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"foe","rig":"humanoid","layer":"main","keys":[{"t":0,"x":900,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":260,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"foe","rig":"humanoid","layer":"main","keys":[{"t":0,"x":1760,"y":600,"flip_x":true}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
+<!-- clip: A figure walks, runs and strikes; the other one stands in its way. -->
 ```json
-"actions": [
-  {"type": "move", "start": 0, "to": 900},
-  {"type": "move", "to": 1600, "style": "run"},
-  {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
-]
+{
+  "actions": [
+    {"type": "move", "start": 0, "to": 900},
+    {"type": "move", "to": 1600, "style": "run"},
+    {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
+  ]
+}
 ```
 
 The rig needs `roles`. `bm new humanoid` has them; any other rig gets them like this:
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"v","extends":"humanoid",@}],"actors":[{"id":"a","rig":"v","layer":"main","keys":[{"t":0}],"actions":[{"type":"wave"}]}]} -->
 ```json
-"roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
-          "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+{
+  "roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
+            "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+}
 ```
 
 Hands and feet are names of **IK chains**, `f` for the near or leading side and `b` for the other. `neck`, `weapon` (a bone in the front hand) and `sole` (pixels from the ankle down to the ground) are optional. The rig faces right and stands upright at rest. All sizes come from the length of its legs.

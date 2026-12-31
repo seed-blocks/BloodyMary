@@ -73,6 +73,7 @@ def fields(bm):
             path.unlink()
     known, missing, used = meanings(), [], set()
     out = ["# Every field of a scene", "",
+           "Read it when you write a field: its type, default, range and unit, for every part of a scene.", "",
            "Written by `tools/docs.py` from the schema and from what `bm check` answers; do not change it by hand. `bm features NAME` prints one part of it.", "",
            "Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.", ""]
     names = [n for n in schema.names if n not in SHOWN]
@@ -130,7 +131,7 @@ def guide():
     parts = ["# Writing scenes for `bm`\n\nWritten by `tools/docs.py` from `skills/bloodymary/references/`; change it there. The map of all features is `docs/features.md`, every field is in `skills/bloodymary/references/fields.md`.\n"]
     for name in GUIDE:
         text = (REFS / f"{name}.md").read_text()
-        parts.append(re.sub(r"(?m)^<!-- try .* -->\n", "", text))
+        parts.append(re.sub(r"(?m)^<!-- .* -->\n", "", text))
     whole = "\n".join(p.strip() + "\n" for p in parts)
     whole = re.sub(r"\((%s)\.md(#[^)]*)\)" % "|".join(GUIDE), r"(\2)", whole)
     (ROOT / "docs/scene.md").write_text(whole)

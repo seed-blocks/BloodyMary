@@ -1,5 +1,7 @@
 # Look, cast, place, shots, words: the short way
 
+Read it for every film with figures: `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` in one line each, with all their names.
+
 Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) · [Decide](#decide) · [How to write them](#how-to-write-them)
 
 ## Decide
@@ -20,6 +22,7 @@ Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) 
 
 One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
 
+<!-- clip: Two fighters before a gate at sunset, in ink: a slash, a kick, a broken sword and the last punch. -->
 ```json
 {
   "canvas": {"width": 1280, "height": 720}, "duration": 260,
@@ -34,6 +37,14 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
     {"by": "ren", "blow": "slash", "then": "shatter"}, {"by": "kai", "blow": "punch", "then": "down"}]}
 }
 ```
+
+The places, each `{"place": NAME}`:
+
+<!-- stills {"of": ["meadow", "street", "room", "forest", "stage", "sky", "studio", "temple"], "frame": 0, "alt": "The eight places by day."} {"canvas": {"width": 1280, "height": 720}, "duration": 2, "place": {"name": "@", "time": "day"}, "look": "soft3d", "actors": [{"id": "a", "cast": {"as": "girl", "seed": 4}, "view": "side", "size": 330, "keys": [{"t": 0, "x": 640}]}], "shots": [{"type": "wide"}]} -->
+
+The looks, on one and the same figure:
+
+<!-- stills {"of": ["flat", "soft3d", "ink", "night", "paper", "print"], "frame": 0, "alt": "The six looks: one scene, one word changed."} {"canvas": {"width": 720, "height": 720}, "duration": 2, "place": {"name": "street", "time": "day"}, "look": "@", "actors": [{"id": "a", "cast": {"as": "woman", "seed": 4}, "view": "side", "size": 520, "keys": [{"t": 0, "x": 360}]}], "shots": [{"type": "wide"}]} -->
 
 - **`look`** on the scene, a layer or an actor: `flat`, `soft3d` (rounded, with rim light and a shadow on the ground), `ink` (outlines, one hard shade), `night`, `paper` (cut sheets), `print` (dots) or `none`. As an object it takes `style` and amounts that multiply what the style has, 0 to 4: `volume`, `rim`, `shadow`, `line`, `grain`, `haze`, `vignette`; and the colours `air`, `ground` and `grade`. The scene's `light` says where the light is; a `yaw` past 90 puts it behind the figures. Figures are rigs with `roles`; liquids take the light too, without a shadow; texts and layers of the `screen` stay as they are.
 - **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "age", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.

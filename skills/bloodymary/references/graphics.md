@@ -1,5 +1,7 @@
 # Type, charts, shapes, solids, brushes
 
+Read it for everything that is not a figure: type, charts, logos, lines that draw themselves, morphs, solids, copies, mattes and brushes.
+
 Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Shapes that turn into others](#shapes-that-turn-into-others) · [Solids](#solids) · [Many copies of one thing](#many-copies-of-one-thing) · [Mattes](#mattes)
 
 ## Decide
@@ -65,7 +67,8 @@ For a line that should look made by hand: an underline, an arrow, a signature, a
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"display","type":"font","path":"lib:poster"},{"id":"font","type":"font","path":"lib:poster"}],"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":@}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":300}]}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":110,"assets":[{"id":"display","type":"font","path":"lib:poster"},{"id":"font","type":"font","path":"lib:poster"}],"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":@}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":600}]}]} -->
+<!-- clip: The words MOVE EVERY LETTER rise letter by letter from behind an edge and leave upward. -->
 ```json
 {"type": "text", "asset": "display", "text": "MOVE EVERY LETTER", "size": 180, "fill": {"type": "solid", "color": "#ffffff"},
  "spans": [{"match": "EVERY", "fill": {"type": "solid", "color": "#ff5533"}}],
@@ -84,10 +87,12 @@ Their ticks are those of the scene.
 
 A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"route","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"route","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[@]}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"route","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"route","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":@}]} -->
 ```json
-{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
-{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+[
+  {"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+  {"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+]
 ```
 
 Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
@@ -96,12 +101,14 @@ Subpaths are drawn one after the other, or all at once with `"trim": {"each": tr
 
 A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"icon","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"icon","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"star","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"heart","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[@]}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"icon","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"icon","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"star","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"heart","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":@}]} -->
 ```json
-{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
-{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
-{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
-{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+[
+  {"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+  {"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+  {"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+  {"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+]
 ```
 
 `to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.

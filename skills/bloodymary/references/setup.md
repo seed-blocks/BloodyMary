@@ -1,5 +1,7 @@
 # Commands, install, outputs, other programs
 
+Read it for installing `bm`, choosing the output format, the commands in their order, MCP, rendering and files of other programs.
+
 Contents: [Install](#install) · [Which output](#which-output) · [The commands in order](#the-commands-in-order) · [As tools of an agent](#as-tools-of-an-agent) · [Rendering](#rendering) · [Other programs' files](#other-programs-files)
 
 ## Install

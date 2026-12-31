@@ -4,6 +4,8 @@ Written by `tools/docs.py` from `skills/bloodymary/references/`; change it there
 
 # Scene, time, keys
 
+Read it before you write keys by hand: canvas, time, eases, fonts and colours, the smallest scene, which value wins, and `bm patch`.
+
 Contents: [Decide](#decide) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Changing a scene](#changing-a-scene)
 
 ## Decide
@@ -111,7 +113,6 @@ One key states only what changes. Each property has its own track, so a key that
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
 
-<!-- shown: a JSON Patch -->
 ```json
 [
   {"op": "replace", "path": "/actors/0/keys/1/bones/lower/angle", "value": -120},
@@ -122,6 +123,8 @@ One key states only what changes. Each property has its own track, so a key that
 All steps are done or none. The file is written only when the result passes the check; otherwise the notes come back, with exit code 1, and the file stays as it was. `--dry-run` never writes.
 
 # Look, cast, place, shots, words: the short way
+
+Read it for every film with figures: `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` in one line each, with all their names.
 
 Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) · [Decide](#decide) · [How to write them](#how-to-write-them)
 
@@ -157,6 +160,12 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
     {"by": "ren", "blow": "slash", "then": "shatter"}, {"by": "kai", "blow": "punch", "then": "down"}]}
 }
 ```
+
+The places, each `{"place": NAME}`:
+
+
+The looks, on one and the same figure:
+
 
 - **`look`** on the scene, a layer or an actor: `flat`, `soft3d` (rounded, with rim light and a shadow on the ground), `ink` (outlines, one hard shade), `night`, `paper` (cut sheets), `print` (dots) or `none`. As an object it takes `style` and amounts that multiply what the style has, 0 to 4: `volume`, `rim`, `shadow`, `line`, `grain`, `haze`, `vignette`; and the colours `air`, `ground` and `grade`. The scene's `light` says where the light is; a `yaw` past 90 puts it behind the figures. Figures are rigs with `roles`; liquids take the light too, without a shadow; texts and layers of the `screen` stay as they are.
 - **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "age", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.
@@ -227,6 +236,8 @@ For the moment when you add to what the short way draws, or change it. `bm pose 
 
 # People: gestures, faces, holding on
 
+Read it when people show something: gestures, faces, gaze, moods, poses, hands on things, and feet that stay where they are.
+
 Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Hanging one actor on another](#hanging-one-actor-on-another) · [Feet that do not slide](#feet-that-do-not-slide)
 
 ## Decide
@@ -285,12 +296,14 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 ## Acting with the face, hands and body
 
 ```json
-"keys": [
-  {"t": 0, "x": 300, "y": 500, "mood": {"type": "tired", "amount": 0.6}, "gaze": {"actor": "bob"}},
-  {"t": 40, "face": {"joy": 0}},
-  {"t": 50, "face": {"joy": 0.8, "surprise": 0.3}, "hands": {"f": "open"}},
-  {"t": 90, "ease": "inout", "pose": "@hero", "gaze": {"camera": true}}
-]
+{
+  "keys": [
+    {"t": 0, "x": 300, "y": 500, "mood": {"type": "tired", "amount": 0.6}, "gaze": {"actor": "bob"}},
+    {"t": 40, "face": {"joy": 0}},
+    {"t": 50, "face": {"joy": 0.8, "surprise": 0.3}, "hands": {"f": "open"}},
+    {"t": 90, "ease": "inout", "pose": "@hero", "gaze": {"camera": true}}
+  ]
+}
 ```
 
 - **`face`** mixes `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk` and `focus`, each 0 to 1, and `closed` shuts the eyes. The parts move and the mouth changes its curve; the eyes start, then the brows, then the mouth. One that is not stated keeps its value, so write `"joy": 0` to end it.
@@ -300,10 +313,14 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - **`hands`** sets the front (`f`) and back (`b`) hand to `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace` or `claw`; the starter also has `three` and `four`.
 - **`pose`** with an `@` takes a pose of the library, on any rig with `roles`: `stand`, `hero`, `contrapposto`, `ready`, `lunge`, `crouch`, `fall`, `sit_floor`, `sit_chair`, `lean_wall`, `slump`, `triumph`, `think`, `cross_arms`, `hands_on_hips`, `salute`, `bow`, `kneel`, `kneel_both`, `pray`, `point`, `wave`, `shrug`, `run`, `walk`, `jump`, `land`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `cower`, `sneak`, `stretch`, `relax`, `lie`, `star`, `dance`, `present`, `phone`, `facepalm`. `"mirror": true` swaps the sides. They blend like your own poses. A mistyped name lists the near one.
 
+
+
 A gesture is an action. While a `move` runs, only the upper body acts and the feet go on. Give it a `start` inside the move.
 
 ```json
-"actions": [{"type": "move", "to": 700}, {"type": "wave", "start": 14}, {"type": "sit", "start": 90}, {"type": "talk", "duration": 96}]
+{
+  "actions": [{"type": "move", "to": 700}, {"type": "wave", "start": 14}, {"type": "sit", "start": 90}, {"type": "talk", "duration": 96}]
+}
 ```
 
 | Actions | |
@@ -322,9 +339,11 @@ A gesture is an action. While a `move` runs, only the upper body acts and the fe
 A rig of your own names its parts for this, as slots:
 
 ```json
-"face": {"head": "face", "brow_l": "brow_l", "brow_r": "brow_r", "eye_l": "eye_l", "eye_r": "eye_r", "pupil_l": "pupil_l", "pupil_r": "pupil_r",
-         "lid_l": {"upper": "lid_l", "lower": "under_l"}, "lid_r": {"upper": "lid_r", "lower": "under_r"}, "mouth": "mouth", "nose": "nose"},
-"hands": {"f": "fingers_l", "b": "fingers_r"}
+{
+  "face": {"head": "face", "brow_l": "brow_l", "brow_r": "brow_r", "eye_l": "eye_l", "eye_r": "eye_r", "pupil_l": "pupil_l", "pupil_r": "pupil_r",
+           "lid_l": {"upper": "lid_l", "lower": "under_l"}, "lid_r": {"upper": "lid_r", "lower": "under_r"}, "mouth": "mouth", "nose": "nose"},
+  "hands": {"f": "fingers_l", "b": "fingers_r"}
+}
 ```
 
 Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the bone whose `yaw` turns the head; put eyes, brows and mouth on bones of their own in front of it (`z`), and they stay on the face as it turns. Brows and pupils move as they are. For the rest, draw the form of a feeling as a part of the same slot, named `joy`, `sad` and so on, with the same path commands as the default part; a lid closes toward its part `closed`. A mouth for speech has the parts `rest`, `a`, `e`, `i`, `o`, `u`, `m`, `f` and `l`.
@@ -349,8 +368,10 @@ Use a `move` action. Or key the foot targets in world space, or use a clip with 
 A contact pins the end of an IK chain to a place for a while, whatever the keys say. It goes on the actor:
 
 ```json
-"contacts": [{"ik": "foot_l", "start": 10, "duration": 40,
-              "target": {"actor": "titan", "bone": "forearm", "x": -20, "y": -5}}]
+{
+  "contacts": [{"ik": "foot_l", "start": 10, "duration": 40,
+                "target": {"actor": "titan", "bone": "forearm", "x": -20, "y": -5}}]
+}
 ```
 
 - The place moves with the other actor's `bone` or `point`. `x, y` run along and across it and scale with that actor. Without an `actor` they are a place on the canvas.
@@ -359,6 +380,8 @@ A contact pins the end of an IK chain to a place for a while, whatever the keys 
 - A place out of reach is not held. `bm pose` shows the gap as the chain's `error`.
 
 # Moving, jumping, fighting: actions and their moments
+
+Read it when somebody walks, runs, jumps, climbs, takes something or fights, and when anything else should happen at the moment of a step or a blow.
 
 Contents: [Decide](#decide) · [Actions](#actions)
 
@@ -397,18 +420,22 @@ Contents: [Decide](#decide) · [Actions](#actions)
 An action asks for acting in one line, and the engine writes the keys.
 
 ```json
-"actions": [
-  {"type": "move", "start": 0, "to": 900},
-  {"type": "move", "to": 1600, "style": "run"},
-  {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
-]
+{
+  "actions": [
+    {"type": "move", "start": 0, "to": 900},
+    {"type": "move", "to": 1600, "style": "run"},
+    {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
+  ]
+}
 ```
 
 The rig needs `roles`. `bm new humanoid` has them; any other rig gets them like this:
 
 ```json
-"roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
-          "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+{
+  "roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
+            "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+}
 ```
 
 Hands and feet are names of **IK chains**, `f` for the near or leading side and `b` for the other. `neck`, `weapon` (a bone in the front hand) and `sole` (pixels from the ankle down to the ground) are optional. The rig faces right and stands upright at rest. All sizes come from the length of its legs.
@@ -458,6 +485,8 @@ Every action also has `start`. Gestures have `start`, `settle` and `end`, and ta
 
 # Animals
 
+Read it for dogs, cats, foxes, wolves, horses and birds: how they walk, sit, bark and look, and for an animal of your own.
+
 Contents: [Decide](#decide) · [Animals](#animals)
 
 ## Decide
@@ -473,12 +502,14 @@ Contents: [Decide](#decide) · [Animals](#animals)
 
 ## Animals
 
+
 Animals take the same `actions` by roles of their own. Every animal of `cast` has them. The rig faces right at rest and stands on its origin, and `l` is the near side.
 
-<!-- shown: the roles of an animal of yours; those of `cast` have them -->
 ```json
-"roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
-          "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+{
+  "roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
+            "foot_fl": "foot_fl", "foot_fr": "foot_fr", "foot_bl": "foot_bl", "foot_br": "foot_br"}
+}
 ```
 
 - **Four legs:** the trunk runs from `hip`, the croup, to `chest`, the withers. Every bone between them bends, and so does every bone between the withers and the `head`. A back with two bones or more between croup and withers is supple.
@@ -515,6 +546,8 @@ A stated `start` always holds: whatever still runs then, even a flight or a leap
 
 # Camera, shots, depth
 
+Read it when you place shots, cuts, pushes, shakes or layers in depth.
+
 Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene-by-name) · [By hand](#by-hand) · [Depth and layers](#depth-and-layers)
 
 ## Decide
@@ -527,6 +560,7 @@ Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene
 - **Shake:** `impact` at a blow, `strength` 0.5 to 1; `handheld` 0.2 to 0.4 on a shot that should feel close; `shake` only for quakes and engines; `wobble` for a ship or a dizzy head; `pulse` on a beat of music. All of it at once hides the picture.
 
 ## Shots of the scene, by name
+
 
 | Shot | Shows | Starting values |
 |---|---|---|
@@ -581,6 +615,8 @@ Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene
 - `shutter` 0.5 smears a layer by the camera's travel, as a film camera does. Use it for whips and fast follows; at rest it costs drawing time and shows nothing.
 
 # Type, charts, shapes, solids, brushes
+
+Read it for everything that is not a figure: type, charts, logos, lines that draw themselves, morphs, solids, copies, mattes and brushes.
 
 Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Shapes that turn into others](#shapes-that-turn-into-others) · [Solids](#solids) · [Many copies of one thing](#many-copies-of-one-thing) · [Mattes](#mattes)
 
@@ -665,8 +701,10 @@ Their ticks are those of the scene.
 A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
 
 ```json
-{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
-{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+[
+  {"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+  {"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+]
 ```
 
 Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
@@ -676,10 +714,12 @@ Subpaths are drawn one after the other, or all at once with `"trim": {"each": tr
 A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
 
 ```json
-{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
-{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
-{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
-{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+[
+  {"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+  {"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+  {"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+  {"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+]
 ```
 
 `to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
@@ -717,6 +757,8 @@ A `solid` stands around the start of its bone and turns with the bone's `yaw`, `
 `"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own, and the look of the scene leaves it unlit, so that no shadow or outline adds to it.
 
 # Effects, particles, liquids, filters
+
+Read it for fire, smoke, sparks, beams, petals, water and drops, and for blur, glow, shadow, outline and tint.
 
 Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 
@@ -805,6 +847,8 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 
 # Voice, sound, music, captions, mouths
 
+Read it when the film should be heard: voices, captions, music, sounds and mouths.
+
 Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](#mouths)
 
 ## Decide
@@ -847,16 +891,17 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 `audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with true peaks of -2 dBTP, so that the encoded sound of a video stays under -1 dBTP. `audio.volume` turns the finished mix down, peaks and all; over 1 it presses the mix harder against that ceiling, which then goes down to -3. `examples/sound.json` shows all of it.
 
-<!-- shown: names a file of yours -->
 ```json
-"assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
-"audio": {
-  "volume": 1, "room": 0.5, "auto": true,
-  "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
-              "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
-              "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
-  "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
-  "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+{
+  "assets": [{"id": "song", "type": "audio", "path": "examples/assets/tone.wav"}],
+  "audio": {
+    "volume": 1, "room": 0.5, "auto": true,
+    "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
+                "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
+                "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
+    "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
+    "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+  }
 }
 ```
 
@@ -870,15 +915,16 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 `lines` are spoken by [Vois Studio](https://vois.so):
 
-<!-- shown: the actor is only hinted at -->
 ```json
-"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
-"captions": true,
-"lines": [
-  {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
-  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
-],
-"actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+{
+  "voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
+  "captions": true,
+  "lines": [
+    {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
+    {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
+  ],
+  "actors": [{"id": "hero", "cast": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+}
 ```
 
 1. `bm voice --list` prints the voices and their engines.
@@ -906,7 +952,9 @@ Writing recordings needs a paid Vois plan or export credits. `bm voice` finds th
 A line with an `actor` moves its mouth. Without a recording, or for a track of your own, say it on the actor:
 
 ```json
-"say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+{
+  "say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+}
 ```
 
 A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. In English a text is read as it is spoken: `BM` and `API` by the names of their letters, `115` and `2027` as numbers, `%`, `$` and `&` as words, and the dot of `bloodymary.dev` as "dot". `STOP` stays a word; up to three capitals are letters unless they are a common word, such as `NOW`. With another `voice.language` every letter is a sound. `style` is `talk`, `whisper`, `shout` or `sing`.
@@ -914,6 +962,8 @@ A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mo
 The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. A key of the actor for the slot goes before speech, until a key with `"@auto"`. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
 
 # Using things again, rigs, pictures, cloth
+
+Read it when you use a rig or a library again, draw a creature or a thing of your own, rig a picture, or want hair and cloth that follow.
 
 Contents: [Decide](#decide) · [Use things again](#use-things-again) · [Rigs](#rigs) · [What a slot can show](#what-a-slot-can-show) · [A rig from a picture](#a-rig-from-a-picture) · [Hair, cloth and ropes](#hair-cloth-and-ropes)
 
@@ -956,7 +1006,6 @@ Do not copy a rig into each scene. Name it:
 
 Each entry is `"lib:ID"` (the newest version), `"lib:ID@2"` (always that one), `"./pack.json"`, or an object:
 
-<!-- shown: names a file of yours -->
 ```json
 {"from": "./pack.json", "rigs": ["cat"], "as": "my_", "override": true}
 ```
@@ -981,7 +1030,6 @@ Any rig can have a `scale`, and so can a bone: it then resizes with its art and 
 
 A **motion** is a clip for every rig that has `roles`. It names bones and ik chains by role, and counts from how the rig rests, with lengths in legs:
 
-<!-- shown: one part of a scene; put it beside `use` and `actors` -->
 ```json
 {"motions": [{"id": "dip", "duration": 12, "keys": [
   {"t": 0, "bones": {"hip": {"y": 0}}},
@@ -1050,13 +1098,14 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 
 A figure that is one weighted `mesh` cannot have its arm in front of its own trunk and behind a prop, because a slot has one place in the order. A `piece` gives the triangles that some bones hold a slot of their own:
 
-<!-- shown: the geometry of the mesh is left out -->
 ```json
-"slots": [
-  {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
-  {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
-  {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
-]
+{
+  "slots": [
+    {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
+    {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
+    {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
+  ]
+}
 ```
 
 - `of` is the slot whose default mesh it is taken from, and that slot no longer draws it. Both draw a band around the joint, the same picture in the same place, so no line shows at the shoulder. A piece can be taken from a piece: a hand from an arm. Pieces that differ only in `asset` share their triangles; all different pieces of a rig can have 4 million together.
@@ -1069,7 +1118,6 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 
 `bm rig PICTURE --joints FILE -o SCENE` makes a rig of one painted or photographed figure, seen whole on a transparent background or one flat colour. The picture is not cut: it is one weighted `mesh` with `"skin": "volume"` and a [piece](#pieces-of-a-mesh) for each limb. You say where the joints are, in pixels of the picture:
 
-<!-- shown: the joints file of `bm rig` -->
 ```json
 {
   "id": "ana", "height": 300,
@@ -1103,7 +1151,9 @@ What the picture needs: arms and legs held away from the body, with some clear p
 A spring lets a chain of bones follow through by itself, so it needs no keys. It goes on the rig, with the bones from root to tip:
 
 ```json
-"springs": [{"id": "scarf", "bones": ["scarf_1", "scarf_2", "scarf_3"], "stiffness": 0.15, "ground": 640}]
+{
+  "springs": [{"id": "scarf", "bones": ["scarf_1", "scarf_2", "scarf_3"], "stiffness": 0.15, "ground": 640}]
+}
 ```
 
 - `stiffness` pulls back to the keyed pose. Keep the default 0.3 for hair, use 0.15 to 0.2 for a scarf and 0 for a rope. At 1 the chain is rigid. At 0.1 and below, a short chain hangs almost straight down whatever its pose.
@@ -1116,14 +1166,18 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 `wind` goes on the scene and blows on every spring, in the units of `gravity`:
 
 ```json
-"wind": {"x": -0.35, "gust": 0.6, "keys": [{"t": 48, "x": -0.35}, {"t": 72, "x": 0.5, "ease": "inout"}]}
+{
+  "wind": {"x": -0.35, "gust": 0.6, "keys": [{"t": 48, "x": -0.35}, {"t": 72, "x": 0.5, "ease": "inout"}]}
+}
 ```
 
 `gust` (0.3) makes it swell and sends ripples from root to tip; 0 is steady. Another `seed` gives other gusts. A spring's own `wind`, 0 to 4, is its share.
 
 # What `check` and `critique` say, and what to do first
 
-Contents: [Decide](#decide) · [Notes from `bm check`](#notes-from-bm-check) · [Notes from `bm critique`](#notes-from-bm-critique) · [Looking and listening: `--full`](#looking-and-listening---full)
+Read it when `bm check` or `bm critique` found something, when a command failed, or when you want to know how far the critic can be trusted.
+
+Contents: [Decide](#decide) · [Notes from `bm check`](#notes-from-bm-check) · [When a command fails](#when-a-command-fails) · [Notes from `bm critique`](#notes-from-bm-critique) · [Looking and listening: `--full`](#looking-and-listening---full)
 
 ## Decide
 
@@ -1170,22 +1224,79 @@ bm pose scene.json --frame 52 --actor ana                                 # numb
 
 ## Notes from `bm check`
 
-| Code | Meaning |
-|---|---|
-| `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
-| `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off |
-| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. What several assets have in common counts once, by its content, but no more than 2 GiB are read to find that out |
-| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
-| `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
-| `ik_chain_too_long`, `ik_overlap` | more bones than lead to the tip; two chains on one bone |
-| `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves |
-| `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
-| `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
-| `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
-| `empty_scene` | a warning: there is nothing to see |
-| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks; the hint names the actor or effect that takes most |
+Every note has a `level`, a `code`, a `path` (a JSON pointer to the place, such as `/actors/0/keys/3/bones/arm_l`), a `message` and often a `hint`. An error stops the render; a warning does not.
 
-Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
+| Code | Meaning | What to do |
+|---|---|---|
+| `unknown_ref` | a name that nothing has; for `actions`, a rig without `roles` | take the name from the hint, which gives the nearest one; declare the layer, rig, beat or asset that is missing |
+| `duplicate_id` | a name used twice, also by two packs | rename one; for packs use `as` or `override` |
+| `cycle` | something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off | break the ring at the place that `path` names: give one of the two a tick, or another parent |
+| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. What several assets have in common counts once, by its content, but no more than 2 GiB are read to find that out | take a value from the range in the message; `bm features PART.FIELD` prints it. Make pictures as large as they are shown, not larger |
+| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has | add a part of that name for the slot to the skin `default`, or correct the name |
+| `bad_path` | path data that is no SVG path; the message has the byte offset | mend the data at that byte: a command letter first, then its numbers |
+| `bad_color` | a colour that is neither `#rrggbb`, `#rrggbbaa` nor a `$name` of the palette | write all six or eight digits; names such as `red` and the short `#f00` are refused |
+| `bad_weights` | mesh weights that do not add to 1 | divide the weights of that vertex by their sum |
+| `bad_limit` | a minimum above its maximum | swap the two |
+| `ik_chain_too_long` | more bones than lead to the tip | lower `length` to the count of bones from the base to `tip` |
+| `ik_overlap` | two chains on one bone | shorten one chain, or take one out |
+| `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves | leave that bone out of `bones` of the spring |
+| `key_order` | keys not sorted by `t` | put them in the order of time |
+| `duplicate_key` | one property keyed twice at a tick | merge the two keys, or move one by a tick |
+| `bad_asset` | a file that cannot be read, is not what its `type` says or lies outside the folder of its pack | correct `path`, which counts from the scene file |
+| `unsupported_font` | a font without TrueType outlines | take a `.ttf`, or `lib:round`, `lib:serif`, `lib:sans`, `lib:poster` |
+| `empty_scene` | a warning: there is nothing to see | add an actor, `words` or an effect |
+| `no_voice` | a warning: a line has no recording, so it is silent and may have another length | `bm voice scene.json`; without Vois it can stay |
+| `dropped` | a warning: something is written that has no effect here, or that a file of another program cannot hold | take it out, or accept the loss |
+| `rasterized` | in an export: a shape or a brush stroke became a picture | nothing, if a picture will do; `--allow-lossy` writes the file |
+| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks | make the actor or effect smaller that the hint names, or draw fewer of it |
+
+## When a command fails
+
+The exit code says what kind of failure it was. With `--json`, it is one JSON object on the standard output, with a word in `error` and a `message`; for a scene, `notes` too.
+
+| Exit code | Meaning | Who can mend it |
+|---|---|---|
+| `0` | done; warnings are still possible | |
+| `1` | an invalid scene or file, or a fault or low coverage under `critique --strict` | you: read the notes, change the scene |
+| `2` | wrong usage: a flag, a format or a path that the command does not take | you: `bm COMMAND --help` |
+| `3` | reading or writing failed | you, or whoever owns the folder |
+| `4` | the encoder: `ffmpeg` is missing or stopped | whoever installs `ffmpeg`; stills, GIF and APNG go without it |
+| `5` | an export that would lose something | you: accept it with `--allow-lossy`, or change the scene |
+| `6` | the voice service | the owner of the Vois account, in most cases |
+
+| `error` | Exit | Meaning | What to do |
+|---|---|---|---|
+| `invalid_scene` | 1 | the scene has errors | `notes` lists them all: mend them in one go |
+| `invalid_figure` | 1 | `bm rig` can make no rig of the picture | compare `joints` with the picture; `notes` names the joint |
+| `bad_json` | 1 | the file is not JSON, or not UTF-8 | look at the place in the message; a comma too many is the usual cause |
+| `bad_file` | 1 | a file of another program cannot be read, for one of the [reasons below](#why-a-file-of-another-program-is-refused) | save it again in that program |
+| `bad_patch` | 1 | a step of a patch does not fit | compare its `path` with the scene; nothing was changed |
+| `bad_id` | 1 | a name that no item of the library can have | rename it, or add the file as one item with `--name` |
+| `bad_lock` | 1 | `lock.json` of the voices is damaged | mend it by hand; deleting it forgets what was paid for |
+| `no_audio` | 1 | a `.wav` was asked for, but nothing sounds | add `"audio": {"auto": true}` |
+| `not_found` | 1 | `bm features` knows no such word | take one of the words that it offers |
+| `nothing` | 1 | a file without a rig, motion, path or asset to keep | add another file |
+| `in_doubt` | 1 | the library holds something that cannot be read, so `gc` removed nothing | repair that item or take it out |
+| `usage` | 2 | an argument is missing, unknown or wrong | the message says which |
+| `gif_fps` | 2 | GIF holds 50 frames a second at most | render `.apng` or `.webm`, or lower `fps` |
+| `outside_root` | 2 | a path outside the folder of `bm mcp --root` | keep all files of the scene in that folder |
+| `too_long` | 2 | an answer that would be too large | ask for fewer ticks, or for one `actor` |
+| `io` | 3 | a file or folder could not be read or written | check the path and the rights; `bm` makes no folders for you |
+| `changed` | 3 | somebody changed the files that `bm skill --install` would replace | `--force` writes over them |
+| `linked` | 3 | a folder of the library is a link | use the real folder |
+| `mcp` | 3 | the MCP server lost its input or output | start it again |
+| `encoder` | 4 | `ffmpeg` is missing or refused | read its words in the message; `ffmpeg -version` shows whether it is there |
+| `png` | 4 | a picture could not be encoded | render a smaller size |
+| `lossy` | 5 | the other format cannot hold everything | `notes` lists the losses; `--allow-lossy` accepts them |
+| `no_vois` | 6 | Vois Studio was not found | install it, name its program in `$BM_VOIS`, or work [without it](#without-vois) |
+| `vois` | 6 | Vois Studio answered with an error | its words stand in the message |
+| `bad_take` | 6 | a recording came back that is no WAV | ask again with `--again ID` |
+| `held` | 6 | a line was asked for before and may have been charged for | the owner decides; `--again ID` asks once more |
+| `unsettled` | 6 | a charge at Vois is open | wait until it is settled, then `--settled` |
+
+### Why a file of another program is refused
+
+`bm import` names one of these, with the byte where it showed: `truncated` (it ends too early), `too_large`, `bad_magic` (not that kind of file), `unsupported` (a version that `bm` does not know), `bad_value`, `count_limit` (more parts than a file may have), `cycle` and `bad_reference` (parts that hang on themselves or on nothing), `trailing_bytes`, `bad_compression`, `bad_checksum` (damaged on the way). Save it again in its own program, or ask for another version.
 
 A command writes all its files or none. When it fails, the files that were there are as they were, and nothing is left beside them. Only `bm voice` keeps what it has, because a recording may have been paid for.
 
@@ -1263,6 +1374,8 @@ It misses faults, so a report without any does not replace a look at the strips.
 
 # Commands, install, outputs, other programs
 
+Read it for installing `bm`, choosing the output format, the commands in their order, MCP, rendering and files of other programs.
+
 Contents: [Install](#install) · [Which output](#which-output) · [The commands in order](#the-commands-in-order) · [As tools of an agent](#as-tools-of-an-agent) · [Rendering](#rendering) · [Other programs' files](#other-programs-files)
 
 ## Install
@@ -1321,7 +1434,6 @@ Units are pixels, degrees and ticks (one tick is one frame). x points right, y p
 
 `bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
 
-<!-- shown: the settings of an agent -->
 ```json
 {"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}
 ```

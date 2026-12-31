@@ -1,5 +1,7 @@
 # Generate art for a moving scene
 
+Read it when the film needs painted art and there is no picture yet: briefs for characters, sets, marks and hands.
+
 [Exact prompts and input order](prompt-originals.md) · [Choose a model](prompt-models.md) · [Cut and rig sprites](sprites.md)
 
 **Choose the picture you need.** To animate a character, start with the [line-up](#style-line-up) or go straight to the [A-pose](#cut-ready-a-pose). For a setting, approve [one composition](#mixed-media-key-art) before asking for [individual pieces](#background-in-depth-layers). A beautiful poster is not a parts sheet.
