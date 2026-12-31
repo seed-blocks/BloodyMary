@@ -1,0 +1,38 @@
+/// Exhaustive check of how an export treats its files.
+namespace bmcli.proofs_tests
+
+@derive(Copy, std.Eq, std.Hash)
+struct Files { phase: bmcli.video.Phase, part: bool, named: bool }
+
+struct Export { early: bool }
+
+impl verify.Model<Files, bmcli.video.Event> for Export {
+    fn init(_m: Export, mut out: Vec<Files>) { out.push(Files { phase: .Idle, part: false, named: false }) }
+    fn actions(_m: Export, _s: Files, mut out: Vec<bmcli.video.Event>) {
+        for e in [bmcli.video.Event.Begin, .Frame, .Finish, .Publish, .Fail] { out.push(e) }
+    }
+    fn step(m: Export, s: Files, e: bmcli.video.Event) -> Option<Files> {
+        let .Some(phase) = bmcli.video.next(s.phase, e) else { return .None }
+        .Some(match e {
+            .Begin => Files { phase, part: true, named: false },
+            .Frame => Files { phase, ..s },
+            // The mutant names the file before the encoder has ended.
+            .Finish => if m.early { Files { phase, part: false, named: true } } else { Files { phase, ..s } },
+            .Publish => Files { phase, part: false, named: true },
+            .Fail => Files { phase, part: false, ..s },
+        })
+    }
+    fn check(_m: Export, s: Files, mut broken: Vec<verify.FailureId>) {
+        if s.named && !(s.phase is .Done) { broken.push(verify.FailureId.invariant("named", .Custom("a file without success"))) }
+        if s.part && s.phase is .Done | .Failed { broken.push(verify.FailureId.invariant("part", .Custom("a part file is left"))) }
+    }
+}
+
+test "proof: a video file exists only after success and no part file stays" {
+    let _ = verify.spec<Export, Files, bmcli.video.Event>(Export { early: false }).explore(.{ name: "video export" })
+}
+
+test "mutant: naming the file early is caught" {
+    let v = verify.spec<Export, Files, bmcli.video.Event>(Export { early: true }).try_explore(.{ name: "video export" }).verdict
+    verify.breaks("rename before exit", v, .{}).assert_caught()
+}

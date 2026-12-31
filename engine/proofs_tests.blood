@@ -1,0 +1,332 @@
+/// Exhaustive checks over finite domains. A pass means every state listed here was visited,
+/// and nothing about inputs outside the domain that each model states.
+namespace bm.proofs_tests
+
+fn broke(name: str, detail: str) -> verify.FailureId { verify.FailureId.invariant(name, .Custom(detail.clone())) }
+
+fn compiled(text: str) -> bm.check.Compiled {
+    let s = bm.spec.parse(text) catch { _ => { assert false; bm.preset.stick() } }
+    bm.check.compile(s, bm.check.Assets.none())
+}
+
+fn scene(bones: str, more: str, actors: str) -> str {
+    "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[$bones],\"skins\":[{\"id\":\"default\"}]$more}],\"actors\":[$actors]}"
+}
+
+/// Digit `i` of `n` in base `b`.
+fn digit(n: u64, b: u64, i: u64) -> u64 {
+    let v = n
+    for _ in 0..i { v /= b }
+    v % b
+}
+
+fn power(b: u64, n: u64) -> u64 { let v: u64 = 1; for _ in 0..n { v *= b }; v }
+
+/// Whether following parents from every item reaches the end. Written apart from the engine's way.
+fn acyclic(parents: Vec<i32>) -> bool {
+    for i in 0..parents.len() {
+        let at = i.to_i32()
+        for _ in 0..parents.len() { if at >= 0 { at = parents[at.to_u64()] } }
+        if at >= 0 { return false }
+    }
+    true
+}
+
+// ---- rig trees: every parent of up to 5 bones ----
+
+struct Trees {}
+
+/// State: the bone count times 10000 plus the parents in base `count + 1`, where 0 is no parent.
+impl verify.Model<u64, u64> for Trees {
+    fn init(_m: Trees, mut out: Vec<u64>) {
+        for n in 1..=5u64 { for k in 0..power(n + 1, n) { out.push(n * 10000 + k) } }
+    }
+    fn actions(_m: Trees, _s: u64, mut _out: Vec<u64>) {}
+    fn step(_m: Trees, _s: u64, _a: u64) -> Option<u64> { .None }
+    fn check(_m: Trees, s: u64, mut broken: Vec<verify.FailureId>) {
+        let n = s / 10000
+        let parents: Vec<i32> = []
+        let bones: Vec<str> = []
+        for i in 0..n {
+            let p = digit(s % 10000, n + 1, i)
+            parents.push(p.to_i32() - 1)
+            bones.push(if p == 0 { "{\"id\":\"b$i\"}" } else { "{\"id\":\"b$i\",\"parent\":\"b${p - 1}\"}" })
+        }
+        let c = compiled(scene(std.text.join(bones, ","), "", ""))
+        if c.model.is_some() != acyclic(parents) { broken.push(broke("accept", "accepted a cycle or refused a tree")) }
+        if c.model is .Some(m) {
+            for i in 0..n {
+                let b = m.rigs[0].bones[i]
+                if b.parent >= i.to_i32() { broken.push(broke("order", "a parent comes after its child")) }
+            }
+        }
+    }
+}
+
+test "proof: compile accepts exactly the trees, parents first" {
+    let _ = verify.spec<Trees, u64, u64>(Trees {}).explore(.{ name: "rig trees" })
+}
+
+// ---- two-bone IK: lengths 0 to 4, targets in -6..6 squared, three sides ----
+
+fn solve_real(a: f64, b: f64, t: bm.num.Vec2, side: i32) -> (Vec<bm.num.Vec2>, f64) {
+    let out: Vec<bm.num.Vec2> = []
+    let start: Vec<bm.num.Vec2> = [bm.num.vec2(0.0, 0.0), bm.num.vec2(a, 0.0), bm.num.vec2(a + b, 0.0)]
+    let s = bm.ik.solve(start, [a, b].to_vec(), t, bm.ik.Side.of(side), mut out)
+    (out, s.error)
+}
+
+/// The same triangle without the guard on its height.
+fn solve_unguarded(a: f64, b: f64, t: bm.num.Vec2, side: i32) -> (Vec<bm.num.Vec2>, f64) {
+    let far = bm.num.hypot(t.x, t.y)
+    if far < 0.5 || a * b == 0.0 { return solve_real(a, b, t, side) }
+    let (ux, uy) = (t.x / far, t.y / far)
+    let along = (a * a - b * b + far * far) / (2.0 * far)
+    let h = (a * a - along * along).sqrt() * side.to_f64()
+    ([bm.num.vec2(0.0, 0.0), bm.num.vec2(ux * along - uy * h, uy * along + ux * h), t], 0.0)
+}
+
+struct Reach { unguarded: bool }
+
+fn ik_case(s: u64) -> (f64, f64, bm.num.Vec2, i32) {
+    let t = bm.num.vec2(digit(s, 13, 0).to_f64() - 6.0, digit(s, 13, 1).to_f64() - 6.0)
+    let r = s / 169
+    ((r % 5).to_f64(), (r / 5 % 5).to_f64(), t, (r / 25).to_i32() - 1)
+}
+
+impl verify.Model<u64, u64> for Reach {
+    fn init(_m: Reach, mut out: Vec<u64>) { for s in 0..169 * 75u64 { out.push(s) } }
+    fn actions(_m: Reach, _s: u64, mut _out: Vec<u64>) {}
+    fn step(_m: Reach, _s: u64, _a: u64) -> Option<u64> { .None }
+    fn check(m: Reach, s: u64, mut broken: Vec<verify.FailureId>) {
+        let (a, b, t, side) = ik_case(s)
+        let (p, error) = if m.unguarded { solve_unguarded(a, b, t, side) } else { solve_real(a, b, t, side) }
+        for q in p { if !bm.num.finite(q.x) || !bm.num.finite(q.y) { broken.push(broke("finite", "a joint is not a number")); return } }
+        if bm.num.abs(p[0].dist(p[1]) - a) > 0.000000001 || bm.num.abs(p[1].dist(p[2]) - b) > 0.000000001 {
+            broken.push(broke("length", "a bone changed length"))
+        }
+        let far = bm.num.hypot(t.x, t.y)
+        let want = bm.num.max(0.0, bm.num.max(far - a - b, bm.num.abs(a - b) - far))
+        if bm.num.abs(error - want) > 0.000000001 { broken.push(broke("error", "the error is not the shortfall")) }
+    }
+}
+
+test "proof: two-bone ik keeps lengths and misses only by the shortfall" {
+    let _ = verify.spec<Reach, u64, u64>(Reach { unguarded: false }).explore(.{ name: "ik" })
+}
+
+test "mutant: ik without the square root guard is caught" {
+    let v = verify.spec<Reach, u64, u64>(Reach { unguarded: true }).try_explore(.{ name: "ik" }).verdict
+    verify.breaks("unguarded height", v, .{}).assert_caught()
+}
+
+// ---- limits: lengths 1 to 3, the same targets and sides, four knee ranges ----
+
+struct Knees { rigs: Vec<bm.eval.Prepared> }
+
+const RANGES: [(i64, i64); 4] = [(0, 150), (-150, 0), (-45, 45), (90, 90)]
+
+fn knees() -> Knees {
+    let rigs: Vec<bm.eval.Prepared> = []
+    for k in 0..108u64 {
+        let (lo, hi) = RANGES[k % 4]
+        let bones = "{\"id\":\"a\",\"length\":${1 + k / 4 % 3}},{\"id\":\"b\",\"parent\":\"a\",\"length\":${1 + k / 12 % 3},\"limit\":{\"min\":$lo,\"max\":$hi}}"
+        let c = compiled(scene(bones, ",\"ik\":[{\"id\":\"k\",\"tip\":\"b\",\"bend\":${(k / 36).to_i64() - 1}}]", ""))
+        if move c.model is .Some(m) { rigs.push(bm.eval.prepare(m.clone())) }
+    }
+    Knees { rigs }
+}
+
+impl verify.Model<u64, u64> for Knees {
+    fn init(m: Knees, mut out: Vec<u64>) { for s in 0..169 * m.rigs.len() { out.push(s) } }
+    fn actions(_m: Knees, _s: u64, mut _out: Vec<u64>) {}
+    fn step(_m: Knees, _s: u64, _a: u64) -> Option<u64> { .None }
+    fn check(m: Knees, s: u64, mut broken: Vec<verify.FailureId>) {
+        let k = s / 169
+        let rig = m.rigs[k].model.rigs[0]
+        let held = m.rigs[k].rigs[0].held
+        let values: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(b) for b in rig.bones]
+        let frames: Vec<bm.pose.Frame> = []
+        let id = svg.tf_identity()
+        bm.pose.forward(rig, held, values, id, mut frames)
+        let goal = bm.pose.Goal { x: digit(s, 13, 0).to_f64() - 6.0, y: digit(s, 13, 1).to_f64() - 6.0, mix: 1.0, rotation: .None }
+        let scratch = bm.pose.Scratch.new()
+        let _ = bm.pose.reach(rig, held, rig.iks[0], goal, id, mut values, mut frames, mut scratch)
+        let bend = bm.num.wrap_pi(frames[1].m.heading() - frames[0].m.heading())
+        let (lo, hi) = RANGES[k % 4]
+        if bend < bm.num.rad(lo.to_f64()) - 0.000000001 || bend > bm.num.rad(hi.to_f64()) + 0.000000001 {
+            broken.push(broke("limit", "the knee left its range"))
+        }
+    }
+}
+
+test "proof: ik never bends a knee past its limit" {
+    let m = knees()
+    assert m.rigs.len() == 108
+    let _ = verify.spec<Knees, u64, u64>(m).explore(.{ name: "ik limits" })
+}
+
+// ---- key tracks: 6 ticks, each empty or keyed with one of 3 eases ----
+
+@derive(Copy)
+enum Edit { Insert { t: u64, ease: u64 }, Remove { t: u64 }, Move { t: u64, to: u64 } }
+
+struct Tracks { off_by_one: bool }
+
+fn with(s: u64, t: u64, v: u64) -> u64 { s - digit(s, 4, t) * power(4, t) + v * power(4, t) }
+
+impl verify.Model<u64, Edit> for Tracks {
+    fn init(_m: Tracks, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Tracks, s: u64, mut out: Vec<Edit>) {
+        for t in 0..6u64 {
+            for ease in 1..4u64 { out.push(.Insert { t, ease }) }
+            if digit(s, 4, t) == 0 { continue }
+            out.push(.Remove { t })
+            for to in 0..6u64 { if to != t { out.push(.Move { t, to }) } }
+        }
+    }
+    fn step(_m: Tracks, s: u64, a: Edit) -> Option<u64> {
+        .Some(match a {
+            .Insert { t, ease } => with(s, t, ease),
+            .Remove { t } => with(s, t, 0),
+            .Move { t, to } => with(with(s, t, 0), to, digit(s, 4, t)),
+        })
+    }
+    fn check(m: Tracks, s: u64, mut broken: Vec<verify.FailureId>) {
+        let keys: Vec<str> = []
+        for t in 0..6u64 {
+            let e = digit(s, 4, t)
+            if e > 0 { keys.push("{\"t\":$t,\"x\":${t * 10 + 1},\"ease\":\"${["", "linear", "hold", "auto"][e]}\"}") }
+        }
+        let c = compiled(scene("{\"id\":\"b\"}", "", "{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[${std.text.join(keys, ",")}]}"))
+        let .Some(model) = move c.model else { broken.push(broke("compile", "a valid track was refused")); return }
+        if keys.is_empty() { return }
+        let track = model.actors[0].channels[0]
+        for i in 1..track.keys.len() { if track.keys[i].t <= track.keys[i - 1].t { broken.push(broke("sorted", "keys out of order")) } }
+        for half in 0..13u64 {
+            let t = half.to_f64() / 2.0
+            let scan: u64 = 0
+            for k in track.keys { if k.t <= t { scan += 1 } }
+            let found = bm.channel.upto(track.keys, t)
+            if m.off_by_one && half % 2 == 0 && found > 0 { found -= 1 }
+            if found != scan { broken.push(broke("lookup", "the search and a scan differ")); return }
+            if half % 2 == 0 && half < 12 && digit(s, 4, half / 2) > 0 && bm.channel.sample(track, t) != .Some(half.to_f64() * 5.0 + 1.0) {
+                broken.push(broke("value", "a key does not show its own value"))
+            }
+        }
+    }
+}
+
+test "proof: key tracks stay sorted and show their keys" {
+    let _ = verify.spec<Tracks, u64, Edit>(Tracks { off_by_one: false }).explore(.{ name: "key track" })
+}
+
+test "mutant: key lookup off by one is caught" {
+    let v = verify.spec<Tracks, u64, Edit>(Tracks { off_by_one: true }).try_explore(.{ name: "key track" }).verdict
+    verify.breaks("lookup off by one", v, .{}).assert_caught()
+}
+
+// ---- attachment choice: key, expression, view, default, two skins and how they are worn ----
+
+struct Choice { swapped: bool, rig: bm.model.Rig }
+
+fn part(n: str) -> str { "{\"slot\":\"s\",\"name\":\"$n\",\"shape\":{\"type\":\"point\"}}" }
+
+fn choice(swapped: bool) -> Choice {
+    let all = std.text.join([part("key"), part("face"), part("view"), part("rest")].to_vec(), ",")
+    let skins = "\"skins\":[{\"id\":\"default\",\"parts\":[$all]},{\"id\":\"one\",\"parts\":[$all]},{\"id\":\"two\",\"parts\":[$all]}]"
+    let text = "{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\"}],$skins}]}"
+    let c = compiled(text)
+    let .Some(m) = move c.model else { assert false; return choice(swapped) }
+    let rig = m.rigs[0].clone()
+    rig.skin_sets = [[], [1], [2], [1, 2], [2, 1]]
+    Choice { swapped, rig }
+}
+
+impl verify.Model<u64, u64> for Choice {
+    fn init(_m: Choice, mut out: Vec<u64>) { for s in 0..3 * 2 * 2 * 2 * 2 * 2 * 5u64 { out.push(s) } }
+    fn actions(_m: Choice, _s: u64, mut _out: Vec<u64>) {}
+    fn step(_m: Choice, _s: u64, _a: u64) -> Option<u64> { .None }
+    fn check(m: Choice, s: u64, mut broken: Vec<verify.FailureId>) {
+        // Names are 2 key, 3 face, 4 view, 5 rest; parts of skin k are 4k to 4k + 3 in that order.
+        let (keyed, face, viewed, rest) = (s % 3, s / 3 % 2 == 1, s / 6 % 2 == 1, s / 12 % 2 == 1)
+        let (one, two, worn) = (s / 24 % 2 == 1, s / 48 % 2 == 1, s / 96)
+        let slot = m.rig.slots[0].clone()
+        slot.name = if rest { 5 } else { 0 }
+        if viewed { slot.views = [bm.model.View { lo: bm.num.Rad(-1.0), hi: bm.num.Rad(1.0), name: 4 }] }
+        let list: Vec<bm.model.Expression> = [bm.model.Expression { slots: [bm.model.SlotName { slot: 0, name: 3 }], bones: [] }]
+        let key: u32 = [1u32, 0, 2][keyed]
+        let e: Option<view bm.model.Expression> = if face { list.get_view(0) } else { .None }
+        let (name, _) = if m.swapped && face { bm.eval.choose(1, slot, 0, e, 0.0) } else { bm.eval.choose(key, slot, 0, e, 0.0) }
+        let want: u32 = if keyed == 1 { 0 } else if keyed == 2 { 2 } else if face { 3 } else if viewed { 4 } else if rest { 5 } else { 0 }
+        if name != want { broken.push(broke("name", "a lower rule won")); return }
+        let rig = m.rig.clone()
+        if !one { rig.skins[1].parts.clear() }
+        if !two { rig.skins[2].parts.clear() }
+        let got = bm.eval.lookup(rig, worn.to_u32(), 0, name)
+        let expect: i32 = -1
+        if want > 0 {
+            let skin: i32 = 0
+            for k in rig.skin_sets[worn] { if (k == 1 && one) || (k == 2 && two) { skin = k.to_i32() } }
+            expect = skin * 4 + want.to_i32() - 2
+        }
+        if got != expect { broken.push(broke("skin", "the wrong skin gave the part")) }
+    }
+}
+
+test "proof: attachments follow the order of precedence" {
+    let _ = verify.spec<Choice, u64, u64>(choice(false)).explore(.{ name: "attachment choice" })
+}
+
+test "mutant: an expression above the slot's key is caught" {
+    let v = verify.spec<Choice, u64, u64>(choice(true)).try_explore(.{ name: "attachment choice" }).verdict
+    verify.breaks("precedence swapped", v, .{}).assert_caught()
+}
+
+// ---- attached actors: every edit over 4 actors ----
+
+struct Forest {}
+
+fn actor_parents(s: u64) -> Vec<i32> { [digit(s, 5, i).to_i32() - 1 for i in 0..4u64] }
+
+fn forest_model(s: u64) -> bm.check.Compiled {
+    let list: Vec<str> = []
+    for i in 0..4u64 {
+        let p = digit(s, 5, i)
+        let attach = if p == 0 { "" } else { ",\"attach\":{\"actor\":\"a${p - 1}\"}" }
+        list.push("{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l\"$attach}")
+    }
+    compiled(scene("{\"id\":\"b\"}", "", std.text.join(list, ",")))
+}
+
+impl verify.Model<u64, u64> for Forest {
+    fn init(_m: Forest, mut out: Vec<u64>) { out.push(0) }
+    /// Action `5c + p` hangs actor `c` on `p - 1`, or frees it for 0.
+    fn actions(_m: Forest, _s: u64, mut out: Vec<u64>) { for a in 0..20u64 { out.push(a) } }
+    fn step(_m: Forest, s: u64, a: u64) -> Option<u64> {
+        let n = s - digit(s, 5, a / 5) * power(5, a / 5) + a % 5 * power(5, a / 5)
+        if forest_model(n).model.is_some() { .Some(n) } else { .None }
+    }
+    fn check(_m: Forest, s: u64, mut broken: Vec<verify.FailureId>) {
+        let parents = actor_parents(s)
+        if !acyclic(parents) { broken.push(broke("cycle", "an accepted edit made a cycle")) }
+        for a in 0..20u64 {
+            let n = s - digit(s, 5, a / 5) * power(5, a / 5) + a % 5 * power(5, a / 5)
+            if acyclic(actor_parents(n)) != bm.check.parents_first(actor_parents(n)).is_ok() {
+                broken.push(broke("refusal", "a sound edit was refused or a cycle accepted"))
+            }
+        }
+        if bm.check.parents_first(parents) is .Ok(order) {
+            let seen: Vec<bool> = Vec.filled(4, false)
+            for o in order {
+                let p = parents[o.to_u64()]
+                if p >= 0 && !seen[p.to_u64()] { broken.push(broke("order", "a child comes before its parent")) }
+                seen[o.to_u64()] = true
+            }
+        }
+    }
+}
+
+test "proof: attachment never makes a cycle and parents come first" {
+    let _ = verify.spec<Forest, u64, u64>(Forest {}).explore(.{ name: "actor attach" })
+}
