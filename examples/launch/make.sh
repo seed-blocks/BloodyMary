@@ -11,7 +11,7 @@ if [ "${VOICE:-0}" = 1 ]; then
   PATH="$PATH:/Applications/Vois.app/Contents/MacOS" "$BM" voice launch.json
 fi
 
-# The numbers of the critique and of the claim come from here.
+# What the film says about the first walk comes from here.
 "$BM" critique take_1.json --full
 "$BM" critique take_2.json --full
 "$BM" check launch.json

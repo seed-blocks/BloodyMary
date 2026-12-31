@@ -22,7 +22,7 @@ OLD = 720
 CHASE = 768
 DUCK = 846                 # the blow of the shadow goes over her
 BLOW = 858
-HIT = 876                  # hers does not
+HIT = 875                  # hers does not
 STOP = 10                  # hit-stop: it holds the clock of both, so what they do later is written that much earlier
 FLEE = 950
 HORSE = 976
@@ -32,7 +32,7 @@ FACE = 1164
 LEAP = 1220
 CUT = LEAP + 12
 SOLID = LEAP + 60
-PAGE = SOLID + 170
+PAGE = SOLID + 188
 END = PAGE + 220
 
 LINES = [  # id, tick, words, whose mouth
@@ -134,7 +134,8 @@ def film():
 
     # -------------------------------------------------------------- 1. the joke, on a blank page
     mary("mary_joke", 0, 200, [
-        {"t": 0, "x": 960, "y": Y, "scale": S, "gaze": {"camera": True}, "face": {"focus": 0.25, "joy": 0}},
+        {"t": 0, "x": 960, "y": Y, "scale": S, "alive": False, "gaze": {"camera": True}, "face": {"focus": 0.25, "joy": 0}},  # she does not even blink
+        {"t": 56, "alive": True}, {"t": 122, "alive": False},
         {"t": 146, "face": {"focus": 0.25, "joy": 0}},
         {"t": 160, "face": {"focus": 0, "joy": 1}}],
         [{"type": "idle", "start": 0, "duration": 58}, {"type": "present", "start": 58, "duration": 56, "intensity": 1.3}, {"type": "idle", "start": 114, "duration": 86}])
@@ -231,17 +232,17 @@ def film():
         {"t": OLD, "visible": False}, {"t": CHASE, "visible": True, "gaze": {"x": 2300, "y": 500}, "face": {"joy": 0.6, "fear": 0, "surprise": 0}},
         {"t": CHASE + 10, "face": {"joy": 0, "fear": 0.9, "surprise": 0.5}, "mood": {"type": "proud", "amount": 0}, "gaze": {}},
         {"t": DUCK - 16, "face": {"fear": 0, "surprise": 0, "anger": 0.9}, "gaze": {"actor": "shade"}},
-        {"t": HIT + 8, "gaze": {"x": X - 500, "y": 860}, "face": {"anger": 0.9, "joy": 0}}, {"t": HIT + 16, "face": {"anger": 0, "joy": 0.8, "surprise": 0, "fear": 0}},
+        {"t": HIT + 14, "gaze": {"x": X - 500, "y": 860}, "face": {"anger": 0.9, "joy": 0}}, {"t": HIT + 16, "face": {"anger": 0, "joy": 0.8, "surprise": 0, "fear": 0}},
         {"t": HIT + 30, "gaze": {"x": X - 700, "y": 100}, "face": {"joy": 0.8, "surprise": 0, "fear": 0}}, {"t": HIT + 38, "face": {"joy": 0, "surprise": 0.8, "fear": 0.9}},
         {"t": FLEE - STOP, "gaze": {}}],
         [{"type": "move", "start": GOOD - 30, "to": 4200, "style": "walk"}, {"type": "move", "start": CHASE + 6, "to": X, "style": "run", "duration": DUCK - 20 - CHASE - 6},
          {"type": "move", "start": DUCK - 20, "to": X - 50, "duration": 12}, {"type": "crouch", "start": DUCK - 8, "intensity": 1.4},
-         {"type": "punch", "id": "blow", "start": BLOW, "hand": "f", "intensity": 1.9, "duration": 50, "stop": STOP, "stops": ["shade"]},
+         {"type": "punch", "id": "blow", "start": BLOW, "hand": "f", "intensity": 1.9, "duration": 46, "stop": STOP, "stops": ["shade"]},
          {"type": "gasp", "start": HIT + 34, "duration": 22}, {"type": "move", "start": FLEE - STOP, "to": 8050, "style": "sprint", "duration": 104}, {"type": "jump", "start": RIDE - 14 - STOP, "to_x": 8200, "height": 260}])
     shot(OLD, x=ox + 270, y=540, zoom=2.0, to={"zoom": 2.35, "x": ox + 225, "y": 510}, ease="inout", duration=CHASE - OLD)
     say("grudge", "Old takes\nhold grudges.", 150, CHASE - 1, PAPER, 860, 650)
-    sound(OLD, "drone", length=CHASE - OLD, volume=0.6)
-    sound(OLD + 16, "glitch", length=12, volume=0.5)
+    sound(OLD, "drone", length=CHASE - OLD, volume=0.35)
+    sound(OLD + 16, "glitch", length=12, volume=0.3)
     shot(CHASE, zoom=0.92, track={"actor": "mary_good", "x": -230, "y": -290, "lag": 3})
     code("run", '"style": "run"', CHASE + 14, DUCK - 18)
     effects.append({"id": "trail", "start": CHASE + 4, "duration": DUCK - CHASE, "target": {"actor": "shade"}, "layer": "stage", "kind": {"type": "echo", "copies": 4, "every": 3, "tint": "#1f6d6a", "opacity": 0.45}})
@@ -255,6 +256,7 @@ def film():
     effects.append({"id": "burst", "start": "blow.contact+11", "duration": 60, "target": {"x": X - 300, "y": Y - 290}, "layer": "fx",
                     "kind": ink(emitters=[{"burst": 60, "speed": [6, 32], "direction": -150, "spread": 210, "gravity": 1.3, "life": [24, 46], "size": [92, 18]}])})
     code("liquid", '"type": "liquid"', HIT + 40, FLEE - 2)
+    sound(HIT, "hit", volume=1, pitch=-4)
     sound(HIT + 14, "sub_drop", length=40, volume=0.8)
     sound(HIT + 20, "drone", length=RIDE - HIT - 20, volume=0.45, pitch=-5)
 
@@ -329,9 +331,9 @@ def film():
     sound(SOLID - 16, "whoosh", length=30, volume=0.9, pitch=-7)
     sound(SOLID + 6, "boom", volume=0.7, pitch=-5)
     out = PAGE - 21
-    say("file", "One text file.", 104, out, PAPER, 1170, 660)
-    text("frames", f"{END:,} frames.", 104, SOLID + 80, out, PAPER, 1170, 770)
-    say("badwalk", "One bad walk.", 104, out, GOLD, 1170, 880)
+    say("file", "One text file.", 98, out, PAPER, 1200, 660)
+    text("frames", f"{END:,} frames.", 98, SOLID + 80, out, PAPER, 1200, 770)
+    say("badwalk", "One bad walk.", 98, out, GOLD, 1200, 880)
 
     # -------------------------------------------------------------- 6. the end card
     agent = PAGE + 92
@@ -362,7 +364,7 @@ def film():
         "beats": {"night": IRIS, "flight": CHASE, "ink": rise, "ride": RIDE, "aside": FACE, "over_the_moon": CUT, "claim": SOLID + 40, "blank": PAGE},
         "audio": {"auto": True, "auto_volume": 0.8, "room": 0.4,
                   "tracks": [{"id": "stroll_bad", "asset": "stroll", "start": WALK, "duration": KNEE - WALK, "volume": 0.5, "fade_out": 2},
-                             {"id": "stroll_good", "asset": "stroll", "start": GOOD, "duration": OLD - GOOD, "volume": 0.55, "fade_out": 4, "duck": {"under": "lines", "amount": 0.5}}],
+                             {"id": "stroll_good", "asset": "stroll", "start": GOOD, "duration": OLD - GOOD, "volume": 0.4, "fade_out": 4, "duck": {"under": "lines", "amount": 0.75}}],
                   "music": {"mood": "heroic", "key": "D minor", "tempo": 150, "start": CHASE, "duration": PAGE - CHASE + 10, "volume": 0.75, "fade_out": 14},
                   "sounds": sorted(sounds, key=lambda s: str(s["start"]))},
     }
