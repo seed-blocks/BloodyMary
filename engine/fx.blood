@@ -1,0 +1,326 @@
+/// Effects as functions of the tick (`docs/spec/rig.md` 6). Nothing is simulated: a particle's
+/// place follows from its number, so any frame can be drawn alone.
+namespace bm.fx
+
+const MAX_LIVE: f64 = 65536.0
+const MAX_TRIED: f64 = 262144.0
+
+/// The scene at earlier ticks, worked out once each. Particles start where their source was.
+priv struct Past { ticks: Map<u64, u64>, actors: Vec<Vec<bm.eval.Actor>> }
+
+priv fn Past.at(mut s: Past, p: bm.eval.Prepared, tick: f64) -> u64 {
+    let t = bm.num.max(tick, 0.0).floor()
+    if s.ticks.lookup(t.to_u64()) is .Some(i) { return i }
+    let out: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut out)
+    s.actors.push(move out)
+    s.ticks.insert(t.to_u64(), s.actors.len() - 1)
+    s.actors.len() - 1
+}
+
+/// Where a target is, before the camera.
+priv fn locate(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: f64) -> bm.num.Vec2 {
+    if t.actor < 0 { return bm.num.vec2(t.x, t.y) }
+    let i = past.at(p, tick)
+    let a = t.actor.to_u64()
+    let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
+    let at = bm.eval.place_of(rig, past.actors[i][a], t.bone, t.slot, t.name)
+    bm.num.vec2(at.e + t.x, at.f + t.y)
+}
+
+/// A place along one of the actor's bones, longer bones first in line.
+priv fn on_bones(p: bm.eval.Prepared, mut past: Past, t: bm.model.Target, tick: f64, pick: f64, along: f64) -> bm.num.Vec2 {
+    if t.actor < 0 { return bm.num.vec2(t.x, t.y) }
+    let i = past.at(p, tick)
+    let a = past.actors[i][t.actor.to_u64()]
+    let rig = p.model.rigs[p.model.actors[t.actor.to_u64()].rig.to_u64()]
+    let total: f64 = 0.0
+    for b in a.bones { total += b.length }
+    let left = pick * total
+    for b in a.bones {
+        if b.length <= 0.0 { continue }
+        if left <= b.length {
+            let s = bm.pose.project(rig, b.start)
+            let e = bm.pose.project(rig, b.tip)
+            let q = s.lerp(e, along)
+            let c = a.world.apply(q.x, q.y)
+            return bm.num.vec2(c.x + t.x, c.y + t.y)
+        }
+        left -= b.length
+    }
+    bm.num.vec2(a.world.e + t.x, a.world.f + t.y)
+}
+
+@overflow(wrap)
+priv fn layer_seed(seed: u32, effect: u64, layer: u64) -> u32 {
+    let base = (seed + 1) * 2654435761 + (effect + 1).to_u32() * 40503
+    (base + (layer + 1).to_u32() * 97531) & 0xffffff
+}
+
+/// The colour at `age` (0 to 1) along a list of colours.
+priv fn along(colors: Vec<u32>, age: f64) -> u32 {
+    let n = colors.len() - 1
+    let at = bm.num.unit(age) * n.to_f64()
+    let i = std.num.min(at.floor().to_u64(), n)
+    if i == n { return colors[n] }
+    let k = at - i.to_f64()
+    let out: u32 = 0
+    for shift in [24u32, 16u32, 8u32, 0u32] {
+        let a = (colors[i] >> shift & 255).to_f64()
+        let b = (colors[i + 1] >> shift & 255).to_f64()
+        out |= bm.num.lerp(a, b, k).round().to_u32() << shift
+    }
+    out
+}
+
+/// Travel after `t` ticks for a start speed, under drag and a pull.
+pub fn travel(v: f64, pull: f64, drag: f64, t: f64) -> f64 {
+    if drag < 0.000001 { return v * t + 0.5 * pull * t * t }
+    let q = (1.0 - std.f64.exp(-drag * t)) / drag
+    v * q + pull * (t - q) / drag
+}
+
+priv fn line(points: Vec<bm.num.Vec2>) -> svg.PathBuf {
+    let path = svg.path_buf_new(points.len())
+    for i in 0..points.len() {
+        if i == 0 { path.move_to(points[0].x, points[0].y) } else { path.line_to(points[i].x, points[i].y) }
+    }
+    path
+}
+
+priv fn disc(x: f64, y: f64, r: f64) -> svg.PathBuf {
+    let path = svg.path_buf_new(6)
+    svg.build_ellipse_path(mut path, x, y, r, r)
+    path
+}
+
+priv fn pen(width: f64) -> svg.StrokeStyle {
+    svg.StrokeStyle { width, cap: .Round, join: .Round, miter_limit: 4.0 }
+}
+
+/// A soft ball: full in the middle, nothing at the edge.
+priv fn puff(x: f64, y: f64, r: f64, rgba: u32) -> bm.draw.Paint {
+    .Radial { cx: x, cy: y, r, stops: [
+        bm.draw.Stop { at: 0.0, rgba }, bm.draw.Stop { at: 0.45, rgba: bm.draw.fade(rgba, 0.7) },
+        bm.draw.Stop { at: 1.0, rgba: rgba & 0xffffff00 },
+    ] }
+}
+
+/// A jagged line from `a` to `b` by halving, with sideways steps up to `sway` of each half's length.
+priv fn zigzag(a: bm.num.Vec2, b: bm.num.Vec2, sway: f64, n: u32, seed: u32) -> Vec<bm.num.Vec2> {
+    let out = [a, b].to_vec()
+    for round in 0..5 {
+        let next: Vec<bm.num.Vec2> = [out[0]]
+        for i in 1..out.len() {
+            let (p, q) = (out[i - 1], out[i])
+            let k = (bm.brush.rand(n, (round * 64 + i).to_u32(), seed) - 0.5) * 2.0 * sway
+            next.push(bm.num.vec2((p.x + q.x) / 2.0 - (q.y - p.y) * k, (p.y + q.y) / 2.0 + (q.x - p.x) * k))
+            next.push(q)
+        }
+        out = next
+    }
+    out
+}
+
+priv fn particle(
+    e: bm.model.Emitter, at: bm.num.Vec2, n: u32, seed: u32, age: f64, life: f64, tf: svg.Transform,
+    mut out: Vec<bm.draw.Item>,
+) {
+    let u = age / life
+    let speed = bm.num.lerp(e.speed0, e.speed1, bm.brush.rand(n, 2, seed))
+    let way = e.direction + (bm.brush.rand(n, 3, seed) - 0.5) * e.spread
+    let (vx, vy) = (speed * std.f64.cos(way), speed * std.f64.sin(way))
+    let x = at.x + travel(vx, 0.0, e.drag, age)
+    let y = at.y + travel(vy, e.gravity, e.drag, age)
+    if e.turbulence != 0.0 {
+        let sway = e.turbulence * bm.num.min(age, 20.0) * 0.6
+        x += sway * bm.camera.noise(age * 0.08, seed + n * 2)
+        y += sway * bm.camera.noise(age * 0.08, seed + n * 2 + 1)
+    }
+    let size = bm.num.lerp(e.size0, e.size1, u)
+    if !(size > 0.0) { return }
+    // Shapes with an edge shrink away; soft ones fade.
+    let alpha = match e.look {
+        .Disc => if e.outline != 0 { 1.0 } else { 1.0 - u * u },
+        .Puff => bm.num.min(1.0, u * 8.0) * (1.0 - u),
+        .Ring => 1.0 - u,
+        .Streak | .Shard | .Bolt => 1.0 - u * u * u,
+    }
+    let rgba = bm.draw.fade(along(e.colors, u), alpha * e.opacity)
+    if rgba & 255 == 0 { return }
+    match e.look {
+        .Disc => {
+            out.push(.Fill { path: disc(x, y, size / 2.0), tf, rule: .NonZero, paint: .Solid(rgba), blend: e.blend })
+            if e.outline != 0 {
+                let w = bm.num.max(1.0, size * 0.08)
+                out.push(.Stroke {
+                    path: disc(x, y, size / 2.0), tf, style: pen(w), paint: .Solid(bm.draw.fade(e.outline, alpha * e.opacity)),
+                    blend: e.blend,
+                })
+            }
+        }
+        .Puff => {
+            out.push(.Fill {
+                path: disc(x, y, size / 2.0), tf, rule: .NonZero, paint: puff(x, y, size / 2.0, rgba), blend: e.blend,
+            })
+        }
+        .Ring => {
+            let w = bm.num.max(1.0, size * 0.09 * (1.0 - u))
+            out.push(.Stroke { path: disc(x, y, size / 2.0), tf, style: pen(w), paint: .Solid(rgba), blend: e.blend })
+        }
+        .Streak => {
+            // The trail of the last two ticks.
+            let b = bm.num.max(0.0, age - 2.0)
+            let tail = bm.num.vec2(at.x + travel(vx, 0.0, e.drag, b), at.y + travel(vy, e.gravity, e.drag, b))
+            out.push(.Stroke { path: line([tail, bm.num.vec2(x, y)]), tf, style: pen(size), paint: .Solid(rgba), blend: e.blend })
+        }
+        .Shard => {
+            let turn = bm.brush.rand(n, 4, seed) * bm.num.TAU + (bm.brush.rand(n, 5, seed) - 0.5) * 0.5 * age
+            let path = svg.path_buf_new(5)
+            for k in 0..4u64 {
+                let a = turn + k.to_f64() * bm.num.PI / 2.0
+                let d = size * (if k % 2 == 0 { 0.8 } else { 0.35 + 0.2 * bm.brush.rand(n, 6, seed) })
+                let (px, py) = (x + d * std.f64.cos(a), y + d * std.f64.sin(a))
+                if k == 0 { path.move_to(px, py) } else { path.line_to(px, py) }
+            }
+            path.close()
+            out.push(.Fill { path, tf, rule: .NonZero, paint: .Solid(rgba), blend: e.blend })
+        }
+        .Bolt => {
+            let end = bm.num.vec2(x + size * std.f64.cos(way), y + size * std.f64.sin(way))
+            // A new shape every second tick makes it flicker.
+            let shape = seed + (age / 2.0).floor().to_u32() * 7919
+            let path = line(zigzag(bm.num.vec2(x, y), end, 0.35, n, shape))
+            out.push(.Stroke {
+                path: path.clone(), tf, style: pen(bm.num.max(2.0, size * 0.08)),
+                paint: .Solid(bm.draw.fade(rgba, 0.35)), blend: .Add,
+            })
+            out.push(.Stroke { path, tf, style: pen(bm.num.max(1.0, size * 0.025)), paint: .Solid(rgba), blend: e.blend })
+        }
+    }
+}
+
+/// Ticks from an effect's start to a beam's shot, and where the shot's tip is.
+priv fn beam_tip(p: bm.eval.Prepared, mut past: Past, e: bm.model.Effect, b: bm.model.Beam, t: f64) -> bm.num.Vec2 {
+    let k = bm.num.unit((t - e.start - b.charge) / b.travel)
+    let from = locate(p, mut past, e.target, t)
+    let to = locate(p, mut past, b.aim, t)
+    from.lerp(to, 1.0 - (1.0 - k) * (1.0 - k))
+}
+
+priv fn emit(
+    p: bm.eval.Prepared, mut past: Past, index: u64, layer: u64, t: f64, tf: svg.Transform, mut out: Vec<bm.draw.Item>,
+) {
+    let fx = p.model.effects[index]
+    let e = fx.emitters[layer]
+    let seed = layer_seed(fx.seed, index, layer)
+    let start: f64 = fx.start + e.delay
+    let wait: f64 = 0.0
+    if fx.beam is .Some(b) { wait = 0.0 + b.charge }
+    start += wait
+    let steady = e.rate > 0.0
+    let count: f64 = e.burst
+    if steady { count = e.rate * bm.num.max(0.0, bm.num.min(e.duration, fx.duration - e.delay) - wait) }
+    if t < start || count < 1.0 { return }
+    // Only numbers born within the longest life can still be there.
+    let longest = bm.num.max(e.life0, e.life1)
+    let first: f64 = 0.0
+    let last = count.floor()
+    if steady {
+        first = bm.num.max(0.0, ((t - start - longest) * e.rate - 1.0).floor())
+        last = bm.num.min(last, ((t - start) * e.rate).floor() + 1.0)
+    }
+    if last <= first { return }
+    let stride = bm.num.max(1.0, ((last - first) / MAX_TRIED).ceil())
+    let keep = MAX_LIVE / bm.num.max(MAX_LIVE, (last - first) / stride)
+    let i = (first / stride).ceil() * stride
+    while i < last {
+        let n = i.to_u32()
+        i += stride
+        if keep < 1.0 && bm.brush.rand(n, 9, seed) >= keep { continue }
+        let birth = start
+        if steady { birth += (n.to_f64() + bm.brush.rand(n, 0, seed)) / e.rate }
+        let life = bm.num.lerp(e.life0, e.life1, bm.brush.rand(n, 1, seed))
+        let age = t - birth
+        if age < 0.0 || age >= life { continue }
+        // A burst stays where its target was when the effect began.
+        let from: f64 = if steady { birth } else { 0.0 + fx.start }
+        let at = if fx.beam is .Some(b) { beam_tip(p, mut past, fx, b, from) }
+            else if e.bones { on_bones(p, mut past, fx.target, from, bm.brush.rand(n, 7, seed), bm.brush.rand(n, 8, seed)) }
+            else { locate(p, mut past, fx.target, from) }
+        particle(e, at, n, seed, age, life, tf, mut out)
+    }
+}
+
+priv fn toward_white(c: u32, k: f64) -> u32 { bm.channel.mix_color(c, 0xffffffff, k) }
+
+priv fn beam(
+    p: bm.eval.Prepared, mut past: Past, fx: bm.model.Effect, b: bm.model.Beam, t: f64, tf: svg.Transform,
+    mut out: Vec<bm.draw.Item>,
+) {
+    let age = t - fx.start
+    if age < 0.0 || age >= fx.duration { return }
+    let from = locate(p, mut past, fx.target, t)
+    let w: f64 = b.width
+    // The muzzle glow grows through the charge and stays while the beam runs.
+    let ready = if b.charge > 0.0 { bm.num.unit(age / b.charge) } else { 1.0 }
+    let off = bm.num.unit((fx.duration - age) / 4.0)
+    let ball = w * 1.6 * ready * off * (1.0 + 0.08 * std.f64.sin(t * 1.9))
+    if ball > 0.0 {
+        out.push(.Fill { path: disc(from.x, from.y, ball), tf, rule: .NonZero, paint: puff(from.x, from.y, ball, b.color), blend: .Add })
+        out.push(.Fill {
+            path: disc(from.x, from.y, ball * 0.4), tf, rule: .NonZero, paint: .Solid(0xffffffff), blend: .Normal,
+        })
+    }
+    let open = bm.num.unit((age - b.charge + 1.0) / 3.0) * off
+    if age < b.charge || open <= 0.0 { return }
+    let to = beam_tip(p, mut past, fx, b, t)
+    let run = from.dist(to)
+    if run < 0.5 { return }
+    let zoom = bm.draw.scale_of(tf)
+    let halo = bm.draw.plain_group()
+    halo.opacity = 0.5
+    halo.filters.push(bm.draw.sized(.Blur { radius: bm.num.Len.check(bm.num.clamp(w * 0.5, 0.0, 128.0)) ?? 0.0 }, zoom))
+    if b.style is .Lightning {
+        let paths: Vec<svg.PathBuf> = []
+        for k in 0..3u32 {
+            let shape = fx.seed + (t / 2.0).floor().to_u32() * 7919
+            paths.push(line(zigzag(from, to, 0.12 * bm.num.max(0.2, b.wobble), k, shape)))
+        }
+        out.push(.Push(move halo))
+        for q in paths { out.push(.Stroke { path: q.clone(), tf, style: pen(w * 0.75 * open), paint: .Solid(b.color), blend: .Normal }) }
+        out.push(.Pop)
+        for q in paths {
+            out.push(.Stroke { path: q.clone(), tf, style: pen(w * 0.25 * open), paint: .Solid(toward_white(b.color, 0.6)), blend: .Normal })
+        }
+        return
+    }
+    let points: Vec<bm.num.Vec2> = []
+    let n = if b.style is .Laser || b.wobble == 0.0 { 1.0 } else { bm.num.clamp((run / 8.0).ceil(), 2.0, 400.0) }
+    let (nx, ny) = (-(to.y - from.y) / run, (to.x - from.x) / run)
+    for i in 0..=n.to_u64() {
+        let k = i.to_f64() / n
+        // The wave dies at both ends so the beam still meets its hand and its target.
+        let sway = if n > 1.0 {
+            b.wobble * w * 0.18 * std.f64.sin(k * run / 34.0 - t * 1.3) * std.f64.sin(bm.num.PI * k)
+        } else { 0.0 }
+        let q = from.lerp(to, k)
+        points.push(bm.num.vec2(q.x + nx * sway, q.y + ny * sway))
+    }
+    let path = line(points)
+    let core: f64 = if b.style is .Laser { 0.5 } else { 0.4 }
+    out.push(.Push(move halo))
+    out.push(.Stroke { path: path.clone(), tf, style: pen(w * 2.0 * open), paint: .Solid(b.color), blend: .Normal })
+    out.push(.Pop)
+    out.push(.Stroke { path: path.clone(), tf, style: pen(w * open), paint: .Solid(b.color), blend: .Normal })
+    out.push(.Stroke { path, tf, style: pen(w * core * open), paint: .Solid(0xffffffff), blend: .Normal })
+}
+
+/// Adds the drawing steps of effect `index` at `t`. Filters are not drawn here: they wrap groups.
+pub fn draw(p: bm.eval.Prepared, t: f64, index: u64, tf: svg.Transform, mut out: Vec<bm.draw.Item>) {
+    let fx = p.model.effects[index]
+    if t < fx.start { return }
+    let past = Past { ticks: Map.new(), actors: [] }
+    if fx.beam is .Some(b) { beam(p, mut past, fx, b, t, tf, mut out) }
+    for k in 0..fx.emitters.len() { emit(p, mut past, index, k, t, tf, mut out) }
+}

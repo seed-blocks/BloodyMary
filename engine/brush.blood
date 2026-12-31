@@ -1,0 +1,247 @@
+/// Freehand strokes (`docs/spec/rig.md` 5): points with pressure become dabs, and dabs become coverage.
+namespace bm.brush
+
+/// One mark of the tip, in the units of the stroke's points.
+@derive(Copy)
+pub struct Dab { x: f64, y: f64, r: f64, angle: f64, flow: f64, cap: f64 }
+
+/// What all marks of a stroke share.
+@derive(Copy)
+pub struct Look {
+    tip: bm.spec.Tip
+    hardness: f64
+    roundness: f64
+    texture: f64
+    grain: bm.spec.Grain
+    grain_scale: f64
+    seed: u32
+    /// `Behind` draws under what its group holds; `Color` keeps the brightness there.
+    blend: bm.spec.BrushBlend
+}
+
+pub fn look(s: bm.model.BrushStroke, slot: bm.spec.Blend) -> Look {
+    let own = s.brush.blend
+    let blend: bm.spec.BrushBlend = if own is .Normal {
+        match slot { .Multiply => .Multiply, .Screen => .Screen, .Overlay => .Overlay, _ => .Normal }
+    } else { own }
+    Look {
+        tip: s.brush.tip, hardness: s.brush.hardness, roundness: s.brush.roundness, texture: s.brush.texture,
+        grain: s.brush.grain, grain_scale: s.brush.grain_scale, seed: s.brush.seed.to_u32(), blend,
+    }
+}
+
+/// A stable random number in 0 to 1 for item `n`, use `k` and a seed (`rig.md` 6, Determinism).
+@overflow(wrap)
+pub fn rand(n: u32, k: u32, seed: u32) -> f64 {
+    pcg(pcg(n ^ (seed * 1664525)) + k * 1013904223).to_f64() / 4294967296.0
+}
+
+@overflow(wrap)
+priv fn pcg(v: u32) -> u32 {
+    let s = v * 747796405 + 2891336453
+    let w = ((s >> ((s >> 28) + 4)) ^ s) * 277803737
+    (w >> 22) ^ w
+}
+
+// ---- points to dabs ----
+
+@derive(Copy)
+priv struct Sample { x: f64, y: f64, p: f64 }
+
+priv fn steady(s: bm.model.BrushStroke) -> Vec<Sample> {
+    let b = s.brush
+    let raw: Vec<Sample> = []
+    for i in 0..s.points.len() {
+        let p: f64 = s.pressure[i]
+        if b.pressure_curve.len() == 4 {
+            let c = b.pressure_curve
+            p = bm.num.unit(bm.ease.bezier(c[0], c[1], c[2], c[3], p))
+        }
+        raw.push(Sample { x: s.points[i].x, y: s.points[i].y, p })
+    }
+    if b.stabilization <= 0.0 || raw.len() < 3 { return raw }
+    let out: Vec<Sample> = [raw[0]]
+    if b.stabilizer is .String {
+        let rope = b.stabilization * 64.0
+        let at = raw[0]
+        for i in 1..raw.len() {
+            let q = raw[i]
+            let d = bm.num.hypot(q.x - at.x, q.y - at.y)
+            if d > rope {
+                let k = (d - rope) / d
+                at = Sample { x: at.x + (q.x - at.x) * k, y: at.y + (q.y - at.y) * k, p: q.p }
+                out.push(at)
+            }
+        }
+        return out
+    }
+    let window = b.stabilization * 48.0
+    for i in 1..raw.len() {
+        // The newest sample weighs most, and samples a window's length back weigh nothing.
+        let (x, y, total, back) = (raw[i].x, raw[i].y, 1.0f64, 0.0f64)
+        let j = i
+        while j > 0 {
+            back += bm.num.hypot(raw[j].x - raw[j - 1].x, raw[j].y - raw[j - 1].y)
+            if back >= window { break }
+            j -= 1
+            let w = 1.0 - back / window
+            x += raw[j].x * w
+            y += raw[j].y * w
+            total += w
+        }
+        out.push(Sample { x: x / total, y: y / total, p: raw[i].p })
+    }
+    out
+}
+
+priv fn mid(a: Sample, b: Sample) -> Sample {
+    Sample { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, p: (a.p + b.p) / 2.0 }
+}
+
+/// Short straight pieces along curves through the middles of the samples.
+priv fn trace(s: Vec<Sample>) -> Vec<Sample> {
+    if s.len() < 3 { return s.clone() }
+    let out: Vec<Sample> = [s[0]]
+    let from = mid(s[0], s[1])
+    out.push(from)
+    for i in 1..s.len() - 1 {
+        let c = s[i]
+        let to = mid(c, s[i + 1])
+        let run = bm.num.hypot(c.x - from.x, c.y - from.y) + bm.num.hypot(to.x - c.x, to.y - c.y)
+        let n = bm.num.clamp((run / 2.0).ceil(), 1.0, 64.0)
+        for k in 1..=n.to_u64() {
+            let t = k.to_f64() / n
+            let u = 1.0 - t
+            out.push(Sample {
+                x: u * u * from.x + 2.0 * u * t * c.x + t * t * to.x,
+                y: u * u * from.y + 2.0 * u * t * c.y + t * t * to.y, p: u * u * from.p + 2.0 * u * t * c.p + t * t * to.p,
+            })
+        }
+        from = to
+    }
+    out.push(s[s.len() - 1])
+    out
+}
+
+priv fn taper(at: f64, length: f64) -> f64 {
+    let t = if length > 0.0 { at / length } else { 1.0 }
+    if t >= 1.0 { return 1.0 }
+    let u = 1.0 - bm.num.max(t, 0.0)
+    bm.num.max(0.02, 1.0 - u * u)
+}
+
+/// A stroke longer than this many marks is cut there.
+const MAX_DABS: u64 = 200000
+
+pub fn dabs(s: bm.model.BrushStroke) -> Vec<Dab> {
+    let b = s.brush
+    let path = trace(steady(s))
+    let out: Vec<Dab> = []
+    if path.is_empty() { return out }
+    let total: f64 = 0.0
+    for i in 1..path.len() { total += bm.num.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y) }
+    let seed = b.seed.to_u32()
+    // How far along the stroke the piece starts, and where the next mark falls.
+    let done: f64 = 0.0
+    let next: f64 = 0.0
+    let last = std.num.max(path.len(), 2) - 1
+    for i in 0..last {
+        let a = path[i]
+        let c = path[std.num.min(i + 1, path.len() - 1)]
+        let run = bm.num.hypot(c.x - a.x, c.y - a.y)
+        let way = std.f64.atan2(c.y - a.y, c.x - a.x)
+        while next <= done + run && out.len() < MAX_DABS {
+            let k = bm.num.div_or(next - done, run, 0.0)
+            let p = bm.num.lerp(a.p, c.p, k)
+            let n = out.len().to_u32()
+            let thin = taper(next, b.taper_in) * taper(total - next, b.taper_out)
+            let grow = if b.pressure_size { bm.num.max(0.05, std.f64.pow(p, b.size_curve)) } else { 1.0 }
+            let off = (rand(n, 1, seed) * 2.0 - 1.0) * b.scatter * b.size
+            let turn = bm.num.rad(b.angle) + (if b.angle_mode is .Direction { way } else { 0.0 }) +
+                (rand(n, 2, seed) * 2.0 - 1.0) * b.angle_jitter * bm.num.PI
+            let cap = b.opacity * (if b.pressure_opacity { std.f64.pow(p, b.opacity_curve) } else { 1.0 }) *
+                (1.0 - b.opacity_jitter * rand(n, 3, seed))
+            out.push(Dab {
+                x: bm.num.lerp(a.x, c.x, k) - std.f64.sin(way) * off,
+                y: bm.num.lerp(a.y, c.y, k) + std.f64.cos(way) * off,
+                r: b.size / 2.0 * grow * thin * (1.0 - b.size_jitter * rand(n, 0, seed)), angle: turn,
+                flow: b.flow * (if b.pressure_flow { p } else { 1.0 }), cap,
+            })
+            next += bm.num.max(0.25, b.size * b.spacing * grow * thin)
+        }
+        done += run
+    }
+    out
+}
+
+// ---- dabs to coverage ----
+
+/// Smooth noise in 0 to 1 over the plane.
+priv fn grain_at(x: f64, y: f64, seed: u32) -> f64 {
+    let (i, j) = (x.floor(), y.floor())
+    let (u, v) = (bm.num.smooth(x - i), bm.num.smooth(y - j))
+    let (c, r) = (i.to_i64().to_u32(), j.to_i64().to_u32())
+    bm.num.lerp(
+        bm.num.lerp(cell(c, r, 0, 0, seed), cell(c, r, 1, 0, seed), u),
+        bm.num.lerp(cell(c, r, 0, 1, seed), cell(c, r, 1, 1, seed), u), v)
+}
+
+@overflow(wrap)
+priv fn cell(x: u32, y: u32, dx: u32, dy: u32, seed: u32) -> f64 { rand(x + dx, y + dy, seed) }
+
+/// How much of the paper takes colour at a point, 0 to 1.
+priv fn paper(l: Look, x: f64, y: f64) -> f64 {
+    let (u, v) = (x / l.grain_scale, y / l.grain_scale)
+    match l.grain {
+        .Noise => grain_at(u, v, l.seed),
+        .Paper => 0.6 * grain_at(u / 2.0, v / 2.0, l.seed) + 0.4 * grain_at(u * 1.7, v * 1.7, l.seed + 7),
+        .Canvas => 0.5 + 0.5 * std.f64.sin(u * bm.num.PI) * std.f64.sin(v * bm.num.PI),
+    }
+}
+
+/// The share of a mark at `(u, v)` in tip space, where the tip is the unit circle.
+priv fn tip_share(l: Look, u: f64, v: f64, n: u32) -> f64 {
+    match l.tip {
+        .Round => 1.0,
+        .Chalk => bm.num.unit(1.6 * grain_at(u * 5.0 + n.to_f64() * 0.37, v * 5.0, l.seed + 11) - 0.2),
+        .Bristle => bm.num.unit(2.2 * grain_at(v * 9.0, 0.5, l.seed + 13) - 0.6),
+        .Sponge => if grain_at(u * 3.0, v * 3.0, l.seed + 17) > 0.45 { 1.0 } else { 0.0 },
+    }
+}
+
+/// Adds every mark to `cov`, a `w` by `h` map of 0 to 1. `tf` maps stroke units to pixels.
+/// Marks build up to their cap and no further, so a stroke never passes its own opacity.
+pub fn accumulate(mut cov: Vec<f32>, w: u64, h: u64, tf: svg.Transform, l: Look, dabs: Vec<Dab>) {
+    let .Some(inv) = tf.invert() else { return }
+    let px = bm.num.sqrt0(bm.num.abs(tf.a * tf.d - tf.b * tf.c))
+    for n in 0..dabs.len() {
+        let d = dabs[n]
+        let r = d.r * px
+        let q = tf.apply(d.x, d.y)
+        // The mark can reach a little past the mean scale when the transform is skewed.
+        let reach = d.r * tf.max_scale() + 1.0
+        let x0 = bm.num.clamp((q.x - reach).floor(), 0.0, w.to_f64()).to_u64()
+        let x1 = bm.num.clamp((q.x + reach).ceil(), 0.0, w.to_f64()).to_u64()
+        let y0 = bm.num.clamp((q.y - reach).floor(), 0.0, h.to_f64()).to_u64()
+        let y1 = bm.num.clamp((q.y + reach).ceil(), 0.0, h.to_f64()).to_u64()
+        let (s, c) = (std.f64.sin(d.angle), std.f64.cos(d.angle))
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = inv.apply(x.to_f64() + 0.5, y.to_f64() + 0.5)
+                let (dx, dy) = (p.x - d.x, p.y - d.y)
+                let (u, v) = (c * dx + s * dy, (c * dy - s * dx) / l.roundness)
+                let dist = bm.num.hypot(u, v) * px
+                let edge = if l.hardness >= 1.0 { bm.num.unit(r - dist + 0.5) } else {
+                    bm.num.smooth((1.0 - bm.num.div_or(dist, r, 1.0)) / (1.0 - l.hardness))
+                }
+                if edge <= 0.0 { continue }
+                if !(l.tip is .Round) { edge *= tip_share(l, bm.num.div_or(u, d.r, 0.0), bm.num.div_or(v, d.r, 0.0), n.to_u32()) }
+                let cap = d.cap
+                if l.texture > 0.0 { cap *= 1.0 - l.texture * (1.0 - paper(l, p.x, p.y)) }
+                let i = y * w + x
+                let old = cov[i].to_f64()
+                if cap > old { cov[i] = (old + (cap - old) * edge * d.flow).to_f32() }
+            }
+        }
+    }
+}

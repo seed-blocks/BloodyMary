@@ -1,0 +1,434 @@
+/// The display list: a frame as flat drawing steps in screen space, back to front.
+/// The rasteriser and the SVG writer read the same list.
+namespace bm.draw
+
+@derive(Copy)
+pub struct Stop { at: f64, rgba: u32 }
+
+/// A paint in the coordinates of its item, with every colour resolved to `0xRRGGBBAA`.
+pub enum Paint {
+    Solid { rgba: u32 }
+    Linear { x1: f64, y1: f64, x2: f64, y2: f64, stops: Vec<Stop> }
+    Radial { cx: f64, cy: f64, r: f64, stops: Vec<Stop> }
+}
+
+/// Up to two colour overlays, each `0xRRGGBBKK` with `KK` the mix amount, then an opacity.
+@derive(Copy)
+pub struct Tone { slot: u32, actor: u32, opacity: f64 }
+
+pub struct Clip { path: svg.PathBuf, tf: svg.Transform }
+
+/// A filter with its sizes in pixels.
+pub struct Group { opacity: f64, blend: bm.spec.Blend, clip: Option<Clip>, filters: Vec<bm.model.Filter> }
+
+pub enum Item {
+    Fill { path: svg.PathBuf, tf: svg.Transform, rule: svg.FillRule, paint: Paint, blend: bm.spec.Blend }
+    Stroke { path: svg.PathBuf, tf: svg.Transform, style: svg.StrokeStyle, paint: Paint, blend: bm.spec.Blend }
+    /// `tf` maps pixels of the region `x, y, w, h` of the image to the screen.
+    Image {
+        image: u32, x: u32, y: u32, w: u32, h: u32, tf: svg.Transform, nearest: bool, tone: Tone,
+        blend: bm.spec.Blend
+    }
+    /// A mesh by its rig and part, with its vertices already placed.
+    Mesh { rig: u32, part: u32, points: Vec<bm.num.Vec2>, paint: Option<Paint>, tone: Tone, blend: bm.spec.Blend }
+    /// Brush marks. One stroke never covers more than its own opacity.
+    Dabs { dabs: Vec<bm.brush.Dab>, tf: svg.Transform, brush: bm.brush.Look, rgba: u32 }
+    Push { group: Group }
+    Pop
+}
+
+// ---- colour ----
+
+/// `base` with the overlay `over` laid on by its mix byte. The alpha of `base` stays.
+pub fn tint(base: u32, over: u32) -> u32 {
+    let k = (over & 255).to_i64()
+    if k == 0 { return base }
+    if k == 255 { return (over & 0xffffff00) | (base & 255) }
+    let out = base & 255
+    for shift in [24u32, 16u32, 8u32] {
+        let b = (base >> shift & 255).to_i64()
+        let o = (over >> shift & 255).to_i64()
+        out |= ((256 * b + k * (o - b)) >> 8).to_u32() << shift
+    }
+    out
+}
+
+pub fn fade(rgba: u32, opacity: f64) -> u32 {
+    if opacity >= 1.0 { return rgba }
+    (rgba & 0xffffff00) | ((rgba & 255).to_f64() * bm.num.unit(opacity)).round().to_u32()
+}
+
+pub fn Tone.apply(t: Tone, rgba: u32) -> u32 { fade(tint(tint(rgba, t.slot), t.actor), t.opacity) }
+
+priv fn resolve(c: bm.model.Color, palette: Vec<u32>, t: Tone) -> u32 {
+    t.apply(if c.name >= 0 && c.name.to_u64() < palette.len() { palette[c.name.to_u64()] } else { c.rgba })
+}
+
+priv fn stops(list: Vec<bm.model.Stop>, palette: Vec<u32>, t: Tone) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    for s in list { out.push(Stop { at: s.at, rgba: resolve(s.color, palette, t) }) }
+    out
+}
+
+pub fn paint_of(p: bm.model.Paint, palette: Vec<u32>, t: Tone) -> Paint {
+    match p {
+        .Solid { color } => Paint.Solid(resolve(color, palette, t)),
+        .Linear { x1, y1, x2, y2, stops: s } => Paint.Linear { x1, y1, x2, y2, stops: stops(s, palette, t) },
+        .Radial { cx, cy, r, stops: s } => Paint.Radial { cx, cy, r, stops: stops(s, palette, t) },
+    }
+}
+
+const PLAIN: Tone = Tone { slot: 0, actor: 0, opacity: 1.0 }
+
+// ---- shapes ----
+
+/// Adds an arc of a bone, given in its own plane by `length` and `bend`, as cubic curves.
+priv fn add_arc(mut path: svg.PathBuf, tf: svg.Transform, length: f64, bend: f64, back: bool) {
+    let n = bm.num.clamp((bm.num.abs(bend) / (bm.num.PI / 4.0)).ceil(), 1.0, 64.0)
+    let step = bend / n
+    let r = length / bend
+    let k = 4.0 / 3.0 * std.f64.tan(step / 4.0) * r
+    for i in 0..n.to_u64() {
+        let j = if back { n - i.to_f64() } else { i.to_f64() }
+        let e = if back { j - 1.0 } else { j + 1.0 }
+        let way: f64 = if back { -1.0 } else { 1.0 }
+        let (a, b) = (step * j, step * e)
+        let (sa, ca, sb, cb) = (std.f64.sin(a), std.f64.cos(a), std.f64.sin(b), std.f64.cos(b))
+        let p1 = tf.apply(r * sa + way * k * ca, r * (1.0 - ca) + way * k * sa)
+        let p2 = tf.apply(r * sb - way * k * cb, r * (1.0 - cb) - way * k * sb)
+        let p3 = tf.apply(r * sb, r * (1.0 - cb))
+        path.cubic_to(p1.x, p1.y, p2.x, p2.y, p3.x, p3.y)
+    }
+}
+
+priv fn bent(f: bm.pose.Frame) -> bool { bm.num.abs(f.bend) >= 0.0000001 && f.length > 0.0 }
+
+/// One slot of an actor, with all that drawing it needs.
+priv struct Brushwork {
+    actor: u64
+    slot: u64
+    part: u64
+    screen: svg.Transform
+    tone: Tone
+    blend: bm.spec.Blend
+}
+
+/// The mean scale of a transform.
+pub fn scale_of(t: svg.Transform) -> f64 { bm.num.sqrt0(bm.num.abs(t.a * t.d - t.b * t.c)) }
+
+priv fn ends(rig: bm.model.Rig, a: bm.eval.Actor, f: bm.pose.Frame) -> (bm.num.Vec2, bm.num.Vec2) {
+    let s = bm.pose.project(rig, f.start)
+    let t = bm.pose.project(rig, f.tip)
+    let p = a.world.apply(s.x, s.y)
+    let q = a.world.apply(t.x, t.y)
+    (bm.num.vec2(p.x, p.y), bm.num.vec2(q.x, q.y))
+}
+
+priv fn circle(x: f64, y: f64, r: f64) -> svg.PathBuf {
+    let path = svg.path_buf_new(6)
+    svg.build_ellipse_path(mut path, x, y, r, r)
+    path
+}
+
+/// Image pixels to the canvas so that `a` lands on `p` and `b` on `q`.
+pub fn span_transform(a: bm.num.Vec2, b: bm.num.Vec2, p: bm.num.Vec2, q: bm.num.Vec2, mirror: bool) -> svg.Transform {
+    let k = bm.num.div_or(p.dist(q), a.dist(b), 0.0)
+    let m: f64 = if mirror { -1.0 } else { 1.0 }
+    let from = std.f64.atan2(b.y - a.y, m * (b.x - a.x))
+    let turn = std.f64.atan2(q.y - p.y, q.x - p.x) - from
+    let (s, c) = (std.f64.sin(turn) * k, std.f64.cos(turn) * k)
+    let t = svg.Transform { a: c * m, b: s * m, c: -s, d: c, e: 0.0, f: 0.0 }
+    svg.Transform { e: p.x - t.a * a.x - t.c * a.y, f: p.y - t.b * a.x - t.d * a.y, ..t }
+}
+
+priv fn capsule(
+    p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, width: f64, rgba: u32, cap: svg.LineCap,
+    mut out: Vec<Item>,
+) {
+    let rig = p.model.rigs[p.model.actors[w.actor].rig.to_u64()]
+    let f = a.bones[rig.slots[w.slot].bone.to_u64()]
+    let size = width * a.slots[w.slot].width * a.scale * bm.pose.depth_scale(rig, f.start.z)
+    if !(size > 0.0) { return }
+    let (s, t) = ends(rig, a, f)
+    if s.dist(t) < 0.000001 && !bent(f) {
+        // A stroke of no length has no direction, but its round cap is still a dot.
+        if cap is .Round {
+            out.push(.Fill { path: circle(s.x, s.y, size / 2.0), tf: w.screen, rule: .NonZero, paint: .Solid(rgba), blend: w.blend })
+        }
+        return
+    }
+    let path = svg.path_buf_new(4)
+    path.move_to(s.x, s.y)
+    if bent(f) { add_arc(mut path, svg.tf_mul(a.world, f.plane(rig, false)), f.length, f.bend, false) } else {
+        path.line_to(t.x, t.y)
+    }
+    let style = svg.StrokeStyle { width: size, cap, join: .Round, miter_limit: 4.0 }
+    out.push(.Stroke { path, tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
+}
+
+priv fn disc(
+    p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mode: bm.spec.DiscMode, width: f64, rgba: u32,
+    mut out: Vec<Item>,
+) {
+    let rig = p.model.rigs[p.model.actors[w.actor].rig.to_u64()]
+    let f = a.bones[rig.slots[w.slot].bone.to_u64()]
+    let size = width * a.slots[w.slot].width * a.scale * bm.pose.depth_scale(rig, f.start.z)
+    let (s, t) = ends(rig, a, f)
+    let (x, y, across) = ((s.x + t.x) / 2.0, (s.y + t.y) / 2.0, s.dist(t))
+    if mode is .Fill || size >= across {
+        let r = (across + size) / 2.0
+        if r > 0.0 {
+            out.push(.Fill { path: circle(x, y, r), tf: w.screen, rule: .NonZero, paint: .Solid(rgba), blend: w.blend })
+        }
+        return
+    }
+    if mode is .White {
+        let white = fade(0xffffff00 | (rgba & 255), 1.0)
+        out.push(.Fill {
+            path: circle(x, y, across / 2.0), tf: w.screen, rule: .NonZero, paint: .Solid(white), blend: w.blend,
+        })
+    }
+    if size > 0.0 {
+        let style = svg.StrokeStyle { width: size, cap: .Round, join: .Round, miter_limit: 4.0 }
+        out.push(.Stroke { path: circle(x, y, across / 2.0), tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
+    }
+}
+
+/// The outline of a polygon over bone tips. An edge between a bone and its parent follows its bend.
+priv fn polygon(rig: bm.model.Rig, a: bm.eval.Actor, bones: Vec<i32>) -> svg.PathBuf {
+    let path = svg.path_buf_new(bones.len() + 2)
+    if bones.len() < 3 { return path }
+    let first = bm.eval.corner(rig, a, bones[0])
+    path.move_to(first.x, first.y)
+    for i in 0..bones.len() {
+        let (from, to) = (bones[i], bones[(i + 1) % bones.len()])
+        if to >= 0 && rig.bones[to.to_u64()].parent == from && bent(a.bones[to.to_u64()]) {
+            let f = a.bones[to.to_u64()]
+            add_arc(mut path, svg.tf_mul(a.world, f.plane(rig, false)), f.length, f.bend, false)
+        } else if from >= 0 && rig.bones[from.to_u64()].parent == to && bent(a.bones[from.to_u64()]) {
+            let f = a.bones[from.to_u64()]
+            add_arc(mut path, svg.tf_mul(a.world, f.plane(rig, false)), f.length, f.bend, true)
+        } else {
+            let q = bm.eval.corner(rig, a, to)
+            path.line_to(q.x, q.y)
+        }
+    }
+    path.close()
+    path
+}
+
+/// Draws a part that keeps its form in bone space. `plane` maps that space to the screen.
+pub fn still(
+    a: bm.model.Attachment, palette: Vec<u32>, plane: svg.Transform, tone: Tone, blend: bm.spec.Blend, mut out: Vec<Item>,
+) {
+    match a {
+        .Shape { tf, parts } => {
+            let t = svg.tf_mul(plane, tf)
+            for s in parts {
+                if s.fill is .Some(c) {
+                    out.push(.Fill { path: s.path.clone(), tf: t, rule: s.rule, paint: paint_of(c, palette, tone), blend: blend })
+                }
+                if s.stroke is .Some(c) {
+                    let style = svg.StrokeStyle { width: s.width, cap: s.cap, join: s.join, miter_limit: 4.0 }
+                    out.push(.Stroke { path: s.path.clone(), tf: t, style, paint: paint_of(c, palette, tone), blend: blend })
+                }
+            }
+        }
+        .Sprite { image, x, y, width, height, tf, nearest } => out.push(.Image {
+            image, x, y, w: width, h: height, tf: svg.tf_mul(plane, tf), nearest, tone: tone, blend: blend,
+        }),
+        .Brush { strokes } => {
+            for s in strokes {
+                out.push(.Dabs {
+                    dabs: bm.brush.dabs(s), tf: plane, brush: bm.brush.look(s, blend), rgba: resolve(s.color, palette, tone),
+                })
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Draws one part of one actor. Clips and points draw nothing themselves.
+priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<Item>) {
+    let actor = p.model.actors[w.actor]
+    let rig = p.model.rigs[actor.rig.to_u64()]
+    let palette = actor.palette
+    let f = a.bones[rig.slots[w.slot].bone.to_u64()]
+    let plane = svg.tf_mul(w.screen, svg.tf_mul(a.world, bm.eval.part_plane(rig, f, w.slot, w.part, a.slots[w.slot].faced)))
+    match rig.parts[w.part].attachment {
+        .Capsule { width, color, cap } => capsule(p, a, w, width, resolve(color, palette, w.tone), cap, mut out),
+        .Disc { mode, width, color } => disc(p, a, w, mode, width, resolve(color, palette, w.tone), mut out),
+        .Shape { .. } | .Sprite { .. } | .Brush { .. } => still(rig.parts[w.part].attachment, palette, plane, w.tone, w.blend, mut out),
+        .Span { image, a: from, b: to, mirror, nearest } => {
+            let (s, t) = ends(rig, a, f)
+            if s.dist(t) < 0.000001 { return }
+            let flipped = a.world.a * a.world.d - a.world.b * a.world.c < 0.0
+            let img = p.model.images[image.to_u64()]
+            out.push(.Image {
+                image, x: 0, y: 0, w: img.width, h: img.height,
+                tf: svg.tf_mul(w.screen, span_transform(from, to, s, t, mirror != flipped)), nearest, tone: w.tone,
+                blend: w.blend,
+            })
+        }
+        .Mesh { mesh } => {
+            let data = p.rigs[actor.rig.to_u64()]
+            let points: Vec<bm.num.Vec2> = Vec.with_capacity(mesh.vertices.len())
+            for v in 0..mesh.vertices.len() {
+                let q = bm.eval.mesh_point(rig, data, a, mesh, v)
+                let s = w.screen.apply(q.x, q.y)
+                points.push(bm.num.vec2(s.x, s.y))
+            }
+            let paint: Option<Paint> = if mesh.fill is .Some(c) { .Some(paint_of(c, palette, w.tone)) } else { .None }
+            out.push(.Mesh { rig: actor.rig, part: w.part.to_u32(), points, paint, tone: w.tone, blend: w.blend })
+        }
+        .Polygon { bones, fill, rule } => {
+            out.push(.Fill {
+                path: polygon(rig, a, bones), tf: w.screen, rule, paint: paint_of(fill, palette, w.tone), blend: w.blend,
+            })
+        }
+        .Clip { .. } | .Point { .. } => {}
+    }
+}
+
+/// How many drawing steps a part makes, as far as fading it needs to know.
+priv fn overlaps(a: bm.model.Attachment) -> bool {
+    match a {
+        .Shape { parts, .. } => parts.len() > 1 || (parts.len() == 1 && parts[0].fill.is_some() && parts[0].stroke.is_some()),
+        .Disc { mode, .. } => mode is .White,
+        .Brush { .. } => true,
+        _ => false,
+    }
+}
+
+// ---- actors and layers ----
+
+pub fn plain_group() -> Group { Group { opacity: 1.0, blend: .Normal, clip: .None, filters: [] } }
+
+priv fn len(x: f64, k: f64) -> bm.num.Len { bm.num.Len.check(bm.num.clamp(x * k, 0.0, 1000.0)) ?? 0.0 }
+priv fn off(x: f64, k: f64) -> bm.num.Coord { bm.num.Coord.check(bm.num.clamp(x * k, -10000.0, 10000.0)) ?? 0.0 }
+
+/// A filter with its sizes times `k`.
+pub fn sized(f: bm.model.Filter, k: f64) -> bm.model.Filter {
+    match f {
+        .Blur { radius } => bm.model.Filter.Blur { radius: len(radius, k) },
+        .Glow { color, radius, intensity, spread, falloff, blend } => bm.model.Filter.Glow {
+            color, radius: len(radius, k), intensity, spread: len(spread, k), falloff, blend,
+        },
+        .Shadow { color, radius, dx, dy, opacity, spread } => bm.model.Filter.Shadow {
+            color, radius: len(radius, k), dx: off(dx, k), dy: off(dy, k), opacity, spread: len(spread, k),
+        },
+        .Outline { color, width, opacity } => bm.model.Filter.Outline { color, width: len(width, k), opacity },
+        .Tint { .. } => f,
+    }
+}
+
+priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start && t < e.start + e.duration }
+
+priv fn draw_actor(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, screen: svg.Transform, mut out: Vec<Item>) {
+    let a = frame.actors[index]
+    if !a.visible || !(a.opacity > 0.0) { return }
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let group = plain_group()
+    group.opacity = a.opacity
+    let zoom = scale_of(screen)
+    for e in p.model.effects {
+        if e.filter is .Some(f) {
+            if e.target.actor == index.to_i32() && running(e, frame.tick) { group.filters.push(sized(f, zoom * a.scale)) }
+        }
+    }
+    let grouped = group.opacity < 1.0 || !group.filters.is_empty()
+    if grouped { out.push(.Push(move group)) }
+    // The slots at which open clips end, innermost last.
+    let open: Vec<u32> = []
+    for o in a.order {
+        let i = o.to_u64()
+        for c in 0..p.model.actors.len() {
+            if p.model.actors[c].attach is .Some(j) {
+                if j.actor.to_u64() == index && j.under == i.to_i32() { draw_actor(p, frame, c, screen, mut out) }
+            }
+        }
+        let s = a.slots[i]
+        if s.part >= 0 {
+            let n = s.part.to_u64()
+            if rig.parts[n].attachment is .Clip { path, until } {
+                let f = a.bones[rig.slots[i].bone.to_u64()]
+                let tf = svg.tf_mul(screen, svg.tf_mul(a.world, bm.eval.part_plane(rig, f, i, n, s.faced)))
+                let g = plain_group()
+                g.clip = .Some(Clip { path: path.clone(), tf })
+                out.push(.Push(move g))
+                open.push(until)
+            } else if s.opacity > 0.0 {
+                let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
+                let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend }
+                // Overlapping pieces fade and blend as one.
+                if overlaps(rig.parts[n].attachment) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
+                    out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clip: .None, filters: [] }))
+                    w.tone.opacity = 1.0
+                    w.blend = .Normal
+                    part(p, a, w, mut out)
+                    out.push(.Pop)
+                } else { part(p, a, w, mut out) }
+            }
+        }
+        // Closing a clip closes the ones that opened inside it.
+        while open.contains(o) {
+            open.truncate(open.len() - 1)
+            out.push(.Pop)
+        }
+    }
+    for _ in open { out.push(.Pop) }
+    if grouped { out.push(.Pop) }
+}
+
+/// Whether an actor is drawn inside its parent instead of on its own layer.
+priv fn tucked(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> bool {
+    let .Some(j) = p.model.actors[index].attach else { return false }
+    let parent = frame.actors[j.actor.to_u64()]
+    j.under >= 0 && parent.visible && parent.opacity > 0.0
+}
+
+/// The drawing steps of a frame. `out` is cleared first.
+pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
+    out.clear()
+    let m = p.model
+    if m.background is .Some(b) {
+        let path = svg.path_buf_new(5)
+        svg.build_rect_path(mut path, 0.0, 0.0, m.width.to_f64(), m.height.to_f64(), 0.0, 0.0)
+        out.push(.Fill { path, tf: svg.tf_identity(), rule: .NonZero, paint: paint_of(b, [], PLAIN), blend: .Normal })
+    }
+    let roots: Vec<u32> = []
+    for i in 0..m.actors.len() { if !tucked(p, frame, i) { roots.push(i.to_u32()) } }
+    let seen = frame.actors
+    roots.sort_by { a, b =>
+        let (x, y) = (seen[a.to_u64()].z, seen[b.to_u64()].z)
+        if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+    }
+    for k in 0..m.layers.len() {
+        let l = m.layers[k]
+        if !l.visible || !(l.opacity > 0.0) { continue }
+        let here = bm.eval.layer_transform(p, frame, k.to_u32())
+        let group = plain_group()
+        let share: f64 = l.opacity
+        group.opacity = share
+        group.blend = l.blend
+        for e in m.effects {
+            if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
+            if e.filter is .Some(f) { group.filters.push(sized(f, scale_of(here))) }
+        }
+        let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
+        if grouped { out.push(.Push(move group)) }
+        for e in 0..m.effects.len() {
+            if m.effects[e].layer.to_u64() == k && m.effects[e].behind { bm.fx.draw(p, frame.tick, e, here, mut out) }
+        }
+        for r in roots {
+            if m.actors[r.to_u64()].layer.to_u64() != k { continue }
+            let root = bm.eval.root_layer(m, r)
+            let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
+            draw_actor(p, frame, r.to_u64(), screen, mut out)
+        }
+        for e in 0..m.effects.len() {
+            if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { bm.fx.draw(p, frame.tick, e, here, mut out) }
+        }
+        if grouped { out.push(.Pop) }
+    }
+}
