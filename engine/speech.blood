@@ -1,0 +1,216 @@
+/// What a mouth does while someone speaks: from the letters of a text, or from how loud a recording is.
+namespace bm.speech
+
+/// The shapes a mouth has. `Rest` gives it back to the face.
+@derive(Copy, std.Eq, std.Show)
+pub enum Mouth { Rest, M, F, E, O, A }
+
+/// A shape and the seconds it takes.
+@derive(Copy)
+pub struct Beat { mouth: Mouth, long: f64 }
+
+/// How wide the jaw is, from 0 to 1.
+pub fn Mouth.width(m: Mouth) -> f64 {
+    match m { .Rest | .M => 0.0, .F => 0.15, .E => 0.45, .O => 0.6, .A => 1.0 }
+}
+
+const VOWEL: f64 = 0.125
+const CLOSE: f64 = 0.055
+
+/// The plain Latin letter of a character, or 0 for what is not one.
+priv fn letter(c: u32) -> u8 {
+    if c >= 'a' && c <= 'z' { return c.to_u8() }
+    if c >= 'A' && c <= 'Z' { return (c + 32).to_u8() }
+    // Lower and upper case of the accented letters lie 32 apart.
+    let d = if c >= 192 && c <= 222 { c + 32 } else { c }
+    if d >= 224 && d <= 230 { return 'a' }
+    if d == 231 { return 'c' }
+    if d >= 232 && d <= 235 { return 'e' }
+    if d >= 236 && d <= 239 { return 'i' }
+    if d == 241 { return 'n' }
+    if (d >= 242 && d <= 246) || d == 248 || d == 339 { return 'o' }
+    if d >= 249 && d <= 252 { return 'u' }
+    if d == 253 || d == 255 { return 'y' }
+    0
+}
+
+priv fn vowel(c: u8, first: bool) -> bool {
+    c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u' || (c == 'y' && !first)
+}
+
+priv fn push(mut out: Vec<Beat>, mouth: Mouth, long: f64) {
+    if !out.is_empty() && out[out.len() - 1].mouth == mouth { out[out.len() - 1].long += long; return }
+    out.push(Beat { mouth, long })
+}
+
+/// The shape of a run of vowels that starts at `i` and ends before `j`.
+priv fn sound(w: Vec<u8>, i: u64, j: u64) -> (Mouth, Option<Mouth>) {
+    let (a, b) = (w[i], if i + 1 < j { w[i + 1] } else { if j < w.len() { w[j] } else { 0 } })
+    let glide = j == i + 2 || (j == i + 1 && j < w.len() && (w[j] == 'w' || w[j] == 'y'))
+    match a {
+        'a' => if glide && (b == 'u' || b == 'w') { (.O, .None) } else if glide { (.A, .Some(.E)) } else { (.A, .None) },
+        'o' => if glide && (b == 'i' || b == 'y') { (.O, .Some(.E)) } else { (.O, .None) },
+        // `but` opens and `blue` rounds.
+        'u' => if i > 0 && w[i - 1] == 'q' { (.O, .Some(.E)) } else if j < w.len() && (j + 1 == w.len() || !vowel(w[j + 1], false)) { (.A, .None) } else { (.O, .None) },
+        'i' => if j + 1 < w.len() && w[j + 1] == 'e' && !vowel(w[j], false) { (.A, .Some(.E)) } else if glide && b == 'o' { (.E, .Some(.O)) } else { (.E, .None) },
+        _ => if glide && (b == 'u' || b == 'w' || b == 'o') { (.E, .Some(.O)) } else { (.E, .None) },
+    }
+}
+
+priv fn word(w: Vec<u8>, mut out: Vec<Beat>) {
+    let i: u64 = 0
+    let spoken = false
+    while i < w.len() {
+        let c = w[i]
+        if vowel(c, i == 0) {
+            let j = i + 1
+            while j < w.len() && vowel(w[j], false) { j += 1 }
+            // The last e of `make` is not heard.
+            if spoken && j == w.len() && j == i + 1 && c == 'e' { break }
+            let (first, second) = sound(w, i, j)
+            // Two like vowels in a row are two syllables, so the mouth closes a little between them.
+            if !out.is_empty() && out[out.len() - 1].mouth == first { push(mut out, if first is .E { .M } else { .E }, CLOSE) }
+            push(mut out, first, if second is .None { VOWEL } else { VOWEL * 0.8 })
+            if second is .Some(m) { push(mut out, m, VOWEL * 0.5) }
+            spoken = true
+            i = j
+            continue
+        }
+        if c == 'm' || c == 'b' || c == 'p' {
+            if c == 'p' && i + 1 < w.len() && w[i + 1] == 'h' { push(mut out, .F, CLOSE * 1.3); i += 2; continue }
+            push(mut out, .M, CLOSE * 1.3)
+        } else if c == 'f' || c == 'v' { push(mut out, .F, CLOSE * 1.3) }
+        else if c == 'w' && i + 1 < w.len() && vowel(w[i + 1], false) { push(mut out, .O, CLOSE) }
+        else if !(out.is_empty()) && !(out[out.len() - 1].mouth is .Rest) { out[out.len() - 1].long += CLOSE * 0.4 }
+        else { push(mut out, .E, CLOSE) }
+        // A doubled letter is one sound.
+        while i + 1 < w.len() && w[i + 1] == c { i += 1 }
+        i += 1
+    }
+}
+
+/// The shapes for a text at the speed of speech. Signs make pauses, and other scripts move the mouth by the character.
+pub fn spell(text: str, style: bm.spec.SayStyle) -> Vec<Beat> {
+    let out: Vec<Beat> = []
+    let w: Vec<u8> = []
+    let count: u64 = 0
+    for ch in text.chars() {
+        let c: u32 = ch
+        count += 1
+        if count > 20000 { break }
+        let l = letter(c)
+        if l != 0 { w.push(l); continue }
+        // `don't` is one word.
+        if c == 39 || c == 8217 { continue }
+        word(w, mut out)
+        w.clear()
+        if c == '.' || c == '!' || c == '?' || c == 10 || c == 12290 || c == 8230 { push(mut out, .Rest, 0.38) }
+        else if c == ',' || c == ';' || c == ':' || c == 8212 || c == 12289 || c == 65292 { push(mut out, .Rest, 0.2) }
+        else if (c >= '0' && c <= '9') || c > 879 {
+            let m: Mouth = match c % 3 { 0 => .A, 1 => .E, _ => .O }
+            if !out.is_empty() && out[out.len() - 1].mouth == m { push(mut out, .M, CLOSE) }
+            push(mut out, m, VOWEL * 1.2)
+        }
+    }
+    word(w, mut out)
+    if !out.is_empty() && out[out.len() - 1].mouth is .Rest { out.truncate(out.len() - 1) }
+    let k = match style { .Talk => 1.0f64, .Whisper => 1.05, .Shout => 1.2, .Sing => 2.2 }
+    for b in mut out { if !(b.mouth is .Rest) { b.long *= k } }
+    out
+}
+
+/// Seconds that a text takes to say.
+pub fn seconds(list: Vec<Beat>) -> f64 {
+    let sum: f64 = 0.0
+    for b in list { sum += b.long }
+    sum
+}
+
+/// The shape and the width of the mouth in one tick.
+@derive(Copy)
+pub struct Look { mouth: Mouth, open: f64 }
+
+/// `list` over `ticks` ticks. Lips that close are seen even when they do so for less than a tick.
+pub fn over(list: Vec<Beat>, ticks: u64, style: bm.spec.SayStyle) -> Vec<Look> {
+    let out: Vec<Look> = Vec.filled(ticks, Look { mouth: .Rest, open: 0.0 })
+    let whole = seconds(list)
+    if ticks == 0 || !(whole > 0.0) { return out }
+    let k = ticks.to_f64() / whole
+    let wide = match style { .Talk => 0.8f64, .Whisper => 0.45, .Shout => 1.25, .Sing => 1.1 }
+    let at: f64 = 0.0
+    for b in list {
+        let end = at + b.long * k
+        let (from, to) = ((at - 0.5).ceil(), (end - 0.5).ceil())
+        let look = Look { mouth: b.mouth, open: b.mouth.width() * wide }
+        for t in bm.num.max(from, 0.0).to_u64()..std.num.min(bm.num.max(to, 0.0).to_u64(), ticks) { out[t] = look }
+        if to <= from && b.mouth is .M | .F { out[std.num.min(((at + end) / 2.0).to_u64(), ticks - 1)] = look }
+        at = end
+    }
+    out
+}
+
+/// How loud a stretch of a recording is in each tick, against its own loud parts, and how bright, from 0 to 1.
+/// `from` is in seconds.
+pub fn levels(w: bm.wav.Wav, from: f64, ticks: u64, fps: f64) -> Vec<(f64, f64)> {
+    let rate = w.rate.to_f64()
+    let out: Vec<(f64, f64)> = []
+    let sorted: Vec<f64> = []
+    for t in 0..ticks {
+        let a = std.num.min(((from + t.to_f64() / fps) * rate).to_u64(), w.left.len())
+        let b = std.num.min(((from + (t + 1).to_f64() / fps) * rate).to_u64(), w.left.len())
+        let (sum, crossings) = (0.0f64, 0.0f64)
+        for i in a..b {
+            let x = w.left[i].to_f64() + (if w.right.is_empty() { 0.0 } else { w.right[i].to_f64() })
+            sum += x * x
+            if i > a && (w.left[i] < 0.0f32) != (w.left[i - 1] < 0.0f32) { crossings += 1.0 }
+        }
+        let n = (b - a).to_f64()
+        let level = bm.num.sqrt0(bm.num.div_or(sum, n, 0.0))
+        out.push((level, bm.num.div_or(crossings, n, 0.0) * rate / 2.0))
+        if level > 0.001 { sorted.push(level) }
+    }
+    sorted.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let top = if sorted.is_empty() { 1.0 } else { sorted[sorted.len() * 9 / 10] }
+    for x in mut out { x.0 = bm.num.unit(x.0 / top) }
+    out
+}
+
+const SILENT: f64 = 0.1
+
+/// The mouth of someone whose words are not known. A dull sound rounds it and a sharp one narrows it.
+pub fn follow(list: Vec<(f64, f64)>, style: bm.spec.SayStyle) -> Vec<Look> {
+    let out: Vec<Look> = []
+    let wide = if style is .Whisper { 0.6 } else { 1.0 }
+    let held: u64 = 0
+    for (level, hz) in list {
+        let m: Mouth = if level < SILENT { .M } else if hz > 3200.0 { .F } else if level < 0.38 { .E }
+            else if hz < 620.0 { .O } else if level < 0.6 { .E } else { .A }
+        // A shape stays for two ticks, unless the voice stops or starts.
+        if !out.is_empty() {
+            let last = out[out.len() - 1].mouth
+            if m != last && held < 2 && !(m is .M) && !(last is .M) { m = last }
+            held = if m == last { held + 1 } else { 1 }
+        }
+        out.push(Look { mouth: m, open: if m is .M { 0.0 } else { level * wide } })
+    }
+    out
+}
+
+/// The shapes of the words, closed where the recording is silent and as wide as it is loud.
+pub fn voiced(move looks: Vec<Look>, list: Vec<(f64, f64)>) -> Vec<Look> {
+    for i in 0..std.num.min(looks.len(), list.len()) {
+        if list[i].0 < SILENT { looks[i] = Look { mouth: .M, open: 0.0 } }
+        else { looks[i].open *= 0.4 + 0.6 * list[i].0 }
+    }
+    looks
+}
+
+/// The words laid over the parts of a recording that are not silent.
+pub fn fitted(words: Vec<Beat>, list: Vec<(f64, f64)>, style: bm.spec.SayStyle) -> Vec<Look> {
+    let spoken: Vec<Beat> = [b for b in words if !(b.mouth is .Rest)]
+    let loud: Vec<u64> = [i for i in 0..list.len() if list[i].0 >= SILENT]
+    let some = over(spoken, loud.len(), style)
+    let out: Vec<Look> = Vec.filled(list.len(), Look { mouth: .M, open: 0.0 })
+    for i in 0..loud.len() { out[loud[i]] = some[i] }
+    voiced(move out, list)
+}

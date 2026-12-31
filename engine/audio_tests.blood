@@ -1,0 +1,197 @@
+/// Where sounds lie in a mix, how loud it is, and what a scene sounds like by itself.
+namespace bm.audio_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+/// A file of `n` samples that climb from 0.1 to 0.5, so that each one can be told from the others.
+fn ramp(n: u64) -> Vec<u8> {
+    let s = bm.wav.Stereo.new(n)
+    for i in 0..n {
+        s.l[i] = level(i, n).to_f32()
+        s.r[i] = level(i, n).to_f32()
+    }
+    bm.wav.write(s, 48000, 0, n)
+}
+
+fn level(i: u64, n: u64) -> f64 { 0.1 + 0.4 * i.to_f64() / n.to_f64() }
+
+fn compiled(audio: str, more: str = "", duration: u64 = 48) -> bm.check.Compiled fails { bm.beats.Malformed } {
+    let files = bm.check.Assets.none()
+    files.files.insert("f", ramp(6000))
+    let text = "{\"canvas\":{\"width\":320,\"height\":200,\"fps\":24},\"duration\":$duration,\"assets\":[{\"id\":\"f\",\"type\":\"audio\",\"path\":\"f.wav\"}],\"audio\":$audio$more}"
+    let got = bm.beats.read(text)?
+    let .Some(s) = move got.scene else { return bm.check.Compiled { model: .None, notes: got.notes } }
+    bm.check.compile(s, files)
+}
+
+fn ready(audio: str, more: str = "", duration: u64 = 48) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let c = compiled(audio, more, duration)?
+    let .Some(m) = move c.model else { assert c.notes[0].message == ""; return ready(audio, more, duration)? }
+    bm.eval.prepare(move m)
+}
+
+fn laid(track: str) -> bm.wav.Stereo fails { bm.beats.Malformed } {
+    bm.mix.tracks(ready("{\"tracks\":[{\"id\":\"a\",\"asset\":\"f\",$track}]}")?.model)
+}
+
+test "a track starts and ends on its sample and nowhere else" {
+    // 24 ticks a second are 2000 samples a tick.
+    let s = laid("\"start\":7,\"duration\":2")?
+    assert s.len() == 96000
+    for i in [0u64, 13999, 18000, 95999] { assert s.l[i] == 0.0f32 && s.r[i] == 0.0f32 }
+    for i in [0u64, 1, 3999] { assert near(s.l[14000 + i].to_f64(), level(i, 6000), 0.000001) }
+    // Without a duration the file runs out, and an offset skips its beginning.
+    let t = laid("\"start\":1,\"offset\":1")?
+    assert near(t.l[2000].to_f64(), level(2000, 6000), 0.000001) && near(t.l[5999].to_f64(), level(5999, 6000), 0.000001) && t.l[6000] == 0.0f32
+}
+
+test "fades, loops, sides and keys are where the ticks say" {
+    let s = laid("\"start\":2,\"duration\":3,\"fade_in\":2,\"fade_out\":1")?
+    assert s.l[4000] == 0.0f32
+    assert near(s.l[6000].to_f64(), level(2000, 6000) * 0.5, 0.000001)
+    assert near(s.l[8000].to_f64(), level(4000, 6000), 0.000001)
+    assert near(s.l[9000].to_f64(), level(5000, 6000) * 0.5, 0.000001)
+    // The loop is the file without its first tick: 4000 samples, again and again to the end of the scene.
+    let l = laid("\"offset\":1,\"loop\":true")?
+    for i in [0u64, 3999, 4000, 60001, 95999] { assert near(l.l[i].to_f64(), level(2000 + i % 4000, 6000), 0.000001) }
+    let left = laid("\"pan\":-1")?
+    assert left.r[100] == 0.0f32 && near(left.l[100].to_f64(), level(100, 6000) * 2.0f64.sqrt(), 0.000001)
+    let keyed = laid("\"loop\":true,\"keys\":[{\"t\":4,\"volume\":1},{\"t\":6,\"volume\":0}]")?
+    assert near(keyed.l[10000].to_f64(), level(4000, 6000) * 0.5, 0.001) && near(keyed.l[12500].to_f64(), 0.0, 0.000001)
+}
+
+test "a ducked track makes room for the other and comes back" {
+    let s = laid("\"loop\":true,\"duck\":{\"under\":\"b\",\"amount\":0.75}},{\"id\":\"b\",\"asset\":\"f\",\"start\":20,\"duration\":3,\"pan\":1")?
+    // The other one is on the right, so the left is the ducked one alone.
+    assert near(s.l[2000].to_f64(), level(2000, 6000), 0.0001)
+    assert s.l[44500].to_f64() < 0.4 * level(44500 % 6000, 6000)
+    assert s.l[95000].to_f64() > 0.85 * level(95000 % 6000, 6000)
+}
+
+// ---- loudness ----
+
+test "a mix is about -14 LUFS, never over full scale, and the same every time" {
+    // Twenty explosions on top of each other, and a score.
+    let booms: Vec<str> = ["{\"start\":${i % 4},\"type\":\"boom\",\"volume\":3,\"seed\":$i}" for i in 0..20u64]
+    let p = ready("{\"music\":{\"mood\":\"heroic\"},\"sounds\":[${std.text.join(booms, ",")}]}", "", 240)?
+    let .Some(a) = bm.mix.render(p) else { assert false; return }
+    assert near(a.loudness, -14.0, 0.7)
+    assert bm.loudness.peak(a.sound) <= bm.mix.CEILING + 0.0000001 && a.sound.len() == 480000
+    let .Some(b) = bm.mix.render(p) else { assert false; return }
+    assert a.sound.l == b.sound.l && a.sound.r == b.sound.r
+    // Half the volume is six decibels.
+    let .Some(half) = bm.mix.render(ready("{\"volume\":0.5,\"music\":{\"mood\":\"heroic\"}}", "", 240)?) else { assert false; return }
+    assert near(half.loudness, -20.0, 0.7)
+}
+
+test "silence stays silent" {
+    let .Some(a) = bm.mix.render(ready("{}")?) else { assert false; return }
+    assert a.loudness <= -200.0 && bm.loudness.peak(a.sound) == 0.0
+}
+
+// ---- music ----
+
+test "a bar starts on every named beat, and every note is in the key" {
+    for mood in ["calm", "tense", "heroic", "dark", "playful", "tender"] {
+        let p = ready("{\"music\":{\"mood\":\"$mood\",\"layers\":[\"pad\",\"bass\",\"pluck\",\"bell\",\"lead\",\"drum\"],\"key\":\"Eb major\"}}", ",\"beats\":{\"one\":131,\"two\":307}", 480)?
+        let .Some(a) = p.model.audio else { assert false; return }
+        let .Some(m) = a.music else { assert false; return }
+        let notes = bm.music.compose(m, 24.0)
+        for tick in [131.0f64, 307.0] {
+            // A new chord of the pad, a bass note and a crash, all at the beat.
+            for i in [bm.spec.Instrument.Pad, .Bass, .Drum] { assert notes.find_index({ n => n.instrument == i && near(n.at, tick / 24.0, 0.001) }) is .Some(_) }
+        }
+        let scale: Vec<f64> = [3.0, 5.0, 7.0, 8.0, 10.0, 0.0, 2.0]
+        for n in notes {
+            if n.instrument is .Drum { continue }
+            assert scale.contains(std.f64.rem_euclid(n.note, 12.0))
+        }
+    }
+}
+
+test "every mood plays as loudly as the others, a little under a voice" {
+    for mood in ["calm", "heroic", "dark", "playful"] {
+        let .Some(a) = ready("{\"music\":{\"mood\":\"$mood\"}}", "", 240)?.model.audio else { assert false; return }
+        let .Some(m) = a.music else { assert false; return }
+        let (dry, wet) = (bm.wav.Stereo.new(480000), bm.wav.Stereo.new(480000))
+        bm.mix.score(mut dry, mut wet, m, 24.0, Map.new())
+        assert near(bm.loudness.lufs(dry, 0, 480000) ?? 0.0, -21.0, 1.0)
+    }
+}
+
+test "written notes play where they are written, in tune" {
+    let p = ready("{\"room\":0,\"music\":{\"notes\":[{\"t\":12,\"note\":\"A4\",\"length\":24,\"instrument\":\"pluck\"}]}}")?
+    let .Some(m) = bm.mix.render(p) else { assert false; return }
+    for i in 0..24000u64 { assert m.sound.l[i] == 0.0f32 }
+    // Over one second a string at 440 Hz repeats itself after a 440th of it, and not after a semitone's.
+    let (same, off, all) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 30000..42000u64 {
+        let x = m.sound.l[i].to_f64()
+        same += x * m.sound.l[i + 1091].to_f64()
+        off += x * m.sound.l[i + 1030].to_f64()
+        all += x * x
+    }
+    assert all > 0.0 && same > 0.85 * all && off < 0.6 * all
+}
+
+// ---- sounds by themselves ----
+
+test "a walk is heard at its footfalls and from its side" {
+    let s = bm.preset.humanoid()
+    s.audio = .Some(bm.spec.Audio { auto: true })
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let steps = [x for x in bm.cues.find(bm.eval.prepare(move m)) if x.order.kind is .Step]
+    // The walk clip puts a foot down every 12 ticks, and the hero walks from the left to the middle.
+    assert [x.tick for x in steps][0..4] == [12.0, 24.0, 36.0, 48.0]
+    assert steps[0].pan < -0.2 && steps[2].pan > steps[0].pan && near(steps[2].pan, 0.0, 0.2)
+}
+
+test "explosions, impacts and texts that come up are heard, and one shock is one sound" {
+    let more = ",\"layers\":[{\"id\":\"l\"}],\"effects\":[{\"id\":\"e\",\"start\":10,\"duration\":20,\"layer\":\"l\",\"target\":{\"x\":320,\"y\":50},\"kind\":{\"type\":\"explosion\"}}],\"camera\":{\"motion\":[{\"type\":\"impact\",\"start\":11},{\"type\":\"impact\",\"start\":30}]}"
+    let cues = bm.cues.find(ready("{\"auto\":true}", more)?)
+    let booms = [c for c in cues if c.order.kind is .Boom]
+    assert booms.len() == 2 && booms[0].tick == 10.0 && booms[0].pan > 0.3
+    assert booms[1].tick == 30.0 && booms[1].pan == 0.0
+}
+
+test "a blow is heard once, where the one who takes it stands" {
+    let s = bm.preset.humanoid()
+    s.actors[0].actions = [bm.spec.Action.Hit { start: .Some(20) }]
+    s.camera = .Some(bm.spec.Camera { motion: [bm.spec.Motion { kind: .Impact, start: 21, strength: .Some(0.5) }] })
+    s.audio = .Some(bm.spec.Audio { auto: true })
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let hits = [x for x in bm.cues.find(bm.eval.prepare(move m)) if x.order.kind is .Hit && x.why is .Impact]
+    assert hits.len() == 1 && hits[0].tick == 20.0 && hits[0].pan < -0.1
+}
+
+test "words that fly in pop one by one" {
+    let x = bm.model.Text {
+        tf: svg.tf_identity(), styles: [], units: [], lines: [], ascent: 0.0, descent: 0.0, start: bm.num.Coord(10.0), end: bm.num.Val(99.0), leave: .None, mask: false, typing: .None,
+        counter: .None, low: bm.num.vec2(0.0, 0.0), high: bm.num.vec2(0.0, 0.0),
+        enter: .Some(bm.model.TextMove {
+            x: bm.num.Coord(0.0), y: bm.num.Coord(0.0), rotation: bm.num.Rad(0.0), scale: bm.num.Gain(1.0), opacity: bm.num.Unit(0.0), blur: bm.num.Len(0.0), ease: .Out, curve: bm.model.Curve {}, duration: bm.num.Coord(12.0), wait: [0.0, 4.5, 4.7], total: 17.0,
+        }),
+    }
+    assert [t for t in 0..30u64 if bm.cues.text_sound(x, t.to_f64(), 24.0).is_some()] == [10, 14]
+    x.enter = .None
+    x.units = [bm.model.TextUnit { pieces: [], middle: bm.num.vec2(0.0, 0.0), line: 0 } for _ in 0..3u64]
+    x.typing = .Some(bm.model.Typing { start: bm.num.Coord(5.0), each: bm.num.Len(3.0), places: [], caret: false, color: .None, blink: bm.num.Len(0.0), width: bm.num.Len(1.0) })
+    assert [t for t in 0..30u64 if bm.cues.text_sound(x, t.to_f64(), 24.0).is_some()] == [5, 8, 11]
+}
+
+test "notes say what is wrong with sound" {
+    let cases: Vec<(str, bm.check.Code, str)> = [
+        ("{\"tracks\":[{\"id\":\"a\",\"asset\":\"g\"}]}", .UnknownRef, "/audio/tracks/0/asset"),
+        ("{\"tracks\":[{\"id\":\"a\",\"asset\":\"f\",\"duck\":{\"under\":\"a\"}}]}", .Cycle, "/audio/tracks/0/duck/under"),
+        ("{\"tracks\":[{\"id\":\"a\",\"asset\":\"f\",\"pan\":2}]}", .OutOfRange, "/audio/tracks/0/pan"),
+        ("{\"music\":{\"key\":\"H minor\"}}", .OutOfRange, "/audio/music/key"),
+        ("{\"music\":{\"notes\":[{\"t\":0,\"note\":\"kick\"}]}}", .OutOfRange, "/audio/music/notes/0/note"),
+        ("{\"sounds\":[{\"start\":0,\"type\":\"wind\",\"length\":0}]}", .OutOfRange, "/audio/sounds/0/length"),
+    ]
+    for (text, code, path) in cases {
+        let found: Vec<bm.check.Note> = [n.clone() for n in compiled(text)?.notes if n.level is .Error]
+        assert found.len() == 1 && found[0].code == code && found[0].path == path
+    }
+}

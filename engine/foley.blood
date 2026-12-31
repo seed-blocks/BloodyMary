@@ -1,0 +1,367 @@
+/// Sounds made from nothing. Each is a few layers of noise and resonance, as a foley artist would
+/// stack recordings: a body that is felt, a middle that says what it is, and an edge that is heard first.
+namespace bm.foley
+
+/// One sound to make. `length` is in seconds, `pitch` in semitones, and `brightness` runs from 0 to 1.
+@derive(Copy, std.Eq)
+pub struct Order { kind: bm.spec.SoundKind, length: Option<f64> = .None, pitch: f64 = 0.0, brightness: f64 = 0.5, seed: u32 = 1 }
+
+/// Seconds that each sound takes by itself.
+pub fn natural(k: bm.spec.SoundKind) -> f64 {
+    match k {
+        .Whoosh => 0.6, .Hit => 0.5, .Boom => 3.6, .Sword => 1.8, .Step => 0.32, .Cloth => 0.45, .Wind => 6.0,
+        .Rain => 6.0, .Fire => 6.0, .Drone => 8.0, .Riser => 3.0, .SubDrop => 2.4, .Click => 0.08, .Pop => 0.2,
+        .Chime => 3.2, .Type => 0.14, .Glitch => 0.5, .Magic => 2.6, .Heartbeat => 0.86,
+    }
+}
+
+/// How loud each is next to the others, and how much of it goes to the hall.
+pub fn place(k: bm.spec.SoundKind) -> (f64, f64) {
+    match k {
+        .Whoosh => (0.42, 0.35), .Hit => (0.8, 0.35), .Boom => (1.0, 0.55), .Sword => (0.42, 0.6), .Step => (0.3, 0.2),
+        .Cloth => (0.22, 0.15), .Wind => (0.3, 0.1), .Rain => (0.26, 0.08), .Fire => (0.36, 0.1), .Drone => (0.34, 0.4),
+        .Riser => (0.5, 0.45), .SubDrop => (0.9, 0.25), .Click => (0.26, 0.1), .Pop => (0.4, 0.2), .Chime => (0.36, 0.8),
+        .Type => (0.22, 0.1), .Glitch => (0.32, 0.25), .Magic => (0.36, 0.9), .Heartbeat => (0.75, 0.25),
+    }
+}
+
+/// The parts of a rod or bell, against its lowest one.
+priv fn bar(base: f64, long: f64, parts: [(f64, f64, f64)]) -> Vec<bm.synth.Mode> {
+    [bm.synth.Mode { hz: base * r, gain: g, fall: long * d } for (r, g, d) in parts]
+}
+
+pub fn make(o: Order) -> bm.wav.Stereo {
+    let own = natural(o.kind)
+    let length = o.length ?? own
+    // How much longer than usual, for sounds that stretch.
+    let k = bm.num.clamp(length / own, 0.2, 5.0)
+    let p = std.f64.exp2(o.pitch / 12.0)
+    let b = p * std.f64.exp2((o.brightness - 0.5) * 3.0)
+    let edge = std.f64.exp2((o.brightness - 0.5) * 3.0)
+    let s = bm.wav.Stereo.new(std.num.max(bm.synth.samples(length), 2))
+    let n = bm.synth.Noise.new(o.seed, 7)
+    let seed = o.seed
+    match o.kind {
+        .Whoosh => {
+            // The air is parted low and slow, then close and bright, and passes.
+            bm.synth.hiss(mut s, .{ seed, from: 180.0 * b, to: 1500.0 * b, q: 1.1, env: .{ rise: 0.27 * k, fall: 0.045 * k }, width: 0.3 })
+            bm.synth.hiss(mut s, .{ seed: seed ^ 91, at: 0.06 * k, gain: 0.8, from: 900.0 * b, to: 4200.0 * b, q: 0.8, env: .{ rise: 0.22 * k, fall: 0.03 * k }, width: 0.5 })
+            bm.synth.hiss(mut s, .{ seed: seed ^ 47, at: 0.2 * k, gain: 0.55, from: 2600.0 * b, to: 260.0 * b, q: 0.9, env: .{ rise: 0.07 * k, fall: 0.05 * k }, width: 0.5 })
+            pass(mut s, if n.next() < 0.0 { -0.6 } else { 0.6 })
+        }
+        .Hit => hit(mut s, 0.0, 1.0, k, p, edge, seed),
+        .Boom => {
+            bm.synth.tone(mut s, .{ from: 95.0 * p, to: 31.0 * p, glide: 0.09, gain: 1.0, env: .{ rise: 0.002, fall: 0.62 * k }, drive: 1.2 })
+            bm.synth.tone(mut s, .{ from: 190.0 * p, to: 52.0 * p, glide: 0.03, gain: 0.5, env: .{ rise: 0.001, fall: 0.12 }, drive: 2.0 })
+            bm.synth.hiss(mut s, .{ seed, gain: 0.95, from: 900.0 * b, to: 110.0 * b, pass: .Low, q: 0.6, env: .{ rise: 0.003, fall: 0.42 * k }, width: 0.6, flutter: 0.5, flutter_speed: 22.0 })
+            bm.synth.hiss(mut s, .{ seed: seed ^ 5, gain: 0.3, from: 2600.0 * b, to: 700.0 * b, q: 0.5, env: .{ rise: 0.001, fall: 0.07 }, width: 0.5 })
+            // What it threw up comes down.
+            let t: f64 = 0.35
+            while t < 2.4 * k {
+                bm.synth.hiss(mut s, .{ seed: seed ^ (t * 1000.0).to_u32(), at: t, gain: 0.05 * std.f64.exp(-t / (0.8 * k)), from: n.range(300.0, 1900.0) * b, to: 200.0 * b, q: 1.4, env: .{ rise: 0.002, fall: n.range(0.01, 0.05) }, width: 0.9 })
+                t += n.range(0.03, 0.16) * k
+            }
+            press(mut s, 1.5)
+        }
+        .Sword => {
+            // Edge on edge, and then the blade sings.
+            bm.synth.hiss(mut s, .{ seed, gain: 0.5, from: 3400.0 * b, to: 8200.0 * b, q: 1.0, env: .{ rise: 0.004, fall: 0.03 }, width: 0.4 })
+            bm.synth.hiss(mut s, .{ seed: seed ^ 3, gain: 0.12, from: 5200.0 * b, to: 9800.0 * b, q: 2.2, env: .{ rise: 0.09, fall: 0.1 * k }, width: 0.8 })
+            let base = 1480.0 * p * n.range(0.96, 1.05)
+            bm.synth.ring(mut s, 0.0, bar(base, 0.42 * k, [
+                (1.0, 0.30, 1.0), (1.503, 0.26, 0.8), (1.517, 0.18, 0.75), (2.31, 0.22, 0.55), (3.07, 0.2, 0.42), (3.11, 0.14, 0.4),
+                (4.63, 0.16 * edge, 0.24), (5.9, 0.12 * edge, 0.14), (7.4, 0.08 * edge, 0.09),
+            ]), 0.9, 0.0011)
+            bm.synth.ring(mut s, 0.021, bar(base * 0.61, 0.09, [(1.0, 0.3, 1.0), (2.7, 0.2, 0.6)]), 0.6)
+        }
+        .Step => {
+            let v = n.range(0.9, 1.12)
+            step(mut s, 0.0, 1.0, p * v, edge, seed)
+            // The toe follows the heel.
+            step(mut s, 0.075 * k * n.range(0.85, 1.2), 0.45, p * v * 1.35, edge, seed ^ 77)
+        }
+        .Cloth => {
+            for i in 0..3u32 {
+                let at = (i.to_f64() * 0.1 + n.range(0.0, 0.04)) * k
+                bm.synth.hiss(mut s, .{ seed: seed + i, at, gain: n.range(0.5, 1.0), from: n.range(900.0, 1700.0) * b, to: n.range(2200.0, 3600.0) * b, q: 0.6, env: .{ rise: 0.035 * k, fall: 0.03 * k }, width: 0.5, flutter: 0.85, flutter_speed: 60.0 })
+            }
+        }
+        .Wind => {
+            let hold = bed(length)
+            for (i, hz, q, gain, speed) in [(0u32, 230.0f64, 0.9f64, 1.0f64, 0.45f64), (1, 480.0, 1.6, 0.5, 0.7), (2, 1150.0, 7.0, 0.05, 0.9), (3, 3200.0, 0.6, 0.05, 1.3)] {
+                gust(mut s, seed ^ (i * 131), hz * b, q, gain, speed, hold)
+            }
+        }
+        .Rain => {
+            let hold = bed(length)
+            bm.synth.hiss(mut s, .{ seed, gain: 0.3, from: 5200.0 * b, to: 5200.0 * b, q: 0.45, env: hold, width: 0.95 })
+            bm.synth.hiss(mut s, .{ seed: seed ^ 9, gain: 0.16, from: 700.0 * b, to: 700.0 * b, q: 0.5, env: hold, width: 0.9, flutter: 0.3, flutter_speed: 4.0 })
+            let t: f64 = 0.0
+            while t < length {
+                let size = n.range(0.0, 1.0)
+                bm.synth.tone(mut s, .{ at: t, from: (4200.0 - 2600.0 * size) * p * n.range(0.8, 1.2), to: (5200.0 - 2600.0 * size) * p, glide: 0.004, gain: (0.04 + 0.4 * size * size * size) * hold.at(t), env: .{ rise: 0.0004, fall: 0.0025 + 0.006 * size }, pan: n.next() * 0.9 })
+                t += n.range(0.0005, 0.011)
+            }
+        }
+        .Fire => {
+            let hold = bed(length)
+            gust(mut s, seed, 130.0 * b, 0.7, 1.0, 5.0, hold)
+            gust(mut s, seed ^ 21, 520.0 * b, 0.6, 0.3, 9.0, hold)
+            bm.synth.hiss(mut s, .{ seed: seed ^ 33, gain: 0.035, from: 6500.0 * b, to: 6500.0 * b, q: 0.4, env: hold, width: 0.9, flutter: 0.6, flutter_speed: 7.0 })
+            let t: f64 = 0.05
+            while t < length {
+                // Many small cracks and few large ones, in bursts.
+                let u = n.range(0.02, 1.0)
+                let size = u * u * u * u
+                let pan = n.next() * 0.7
+                let clip = bm.wav.Stereo.new(bm.synth.samples(0.05))
+                bm.synth.hiss(mut clip, .{ seed: n.s, gain: 0.25 + size, from: n.range(1400.0, 4200.0) * b, to: 900.0 * b, q: 1.2, env: .{ rise: 0.0003, fall: 0.0015 + 0.005 * size }, width: 0.2 })
+                bm.synth.add(mut s, clip, bm.synth.samples(t), 1.6 * hold.at(t), pan)
+                t += if n.next() > 0.3 { n.range(0.004, 0.03) } else { n.range(0.05, 0.24) }
+            }
+        }
+        .Drone => drone(mut s, length, 55.0 * p, edge, seed),
+        .Riser => {
+            // Everything climbs, and it stops at the top.
+            let up = bm.synth.Env { rise: length * 0.97, hold: 0.01, fall: 0.004 }
+            bm.synth.hiss(mut s, .{ seed, gain: 0.8, from: 240.0 * b, to: 7600.0 * b, q: 1.8, env: up, width: 0.7 })
+            bm.synth.hiss(mut s, .{ seed: seed ^ 3, gain: 0.35, from: 90.0 * b, to: 900.0 * b, q: 0.8, env: up, width: 0.4 })
+            for (i, r) in [(0u32, 1.0f64), (1, 1.4983), (2, 2.006)] {
+                climb(mut s, 110.0 * p * r, 440.0 * p * r, length, 0.16, if i == 1 { -0.5 } else if i == 2 { 0.5 } else { 0.0 })
+            }
+        }
+        .SubDrop => {
+            bm.synth.tone(mut s, .{ from: 120.0 * p, to: 27.0 * p, glide: 0.42 * k, gain: 1.0, env: .{ rise: 0.004, hold: 0.25 * k, fall: 0.42 * k }, drive: 0.7 })
+            bm.synth.hiss(mut s, .{ seed, gain: 0.12, from: 1800.0 * b, to: 90.0 * b, pass: .Low, env: .{ rise: 0.001, fall: 0.12 * k } })
+        }
+        .Click => {
+            bm.synth.ring(mut s, 0.0, bar(2350.0 * p, 0.0035, [(1.0, 0.6, 1.0), (1.66, 0.5, 0.8), (2.4, 0.3 * edge, 0.5)]), 1.0, 0.0006, 0.0002)
+            bm.synth.hiss(mut s, .{ seed, gain: 0.35, from: 4200.0 * b, to: 4200.0 * b, env: .{ rise: 0.0002, fall: 0.0012 }, width: 0.1 })
+            bm.synth.tone(mut s, .{ from: 420.0 * p, to: 260.0 * p, glide: 0.004, gain: 0.35, env: .{ rise: 0.0005, fall: 0.006 } })
+        }
+        .Pop => {
+            // A drop closes: the note runs up as the bubble shrinks.
+            bm.synth.tone(mut s, .{ from: 340.0 * p, to: 1050.0 * p, glide: 0.035 * k, gain: 1.0, env: .{ rise: 0.002, hold: 0.012 * k, fall: 0.017 * k }, drive: 0.3 })
+            bm.synth.hiss(mut s, .{ seed, gain: 0.14, from: 2400.0 * b, to: 2400.0 * b, env: .{ rise: 0.0004, fall: 0.003 }, width: 0.1 })
+            bm.synth.tone(mut s, .{ from: 170.0 * p, to: 120.0 * p, glide: 0.01, gain: 0.4, env: .{ rise: 0.001, fall: 0.012 } })
+        }
+        .Chime => chime(mut s, 0.0, 880.0 * p, 1.0, 0.75 * k, edge),
+        .Type => {
+            // One key, or typing for as long as it is asked for.
+            let t: f64 = 0.0
+            let i: u32 = 0
+            while t + 0.05 < length {
+                key(mut s, t, n.range(0.7, 1.0), p * n.range(0.93, 1.08), edge, seed + i * 17)
+                i += 1
+                t += if n.next() > 0.72 { n.range(0.17, 0.3) } else { n.range(0.07, 0.14) }
+            }
+        }
+        .Glitch => glitch(mut s, length, p, edge, seed),
+        .Magic => {
+            // Glass notes run up a scale without a wrong note, over a breath of air.
+            let scale: [f64; 5] = [0.0, 2.0, 4.0, 7.0, 9.0]
+            for i in 0..14u64 {
+                let at = (i.to_f64() * 0.062 + n.range(0.0, 0.03)) * k
+                let note = 76.0 + 12.0 * (i / 5).to_f64() + scale[i % 5] + (if n.next() > 0.5 { 12.0 } else { 0.0 })
+                let one = bm.wav.Stereo.new(std.num.min(bm.synth.samples(1.4 * k), s.len()))
+                chime(mut one, 0.0, bm.synth.pitch(note) * p, 1.0, 0.16 * k, edge)
+                bm.synth.add(mut s, one, bm.synth.samples(at), n.range(0.25, 0.5), n.next() * 0.8)
+            }
+            bm.synth.hiss(mut s, .{ seed, gain: 0.05, from: 3000.0 * b, to: 9500.0 * b, q: 1.5, env: .{ rise: 0.7 * k, fall: 0.2 * k }, width: 1.0 })
+            for (note, pan) in [(57.0f64, -0.4f64), (64.0, 0.4), (69.0, 0.0)] {
+                let hz = bm.synth.pitch(note) * p
+                bm.synth.tone(mut s, .{ from: hz, to: hz, gain: 0.07, env: .{ rise: 0.5 * k, fall: 0.25 * k }, pan, drive: 0.5 })
+            }
+        }
+        .Heartbeat => {
+            let t: f64 = 0.0
+            while t + 0.1 < length {
+                for (at, gain, hz) in [(0.0f64, 1.0f64, 58.0f64), (0.27, 0.7, 66.0)] {
+                    bm.synth.tone(mut s, .{ at: t + at, from: hz * 1.7 * p, to: hz * 0.75 * p, glide: 0.03, gain, env: .{ rise: 0.006, fall: 0.055 }, drive: 1.0 })
+                    bm.synth.hiss(mut s, .{ seed: seed ^ (t * 100.0).to_u32(), at: t + at, gain: 0.16 * gain, from: 240.0 * b, to: 120.0 * b, pass: .Low, env: .{ rise: 0.004, fall: 0.03 }, width: 0.1 })
+                }
+                t += 0.86
+            }
+        }
+    }
+    // What rings has to end somewhere. What stops short, stops short.
+    let tail = match o.kind { .Riser | .Glitch | .Type | .Click => 0.004, _ => length * 0.2 }
+    bm.synth.finish(mut s, place(o.kind).0, tail)
+    s
+}
+
+/// The envelope of a sound that goes on for `length` seconds.
+priv fn bed(length: f64) -> bm.synth.Env {
+    let rise = bm.num.min(0.8, length * 0.25)
+    let fall = bm.num.min(0.35, length * 0.08)
+    bm.synth.Env { rise, hold: bm.num.max(length - rise - 3.0 * fall, 0.0), fall }
+}
+
+/// Moves a sound from one side to the other, loudest in the middle.
+priv fn pass(mut s: bm.wav.Stereo, way: f64) {
+    let n = s.len()
+    for i in 0..n {
+        let u = bm.num.unit(i.to_f64() / n.to_f64() * 1.3)
+        let q = way * (2.0 * u - 1.0)
+        s.l[i] = (s.l[i].to_f64() * bm.num.sqrt0(1.0 - q)).to_f32()
+        s.r[i] = (s.r[i].to_f64() * bm.num.sqrt0(1.0 + q)).to_f32()
+    }
+}
+
+/// Pushes the loud parts together, as tape does.
+priv fn press(mut s: bm.wav.Stereo, drive: f64) {
+    for i in 0..s.len() {
+        s.l[i] = bm.synth.soft(s.l[i].to_f64() * drive).to_f32()
+        s.r[i] = bm.synth.soft(s.r[i].to_f64() * drive).to_f32()
+    }
+}
+
+priv fn hit(mut s: bm.wav.Stereo, at: f64, gain: f64, k: f64, p: f64, edge: f64, seed: u32) {
+    let n = bm.synth.Noise.new(seed, 3)
+    bm.synth.tone(mut s, .{ at, from: 210.0 * p, to: 58.0 * p, glide: 0.016, gain, env: .{ rise: 0.0008, fall: 0.055 * k }, drive: 1.4 })
+    bm.synth.ring(mut s, at, bar(205.0 * p * n.range(0.92, 1.08), 0.03 * k, [(1.0, 0.35, 1.0), (1.62, 0.25, 0.8), (2.47, 0.16, 0.6), (4.1, 0.08, 0.4)]), gain)
+    bm.synth.hiss(mut s, .{ seed, at, gain: 0.55 * gain, from: 2300.0 * p * edge, to: 600.0 * p * edge, q: 0.6, env: .{ rise: 0.0005, fall: 0.014 * k }, width: 0.35 })
+    bm.synth.hiss(mut s, .{ seed: seed ^ 19, at: at + 0.006, gain: 0.3 * gain, from: 420.0 * p * edge, to: 180.0 * p, q: 0.8, env: .{ rise: 0.004, fall: 0.05 * k }, width: 0.5 })
+    press(mut s, 1.25)
+}
+
+/// One contact of a sole with the ground: weight, leather and a little grit.
+priv fn step(mut s: bm.wav.Stereo, at: f64, gain: f64, p: f64, edge: f64, seed: u32) {
+    let n = bm.synth.Noise.new(seed, 5)
+    bm.synth.tone(mut s, .{ at, from: 150.0 * p, to: 72.0 * p, glide: 0.012, gain: 0.75 * gain, env: .{ rise: 0.0015, fall: 0.021 }, drive: 0.6 })
+    bm.synth.ring(mut s, at, bar(265.0 * p, 0.012, [(1.0, 0.3, 1.0), (2.1, 0.18, 0.7), (3.4, 0.1, 0.5)]), gain)
+    bm.synth.hiss(mut s, .{ seed, at, gain: 0.4 * gain, from: 1500.0 * p * edge, to: 700.0 * p * edge, q: 0.55, env: .{ rise: 0.001, fall: 0.015 }, width: 0.3 })
+    let t: f64 = 0.004
+    while t < 0.07 {
+        bm.synth.hiss(mut s, .{ seed: n.s, at: at + t, gain: 0.12 * gain * n.range(0.3, 1.0), from: n.range(2400.0, 5200.0) * edge, to: 2400.0 * edge, q: 1.0, env: .{ rise: 0.0003, fall: 0.002 }, width: 0.6 })
+        t += n.range(0.004, 0.018)
+    }
+}
+
+/// Noise whose pitch and loudness wander together, as moving air does.
+priv fn gust(mut s: bm.wav.Stereo, seed: u32, hz: f64, q: f64, gain: f64, speed: f64, env: bm.synth.Env) {
+    let slow = bm.synth.Drift.new(bm.synth.Noise.new(seed, 61), speed)
+    let (a, b) = (bm.synth.Noise.new(seed, 63), bm.synth.Noise.new(seed, 67))
+    let (fl, fr) = (bm.synth.Svf.new(hz, q), bm.synth.Svf.new(hz, q))
+    let lift = gain * bm.num.sqrt0(9000.0 / hz * q)
+    let g: f64 = 0.0
+    for i in 0..s.len() {
+        let w = slow.next()
+        if i % 64 == 0 {
+            let f = hz * std.f64.exp2(w * 0.9)
+            fl.tune(f, q)
+            fr.tune(f * 1.07, q)
+            g = lift * env.at(i.to_f64() / bm.synth.SR) * (0.55 + 0.45 * w)
+        }
+        s.l[i] += (fl.run(a.next(), .Band) * g).to_f32()
+        s.r[i] += (fr.run(b.next(), .Band) * g).to_f32()
+    }
+}
+
+/// A low chord of many strings that never quite agree.
+priv fn drone(mut s: bm.wav.Stereo, length: f64, base: f64, edge: f64, seed: u32) {
+    let env = bed(length)
+    let n = bm.synth.Noise.new(seed, 71)
+    for (r, gain) in [(1.0f64, 1.0f64), (1.003, 0.8), (1.4983, 0.5), (2.004, 0.45), (0.5, 0.7), (2.9966, 0.16)] {
+        let drift = bm.synth.Drift.new(bm.synth.Noise.new(n.s, 73), 0.5)
+        let filter = bm.synth.Svf.new(300.0, 0.8)
+        let (gl, gr) = bm.synth.ears(n.next() * 0.7)
+        let u = n.range(0.0, 1.0)
+        let hz = base * r
+        let g: f64 = 0.0
+        for i in 0..s.len() {
+            let w = drift.next()
+            if i % 64 == 0 {
+                filter.tune((420.0 + 260.0 * w) * edge, 0.9)
+                g = gain * env.at(i.to_f64() / bm.synth.SR) * (0.8 + 0.2 * w)
+            }
+            u += hz / bm.synth.SR
+            if u >= 1.0 { u -= 1.0 }
+            let x = filter.run(saw(u, hz / bm.synth.SR), .Low) * g
+            s.l[i] += (x * gl).to_f32()
+            s.r[i] += (x * gr).to_f32()
+        }
+        let _ = n.next()
+    }
+}
+
+/// A saw wave without the harsh mirror tones of a plain one.
+pub fn saw(u: f64, step: f64) -> f64 {
+    let v = 2.0 * u - 1.0
+    if u < step { let t = u / step; v -= t + t - t * t - 1.0 }
+    else if u > 1.0 - step { let t = (u - 1.0) / step; v -= t * t + t + t + 1.0 }
+    v
+}
+
+/// A saw that glides up for the whole sound and trembles faster and faster.
+priv fn climb(mut s: bm.wav.Stereo, from: f64, to: f64, length: f64, gain: f64, pan: f64) {
+    let (gl, gr) = bm.synth.ears(pan)
+    let filter = bm.synth.Svf.new(400.0, 1.2)
+    let (u, beat) = (0.0f64, 0.0f64)
+    let (hz, rate) = (from, 3.0f64)
+    let n = s.len()
+    for i in 0..n {
+        let x = i.to_f64() / n.to_f64()
+        if i % 64 == 0 {
+            hz = from * std.f64.pow(to / from, x * x)
+            rate = 3.0 + 15.0 * x * x
+            filter.tune(300.0 + 5200.0 * x * x, 1.2)
+        }
+        u += hz / bm.synth.SR
+        if u >= 1.0 { u -= 1.0 }
+        beat += rate / bm.synth.SR
+        if beat >= 1.0 { beat -= 1.0 }
+        let e = gain * x * x * (0.7 + 0.3 * bm.synth.sine(beat))
+        let v = filter.run(saw(u, hz / bm.synth.SR), .Low) * e
+        s.l[i] += (v * gl).to_f32()
+        s.r[i] += (v * gr).to_f32()
+    }
+}
+
+/// A struck glass or metal bell.
+pub fn chime(mut s: bm.wav.Stereo, at: f64, hz: f64, gain: f64, long: f64, edge: f64) {
+    bm.synth.ring(mut s, at, bar(hz, long, [
+        (1.0, 0.5, 1.0), (2.0, 0.2, 0.75), (2.756, 0.26, 0.5), (4.07, 0.1 * edge, 0.32), (5.404, 0.12 * edge, 0.2), (8.93, 0.06 * edge, 0.09),
+    ]), gain, 0.0009, 0.002)
+}
+
+/// A key goes down, meets the board, and comes up again.
+priv fn key(mut s: bm.wav.Stereo, at: f64, gain: f64, p: f64, edge: f64, seed: u32) {
+    for (d, g) in [(0.0f64, 1.0f64), (0.062, 0.32)] {
+        bm.synth.hiss(mut s, .{ seed: seed ^ (d * 1000.0).to_u32(), at: at + d, gain: 0.5 * g * gain, from: 3300.0 * p * edge, to: 2100.0 * p * edge, q: 1.1, env: .{ rise: 0.0003, fall: 0.0035 }, width: 0.3 })
+        bm.synth.ring(mut s, at + d, bar(1150.0 * p, 0.005, [(1.0, 0.4, 1.0), (1.9, 0.3, 0.7), (3.1, 0.2 * edge, 0.4)]), g * gain)
+        bm.synth.tone(mut s, .{ at: at + d + 0.002, from: 260.0 * p, to: 170.0 * p, glide: 0.006, gain: 0.6 * g * gain, env: .{ rise: 0.0008, fall: 0.009 } })
+    }
+}
+
+/// Short torn pieces of tone and noise, some of them stuck.
+priv fn glitch(mut s: bm.wav.Stereo, length: f64, p: f64, edge: f64, seed: u32) {
+    let n = bm.synth.Noise.new(seed, 83)
+    let i: u64 = 0
+    let total = std.num.min(s.len(), bm.synth.samples(length))
+    while i < total {
+        let size = bm.synth.samples(n.range(0.008, 0.055))
+        let stuck = if n.next() > 0.0 { bm.synth.samples(n.range(0.002, 0.009)) } else { size }
+        let kind = n.range(0.0, 4.0)
+        let hz = std.f64.exp2(n.range(6.8, 11.5)) * p
+        let hold = std.num.max((n.range(4.0, 40.0) / edge).to_u64(), 1)
+        let (gl, gr) = bm.synth.ears(n.next() * 0.9)
+        let gain = n.range(0.3, 1.0)
+        let m = bm.synth.Noise.new(n.s, 1)
+        let x: f64 = 0.0
+        for j in 0..std.num.min(size, total - i) {
+            let u = j % stuck
+            if u == 0 { m = bm.synth.Noise.new(n.s, 1) }
+            if u % hold == 0 {
+                let ph = u.to_f64() * hz / bm.synth.SR
+                x = if kind < 1.0 { 0.0 } else if kind < 2.2 { m.next() } else if ph - ph.floor() < 0.5 { 0.6 } else { -0.6 }
+            }
+            // The edges are cut, but not so hard that they only click.
+            let near = bm.num.min(j.to_f64(), (size - 1 - j).to_f64())
+            let v = x * gain * bm.num.min(near / 24.0, 1.0)
+            s.l[i + j] += (v * gl).to_f32()
+            s.r[i + j] += (v * gr).to_f32()
+        }
+        i += size
+    }
+}

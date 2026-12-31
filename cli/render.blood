@@ -2,7 +2,7 @@
 namespace bmcli.render
 
 @derive(Copy, std.Eq)
-priv enum Format { Mp4, Webm, Gif, Apng, Png, Jpg, Svg }
+priv enum Format { Mp4, Webm, Gif, Apng, Png, Jpg, Svg, Wav }
 
 priv fn format_of(path: str) -> Option<Format> {
     let low = std.text.ascii_lower_str(path)
@@ -13,6 +13,7 @@ priv fn format_of(path: str) -> Option<Format> {
     if low.ends_with(".png") { return .Some(.Png) }
     if low.ends_with(".jpg") || low.ends_with(".jpeg") { return .Some(.Jpg) }
     if low.ends_with(".svg") { return .Some(.Svg) }
+    if low.ends_with(".wav") { return .Some(.Wav) }
     .None
 }
 
@@ -74,15 +75,9 @@ const CACHES: u64 = 1073741824
 
 /// How many cameras fit into 3 GiB for this scene and size, besides their images: one at least.
 pub fn room_for(p: bm.eval.Prepared, w: u32, h: u32) -> u64 {
-    // A camera holds its canvas, a mask, and a sheet for each group that can be open at once: two for
-    // the layer and an effect, and two for each actor that hangs inside another.
-    let depth: u64 = 1
-    for i in 0..p.model.actors.len() {
-        let (k, n) = (i, 1u64)
-        while p.model.actors[k].attach is .Some(up) { k = up.actor.to_u64(); n += 1 }
-        depth = std.num.max(depth, n)
-    }
-    std.num.max(1, 3221225472 / (w.to_u64() * h.to_u64() * 4 * (6 + 2 * depth)))
+    // A camera holds its canvas, a mask, room for a filter to work in, and a sheet for each group and
+    // each side of a matte that can be open at once.
+    std.num.max(1, 3221225472 / (w.to_u64() * h.to_u64() * 4 * (5 + bm.cost.sheets(p.model))))
 }
 
 /// As many cameras as `jobs` asks for, and no more than there are frames, processors or memory for.
@@ -214,18 +209,21 @@ priv fn animate(
         _ => {
             let mp4 = f is .Mp4
             let quality: Option<u32> = if a.quality is .Some(q) { .Some(q.to_u32()) } else { .None }
+            let audio: Option<str> = if a.mute { .None } else { bmcli.sound.stage(p, a.out, from, to)? }
             let job = bmcli.video.Job {
                 container: if mp4 { .Mp4 } else { .Webm }, width: if mp4 { w + w % 2 } else { w },
-                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality,
+                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality, audio: audio.clone(),
             }
-            provide { bmcli.video.Encoder.Ffmpeg } {
-                bmcli.video.export(job, to - from, { i, mut buffer =>
+            let done = provide { bmcli.video.Encoder.Ffmpeg } {
+                try bmcli.video.export(job, to - from, { i, mut buffer =>
                     if mp4 {
                         c.take(p, i, mut pixels)
                         let _ = bmcli.video.matte_even(pixels, w, h, mut buffer)
                     } else { c.take(p, i, mut buffer) }
-                }) catch { e => fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message) }
+                })
             }
+            if audio is .Some(path) { let _ = try std.sys.Fs.remove(path) }
+            if done is .Err(e) { fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message.clone()) }
         }
     }
 }
@@ -233,7 +231,7 @@ priv fn animate(
 /// What to draw: the scene, its ticks from `from` up to `to`, the size and what lies over a still.
 priv struct Job { p: bm.eval.Prepared, marks: bmcli.marks.Marks, from: u64, to: u64, w: u32, h: u32 }
 
-priv fn job(a: bmcli.Render) -> Job needs { std.sys.Fs, std.sys.Env } fails { bmcli.Failure } {
+priv fn job(a: bmcli.Render) -> Job needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let p = bmcli.command.load(a.scene, a.lib)?
     let (from, to) = (0u64, p.model.duration.to_u64())
     if a.frames is .Some(r) {
@@ -272,7 +270,7 @@ priv fn grid(a: bmcli.Render, cells: str, move j: Job) -> (Vec<u8>, str) needs {
 }
 
 /// A sheet or a still as PNG, with a line on what it shows. Nothing is written.
-pub fn picture(a: bmcli.Render) -> (Vec<u8>, str) needs { std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { bmcli.Failure } {
+pub fn picture(a: bmcli.Render) -> (Vec<u8>, str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks } fails { bmcli.Failure } {
     let j = job(a)?
     if a.sheet is .Some(cells) { return grid(a, cells, move j)? }
     let c = Camera.new(j.p, j.w, j.h)?
@@ -281,7 +279,7 @@ pub fn picture(a: bmcli.Render) -> (Vec<u8>, str) needs { std.sys.Fs, std.sys.En
 
 pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { bmcli.Failure } {
     let .Some(f) = format_of(a.out) else {
-        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg or .svg")
+        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg, .svg or .wav")
     }
     if a.quality is .Some(q) && q > 51 { fail bmcli.failure(bmcli.USAGE, "usage", "--quality is 0 to 51") }
     if (a.onion.is_some() || a.trail.is_some()) && (a.sheet.is_some() || !(f is .Png | .Jpg)) {
@@ -295,6 +293,11 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
         return bmcli.command.say(ticks)?
     }
     let (from, to, w, h) = (j.from, j.to, j.w, j.h)
+    if f is .Wav {
+        if a.mute { fail bmcli.failure(bmcli.USAGE, "usage", "--mute would leave nothing in a .wav") }
+        bmcli.sound.write(a, j.p, from, to)?
+        return
+    }
     if !(f is .Png | .Jpg | .Svg) {
         animate(a, j.p, f, from, to, w, h)?
         return
