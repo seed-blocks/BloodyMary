@@ -1,0 +1,58 @@
+namespace bm.key_tests
+
+const W: u64 = 120
+const H: u64 = 90
+
+/// How much of a pixel a ring around the middle covers. Its hole does not reach the edge of the picture.
+fn cover(x: u64, y: u64) -> f64 {
+    let d = bm.num.vec2(x.to_f64() + 0.5, y.to_f64() + 0.5).dist(bm.num.vec2(60.0, 45.0))
+    bm.num.unit(30.5 - d) * bm.num.unit(d - 14.5)
+}
+
+/// The ring in one colour on another, with soft edges mixed as a painter's or a model's are.
+fn ring(ink: (f64, f64, f64), ground: (f64, f64, f64)) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..H {
+        for x in 0..W {
+            let a = cover(x, y)
+            out.push((ink.0 * a + ground.0 * (1.0 - a)).round().to_u8())
+            out.push((ink.1 * a + ground.1 * (1.0 - a)).round().to_u8())
+            out.push((ink.2 * a + ground.2 * (1.0 - a)).round().to_u8())
+            out.push(255)
+        }
+    }
+    out
+}
+
+test "a strong ground goes, also where the figure closes it in, and leaves no rim" {
+    let pairs: Vec<((f64, f64, f64), (f64, f64, f64))> = [((230.0, 180.0, 60.0), (253.0, 3.0, 250.0)), ((40.0, 50.0, 90.0), (2.0, 249.0, 2.0)), ((245.0, 245.0, 240.0), (0.0, 3.0, 253.0))]
+    for (ink, ground) in pairs {
+        let .Ok(k) = bm.key.clear(W, H, ring(ink, ground)) else { assert false; return }
+        assert k.strong
+        for y in 0..H {
+            for x in 0..W {
+                let i = (y * W + x) * 4
+                let a = k.pixels[i + 3].to_f64() / 255.0
+                // The faintest pixels go with the ground.
+                assert bm.num.abs(a - cover(x, y)) < 0.25
+                if a < 0.1 { continue }
+                for (c, want) in [(0u64, ink.0), (1u64, ink.1), (2u64, ink.2)] { assert bm.num.abs(k.pixels[i + c].to_f64() - want) < 12.0 }
+            }
+        }
+    }
+}
+
+test "a white ground goes only from outside, so the white of an eye stays" {
+    let .Ok(k) = bm.key.clear(W, H, ring((40.0, 50.0, 90.0), (255.0, 255.0, 255.0))) else { assert false; return }
+    assert !k.strong && k.pixels[3] == 0
+    assert k.pixels[(45 * W + 60) * 4 + 3] == 255 && k.pixels[(45 * W + 60) * 4] == 255
+}
+
+test "a ground that is not one colour, and one that is gone already, are refused" {
+    let p = ring((40.0, 50.0, 90.0), (2.0, 249.0, 2.0))
+    for x in 0..W { for y in 0..H { if x > 60 { p[(y * W + x) * 4 + 1] = 40 } } }
+    assert bm.key.clear(W, H, p) is .Err(.Uneven)
+    let q = ring((40.0, 50.0, 90.0), (2.0, 249.0, 2.0))
+    for i in 0..W * H { q[i * 4 + 3] = 0 }
+    assert bm.key.clear(W, H, q) is .Err(.Clear)
+}

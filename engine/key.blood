@@ -1,0 +1,208 @@
+/// Takes a picture off the flat colour behind it. The colour that is mixed into the edge is worked out of it, so
+/// that no rim of it is left, and soft edges stay soft.
+namespace bm.key
+
+pub enum Refused {
+    /// The picture has clear pixels at its edge already.
+    Clear
+    /// What lies along the edge of the picture is not one colour.
+    Uneven
+    /// Nothing but the background, or nothing of it.
+    Empty
+}
+
+pub struct Keyed {
+    pixels: Vec<u8>
+    /// The colour that was taken away.
+    ground: (u8, u8, u8)
+    /// Whether that is a strong colour, which is also found in gaps that the figure closes in. A grey or white
+    /// ground is only taken away where it reaches the edge of the picture.
+    strong: bool
+    /// How much of the picture is left, 0 to 1.
+    share: f64
+}
+
+/// How far a colour may lie from the ground and still be it.
+const NEAR: i64 = 48
+/// How much of the ground's own tint makes a pixel part of the soft edge.
+const TINT: f64 = 0.05
+/// Rings of pixels around the ground: the first two are always mixed with it, the others where they show its tint.
+const ALWAYS: u8 = 2
+const RINGS: u8 = 12
+/// Rings past the soft edge that lose what tint is left.
+const RINSED: u64 = 3
+
+/// Which channels of the ground are bright.
+@derive(Copy)
+priv struct Ground { r: i64, g: i64, b: i64, hi: (bool, bool, bool), tint: f64 }
+
+priv fn Ground.off(o: Ground, r: i64, g: i64, b: i64) -> i64 {
+    let (x, y, z) = (r - o.r, g - o.g, b - o.b)
+    x * x + y * y + z * z
+}
+
+/// How far the bright channels of the ground stand over its dark ones in this colour.
+priv fn Ground.over(o: Ground, r: f64, g: f64, b: f64) -> f64 {
+    let (least, most) = (1000.0f64, 0.0f64)
+    for (v, hi) in [(r, o.hi.0), (g, o.hi.1), (b, o.hi.2)] { if hi { least = bm.num.min(least, v) } else { most = bm.num.max(most, v) } }
+    least - most
+}
+
+/// The same as a part of the ground's own, or 0 for a grey ground, which has no tint.
+priv fn Ground.tinted(o: Ground, r: f64, g: f64, b: f64) -> f64 { if o.tint > 100.0 { o.over(r, g, b) / o.tint } else { 0.0 } }
+
+priv fn middle(count: Vec<u64>) -> i64 {
+    let sum: u64 = 0
+    for c in count { sum += c }
+    let run: u64 = 0
+    for i in 0..count.len() { run += count[i]; if run * 2 >= sum { return i.to_i64() } }
+    0
+}
+
+/// Whether the picture has clear pixels at its edge, as one that needs no key.
+pub fn is_clear(w: u64, h: u64, pixels: Vec<u8>) -> bool {
+    let (clear, all) = (0u64, 0u64)
+    for y in 0..h {
+        for x in 0..w {
+            if x > 0 && y > 0 && x + 1 < w && y + 1 < h { continue }
+            all += 1
+            if pixels[(y * w + x) * 4 + 3] < 250 { clear += 1 }
+        }
+    }
+    clear * 2 > all
+}
+
+/// The colour along the edge of the picture, when nine tenths of it are the same.
+priv fn found(w: u64, h: u64, pixels: Vec<u8>) -> Option<Ground> {
+    let (r, g, b): (Vec<u64>, Vec<u64>, Vec<u64>) = (Vec.filled(256, 0), Vec.filled(256, 0), Vec.filled(256, 0))
+    let rim: Vec<u64> = []
+    for y in 0..h {
+        for x in 0..w {
+            if x > 3 && y > 3 && x + 4 < w && y + 4 < h { continue }
+            let i = (y * w + x) * 4
+            rim.push(i)
+            r[pixels[i].to_u64()] += 1
+            g[pixels[i + 1].to_u64()] += 1
+            b[pixels[i + 2].to_u64()] += 1
+        }
+    }
+    let o = Ground { r: middle(r), g: middle(g), b: middle(b), hi: (false, false, false), tint: 0.0 }
+    o.hi = (o.r >= 128, o.g >= 128, o.b >= 128)
+    if o.hi != (true, true, true) && o.hi != (false, false, false) { o.tint = o.over(o.r.to_f64(), o.g.to_f64(), o.b.to_f64()) }
+    let same: u64 = 0
+    for i in rim { if o.off(pixels[i].to_i64(), pixels[i + 1].to_i64(), pixels[i + 2].to_i64()) < NEAR * NEAR { same += 1 } }
+    if same * 10 < rim.len() * 9 { return .None }
+    .Some(o)
+}
+
+/// The eight neighbours of a pixel, with the pixel itself where the picture ends.
+@inline
+priv fn around(i: u64, w: u64, h: u64) -> [u64; 8] {
+    let (x, y) = (i % w, i / w)
+    let (l, r, t, d) = (x > 0, x + 1 < w, y > 0, y + 1 < h)
+    [
+        if t && l { i - w - 1 } else { i }, if t { i - w } else { i }, if t && r { i - w + 1 } else { i }, if l { i - 1 } else { i },
+        if r { i + 1 } else { i }, if d && l { i + w - 1 } else { i }, if d { i + w } else { i }, if d && r { i + w + 1 } else { i },
+    ]
+}
+
+/// Clears the ground of a picture of `w` by `h` pixels in RGBA.
+pub fn clear(w: u64, h: u64, pixels: Vec<u8>) -> Result<Keyed, Refused> {
+    if w < 16 || h < 16 { return .Err(.Empty) }
+    if is_clear(w, h, pixels) { return .Err(.Clear) }
+    let .Some(o) = found(w, h, pixels) else { return .Err(.Uneven) }
+    let strong = o.tint > 100.0
+    // 0 is the figure, 1 the ground, and 2 and more the rings around it.
+    let ring: Vec<u8> = Vec.filled(w * h, 0)
+    let line: Vec<u64> = []
+    for i in 0..w * h {
+        let (r, g, b) = (pixels[i * 4].to_i64(), pixels[i * 4 + 1].to_i64(), pixels[i * 4 + 2].to_i64())
+        if o.off(r, g, b) >= NEAR * NEAR && o.tinted(r.to_f64(), g.to_f64(), b.to_f64()) <= 0.85 { continue }
+        let rim = i % w == 0 || i % w == w - 1 || i < w || i >= w * (h - 1)
+        if strong || rim { ring[i] = 1; line.push(i) }
+    }
+    let at: u64 = 0
+    if !strong {
+        while at < line.len() {
+            let i = line[at]
+            at += 1
+            for k in around(i, w, h) {
+                if ring[k] == 0 && o.off(pixels[k * 4].to_i64(), pixels[k * 4 + 1].to_i64(), pixels[k * 4 + 2].to_i64()) < NEAR * NEAR { ring[k] = 1; line.push(k) }
+            }
+        }
+    }
+    let gone = line.len()
+    if gone == 0 || gone == w * h { return .Err(.Empty) }
+    at = 0
+    while at < line.len() {
+        let i = line[at]
+        at += 1
+        if ring[i] > RINGS { continue }
+        for k in around(i, w, h) {
+            if ring[k] == 0 && (ring[i] <= ALWAYS || o.tinted(pixels[k * 4].to_f64(), pixels[k * 4 + 1].to_f64(), pixels[k * 4 + 2].to_f64()) > TINT) {
+                ring[k] = ring[i] + 1
+                line.push(k)
+            }
+        }
+    }
+    // Each pixel of the soft edge looks for the nearest one of the figure that has no ground in it.
+    let from: Vec<u32> = Vec.filled(w * h, 4294967295)
+    let next: Vec<u64> = []
+    for q in gone..line.len() {
+        for k in around(line[q], w, h) { if ring[k] == 0 && from[k] == 4294967295 { from[k] = k.to_u32(); next.push(k) } }
+    }
+    at = 0
+    while at < next.len() {
+        let i = next[at]
+        at += 1
+        for k in around(i, w, h) { if ring[k] > 1 && from[k] == 4294967295 { from[k] = from[i]; next.push(k) } }
+    }
+    let out = pixels.clone()
+    for q in 0..gone { for c in 0..4u64 { out[line[q] * 4 + c] = 0 } }
+    let kept: u64 = w * h - gone
+    for q in gone..line.len() {
+        let i = line[q] * 4
+        let (r, g, b) = (pixels[i].to_f64(), pixels[i + 1].to_f64(), pixels[i + 2].to_f64())
+        let (gr, gg, gb) = (o.r.to_f64(), o.g.to_f64(), o.b.to_f64())
+        let lone = from[line[q]] == 4294967295
+        let j = if lone { i } else { from[line[q]].to_u64() * 4 }
+        let (fr, fg, fb) = (pixels[j].to_f64(), pixels[j + 1].to_f64(), pixels[j + 2].to_f64())
+        // How far the colour is on the way from the ground to the figure. A lone hair only has its tint to go by.
+        let (vr, vg, vb) = (fr - gr, fg - gg, fb - gb)
+        let a = if lone { 1.0 - o.tinted(r, g, b) } else { bm.num.div_or((r - gr) * vr + (g - gg) * vg + (b - gb) * vb, vr * vr + vg * vg + vb * vb, 1.0) }
+        a = bm.num.unit(a)
+        // What is left when the ground is taken out again keeps the figure's own grain.
+        if a > 0.5 {
+            let (x, y, z) = (channel((r - (1.0 - a) * gr) / a), channel((g - (1.0 - a) * gg) / a), channel((b - (1.0 - a) * gb) / a))
+            if lone || o.tinted(x, y, z) <= 0.02 { fr = x; fg = y; fb = z }
+        }
+        out[i] = fr.round().to_u8()
+        out[i + 1] = fg.round().to_u8()
+        out[i + 2] = fb.round().to_u8()
+        out[i + 3] = (a * 255.0).round().to_u8()
+    }
+    if strong { rinse(o, w, h, line, gone, mut ring, mut out) }
+    .Ok(Keyed { pixels: out, ground: (o.r.to_u8(), o.g.to_u8(), o.b.to_u8()), strong, share: kept.to_f64() / (w * h).to_f64() })
+}
+
+priv fn channel(v: f64) -> f64 { bm.num.clamp(v, 0.0, 255.0) }
+
+/// Takes the last tint of the ground out of the edge and a few pixels next to it.
+priv fn rinse(o: Ground, w: u64, h: u64, line: Vec<u64>, gone: u64, mut ring: Vec<u8>, mut out: Vec<u8>) {
+    let zone: Vec<u64> = [line[q] for q in gone..line.len()]
+    let at: u64 = 0
+    for _ in 0..RINSED {
+        let end = zone.len()
+        while at < end {
+            let i = zone[at]
+            at += 1
+            for k in around(i, w, h) { if ring[k] == 0 { ring[k] = 255; zone.push(k) } }
+        }
+    }
+    for q in zone {
+        let i = q * 4
+        let extra = o.over(out[i].to_f64(), out[i + 1].to_f64(), out[i + 2].to_f64())
+        if !(extra > 0.0) { continue }
+        for (c, hi) in [(0u64, o.hi.0), (1u64, o.hi.1), (2u64, o.hi.2)] { if hi { out[i + c] = channel(out[i + c].to_f64() - extra).round().to_u8() } }
+    }
+}
