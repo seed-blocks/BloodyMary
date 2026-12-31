@@ -139,11 +139,12 @@ fn figure(seed: u64, pull: str) -> bm.eval.Prepared {
     bm.eval.prepare(move m)
 }
 
-/// Two bodies of liquid that drift along. For `long` ticks a thread of `thick` pixels joins them, or never.
+/// Two bodies of liquid that drift along. For `long` ticks a thread of `thick` pixels joins them, the thickest over
+/// a wider gap, or never.
 fn drops(seed: u64, long: u64, thick: f64) -> bm.eval.Prepared fails { bm.beats.Malformed } {
     let d = Dice.new(seed)
     let (r, y) = (d.next(12.0, 18.0), d.next(70.0, 110.0))
-    let far = d.next(2.9, 3.6) * r
+    let far = d.next(2.9, 3.6) * r * (if thick > 5.0 { 1.6 } else { 1.25 })
     let ball = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M${-r} 0a$r $r 0 1 0 ${2.0 * r} 0a$r $r 0 1 0 ${-2.0 * r} 0Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"}}]}"
     let thread = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 ${-thick / 2.0}h${far}v${thick}h${-far}Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"}}]}"
     let rig = "{\"id\":\"r\",\"bones\":[{\"id\":\"a\"},{\"id\":\"b\",\"x\":$far}],\"slots\":[{\"id\":\"a\",\"bone\":\"a\",\"attachment\":\"x\"},{\"id\":\"b\",\"bone\":\"b\",\"attachment\":\"x\"},{\"id\":\"c\",\"bone\":\"a\",\"attachment\":\"\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"a\",\"name\":\"x\",\"shape\":$ball},{\"slot\":\"b\",\"name\":\"x\",\"shape\":$ball},{\"slot\":\"c\",\"name\":\"x\",\"shape\":$thread}]}]}"
@@ -172,7 +173,8 @@ priv fn Tally.holds(t: Tally) -> bool {
 
 const FIRST: u64 = 100
 /// True measures: twenty scenes for each fault instead of two, and the weak ones too. It prints every rate by
-/// failing. Run it with `--release` after a change of a limit, and take the numbers over into docs/scene.md.
+/// failing. Run it with `--release` after a change of a limit. These faults are
+/// what the checks look for, so the numbers say little about scenes of others.
 const MEASURE: bool = false
 fn count() -> u64 { if MEASURE { 20 } else { 2 } }
 fn weakest() -> u64 { if MEASURE { 0 } else { 1 } }
@@ -214,17 +216,17 @@ test "figures that melt into their background, and threads between drops" {
             alike.clean += 1
             if has(report(figure(seed, ""))?, .Merged) { alike.cried += 1 }
             wet.clean += 1
-            let calm: Vec<bm.critique.Finding> = []
+            let calm = bm.critique.Pile.new(0, 1000)
             let cover = bm.critique.Coverage.new(0, 40, 40)
             bm.look.threads(drops(seed, 0, 0.0)?, 0, 40, mut calm, mut cover)
-            if !calm.is_empty() { wet.cried += 1 }
+            if !calm.items.is_empty() { wet.cried += 1 }
             for k in weakest()..3 {
                 alike.planted[k] += 1
                 if has(report(figure(seed, ["a0", "e8", "fc"][k]))?, .Merged) { alike.caught[k] += 1 }
                 wet.planted[k] += 1
-                let found: Vec<bm.critique.Finding> = []
+                let found = bm.critique.Pile.new(0, 1000)
                 bm.look.threads(drops(seed, 1 + seed % 3, [1.5f64, 4.0, 7.0][k])?, 0, 40, mut found, mut cover)
-                if !found.is_empty() { wet.caught[k] += 1 }
+                if !found.items.is_empty() { wet.caught[k] += 1 }
             }
         }
         std.test.assert_eq("\n${alike.line()}\n${wet.line()}$wrong", alike.holds() && wet.holds(), !MEASURE)
@@ -290,6 +292,159 @@ test "dust in one corner does not hide a flicker in another" {
             s.effects = effects.clone()
             let r = report(built(mut d, s.clone(), font()?)?)?
             assert has(r, .Flicker) == found
+        }
+    }
+}
+
+/// A lamp on a plain wall with `keys` of its own.
+fn lamp(seed: u64, keys: str) -> bm.critique.Report needs { std.tasks.Tasks } fails { bm.beats.Malformed, bmcli.Failure } {
+    let d = Dice.new(seed)
+    let (w, x) = (d.next(90.0, 200.0), d.next(150.0, 480.0))
+    let first = "{\"t\":0,\"x\":$x,\"y\":${d.next(100.0, 260.0)},\"ease\":\"hold\"}"
+    report(compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#202a44\"}},\"duration\":150,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0h${w}v${w * 0.5}h${-w}Z\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffcc66\"}}]}}]}]}],\"actors\":[{\"id\":\"o\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$first$keys]}]}", [])?)?
+}
+
+@timeout(ms: 60000)
+test "a lamp that blinks again and again and a picture that is held are notes, and one lost frame is a finding" {
+    provide { std.tasks.PoolTasks } {
+        for seed in 0..2u64 {
+            let every = 16 + seed * 3
+            let blinks = ""
+            for i in 1..6u64 { blinks.push(",{\"t\":${i * every},\"opacity\":0.2,\"ease\":\"hold\"},{\"t\":${i * every + 2},\"opacity\":1,\"ease\":\"hold\"}") }
+            for keys in [blinks, ""] {
+                let r = lamp(seed, keys)?
+                assert r.findings.len() > 0 && r.findings.all({ f => f.level is .Note })
+            }
+            let lost = lamp(seed, ",{\"t\":${50 + seed * 7},\"visible\":false},{\"t\":${51 + seed * 7},\"visible\":true}")?
+            assert lost.findings.any({ f => f.code is .Flicker && f.level is .Fault })
+        }
+    }
+}
+
+// ---- what a report may leave out, and says so ----
+
+fn looked(p: bm.eval.Prepared, from: u64, to: u64, only: Option<u64> = .None) -> bm.critique.Report needs { std.tasks.Tasks } fails { bmcli.Failure } {
+    bmcli.validate.run(p, from, to, only, false)?.report
+}
+
+/// The ticks that a check judged and those it was due for.
+fn share_of(r: bm.critique.Report, check: str) -> (u64, u64) {
+    for c in r.coverage.checks { if c.check == check { return (c.judged, c.due) } }
+    (0, 0)
+}
+
+/// The text `title` in `count` copies as actors of their own, over `ticks`, shown from `on` to `off`.
+fn titles(title: str, count: u64, ticks: u64, on: u64, off: u64) -> bm.spec.Scene fails { std.json.Bad } {
+    let actors: Vec<str> = ["{\"id\":\"t$i\",\"rig\":\"t\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":160,\"y\":${20 + i % 12 * 13},\"visible\":${on == 0}},{\"t\":${std.num.max(on, 1)},\"visible\":true},{\"t\":$off,\"visible\":false}]}" for i in 0..count]
+    bm.spec.parse("{\"canvas\":{\"width\":320,\"height\":180,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#101820\"}},\"duration\":$ticks,\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"t\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"text\",\"asset\":\"f\",\"text\":\"$title\",\"size\":16,\"align\":\"center\",\"fill\":{\"type\":\"solid\",\"color\":\"#ffffff\"}}}]}]}],\"actors\":[${std.text.join(actors, ",")}]}")?
+}
+
+@timeout(ms: 90000)
+test "the actor that is asked about is judged, however many texts there are" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let s = titles("HELLO", 125, 8, 0, 100)?
+        let hero = bm.preset.humanoid()
+        s.rigs.push(hero.rigs[0].clone())
+        s.actors.push(bm.spec.Actor { keys: [bm.spec.Key { t: 0, x: .Some(160.0), y: .Some(170.0), scale: .Some(0.5) }], play: [], ..hero.actors[0].clone() })
+        s.actors[125].layer = "l"
+        let r = looked(compiled(bm.spec.write(s), [("f", font()?)])?, 0, 8, .Some(125))?
+        let (judged, due) = share_of(r, "merged")
+        assert judged == 8 && due == 8
+        assert !r.coverage.skipped.any({ q => q.why.contains("more than one report") })
+    }
+}
+
+@timeout(ms: 60000)
+test "a part of a scene does not make its texts brief" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        let long = compiled(bm.spec.write(titles("TWENTY LETTERS OF IT", 1, 200, 0, 200)?), [("f", font()?)])?
+        let r = looked(long, 60, 66)?
+        assert !has(r, .TextBrief) && r.coverage.skipped.any({ q => q.check == "text_brief" })
+        let short = compiled(bm.spec.write(titles("TWENTY LETTERS OF IT", 1, 200, 60, 66)?), [("f", font()?)])?
+        assert has(looked(short, 0, 200)?, .TextBrief) && has(looked(short, 40, 100)?, .TextBrief)
+    }
+}
+
+/// Explosions at `ticks` in silence, but for the first one.
+fn blasts(ticks: Vec<u64>, duration: u64) -> bm.eval.Prepared fails { bm.beats.Malformed } {
+    let list: Vec<str> = ["{\"id\":\"e$i\",\"layer\":\"l\",\"start\":${ticks[i]},\"duration\":6,\"target\":{\"x\":32,\"y\":32},\"kind\":{\"type\":\"explosion\",\"style\":\"fireball\"}}" for i in 0..ticks.len()]
+    compiled("{\"canvas\":{\"width\":64,\"height\":64,\"fps\":24},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"effects\":[${std.text.join(list, ",")}],\"audio\":{\"auto\":false,\"music\":{\"mood\":\"calm\"},\"sounds\":[{\"start\":${ticks[0]},\"type\":\"boom\"}]}}", [])?
+}
+
+@timeout(ms: 90000)
+test "earlier findings do not push out those that are asked for, and what is left out is counted" {
+    provide { std.tasks.PoolTasks } {
+        let p = blasts([i * 12 + 10 for i in 0..230u64], 2800)?
+        let late = looked(p, 2640, 2760)?
+        assert late.findings.any({ f => f.code is .Unheard && f.from >= 2640 })
+        let all = bm.critique.Pile.new(0, 2800)
+        let cover = bm.critique.Coverage.new(0, 2800, 2800)
+        bm.listen.judge(p, mut all, mut cover)
+        assert all.items.len() == bm.critique.MAX_FINDINGS && all.dropped >= 29
+    }
+}
+
+@timeout(ms: 60000)
+test "only what was compared counts as judged" {
+    provide { std.tasks.PoolTasks } {
+        // Nobody knows what a clear canvas will lie on.
+        let s = bm.preset.humanoid()
+        s.canvas.background = .None
+        s.duration = 12
+        let (judged, due) = share_of(looked(compiled(bm.spec.write(s), [])?, 0, 12)?, "merged")
+        assert judged == 0 && due == 12
+        // The last explosion has no time left to be heard in.
+        let r = looked(blasts([20, 71], 72)?, 0, 72)?
+        let (heard, seen) = share_of(r, "sync")
+        assert heard == 1 && seen == 2 && r.coverage.skipped.any({ q => q.check == "sync" })
+    }
+}
+
+@timeout(ms: 120000)
+test "a scene with too much motion is still looked at to its end" {
+    provide { std.tasks.PoolTasks } {
+        let bones: Vec<str> = ["{\"id\":\"b$i\"}" for i in 0..1000u64]
+        let actors: Vec<str> = ["{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"visible\":false}]}" for i in 0..90u64]
+        let p = compiled("{\"canvas\":{\"width\":32,\"height\":32,\"fps\":24},\"duration\":100,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"slots\":[],\"skins\":[{\"id\":\"default\",\"parts\":[]}]}],\"actors\":[${std.text.join(actors, ",")}]}", [])?
+        let r = looked(p, 0, 100)?
+        assert r.to == 100
+        assert r.coverage.skipped.any({ q => q.check == "motion" && q.to == 100 && q.from < 100 })
+    }
+}
+
+/// Texts of their own, `(text, size, x, y, colour, from, to)`, over 96 ticks.
+fn sheet(list: Vec<(str, f64, f64, f64, str, u64, u64)>) -> bm.critique.Report needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, bm.beats.Malformed, bmcli.Failure } {
+    let (rigs, actors): (Vec<str>, Vec<str>) = ([], [])
+    for i in 0..list.len() {
+        let (text, size, x, y, color, from, to) = list[i]
+        let shape = if text.is_empty() { "{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 0h${size}v90h${-size}Z\",\"fill\":{\"type\":\"solid\",\"color\":\"$color\"}}]}" } else { "{\"type\":\"text\",\"asset\":\"f\",\"text\":\"$text\",\"size\":$size,\"align\":\"center\",\"fill\":{\"type\":\"solid\",\"color\":\"$color\"}}" }
+        rigs.push("{\"id\":\"r$i\",\"bones\":[{\"id\":\"b\"}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":$shape}]}]}")
+        actors.push("{\"id\":\"a$i\",\"rig\":\"r$i\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":$x,\"y\":$y,\"visible\":${from == 0}}${if from > 0 { ",{\"t\":$from,\"visible\":true}" } else { "" }},{\"t\":$to,\"visible\":false}]}")
+    }
+    report(compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24,\"background\":{\"type\":\"solid\",\"color\":\"#101820\"}},\"duration\":96,\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[${std.text.join(rigs, ",")}],\"actors\":[${std.text.join(actors, ",")}]}", [("f", font()?)])?)?
+}
+
+fn hidden(r: bm.critique.Report) -> bool { r.findings.any({ f => f.code is .TextCovered && !(f.level is .Note) }) }
+
+@timeout(ms: 90000)
+test "texts that are layered on purpose are left alone, and those that hide each other are not" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        // A shadow, a figure before huge letters, and texts that take turns.
+        assert !hidden(sheet([("GOOD MORNING", 34.0, 323.0, 183.0, "#000000", 0, 96), ("GOOD MORNING", 34.0, 320.0, 180.0, "#ffffff", 0, 96)])?)
+        assert !hidden(sheet([("NORTH", 150.0, 320.0, 230.0, "#ffffff", 0, 96), ("", 90.0, 250.0, 150.0, "#dd5533", 0, 96)])?)
+        assert !hidden(sheet([("we leave at dawn", 26.0, 320.0, 320.0, "#ffffff", 0, 48), ("and nobody knows", 26.0, 320.0, 320.0, "#ffffff", 48, 96)])?)
+        // A plate over small letters, and two captions at once.
+        assert hidden(sheet([("we leave at dawn", 26.0, 320.0, 240.0, "#ffffff", 0, 96), ("", 130.0, 250.0, 180.0, "#dd5533", 0, 96)])?)
+        assert hidden(sheet([("we leave at dawn", 26.0, 320.0, 320.0, "#ffffff", 0, 60), ("and nobody knows why", 26.0, 320.0, 320.0, "#ffffff", 30, 96)])?)
+    }
+}
+
+@timeout(ms: 90000)
+test "a caption that another one keeps from the screen is missed" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks } {
+        for (second, lost) in [("0", true), ("70", false)] {
+            let p = compiled("{\"canvas\":{\"width\":640,\"height\":360,\"fps\":24},\"duration\":150,\"captions\":true,\"voice\":{\"voice\":\"v\",\"engine\":\"fast\"},\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"lines\":[{\"id\":\"one\",\"start\":0,\"text\":\"We leave at dawn, all of us.\"},{\"id\":\"two\",\"start\":$second,\"text\":\"And nobody will ever know why.\"}]}", [("f", font()?)])?
+            assert report(p)?.findings.any({ f => f.code is .TextBrief && f.level is .Fault }) == lost
         }
     }
 }

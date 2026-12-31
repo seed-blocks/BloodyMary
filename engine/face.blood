@@ -344,16 +344,19 @@ priv fn turned(l: Look, eye: bm.num.Vec2, back: svg.Transform, yaw: f64) -> (f64
     (side - yaw, bm.num.clamp(0.6 * nod, -0.52, 0.5))
 }
 
-/// Turns chest, neck and head toward what the actor looks at. The eyes left first.
-pub fn follow(
+/// How far a gaze turns the head, tips it, and takes the chest along, in radians.
+@derive(Copy)
+pub struct Turn { yaw: f64 = 0.0, nod: f64 = 0.0, bow: f64 = 0.0 }
+
+/// The turn of a head that is where its gaze wants it, however fast that takes it there. The eyes left first.
+pub fn aim(
     p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, t: f64, now: f64, world: svg.Transform, frames: Vec<bm.pose.Frame>,
-    mut bones: Vec<bm.pose.Bone>,
-) {
-    let .Some(f) = rig.face else { return }
-    let .Some(r) = rig.roles else { return }
+    bones: Vec<bm.pose.Bone>,
+) -> Turn {
+    let .Some(f) = rig.face else { return Turn {} }
     let turns = looks(a, rig, t)
-    if turns.is_empty() { return }
-    let .Some(back) = world.invert() else { return }
+    if turns.is_empty() { return Turn {} }
+    let .Some(back) = world.invert() else { return Turn {} }
     let k = p.model.fps.to_f64() / 24.0
     let eye = centre(rig, f, frames, world)
     let own = bones[f.bone.to_u64()].yaw
@@ -368,6 +371,50 @@ pub fn follow(
         nod = bm.num.lerp(nod, n * l.head, head)
         bow = bm.num.lerp(bow, n * l.head, bm.num.smooth((e - 5.0) / 13.0))
     }
+    Turn { yaw, nod, bow }
+}
+
+/// The most that a neck turns and tips in a tick, and by how much that can change from tick to tick, in
+/// degrees at 24 ticks a second. A look from one side to the other just keeps within it.
+const YAW: (f64, f64) = (18.0, 8.0)
+const NOD: (f64, f64) = (9.0, 4.5)
+
+/// One tick toward `want` from `at`, which went `v` in the last one. It brakes in time to stop there.
+priv fn swivel(at: f64, v: f64, want: f64, most: (f64, f64), k: f64) -> f64 {
+    let (fast, change) = (bm.num.rad(most.0) / k, bm.num.rad(most.1) / (k * k))
+    let left = want - at
+    let top = bm.num.min(fast, bm.num.sqrt0(2.0 * change * bm.num.abs(left)))
+    bm.num.clamp(bm.num.clamp(left, -top, top), v - change, v + change)
+}
+
+/// The turns that a neck makes of the ones that a gaze wants, tick by tick. `held` ticks are frozen, and at
+/// `fresh` ones the actor comes into sight and has looked there all along.
+pub fn swivels(want: Vec<Turn>, held: Vec<bool>, fresh: Vec<bool>, fps: f64) -> Vec<Turn> {
+    let k = fps / 24.0
+    let out: Vec<Turn> = []
+    let v = Turn {}
+    for i in 0..want.len() {
+        if i == 0 || fresh[i] { out.push(want[i]); v = Turn {}; continue }
+        let at = out[i - 1]
+        if held[i] { out.push(at); continue }
+        v = Turn {
+            yaw: swivel(at.yaw, v.yaw, want[i].yaw, YAW, k), nod: swivel(at.nod, v.nod, want[i].nod, NOD, k), bow: swivel(at.bow, v.bow, want[i].bow, NOD, k),
+        }
+        out.push(Turn { yaw: at.yaw + v.yaw, nod: at.nod + v.nod, bow: at.bow + v.bow })
+    }
+    out
+}
+
+/// Turns chest, neck and head by what the neck has made of the gaze at a tick of the scene.
+pub fn follow(turns: Vec<Turn>, rig: bm.model.Rig, now: f64, mut bones: Vec<bm.pose.Bone>) {
+    let .Some(f) = rig.face else { return }
+    let .Some(r) = rig.roles else { return }
+    if turns.is_empty() { return }
+    let last = (turns.len() - 1).to_f64()
+    let at = bm.num.clamp(now, 0.0, last)
+    let (a, b) = (turns[at.floor().to_u64()], turns[at.ceil().to_u64()])
+    let w = at - at.floor()
+    let (yaw, nod, bow) = (bm.num.lerp(a.yaw, b.yaw, w), bm.num.lerp(a.nod, b.nod, w), bm.num.lerp(a.bow, b.bow, w))
     bones[f.bone.to_u64()].yaw += yaw
     let share: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
     if r.neck >= 0 { bones[r.neck.to_u64()].angle += share * nod }

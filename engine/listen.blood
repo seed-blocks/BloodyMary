@@ -33,22 +33,39 @@ priv fn band(x: Vec<f32>, low: f64, high: f64) -> Vec<f32> {
 }
 
 /// What a report gathers. Ticks are those of the scene.
-priv struct Sheet { fps: f64, last: u64, out: Vec<bm.critique.Finding> }
+priv struct Sheet { fps: f64, last: u64, out: bm.critique.Pile }
 
 priv fn Sheet.tick(s: Sheet, sample: u64) -> u64 { std.num.min((sample.to_f64() / SR * s.fps).to_u64(), s.last - 1) }
 
-priv fn Sheet.add(
-    mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
+priv fn Sheet.put(
+    mut s: Sheet, level: bm.critique.Level, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
 ) {
-    if s.out.len() >= 100 { return }
-    s.out.push(bm.critique.Finding {
-        level: if fault { .Fault } else { .Warning }, code, actor: "", part: part.clone(), from: s.tick(a),
-        to: std.num.max(s.tick(b), s.tick(a)) + 1, value: short(value), limit: short(limit), message: message.clone(), hint: hint.clone(),
+    let (from, to) = (s.tick(a), std.num.max(s.tick(b), s.tick(a)) + 1)
+    if !s.out.wants(from, to) { return }
+    // Two judges can hear the same fault, one in the file and one in the mix.
+    for q in s.out.items { if q.code == code && (q.part == part || q.part.is_empty() || part.is_empty()) && !(code is .OffSync | .Unheard | .Masked) && q.from <= s.tick(b) + 1 && s.tick(a) <= q.to { return } }
+    s.out.put(bm.critique.Finding {
+        level, code, actor: "", part: part.clone(), from, to,
+        value: short(value), limit: short(limit), message: message.clone(), hint: hint.clone(),
     })
 }
 
+priv fn Sheet.add(
+    mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
+) { s.put(if fault { .Fault } else { .Warning }, code, part, a, b, value, limit, message, hint) }
+
+/// Something that is worth a word and may well be meant.
+priv fn remark(mut s: Sheet, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, message: str, hint: str) {
+    s.put(.Note, code, part, a, b, value, 0.0, message, hint)
+}
+
+/// The same for the other files of this namespace.
+priv fn hear(
+    mut s: Sheet, fault: bool, code: bm.critique.Code, part: str, a: u64, b: u64, value: f64, limit: f64, message: str, hint: str,
+) { s.add(fault, code, part, a, b, value, limit, message, hint) }
+
 /// Listens to the whole scene, since loudness and music count over all of it.
-pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: bm.critique.Coverage) {
+pub fn judge(p: bm.eval.Prepared, mut out: bm.critique.Pile, mut cover: bm.critique.Coverage) {
     let m = p.model
     let ticks = m.duration.to_u64()
     let .Some(a) = m.audio else {
@@ -63,8 +80,9 @@ pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: 
     }
     let done = raw.clone()
     let loud = bm.loudness.master(mut done, bm.mix.LOUDNESS, a.volume, bm.mix.CEILING, 10.0)
-    cover.count("sound", ticks, ticks)
-    let s = Sheet { fps: m.fps.to_f64(), last: std.num.max(ticks, 1), out: [] }
+    let asked_for = std.num.min(out.to, ticks) - std.num.min(out.from, ticks)
+    cover.count("sound", asked_for, asked_for)
+    let s = Sheet { fps: m.fps.to_f64(), last: std.num.max(ticks, 1), out: bm.critique.Pile.new(out.from, out.to) }
     let heard = mono(done)
     s.loudness(loud, a.volume, heard)
     clipped(mut s, m, a)
@@ -72,19 +90,30 @@ pub fn judge(p: bm.eval.Prepared, mut out: Vec<bm.critique.Finding>, mut cover: 
     if loud > -100.0 && asked { silences(mut s, heard) }
     if !a.tracks.is_empty() {
         let laid = mono(bm.mix.tracks(m))
-        holes(mut s, m, a, laid, heard)
+        flaws(mut s, m, a, heard)
+        // Keys of the volume can cut a hole as well.
+        if a.tracks.any({ t => !t.channels.is_empty() }) { holes(mut s, m, a, laid, heard) }
         breaks(mut s, m, a, laid, heard)
         clicks(mut s, m, a, laid, heard)
     }
-    let spoken = false
-    for t in a.tracks { if t.spoken { spoken = true } }
-    if spoken {
-        let voice = mono(bm.mix.voices(m))
-        masked(mut s, m, a, voice, mono(raw))
-        mouths(mut s, m, a, voice, mut cover)
+    let natures: Vec<Nature> = [nature(f.wav) for f in a.files]
+    let dry = mono(raw)
+    let said: Vec<f32> = []
+    for i in 0..a.tracks.len() {
+        let t = a.tracks[i]
+        if t.volume < 0.01 && t.channels.is_empty() { continue }
+        // What others make room for is a voice too, and so is what sounds like one.
+        let asked = t.spoken || a.tracks.any({ o => o.duck is .Some(d) && d.under == i.to_i32() })
+        if !asked && !natures[t.file.to_u64()].voice { continue }
+        let voice = mono(bm.mix.alone(m, i))
+        masked(mut s, m, a, i, asked, voice, dry)
+        if said.is_empty() { said = voice.clone() } else { for k in 0..said.len() { said[k] = said[k] + voice[k] } }
     }
-    sync(mut s, p, a, cues, heard, mut cover)
-    out.append_move(move s.out)
+    if !said.is_empty() { lips(mut s, p, said, mut cover) }
+    sync(mut s, p, a, natures, cues, heard, mut cover)
+    s.out.trim()
+    out.dropped += s.out.dropped
+    for f in move s.out.items { out.put(f) }
 }
 
 priv fn Sheet.loudness(mut s: Sheet, loud: f64, volume: f64, heard: Vec<f32>) {
@@ -153,8 +182,7 @@ priv fn holes(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>
     let ends: Vec<u64> = [bm.mix.seams(m, i).1 for i in 0..a.tracks.len()]
     let n = laid.len()
     let i: u64 = 480
-    let made: u64 = 0
-    while i + 480 < n && made < 20 {
+    while i + 480 < n {
         if laid[i] > 0.00005 || laid[i] < -0.00005 { i += 1; continue }
         let e = i
         while e < n && laid[e] <= 0.00005 && laid[e] >= -0.00005 { e += 1 }
@@ -168,7 +196,6 @@ priv fn holes(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32>
                 let left = power(heard, i + (e - i) / 4, e - (e - i) / 4)
                 if left < 0.06 * bm.num.min(power(heard, i - 480, i), power(heard, e, e + 480)) {
                     s.add(true, .Dropout, "", i, e, long * 1000.0, 4.0, "the sound drops out for ${short(long * 1000.0)} ms and goes on", "the recording has a hole there: export it again, or hide the place under another sound")
-                    made += 1
                 }
             }
         }
@@ -185,8 +212,8 @@ priv fn breaks(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32
         seams.push(to)
         seams.append_move(rounds)
     }
-    let (made, i) = (0u64, 482u64)
-    while i + 482 < laid.len() && made < 10 {
+    let i: u64 = 482
+    while i + 482 < laid.len() {
         let d = laid[i] - laid[i - 1]
         if d < 0.05f32 && d > -0.05f32 { i += 1; continue }
         let (jump, times) = leap(laid, i)
@@ -196,7 +223,6 @@ priv fn breaks(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, laid: Vec<f32
         if times > 12.0 && same && leap(heard, i).1 > 6.0 && !seams.any({ q => q + 48 >= i && q <= i + 48 }) {
             s.add(jump > 0.1, .Click, "", i, i, jump, 0.05, "the wave of a track breaks off here and goes on elsewhere, which is heard as a click",
                 "if the track has `keys` with the ease `hold` here, use `linear` over 2 ticks; otherwise mend the file with a short crossfade")
-            made += 1
             i += 4800
         }
         i += 1
@@ -257,94 +283,34 @@ priv fn middle(move list: Vec<f64>) -> f64 {
     list[list.len() / 2]
 }
 
-/// Words that music and sounds cover, in the band that speech is understood by.
-priv fn masked(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, voice: Vec<f32>, raw: Vec<f32>) {
+/// Words that music and sounds cover, in the band that speech is understood by. `sure` when the scene itself
+/// says that the track is spoken.
+priv fn masked(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, track: u64, sure: bool, voice: Vec<f32>, raw: Vec<f32>) {
     let words = band(voice, 300.0, 3400.0)
     let rest = band([(raw[i] - voice[i]) for i in 0..raw.len()], 300.0, 3400.0)
     let block: u64 = 2400
-    for i in 0..a.tracks.len() {
-        if !a.tracks[i].spoken { continue }
-        let (from, to, _) = bm.mix.seams(m, i)
-        let levels: Vec<(f64, f64)> = []
-        let top: f64 = -200.0
-        for k in from / block..to / block {
-            let v = db(power(words, k * block, (k + 1) * block))
-            top = bm.num.max(top, v)
-            levels.push((v, db(power(rest, k * block, (k + 1) * block))))
-        }
-        // Between words there is nothing to cover.
-        let over: Vec<f64> = []
-        for (v, r) in levels { if v > top - 25.0 { over.push(v - r) } }
-        if over.is_empty() { continue }
-        let under: u64 = 0
-        for x in over { if x < 0.0 { under += 1 } }
-        let words_long = over.len()
-        let lead = middle(over)
-        // Half a line that nobody understands is as bad as a whole one that is hard to follow.
-        if lead >= 6.0 && under * 3 < words_long { continue }
-        s.add(lead < 1.0, .Masked, a.tracks[i].id, from, to - 1, lead, 6.0, "`${a.tracks[i].id}` is only ${short(lead)} dB over the other sounds in the band of speech, so its words are hard to make out",
-            "lower the `volume` of the music and tracks there, or give them `duck: {\"under\": \"lines\"}`")
+    let (from, to, _) = bm.mix.seams(m, track)
+    let levels: Vec<(f64, f64)> = []
+    let top: f64 = -200.0
+    for k in from / block..to / block {
+        let v = db(power(words, k * block, (k + 1) * block))
+        top = bm.num.max(top, v)
+        levels.push((v, db(power(rest, k * block, (k + 1) * block))))
     }
-}
-
-/// Whether mouths move with the voice: the shift of the voice against the mouth at which the two agree best.
-priv fn mouths(mut s: Sheet, m: bm.model.Model, a: bm.model.Audio, voice: Vec<f32>, mut cover: bm.critique.Coverage) {
-    let fps = s.fps
-    let ticks = m.duration.to_u64()
-    let level: Vec<f64> = [
-        bm.num.clamp((db(power(voice, bm.mix.sample_of(t.to_f64(), fps), bm.mix.sample_of(t.to_f64() + 1.0, fps))) + 50.0) / 35.0, 0.0, 1.0)
-        for t in 0..ticks
-    ]
-    for q in m.actors {
-        let .Some(talk) = q.speech else { continue }
-        let open: Vec<f64> = [bm.channel.sample(talk.open, t.to_f64()) ?? 0.0 for t in 0..ticks]
-        for i in 0..a.tracks.len() {
-            if !a.tracks[i].spoken { continue }
-            let (from, to, _) = bm.mix.seams(m, i)
-            if to <= from { continue }
-            let (x, y) = (s.tick(from), s.tick(to - 1) + 1)
-            let (lo, hi) = (if x > 10 { x - 10 } else { 0 }, std.num.min(y + 10, ticks))
-            let (moves, speaks) = (0u64, 0u64)
-            for t in x..y { if open[t] > 0.15 { moves += 1 } }
-            // Someone else says this line.
-            if moves * 5 < y - x || y - x < 8 { continue }
-            speaks = y - x
-            let (best, shift, now) = (-2.0f64, 0i64, 0.0f64)
-            for lag in -8i64..9 {
-                let c = agree(open, level, lo, hi, lag)
-                if lag == 0 { now = c }
-                if c > best { best = c; shift = lag }
-            }
-            if best < 0.35 {
-                cover.count("lips", 0, speaks)
-                cover.skip(bm.critique.Skip { check: "lips", actor: q.id.clone(), from: x, to: y, why: "the mouth does not follow the loudness of `${a.tracks[i].id}` closely enough to compare them" })
-                continue
-            }
-            cover.count("lips", speaks, speaks)
-            let ms = shift.to_f64() * 1000.0 / fps
-            if best - now < 0.08 || (ms <= LATE && ms >= -LATE) { continue }
-            s.add(bm.num.abs(ms) > FAR, .OffSync, a.tracks[i].id, from, to - 1, ms, LATE,
-                "the voice of `${a.tracks[i].id}` comes ${short(bm.num.abs(ms))} ms ${if ms > 0.0 { "after" } else { "before" }} the mouth of `${q.id}`",
-                "start the two together: use a `lines` entry with this `actor`, or give `say` and the track the same `start`")
-        }
-    }
-}
-
-/// How well the voice, `lag` ticks later, goes with the mouth, from -1 to 1.
-priv fn agree(open: Vec<f64>, level: Vec<f64>, lo: u64, hi: u64, lag: i64) -> f64 {
-    let (n, sx, sy, xx, yy, xy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
-    for t in lo..hi {
-        let u = t.to_i64() + lag
-        let x = open[t]
-        let y = if u < 0 || u >= level.len().to_i64() { 0.0 } else { level[u.to_u64()] }
-        n += 1.0
-        sx += x
-        sy += y
-        xx += x * x
-        yy += y * y
-        xy += x * y
-    }
-    bm.num.div_or(n * xy - sx * sy, bm.num.sqrt0((n * xx - sx * sx) * (n * yy - sy * sy)), 0.0)
+    // Between words there is nothing to cover.
+    let over: Vec<f64> = []
+    for (v, r) in levels { if v > top - 25.0 { over.push(v - r) } }
+    if over.is_empty() { return }
+    let under: u64 = 0
+    for x in over { if x < 0.0 { under += 1 } }
+    let count = over.len()
+    let lead = middle(over)
+    // Half a line that nobody understands is as bad as a whole one that is hard to follow.
+    if lead >= 6.0 && under * 3 < count { return }
+    let id = a.tracks[track].id
+    s.add(lead < (if sure { 1.0 } else { -1.0 }), .Masked, id, from, to - 1, lead, 6.0,
+        "`$id` ${if sure { "is" } else { "sounds like a voice, and is" }} only ${short(lead)} dB over the other sounds in the band of speech, so its words are hard to make out",
+        "lower the `volume` of the music and tracks there, or give them `duck: {\"under\": \"${if a.tracks[track].spoken { "lines" } else { id }}\"}`")
 }
 
 /// Where in the mix a sound sets in near sample `at`: the steepest rise within 60 ms, or nothing when there is none.
@@ -365,28 +331,61 @@ priv fn onset(low: Vec<f64>, high: Vec<f64>, at: u64) -> Option<u64> {
     place
 }
 
-/// Samples from the start of a track to its first loud moment, past any silence that the file begins with.
-priv fn strike(a: bm.model.Audio, track: u64, fps: f64) -> u64 {
-    let t = a.tracks[track]
-    let w = a.files[t.file.to_u64()].wav
-    let skip = bm.num.min(t.offset / fps * w.rate.to_f64(), w.left.len().to_f64()).to_u64()
-    let top: f32 = 0.0
-    for i in skip..w.left.len() { let v = if w.left[i] < 0.0 { -w.left[i] } else { w.left[i] }; if v > top { top = v } }
-    for i in skip..w.left.len() {
-        let v = if w.left[i] < 0.0 { -w.left[i] } else { w.left[i] }
-        if v > 0.3f32 * top { return ((i - skip).to_f64() * SR / w.rate.to_f64()).to_u64() }
+@derive(Copy, std.Eq)
+priv enum Class { Foot, Blow, Thing }
+
+/// Something that is seen to happen, and what it is called.
+@derive(Copy)
+priv struct Cause { tick: f64, class: Class, actor: i32 }
+
+/// A sound that was placed by hand and sets in at once.
+priv struct Strike { at: u64, of: Vec<Class>, name: str }
+
+/// What a written sound can belong to. Those that swell or go on belong to no single moment.
+priv fn classes(k: bm.spec.SoundKind) -> Vec<Class> {
+    match k {
+        .Step => [.Foot, .Thing],
+        .Hit | .Boom | .Sword => [.Blow, .Thing],
+        .Cloth | .SubDrop | .Click | .Pop | .Chime | .Glitch => [.Thing],
+        _ => [],
     }
-    0
 }
 
-@derive(Copy, std.Eq)
-priv enum Class { Foot, Blow }
-
-/// Sounds against what is seen: each blow, explosion and footfall against the written sound that is meant for it.
-priv fn sync(mut s: Sheet, p: bm.eval.Prepared, a: bm.model.Audio, cues: Vec<bm.cues.Cue>, heard: Vec<f32>, mut cover: bm.critique.Coverage) {
+/// Sounds against what is seen: each blow, explosion, footfall, bounce and landing against the sound that is
+/// meant for it.
+priv fn sync(
+    mut s: Sheet, p: bm.eval.Prepared, a: bm.model.Audio, natures: Vec<Nature>, cues: Vec<bm.cues.Cue>, heard: Vec<f32>,
+    mut cover: bm.critique.Coverage,
+) {
+    let m = p.model
     let fps = s.fps
     let total = heard.len()
-    let causes: Vec<(f64, Class)> = []
+    let written: Vec<Strike> = []
+    for i in 0..a.sounds.len() {
+        let q = a.sounds[i]
+        let of = classes(q.order.kind)
+        if !of.is_empty() && q.volume > 0.05 { written.push(Strike { at: bm.mix.sample_of(q.start, fps), of, name: "sounds/$i" }) }
+    }
+    for i in 0..a.tracks.len() {
+        let t = a.tracks[i]
+        let n = natures[t.file.to_u64()]
+        if t.spoken || t.repeat || n.voice || t.volume < 0.05 { continue }
+        let (from, to, _) = bm.mix.seams(m, i)
+        if to <= from { continue }
+        // A file of effects strikes now and then. Music does so all the time, and is bound to nothing.
+        let long = (to - from).to_f64() / SR
+        if long > 3.0 && n.strikes.len().to_f64() > 1.0 + long / 0.7 { continue }
+        for at in n.strikes {
+            let q = at - t.offset / fps
+            if q >= 0.0 && from + (q * SR).to_u64() < to { written.push(Strike { at: from + (q * SR).to_u64(), of: [.Foot, .Blow, .Thing], name: t.id.clone() }) }
+        }
+    }
+    // A scene that has only music or a voice was not given sounds for what happens, and need not have any.
+    if written.is_empty() && !a.auto {
+        cover.skip(bm.critique.Skip { check: "sync", actor: "", from: 0, to: s.last, why: "no sound in it is made for what is seen" })
+        return
+    }
+    let causes: Vec<Cause> = []
     // What the scene would sound by itself says what happens in it, also when `auto` is off.
     for c in bm.cues.find(p) {
         let class: Option<Class> = match c.why {
@@ -395,71 +394,91 @@ priv fn sync(mut s: Sheet, p: bm.eval.Prepared, a: bm.model.Audio, cues: Vec<bm.
             .Effect if c.order.kind is .Boom | .Hit => .Some(.Blow),
             _ => .None,
         }
-        if class is .Some(k) && c.volume > 0.08 { causes.push((c.tick, k)) }
+        if class is .Some(k) && c.volume > 0.08 { causes.push(Cause { tick: c.tick, class: k, actor: -1 }) }
     }
+    for b in bm.critique.bumps(p) { if b.fall || b.back { causes.push(Cause { tick: b.tick.to_f64(), class: .Thing, actor: b.actor.to_i32() }) } }
     if causes.is_empty() { return }
     let low = levels_of(band(heard, 30.0, 250.0))
     let high = levels_of(band(heard, 1500.0, 9000.0))
 
-    // The written sounds that could belong to a cause, with the sample they are asked for at.
-    let written: Vec<(u64, Class, str)> = []
-    for i in 0..a.sounds.len() {
-        let q = a.sounds[i]
-        let class: Option<Class> = match q.order.kind { .Step => .Some(.Foot), .Hit | .Boom | .Sword => .Some(.Blow), _ => .None }
-        if class is .Some(k) && q.volume > 0.05 { written.push((bm.mix.sample_of(q.start, fps), k, "sounds/$i")) }
-    }
-    for i in 0..a.tracks.len() {
-        if a.tracks[i].spoken || a.tracks[i].repeat { continue }
-        let (from, to, _) = bm.mix.seams(p.model, i)
-        if to > from && (to - from).to_f64() < 2.0 * SR { written.push((from + strike(a, i, fps), .Blow, a.tracks[i].id.clone())) }
-    }
+    // Each sound goes to the nearest thing that it could belong to.
     let reach = 0.35 * SR
-    for (at, class, name) in written {
-        if at >= total { continue }
-        // The nearest cause, unless another sound is nearer to that one.
-        let near: Option<f64> = .None
-        for (tick, k) in causes {
-            let d = at.to_f64() - tick / fps * SR
-            if k == class && bm.num.abs(d) < reach && (near is .None || near is .Some(e) && bm.num.abs(d) < bm.num.abs(e)) { near = .Some(d) }
+    let owner: Vec<Option<u64>> = []
+    let answered = Vec.filled(causes.len(), false)
+    for q in written {
+        let near: Option<(u64, f64)> = .None
+        for c in 0..causes.len() {
+            if !q.of.contains(causes[c].class) { continue }
+            let d = bm.num.abs(q.at.to_f64() - causes[c].tick / fps * SR)
+            if d < reach && (near is .None || near is .Some((_, e)) && d < e) { near = .Some((c, d)) }
         }
-        let .Some(d) = near else { continue }
-        let cause = at.to_f64() - d
-        let taken = false
-        for (other, k, n) in written { if n != name && k == class && bm.num.abs(other.to_f64() - cause) < bm.num.abs(d) { taken = true } }
-        if taken { continue }
-        // With `auto` on, a blow has its own sound already, and one that is written next to it may add to it.
-        let real = onset(low, high, at) ?? at
+        if near is .Some((c, _)) { answered[c] = true; owner.push(.Some(c)) } else { owner.push(.None) }
+    }
+    let closest: Vec<f64> = Vec.filled(causes.len(), 1.0e12)
+    for i in 0..written.len() {
+        if owner[i] is .Some(c) { closest[c] = bm.num.min(closest[c], bm.num.abs(written[i].at.to_f64() - causes[c].tick / fps * SR)) }
+    }
+    for i in 0..written.len() {
+        let q = written[i]
+        let .Some(c) = owner[i] else { continue }
+        if q.at >= total { continue }
+        let cause = causes[c].tick / fps * SR
+        let d = q.at.to_f64() - cause
+        // Of several sounds for one thing, the nearest is meant for it.
+        let taken = bm.num.abs(d) > closest[c]
+        // With `auto` a blow or a step has its own sound in time already.
+        if taken || (a.auto && !(causes[c].class is .Thing)) && bm.num.abs(d) > 0.2 * SR { continue }
+        let real = onset(low, high, q.at) ?? q.at
         let ms = (real.to_f64() - cause) / SR * 1000.0
         if ms <= LATE && ms >= -EARLY { continue }
         let limit = if ms > 0.0 { LATE } else { -EARLY }
         let off = (d / SR * fps).round().to_i64()
-        s.add(bm.num.abs(ms) > FAR, .OffSync, name, std.num.min(at, cause.to_u64()), std.num.max(at, cause.to_u64()), ms, limit,
-            "`$name` is heard ${short(bm.num.abs(ms))} ms ${if ms > 0.0 { "after" } else { "before" }} the ${if class is .Foot { "footfall" } else { "blow" }} it belongs to",
-            "start it ${bm.num.abs(off.to_f64()).to_i64()} tick${if off == 1 || off == -1 { "" } else { "s" }} ${if off > 0 { "earlier" } else { "later" }}, or bind it to a named beat of the blow")
+        let what = match causes[c].class { .Foot => "footfall", .Blow => "blow", .Thing => "moment that `${m.actors[causes[c].actor.to_u64()].id}` hits something, which" }
+        s.add(bm.num.abs(ms) > FAR, .OffSync, q.name, std.num.min(q.at, cause.to_u64()), std.num.max(q.at, cause.to_u64()), ms, limit,
+            "`${q.name}` is heard ${short(bm.num.abs(ms))} ms ${if ms > 0.0 { "after" } else { "before" }} the $what it belongs to",
+            "start it ${bm.num.abs(off.to_f64()).to_i64()} tick${if off == 1 || off == -1 { "" } else { "s" }} ${if off > 0 { "earlier" } else { "later" }}, or bind it to a named beat of what happens")
     }
 
-    // Causes that nothing is heard at.
-    let (feet, quiet) = (0u64, 0u64)
-    let (first, last): (Option<f64>, f64) = (.None, 0.0)
-    for (tick, class) in causes {
-        let at = (tick / fps * SR).to_u64()
-        if at + 4800 >= total { continue }
-        let found = onset(low, high, at).is_some()
+    // What nothing is heard at. When others of its kind have a sound, one was forgotten.
+    let kinds: Vec<Class> = [.Foot, .Blow, .Thing]
+    for class in kinds {
+        let (all, have, first, last) = (0u64, 0u64, -1.0f64, 0.0f64)
+        for c in 0..causes.len() {
+            if causes[c].class != class { continue }
+            all += 1
+            if answered[c] || (a.auto && !(class is .Thing)) { have += 1 } else { if first < 0.0 { first = causes[c].tick }; last = causes[c].tick }
+        }
         if class is .Foot {
-            feet += 1
-            if !found { quiet += 1; last = tick; if first.is_none() { first = .Some(tick) } }
+            // Steps that nobody wrote any sound for are quiet on purpose. Some without any are forgotten.
+            if have > 0 && all >= 4 && (all - have) * 4 > all {
+                s.add(false, .Unheard, "", (first / fps * SR).to_u64(), (last / fps * SR).to_u64(), 100.0 * (all - have).to_f64() / all.to_f64(), 25.0,
+                    "${all - have} of $all footfalls have no sound, and the others do", "add the missing `step` sounds, or set `auto`")
+            }
             continue
         }
-        if !found {
-            s.add(false, .Unheard, "", at, at, tick, 0.0, "a blow or explosion is seen here, and nothing is heard to set in",
-                if a.auto { "lower the `volume` of what covers it, or add a louder `hit` or `boom` at this tick" } else { "set `auto`, or add a `hit` or `boom` to `sounds` at this tick" })
+        for c in 0..causes.len() {
+            if causes[c].class != class || answered[c] || (a.auto && class is .Blow) { continue }
+            let at = (causes[c].tick / fps * SR).to_u64()
+            if at + 4800 >= total { continue }
+            let who = if causes[c].actor >= 0 { "`${m.actors[causes[c].actor.to_u64()].id}` hits something here" } else { "a blow or explosion is seen here" }
+            s.add(have > 0, .Unheard, "", at, at, causes[c].tick, 0.0, "$who, and no sound belongs to it${if have > 0 { ", though the others have one" } else { "" }}",
+                "add a sound at this tick, such as `{\"start\": ${causes[c].tick.to_i64()}, \"type\": \"hit\"}`")
         }
     }
-    cover.count("sync", causes.len(), causes.len())
-    if feet >= 4 && quiet * 4 > feet * 3 && first is .Some(t) {
-        s.add(false, .Unheard, "", (t / fps * SR).to_u64(), (last / fps * SR).to_u64(), 100.0 * quiet.to_f64() / feet.to_f64(), 75.0,
-            "$quiet of $feet footfalls are not heard", if a.auto { "raise `auto_volume`, or lower what covers them" } else { "set `auto`, or add `step` sounds, unless they are meant to be silent" })
+    // What was really compared, of all that is seen in the ticks that were asked for.
+    let (judged, due, own, tail) = (0u64, 0u64, 0u64, s.last)
+    for c in 0..causes.len() {
+        let t = causes[c].tick.to_u64()
+        if !s.out.wants(t, t + 1) { continue }
+        if !answered[c] && a.auto && !(causes[c].class is .Thing) { own += 1; continue }
+        due += 1
+        if answered[c] || (causes[c].tick / fps * SR).to_u64() + 4800 < total { judged += 1 } else { tail = std.num.min(tail, t) }
     }
+    cover.count("sync", judged, due)
+    if judged < due {
+        cover.skip(bm.critique.Skip { check: "sync", actor: "", from: tail, to: s.last, why: "${due - judged} blows or landings are so near the end that their sound cannot be told from its tail" })
+    }
+    if own > 0 { cover.skip(bm.critique.Skip { check: "sync", actor: "", from: s.out.from, to: s.out.to, why: "$own blows and steps get their sound from `auto`, which puts it on the tick itself: there is nothing to compare" }) }
 }
 
 /// Levels in dB for each 5 ms.

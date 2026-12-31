@@ -1,0 +1,94 @@
+/// Acting that is right stays silent, and the same figures with one thing broken do not.
+namespace bm.critique_acting_tests
+
+fn found(move keys: Vec<bm.spec.Key>, move actions: Vec<bm.spec.Action>, ticks: i64 = 110) -> Vec<bm.critique.Finding> {
+    let s = bm.preset.humanoid()
+    s.canvas.width = 1400
+    s.canvas.height = 700
+    s.duration = ticks
+    s.actors[0].keys = keys
+    s.actors[0].play = []
+    s.actors[0].actions = actions
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return [] }
+    let out = bm.critique.watch(bm.eval.prepare(move m), 0, 1000).findings
+    out.retain { f => !(f.level is .Note) && !(f.code is .Frozen) }
+    out
+}
+
+fn stand(t: i64, move pose: str) -> bm.spec.Key { bm.spec.Key { t, ease: .InOut, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6), pose: .Some(pose) } }
+
+fn turn(t: i64, move bone: str, angle: f64) -> bm.spec.Key {
+    let bones: Map<str, bm.spec.BonePose> = Map.new()
+    bones.insert(bone, bm.spec.BonePose { angle: .Some(angle) })
+    bm.spec.Key { t, bones }
+}
+
+test "going from pose to pose shifts the feet and bends the back on purpose" {
+    for (a, b) in [("@hero", "@bow"), ("@run", "@hero"), ("@crouch", "@bow"), ("@guard", "@hero"), ("@hero", "@guard"), ("@bow", "@hero")] {
+        for long in [12i64, 20] {
+            let r = found([stand(0, a.clone()), stand(40, a.clone()), stand(40 + long, b.clone())], [])
+            assert !r.any({ f => f.code is .Slouch || f.code is .FootSlide && f.level is .Fault })
+        }
+    }
+    // A figure that never stands upright does slouch, and one that glides away does slide.
+    let low = stand(0, "@hero")
+    low.bones.insert("spine", bm.spec.BonePose { angle: .Some(-45.0) })
+    assert found([low], []).any({ f => f.code is .Slouch })
+    let away = stand(50, "@hero")
+    away.x = .Some(1000.0)
+    assert found([stand(0, "@hero"), away], []).any({ f => f.code is .FootSlide && f.level is .Fault })
+}
+
+test "a hand, a foot or a head that snaps round is a pop, and a quick gesture is not" {
+    let rest = bm.preset.humanoid().rigs[0].clone()
+    for bone in ["hand_l", "hand_r", "head", "forearm_r", "foot_l"] {
+        let angle: f64 = 0.0
+        for b in rest.bones { if b.id == bone { angle = b.angle } }
+        for by in [45.0f64, 80.0] {
+            for back in [false, true] {
+                let keys: Vec<bm.spec.Key> = [bm.spec.Key { t: 0, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6) }, turn(50, bone.clone(), angle), turn(51, bone.clone(), angle + by)]
+                if back { keys.push(turn(52, bone.clone(), angle)) }
+                assert found(keys, []).any({ f => f.code is .Pop })
+            }
+            let slow = turn(50, bone.clone(), angle)
+            slow.ease = .InOut
+            assert !found([bm.spec.Key { t: 0, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6) }, slow, turn(56, bone.clone(), angle + by)], []).any({ f => f.code is .Pop })
+        }
+    }
+    for a in [bm.spec.Action.Punch {}, .Kick {}, .Slash {}, .Wave {}, .Jump {}, .Thrust {}] {
+        assert !found([bm.spec.Key { t: 0, x: .Some(500.0), y: .Some(600.0), scale: .Some(1.6) }], [a.clone()]).any({ f => f.code is .Pop })
+    }
+}
+
+fn lips(t: i64, move shape: str) -> bm.spec.Key {
+    let slots: Map<str, bm.spec.SlotPose> = Map.new()
+    slots.insert("mouth", bm.spec.SlotPose { attachment: .Some(shape) })
+    bm.spec.Key { t, slots }
+}
+
+test "a mouth that slips for a tick is told, and one that talks by keys is not" {
+    let at = bm.spec.Key { t: 0, x: .Some(700.0), y: .Some(600.0), scale: .Some(1.6) }
+    assert found([at.clone(), lips(1, "rest"), lips(50, "a"), lips(51, "rest")], []).any({ f => f.code is .Unread && f.part == "mouth" })
+    let talks: Vec<bm.spec.Key> = [at, lips(1, "rest")]
+    for i in 0..5i64 { talks.push(lips(30 + 6 * i, "a")); talks.push(lips(32 + 6 * i, "m")); talks.push(lips(34 + 6 * i, "o")) }
+    talks.push(lips(62, "rest"))
+    assert !found(talks, []).any({ f => f.code is .Unread })
+}
+
+fn heard(code: bm.critique.Code, at: u64, value: f64, limit: f64) -> bm.critique.Finding {
+    bm.critique.Finding { level: .Warning, code, actor: "", part: "", from: at, to: at + 1, value, limit, message: "", hint: "" }
+}
+
+test "of too many findings the worst stay, whatever they measure" {
+    let l = bm.critique.Pile.new(0, 10000)
+    // The value of a missing sound is its tick, which says nothing about how bad it is.
+    for i in 0..300u64 { l.put(heard(.Unheard, 3000 + i, 3000.0, 0.0)) }
+    l.put(heard(.OffSync, 9000, -800.0, -45.0))
+    l.put(heard(.Masked, 9001, -20.0, 6.0))
+    l.put(heard(.TextBrief, 9002, 0.2, 2.0))
+    l.trim()
+    for at in [9000u64, 9001, 9002] { assert l.items.any({ f => f.from == at }) }
+    assert l.items.len() == bm.critique.MAX_FINDINGS && l.dropped == 103
+}
