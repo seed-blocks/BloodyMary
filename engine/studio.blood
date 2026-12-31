@@ -5,7 +5,7 @@ namespace bm.studio
 
 /// The scene written out, and the way back to where each part of it was said. `shots` says it of the last shots of the
 /// camera, which are those that were made.
-pub struct Expanded { value: std.json.Value, trail: Trail, marks: Vec<Vec<Mark>>, shots: Vec<str>, tosses: Vec<Vec<Toss>>, left: f64 = 0.0, layers: bm.pack.Made = bm.pack.Made {}, notes: bm.check.Notes }
+pub struct Expanded { value: std.json.Value, trail: Trail, marks: Vec<Vec<Mark>>, shots: Vec<str>, tosses: Vec<Vec<Toss>>, passes: Vec<Pass> = [], left: f64 = 0.0, layers: bm.pack.Made = bm.pack.Made {}, notes: bm.check.Notes }
 
 /// Whether the text of a scene may have anything to write out; `short` knows.
 pub fn wanted(text: str) -> bool {
@@ -106,6 +106,7 @@ pub struct Stage {
     acts: Vec<Vec<Mark>> = []
     /// The flights of each of them.
     tosses: Vec<Vec<Toss>> = []
+    passes: Vec<Pass> = []
     notes: bm.check.Notes
 }
 
@@ -191,8 +192,8 @@ pub fn expand(v: std.json.Value) -> Expanded {
         actors[i] = s.converse(actors[i], i, lines)
         actors[i] = somebody(mut s, actors[i], i, k, count, !place.is_null())
     }
-    for i in 0..actors.len() { s.gives(i, mut actors) }
     for i in 0..actors.len() { s.takes(i, mut actors) }
+    for i in 0..actors.len() { s.gives(i, mut actors) }
     let words = list_of(v, "words")
     for i in 0..words.len() { set_words(mut s, words[i], "/words/$i"); s.stamp("/words/$i") }
     out = without(out, "words")
@@ -267,7 +268,34 @@ pub fn expand(v: std.json.Value) -> Expanded {
         out = with(out, "look", base)
     }
     if !s.light.is_empty() && field(v, "light").is_null() { out = with(out, "light", json(s.light)) }
-    Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, left: s.left, layers: made, notes: s.notes }
+    Expanded { value: out, trail: s.trail, marks: s.marks, shots: s.from.shots, tosses: s.tosses, passes: s.passes, left: s.left, layers: made, notes: s.notes }
+}
+
+/// A transfer chooses once, before either the arm or the thing on it is made.
+@derive(Copy)
+priv struct Grip { back: bool }
+
+priv fn Stage.grip(s: Stage, actor: std.json.Value, action: std.json.Value, x: f64) -> Grip {
+    let hand = text_of(action, "hand")
+    if !hand.is_empty() { return Grip { back: hand == "b" } }
+    let .Some(w) = s.find(text_of(actor, "id")) else { return Grip { back: false } }
+    let left = w.left
+    for k in list_of(actor, "keys") { if field(k, "flip_x").as_bool() is .Some(v) { left = v } }
+    Grip { back: w.front && ((x < s.last_place(actor)) != left) }
+}
+
+priv fn Grip.reach(g: Grip, action: std.json.Value) -> std.json.Value {
+    if !field(action, "hand").is_null() { return action.clone() }
+    with(action, "hand", .Str(if g.back { "b" } else { "f" }))
+}
+
+priv fn Grip.attach(g: Grip, actor: str) -> std.json.Value {
+    let side = if g.back { "r" } else { "l" }
+    json("{'actor':${quoted(actor)},'point':'hand_$side','under':'fingers_$side'}")
+}
+
+priv fn Grip.carry(g: Grip, who: str) -> std.json.Value {
+    with(with(g.attach(who), "inherit_rotation", .Bool(false)), "inherit_scale", .Bool(false))
 }
 
 /// Whoever gives something away reaches out with it, and the other one reaches for it at the same moment.
@@ -281,8 +309,11 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         let who = text_of(actors[index], "id")
         let found = actors.find_index { a => text_of(a, "id") == to }
         let .Some(k) = found else { s.notes.err(.UnknownRef, "$at/give", "there is no actor \"$to\""); continue }
-        // What the hand holds is an actor that `holds` made.
-        let thing = s.actors.find_index { x => text_of(json(x), "id").starts_with("${who}_") && text_of(field(json(x), "attach"), "actor") == who }
+        // Either a prop held from the start, or the copy on the hand after a pickup.
+        let pickup = s.passes.find_index { p => p.giver < 0 && p.receiver == index && p.action < i }
+        let thing = if pickup is .Some(k0) { Option.Some(s.passes[k0].held - actors.len()) } else {
+            s.actors.find_index { x => text_of(json(x), "id").starts_with("${who}_") && text_of(field(json(x), "attach"), "actor") == who }
+        }
         let .Some(j) = thing else { s.notes.err(.OutOfRange, "$at/give", "\"$who\" has nothing in the hand to give", "say what with \"holds\""); continue }
         if text_of(acts[i], "id").is_empty() { acts[i] = with(acts[i], "id", .Str("${who}_give_$i")) }
         let name = text_of(acts[i], "id")
@@ -293,19 +324,48 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         // As far as the smaller arm goes, at the height of the smaller chest. The taller one does the rest.
         let near = bm.num.min(0.26 * size, 0.5 * bm.num.abs(b - a))
         let place = "{'x':${num(b + (if a < b { -near } else { near }))},'y':${num(foot - 0.5 * size)}}"
-        acts[i] = with(without(acts[i], "give"), "at", json(place))
+        let mine = json(s.actors[j])
+        let socket = field(mine, "attach")
+        let picked = pickup.is_some()
+        let offer = if picked { Grip { back: text_of(socket, "point") == "hand_r" } } else { s.grip(actors[index], acts[i], b) }
+        if pickup is .Some(k0) && !field(acts[i], "hand").is_null() && (text_of(acts[i], "hand") == "b") != offer.back {
+            let pick = s.passes[k0].action
+            s.notes.err(.OutOfRange, "$at/hand", "this hand did not take the prop at /actors/$index/actions/$pick", "use the same hand for take and give")
+            continue
+        }
+        let get = s.grip(actors[k], json("{}"), a)
+        acts[i] = offer.reach(with(acts[i], "at", json(place)))
         changed = true
         let theirs = list_of(actors[k], "actions")
         // It comes before what the other one does after it, which stands on this name or on a later tick.
         let slot = theirs.find_index { x => !field(x, "start").is_null() && field(x, "start").encode().contains(name) } ?? theirs.len()
-        theirs.insert(slot, json("{'type':'reach','start':'$name.contact-12','at':$place,'take':true,'hand':'f'}")) ?? ()
+        let duration = field(acts[i], "duration")
+        let lead = bm.act.transfer_lead(s.fps, duration.as_i64(), field(acts[i], "busy").as_bool() == .Some(true))
+        // Rehearse a pre-rolled giver at a non-negative start. Once the screen tick is known
+        // the receiver can spend just the remaining time reaching out.
+        let ahead = field(actors[index], "ahead").as_i64() ?? 0
+        let start = if ahead > 0 { "$name.start+$ahead" } else if duration is .Str { .. } { "$name.start" } else { "$name.contact-$lead" }
+        let receive = get.reach(json("{'type':'reach','id':'${name}_receive','start':${quoted(start)},'at':$place,'take':true}"))
+        for field_name in ["duration", "busy"] {
+            if acts[i].get_view(field_name) is .Some(x) { receive = with(receive, field_name, x.to_owned()) }
+        }
+        theirs.insert(slot, receive) ?? ()
         s.acts[k].insert(std.num.min(slot, s.acts[k].len()), Mark { at: at.clone() }) ?? ()
         actors[k] = with(actors[k], "actions", list_from(theirs))
-        let mine = json(s.actors[j])
-        let double = with(with(mine, "id", .Str("${to}_got_$i")), "attach", with(field(mine, "attach"), "actor", .Str(to.clone())))
-        double = with(double, "keys", json("[{'t':0,'visible':false},{'t':'$name.contact+5','visible':true}]"))
+        // A gift stays upright and keeps the giver's scale rather than inheriting the recipient's.
+        if !picked { mine = with(mine, "attach", with(offer.attach(who), "inherit_rotation", .Bool(false))) }
+        let double = with(with(without(mine, "ahead"), "id", .Str("${to}_got_$i")), "attach", get.carry(to))
+        s.passes.push(Pass { source: actors.len() + j, held: actors.len() + s.actors.len(), giver: index.to_i64(), receiver: k, action: i, receive: "${name}_receive" })
+        if !picked && offer.back && !s.marks[index].is_empty() && s.marks[index][0].start {
+            let keys = list_of(actors[index], "keys")
+            keys[0] = with(keys[0], "hands", json("{'b':'grip'}"))
+            actors[index] = with(actors[index], "keys", list_from(keys))
+        }
         let keys = list_of(mine, "keys")
-        keys.push(json("{'t':'$name.contact+5','visible':false}"))
+        if !picked { keys[0] = with(keys[0], "rotation", json("-90")) }
+        let first = with(with(keys[0], "visible", .Bool(false)), "t", json("0"))
+        double = with(double, "keys", list_from([first, json("{'t':'$name.contact','visible':true}")]))
+        keys.push(json("{'t':'$name.contact','visible':false}"))
         s.actors[j] = with(mine, "keys", list_from(keys)).encode().replace("'", "\\u0027")
         s.actors.push(double.encode().replace("'", "\\u0027"))
         s.stamp(at)
@@ -333,15 +393,16 @@ priv fn Stage.takes(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
             let first = list_of(actors[k], "keys")
             if first.is_empty() { (0.0f64, 0.0f64, 0.0f64) } else { (num_of(first[0], "x", 0.0), num_of(first[0], "y", 0.0), 0.0f64) }
         }
-        acts[i] = with(acts[i], "at", json("{'x':${num(x)},'y':${num(y - 0.5 * high)}}"))
+        let grip = s.grip(actors[index], acts[i], x)
+        acts[i] = grip.reach(with(acts[i], "at", json("{'x':${num(x)},'y':${num(y - 0.5 * high)}}")))
         changed = true
-        let far = text_of(acts[i], "hand") == "b"
         let double = without(without(without(actors[k], "actions"), "play"), "contacts")
         double = with(double, "id", .Str("${id}_held"))
-        double = with(double, "attach", json("{'actor':${quoted(who)},'point':'hand_${if far { "r" } else { "l" }}','under':'fingers_${if far { "r" } else { "l" }}','inherit_rotation':false,'inherit_scale':false}"))
+        double = with(without(double, "ahead"), "attach", grip.carry(who))
+        s.passes.push(Pass { source: k, held: actors.len() + s.actors.len(), receiver: index, action: i })
         let k0 = list_of(actors[k], "keys")
-        let first = if k0.is_empty() { json("{'t':0}") } else { with(k0[0], "t", json("0")) }
-        first = with(with(with(first, "x", json("0")), "y", .from_f64(0.5 * high)), "visible", .Bool(false))
+        // No scale on the copy: the handover samples the original's actual scale at contact.
+        let first = with(json("{'t':0,'visible':false}"), "y", .from_f64(0.5 * high))
         double = with(double, "keys", list_from([first, json("{'t':$when,'visible':true}")]))
         s.actors.push(double.encode().replace("'", "\\u0027"))
         s.stamp(at)

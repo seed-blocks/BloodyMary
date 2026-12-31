@@ -421,6 +421,7 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there. `"thrown": 260` on a `fall` carries the figure that many pixels back through the air first.
 - `hang {at, slip}` leaps to an edge, catches it with both hands and hangs there; `at` is the corner of the edge, and `slip` lets one hand slide off and catch again. `climb` then pulls up over it. Their `contact` is the catch, and the first foot on top. Start `hang` at `"run.settle"` of the run before it to leap at full speed.
 - `reach {at, hand, busy, take, give}` brings a hand to a place and keeps it there: a handle, a lamp, somebody's hair. The body leans, steps or bends its knees as far as that needs. `busy` keeps the hand at work there. `take` with `"at": {"actor": "bottle"}` picks up that thing, which then hangs in the hand as the actor `bottle_held`. `"give": "boy"` hands over what the actor `holds`, and the boy reaches for it by himself; both need a `cast`. The hand arrives at `contact`. A place farther off than an arm, a lean and a step is not reached.
+- A `take` or `give` needs at least two ticks. Leave both actors free to reach. The thing changes hands at the giver's `contact` tick, even after a freeze. Give a thing you picked up with the same hand that took it. From the front the nearer hand takes it unless you name `hand`. The thing keeps its world size. When the clocks differ or the prop cannot use `attach.transfer`, it changes hands under the closing fingers without the short settling move.
 - `read` holds the thing in the front hand up with both hands and follows the lines. `stare` stops and looks at us: use it for the moment after a surprise.
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
 - All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. A dash, a jump or a slam needs about two seconds, and one more third of a second from the knee; less than that can jolt, most of all at 12 or 15 frames a second. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
@@ -430,7 +431,7 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `freeze` stops the actor for `duration` ticks, with its keys and clips, and everything after it comes that much later. Write every other `start` as if there were no freeze.
 - Your own keys win over an action. The action takes a property back when it starts after your last key for it. Keys for `x` and `y` at the tick an action starts place the actor for it.
 - A stated `start` is never moved. One that comes before the action ahead of it in the list, when that has no `start` of its own, is refused with the tick it could have. After a `fall` the figure gets up by itself in the time there is. If that is less than about a second, the next action starts from the ground, and a warning says when the figure would have been up.
-- One actor can act for 60,000 ticks and a scene for 240,000. Actions that others cut off count too.
+- The acting budget is 60,000 ticks per actor and 240,000 per scene. Each pose generated for a gesture also counts as a tick. Long busy reaches and trembling use more of the budget than holding still. Actions that others cut off count too.
 - Let a trip end before something else takes the legs: another trip, a fall, a kick, sitting down. About one cut in a hundred still jolts a knee or slides a foot; `bm critique` finds it, and moving the cut by a tick or two helps. A jump goes over from a trip almost anywhere.
 
 Ticks from the start of each action to its moments, at 24 frames a second, without `duration`. A dash changes with its distance and a jump with its height.
@@ -885,6 +886,8 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 2. `bm voice scene.json --dry-run` says what it would make and how many characters that is.
 3. `bm voice scene.json` makes the recordings that are missing. It starts Vois Studio's service when it is not running, and stops it again.
 
+Write `take` as an integer from 1 to 99, not a string. Leave it out for take 1. Give a voice a nonempty name, or leave the line's `voice` out to use the scene's. `bm check` and `bm voice` point to malformed recording fields before reading the recording ledger or asking for any lines.
+
 Every line is a **beat**: `hello` is its first tick and `hello.end` the tick after its last, so keys, sounds, shots and other lines can follow the voice. A line without `start` follows the line before it after `gap` ticks. Vois Studio gives no times for single words, so make one line for each thing that something else waits for.
 
 Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine, language, direction and take, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it makes a line that is there never again. Keep `lock.json` with the scene. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
@@ -1015,6 +1018,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
 - **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
+- **Handover:** `"attach": {"actor": "boy", "point": "hand_l", "transfer": {"from": "gift", "t": 18}}` starts at the other actor's world position and angle at tick 18 and settles into the hand over 0.2 seconds. Its world size stays the same unless you key `scale`. Switch visibility at that tick. Use a simple prop without contacts or springs, no `ahead` or `freeze` on the prop or holders, and no chains or cycles. The copy cannot hold other actors or be a contact target. One transfer per tick, 256 per scene, actors times transfers at most 1,000,000.
 - **`limit`** keeps a bone's angle in a range. **`stretch`** lets a bone change length, as multiples of its own. Without it a bone's length is fixed, even if a key asks for another.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
 - **`locks`** hold a bone's direction whatever its parents do. **`connectors`** stretch a bone between two other tips, in list order.
@@ -1087,14 +1091,19 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 - `_l` is the near side and `_r` the far one. `thigh` is the joint at the hip. `chest`, `head` (where the skull sits on the neck) and `fingers_l`, `fingers_r` (the tips) are found from the others when you leave them out.
 - The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": [{"from": "./ana_scene.json", "rigs": ["ana"]}]}` takes the figure without its layer.
 - `height` is the size in the scene. `"faces": "left"` turns a figure that looks left, because rigs face right. `points` (100 to 20000, 1500 when left out) is about how many points the mesh gets: more bend more finely and draw more slowly.
-- `pictures` are up to 32 pictures of the same size, 268 million pixels with the first one, in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
+- `bm key` and `bm rig` accept up to 16,777,216 pixels per picture (4096 by 4096, for example). The main picture, `pictures`, `layers` and `whole` together can have at most 32 pictures and 268,435,456 pixels.
+- `pictures` are alternatives of the same size in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
 - For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
 
 - `layers` are pictures of the same size that each hold one group whole, with what the rest of the figure hides of it: `"layers": {"arm_l": "arm_l.png"}`. The picture of the command then shows the figure without them. An arm can so cross the chest, and a leg pass the other.
+- Give each group a distinct slot other than `body` and at least one bone. Name each bone in at most one group, counting a person's built-in arm and leg groups. Leave at least one bone outside the layers for the main picture.
 - `whole` is the picture that the layers were made from. Every layer is put back on it in size and place, by the part that both show, and is written beside the scene.
-- `more` are bones that hang on a person's, such as a ponytail, written like `bones`; `groups` give them slots, and `springs` are as in a rig. `order` names all slots from back to front, with `body` for the picture of the command.
+- `whole` allows up to 2.5 billion comparisons across all pictures, counting the search grids around the bones and every possible refinement pass. If the estimate is over that, use smaller pictures or fewer alternatives, or omit `whole` for parts already in place.
+- `more` are bones that hang on a person's, such as a ponytail, written like `bones`; `groups` give them slots. Write `locks` and `springs` as in a rig, using the figure's bone names. For example, `"locks": [{"bone":"tail_1","space":"actor","angle":-173.157}]` holds a ponytail's root steady when the head bows. `order` names all slots from back to front, with `body` for the picture of the command.
+- A picture can have 64 bones. Write up to 47 in `more` for a person (17 built in), or put them all in `bones` for another creature. Do not mix `bones` and `more`.
 - An elbow, knee, wrist or ankle that lies more than a fifth of the limb's width off its middle is moved there, with a warning.
 - A picture on one flat colour loses it, without a rim. `bm key prop.png -o prop_clear.png` does that alone. `examples/mary/` was made with all of this.
+- `bm key` and `bm rig` replace `-o`, never an input. `bm rig` replaces a generated picture only if the previous scene at `-o` lists its bare filename as an asset or you pass `--force`. Rig output filenames must fit in 255 bytes and differ even after Unicode normalization, ignoring case and changing `/` to `_`.
 
 What the picture needs: arms and legs held away from the body, with some clear pixels between; and all of the trunk to be seen, because a picture has nothing behind the arm that lies on it. A joint outside of the figure is an error that names the nearest pixel, and limbs that touch are taken apart there, with a warning that names the place. Draw the picture up to four times as large as it is shown; a larger one only costs time. `examples/painted.json` was made this way: `bm render examples/painted/picture.json` drew the picture, and `examples/painted/joints.json` has its joints.
 
@@ -1154,6 +1163,8 @@ The first repair to try, for what comes up most:
 | `loudness`, `silence` | no sound bed | `music`, or `auto` |
 
 A `pop` or `unread` of something that is wholly transparent or behind other things at that tick (a bubble that goes back to the bottom) is harmless: hide it there with `"visible": false` and it is silent. `foot_slide` of somebody who hangs in the air is too.
+
+A rig made entirely of solids without `roles` or `beast` is a prop. `bm critique` checks its motion, not its edges for sliding feet or its controls for overreaching limbs.
 
 `low coverage` means that most of a motion was too short to judge, in fights usually: look at the strips there. A shadow or outline copy that you put behind a text is reported as `text_covered`: it lies behind its own letters.
 
@@ -1269,7 +1280,13 @@ Contents: [Install](#install) · [Which output](#which-output) · [The commands 
 
 `bm --version` proves that it is there. If not, https://bloodymary.dev/llms.txt says how to get it. `bm` is one file without dependencies. MP4, WebM and sounds that are not WAV, such as an MP3 track, also need `ffmpeg` on the `PATH`; stills, GIF, APNG and SVG of a scene do not. Spoken lines need [Vois Studio](https://vois.so); see `sound.md`. If `bm` cannot be installed, say so and use another tool; do not write a scene that nobody can render.
 
+Noncommercial use is free (PolyForm Noncommercial 1.0.0). Commercial use needs a licence from Seed Blocks Pty Ltd: hello@seedblocks.com.
+
 `bm features WORD` finds a feature or the fields of a part; `bm skill` prints this skill, and `bm skill --install DIR` writes all of it into the folder where your agent keeps its skills. Both work without a network. `npx skills add bloodymary.dev` does the same from the site.
+
+The skills folder can be a symbolic link. `bm skill --install` refuses links at `bloodymary` or along any path it writes inside it, even with `--force`.
+
+An update replaces only files that still match the hashes in `.bm-skill.json`. Keep this record. Use `--force` only if you want to replace changed or untracked files and the record itself.
 
 ## Which output
 

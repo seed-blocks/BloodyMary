@@ -45,7 +45,6 @@ priv fn audio_file(mut n: Notes, bytes: [u8], path: str, at: str) -> bm.wav.Wav 
 
 // ---- lines ----
 
-/// When every line is spoken, with notes on those that cannot be used as beats or have no recording.
 /// How a line is to be said, which not every engine hears.
 priv fn direction(mut n: Notes, text: str, engine: str, at: str) {
     let count: u64 = 0
@@ -57,8 +56,9 @@ priv fn direction(mut n: Notes, text: str, engine: str, at: str) {
     else if engine.is_empty() { n.warn(.Dropped, at.clone(), "only the engines omni and craft follow a direction, and the scene names no engine", hint) }
 }
 
-priv fn check_lines(mut n: Notes, s: bm.spec.Scene, takes: bm.voice.Takes) -> Vec<bm.voice.Span> {
-    if s.voice is .Some(v) {
+/// The same recording checks guard both the compiler and the paid command.
+pub fn recording_voice(mut n: Notes, voice: Option<bm.spec.Voice>) -> str {
+    if voice is .Some(v) {
         if v.voice.trim().is_empty() { n.err(.UnknownRef, "/voice/voice", "the voice has no name", "`bm voice --list` prints them") }
         if v.engine is .Some(e) {
             let known = Names.new()
@@ -66,8 +66,22 @@ priv fn check_lines(mut n: Notes, s: bm.spec.Scene, takes: bm.voice.Takes) -> Ve
             let _ = n.find(known, e, "engine", "/voice", "engine")
         }
     }
-    let engine = if s.voice is .Some(v) { v.engine ?? "" } else { "" }
-    if s.voice is .Some(v) && v.direction is .Some(d) { direction(mut n, d, engine, "/voice/direction") }
+    let engine = if voice is .Some(v) { v.engine.clone() ?? "" } else { "" }
+    if voice is .Some(v) && v.direction is .Some(d) { direction(mut n, d, engine, "/voice/direction") }
+    engine
+}
+
+pub fn recording_line(mut n: Notes, l: bm.spec.Line, engine: str, at: str) {
+    if l.text.trim().is_empty() { n.err(.OutOfRange, "$at/text", "the line says nothing") }
+    if l.text.len() > 5000 { n.err(.OutOfRange, "$at/text", "a line has 5000 characters at most", "split it") }
+    if l.voice is .Some(v) && v.trim().is_empty() { n.err(.UnknownRef, "$at/voice", "the voice has no name", "`bm voice --list` prints them") }
+    if l.direction is .Some(d) { direction(mut n, d, engine, "$at/direction") }
+    if l.take < 1 || l.take > 99 { n.err(.OutOfRange, "$at/take", "take ${l.take} is not from 1 to 99") }
+}
+
+/// When every line is spoken, with notes on those that cannot be used as beats or have no recording.
+priv fn check_lines(mut n: Notes, s: bm.spec.Scene, takes: bm.voice.Takes) -> Vec<bm.voice.Span> {
+    let engine = recording_voice(mut n, s.voice)
     if s.lines.is_empty() { return [] }
     let font = s.assets.find_index { a => a.kind is .Font }
     if (s.captions ?? false) && font is .None {
@@ -91,10 +105,7 @@ priv fn check_lines(mut n: Notes, s: bm.spec.Scene, takes: bm.voice.Takes) -> Ve
             n.err(.DuplicateId, "$at/id", "\"${l.id}\" cannot name a line, because it is also a beat", "use letters, digits and _, with no digit first")
         }
         if s.beats.contains(l.id) { n.err(.DuplicateId, "$at/id", "\"${l.id}\" is already a beat") }
-        if l.text.trim().is_empty() { n.err(.OutOfRange, "$at/text", "the line says nothing") }
-        if l.text.len() > 5000 { n.err(.OutOfRange, "$at/text", "a line has 5000 characters at most", "split it") }
-        if l.direction is .Some(d) { direction(mut n, d, engine, "$at/direction") }
-        if l.take < 1 || l.take > 99 { n.err(.OutOfRange, "$at/take", "take ${l.take} is not from 1 to 99") }
+        recording_line(mut n, l, engine, at)
         if spans[i].start < 0 || spans[i].start > 1000000 { n.err(.OutOfRange, "$at/start", "the line would start at tick ${spans[i].start}") }
         if takes.files.contains(wants[i].key) { continue }
         silent += 1
