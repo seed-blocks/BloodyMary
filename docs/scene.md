@@ -10,7 +10,7 @@ bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
 bm render scene.json -o out.mp4
 ```
 
-Work in that order: **check, pose, sheet, render**. `bm schema` prints the full JSON Schema.
+Work in that order: **check, pose, sheet, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 

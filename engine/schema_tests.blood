@@ -1,0 +1,91 @@
+namespace bm.schema
+
+/// `v` with every `$ref` replaced by what `defs` holds for it, or `.None` when one is missing.
+fn whole(v: std.json.Value, defs: std.json.Value) -> Option<std.json.Value> {
+    match v {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(whole(items[i], defs)?) }
+            .Some(.List { items: move out })
+        }
+        .Object { keys, values } => {
+            let names = std.buf.new<str>()
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if keys[i] == "$$ref" {
+                    let path = values[i].as_str()?
+                    let .Some(d) = defs.get_view(path[8..]) else { return .None }
+                    let .Some(.Object { keys: k, values: x }) = whole(d, defs) else { return .None }
+                    for j in 0..k.len() { names.push(k[j].clone()); out.push(x[j].clone()) }
+                    continue
+                }
+                names.push(keys[i].clone())
+                out.push(whole(values[i], defs)?)
+            }
+            .Some(.Object { keys: move names, values: move out })
+        }
+        _ => .Some(v.clone()),
+    }
+}
+
+/// Undoes the way a reference says "or null", which the whole schema says in one word, and leaves out
+/// the descriptions, of which the parts have more.
+fn nullable(v: std.json.Value) -> std.json.Value {
+    match v {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { out.push(nullable(items[i])) }
+            .List { items: move out }
+        }
+        .Object { keys, values } => {
+            let names = std.buf.new<str>()
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                if keys[i] == "description" && values[i].is_str() { continue }
+                if keys[i] == "anyOf" && values[i] is .List { items } && items[0].get_view("properties").is_some() {
+                    let .Object { keys: k, values: x } = nullable(items[0]) else { continue }
+                    for j in 0..k.len() {
+                        names.push(k[j].clone())
+                        if k[j] != "type" { out.push(x[j].clone()); continue }
+                        let both = std.buf.new<std.json.Value>()
+                        both.push(x[j].clone())
+                        both.push(.Str("null"))
+                        out.push(.List { items: move both })
+                    }
+                    continue
+                }
+                names.push(keys[i].clone())
+                out.push(nullable(values[i]))
+            }
+            .Object { keys: move names, values: move out }
+        }
+        _ => v.clone(),
+    }
+}
+
+test "the parts of a scene say together what the whole schema says" {
+    let .Some(scene) = part("Scene") else { assert false; return }
+    let .Some(defs) = scene.get_view("$$defs") else { assert false; return }
+    let .Some(got) = scene.get_view("properties") else { assert false; return }
+    let .Some(full) = whole(got, defs) else { assert false; return }
+    let want = bm.spec.schema()
+    assert nullable(full) == nullable(want.get("properties")?)
+}
+
+test "every listed part is there and names nothing that it does not bring" {
+    let list = names()
+    assert list.contains("Attachment.mesh") && list.contains("EffectKind.explosion")
+    for n in list {
+        let .Some(p) = part(n) else { assert n == "is missing"; return }
+        let none: std.json.Value = .Null
+        assert whole(p, p.get_view("$$defs") ?? none).is_some()
+    }
+    assert part("Bones").is_none() && part("Attachment.nothing").is_none() && part("Bone.mesh").is_none()
+}
+
+test "a part is a small share of the whole" {
+    let all = std.json.encode(bm.spec.schema()).len()
+    let .Some(bone) = part("Bone") else { assert false; return }
+    let .Some(key) = part("Key") else { assert false; return }
+    assert std.json.encode(bone).len() * 20 < all && std.json.encode(key).len() * 10 < all
+}
