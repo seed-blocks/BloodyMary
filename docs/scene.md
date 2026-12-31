@@ -91,6 +91,7 @@ One key states only what changes. Each property has its own track, so a key that
 
 - `ease` shapes the time from this key to the next key **of the same property**: `linear`, `hold`, `in`, `out`, `inout`, `auto`, `pivot`, or `bezier` with `curve`. `back`, `elastic`, `spring`, `bounce` and `expo` land with their character: the first three pass the value and come back to it. Add `_in` to set off that way, or `_inout` for both ends.
 - Angles take the short way round. `"turn": "exact"` turns by the numbers as written, so 0 to 720 is two full turns.
+- A **number** in `turn` is the direction the figure faces, not a spin in the plane of the picture. On a person made by `cast`, or a rig with `"turnaround": {}`, key `0` to face the viewer, `90` for right, `180` for away, `-90` for left. It eases by the numbers as written: `{"t":0,"turn":0}` to `{"t":72,"turn":360}` makes one complete turn. Put `{"depth":{"nose":31,"hair_back":-26}}` inside `turnaround` to set the depth of joints in pixels from the parent's tip, positive towards the viewer.
 - `path` moves the actor along a path from `paths`, `at` from 0 to 1 by distance. While it is on, it replaces `x` and `y`; `"id": ""` ends it.
 - `skins`, `expression`, `attachment`, `visible` and flips change at their key and hold.
 - An IK target runs as soon as it has both `x` and `y`. In a clip it pulls by the clip's weight, so fades ease feet on and off. `"mix": 0` turns it off. `"space": "actor"` counts from the actor instead of the canvas.

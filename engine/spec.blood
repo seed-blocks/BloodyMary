@@ -191,6 +191,13 @@ pub struct Perspective { strength: f64 = 1.0, distance: f64 = 800.0 }
 
 @derive(std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
+pub struct Turnaround {
+    @std.Json(omit_empty)
+    depth: Map<str, f64> = Map.new()
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
 pub struct Rig {
     id: str
     @std.Json(omit_empty)
@@ -218,6 +225,8 @@ pub struct Rig {
     sort: Sort = .Slots
     @std.Json(omit_empty)
     perspective: Option<Perspective> = .None
+    @std.Json(omit_empty)
+    turnaround: Option<Turnaround> = .None
     @std.Json(omit_empty)
     speech: Option<Speech> = .None
     @std.Json(omit_empty)
@@ -878,6 +887,42 @@ pub enum Ease {
 @std.Json(rename_all: "lowercase")
 pub enum Turn { Shortest, Exact }
 
+/// The two words still choose an interpolation rule for rotation. A number is
+/// a different channel: the direction a drawn figure is facing, in degrees.
+@derive(Copy, std.Eq)
+pub enum KeyTurn { Shortest, Exact, Degrees(f64) }
+
+impl std.Json for KeyTurn {
+    fn to_json(x: KeyTurn, mut out: [u8], mut at: u64) {
+        match x {
+            .Degrees(a) => std.Json.to_json<f64>(a, mut out, mut at),
+            .Exact => std.Json.to_json<Turn>(.Exact, mut out, mut at),
+            .Shortest => std.Json.to_json<Turn>(.Shortest, mut out, mut at),
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> KeyTurn fails { std.json.Bad } {
+        let start = at
+        let a = std.Json.from_json<f64>(bytes, mut at) catch {
+            std.json.Bad { .. } => {
+                at = start
+                let rule = std.Json.from_json<Turn>(bytes, mut at)?
+                return if rule is .Exact { .Exact } else { .Shortest }
+            }
+        }
+        .Degrees(a)
+    }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> KeyTurn fails { std.json.Bad } {
+        std.Json.from_json<KeyTurn>(bytes, mut at)?
+    }
+    fn absent() -> KeyTurn fails { std.json.Bad } { .Shortest }
+}
+
+impl std.JsonSchema for KeyTurn {
+    fn json_schema() -> std.json.Value {
+        bm.studio.json("{'anyOf':[{'type':'number'},{'type':'string','enum':['shortest','exact']}]}")
+    }
+}
+
 @derive(Copy, std.Json, std.JsonSchema)
 @std.Json(deny_unknown_fields)
 pub struct BonePose {
@@ -1035,7 +1080,7 @@ pub struct Key {
     ease: Ease = .Linear
     @std.Json(omit_empty)
     curve: Vec<f64> = []
-    turn: Turn = .Shortest
+    turn: KeyTurn = .Shortest
     @std.Json(omit_empty)
     x: Option<f64> = .None
     @std.Json(omit_empty)

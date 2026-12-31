@@ -1,0 +1,34 @@
+/// Joint offsets are projected, not the bones themselves. This leaves the
+/// articulated lengths and the drawing planes available to FK and IK.
+namespace bm.turn
+
+pub fn joints(r: bm.model.Rig, rest: Vec<bm.pose.Frame>, angle: f64, mut bones: Vec<bm.pose.Bone>) {
+    let s = std.f64.sin(angle)
+    let c = std.f64.cos(angle)
+    for i in 0..bones.len() {
+        let b = r.bones[i]
+        // Face features already travel with the yaw of their face bone.
+        if r.face is .Some(f) && b.parent == f.bone.to_i32() { continue }
+        if b.x == 0.0 && b.y == 0.0 && bones[i].z == 0.0 { continue }
+        let m = if b.parent < 0 { bm.pose.Mat3.identity() } else { rest[b.parent.to_u64()].end }
+        // Rotate about the vertical in the rest pose, then carry that delta
+        // back into the parent frame. Do not rotate the action a second time.
+        let o = m.apply(b.x, b.y, bones[i].z)
+        let dx = o.x * (c - 1.0) + o.z * s
+        let dz = o.z * (c - 1.0) - o.x * s
+        bones[i].x += m.x.x * dx + m.x.z * dz
+        bones[i].y += m.y.x * dx + m.y.z * dz
+        bones[i].z += m.z.x * dx + m.z.z * dz
+    }
+    if r.face is .Some(f) { bones[f.bone.to_u64()].yaw += bm.num.wrap_pi(angle) }
+    if r.roles is .Some(body) && body.front {
+        for hand in [body.hand_f, body.hand_b] {
+            let chain = r.iks[hand.to_u64()].chain
+            for i in chain {
+                let j = i.to_u64()
+                let neutral = if i == chain[0] { bm.num.PI } else { 0.0 }
+                bones[j].angle = neutral + c * bm.num.shortest(neutral, bones[j].angle)
+            }
+        }
+    }
+}

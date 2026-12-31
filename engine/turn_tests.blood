@@ -1,0 +1,25 @@
+namespace bm.turn_tests
+
+fn stage(keys: str, depth: str = "'hand':3") -> bm.spec.Scene fails { std.json.Bad } {
+    let text = "{'canvas':{'width':200,'height':200},'duration':73,'layers':[{'id':'l'}],'actors':[{'id':'a','rig':'r','layer':'l','keys':[$keys]}],'rigs':[{'id':'r','skins':[{'id':'default','parts':[]}],'bones':[{'id':'hip','length':0,'angle':-90},{'id':'hand','parent':'hip','y':4,'length':10}],'turnaround':{'depth':{$depth}}}]}"
+    bm.spec.parse(text.replace("'", "\""))?
+}
+
+test "turnaround rotates joint offsets in actor space and never shortens a limb" {
+    let s = stage("{'t':0,'turn':0},{'t':72,'turn':360}")?
+    let c = bm.check.compile(bm.spec.parse(std.json.encode(s))?, bm.check.Assets.none())
+    let .Some(m) = c.model else { assert false; return }
+    let p = bm.eval.prepare(m.clone())
+    let f = bm.eval.Frame.new()
+    for (t, x, z) in [(54.0f64, -3.0f64, 4.0f64), (0.0, 4.0, 3.0), (36.0, -4.0, -3.0), (18.0, 3.0, -4.0), (72.0, 4.0, 3.0)] {
+        bm.eval.frame(p, t, mut f)
+        let hand = f.actors[0].bones[1]
+        assert bm.num.abs(hand.start.x - x) < 0.000001 && bm.num.abs(hand.start.z - z) < 0.000001
+        assert bm.num.abs(hand.tip.y - hand.start.y + 10.0) < 0.000001
+    }
+}
+
+test "turnaround depth references go through the compiler" {
+    let c = bm.check.compile(stage("{'t':0,'turn':'exact'}", "'hnd':4")?, bm.check.Assets.none())
+    assert c.model.is_none() && c.notes.any({ q => q.code is .UnknownRef && q.path == "/rigs/0/turnaround/depth/hnd" })
+}
