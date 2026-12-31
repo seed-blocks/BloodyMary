@@ -19,7 +19,14 @@ OUT = ROOT / "site/public/media/can"
 BM = os.environ.get("BM", str(ROOT / "out/bm"))
 
 
+JOBS = os.environ.get("JOBS")  # how many processors to take; without it, all
+
+
 def run(*args):
+    if JOBS and args[:2] == (BM, "render"):
+        args += ("--jobs", JOBS)
+    if JOBS and args[0] == "ffmpeg":
+        args = (*args[:-1], "-threads", JOBS, args[-1])
     subprocess.run([str(a) for a in args], check=True, stdout=subprocess.DEVNULL)
 
 
@@ -28,6 +35,24 @@ def put(data, pointer, value):
     for step in way:
         data = data[step]
     data[last] = value
+
+
+def wall(name, clip, tmp):
+    """Many of the clips at once, on one sheet: [clip, from which second, x, y, width, height], and "torn" for a patch with a torn edge."""
+    (w, h), long, tiles = clip["size"], clip["seconds"], clip["tiles"]
+    run("dwebp", "-quiet", OUT / "torn.webp", "-o", tmp / "torn.png")
+    inputs = [x for t in tiles for x in ("-stream_loop", -1, "-i", OUT / f"{t[0]}.mp4")] + ["-loop", 1, "-i", tmp / "torn.png"]
+    torn = [i for i, t in enumerate(tiles) if "torn" in t[6:]]
+    steps, last = [f"color=0xfce9d4:s={w}x{h}:r=24:d={long}[p0]", f"[{len(tiles)}:v]alphaextract,split={len(torn)}{''.join(f'[a{i}]' for i in torn)}"], "p0"
+    for i, (_, start, x, y, tw, th, *_) in enumerate(tiles):
+        steps.append(f"[{i}:v]fps=24,trim={start}:{start + long},setpts=PTS-STARTPTS,scale={tw}:{th}:flags=lanczos{',format=rgba' if i in torn else ''}[t{i}]")
+        if i in torn:
+            steps.append(f"[a{i}]scale={tw}:{th}[m{i}];[t{i}][m{i}]alphamerge[t{i}m]")
+        steps.append(f"[{last}][t{i}{'m' if i in torn else ''}]overlay={x}:{y}:shortest=0[p{i + 1}]")
+        last = f"p{i + 1}"
+    run("ffmpeg", "-v", "error", "-y", *inputs, "-filter_complex", ";".join(steps), "-map", f"[{last}]", "-t", long, "-an", "-c:v", "libx264", "-preset", "veryslow", "-crf", clip.get("crf", 30), "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUT / f"{name}.mp4")
+    run("ffmpeg", "-v", "error", "-y", "-ss", 1, "-i", OUT / f"{name}.mp4", "-frames:v", 1, tmp / f"{name}.png")
+    run("cwebp", "-quiet", "-q", 55, "-m", 6, tmp / f"{name}.png", "-o", OUT / f"{name}.webp")
 
 
 def film(name, clip, tmp):
@@ -73,6 +98,11 @@ if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         for name, clip in clips.items():
+            if "tiles" in clip:
+                if not sys.argv[1:] or name in sys.argv[1:]:
+                    print(name, flush=True)
+                    wall(name, clip, Path(folder))
+                continue
             made = OUT / f"{name}.webp"
             if name in sys.argv[1:] or not sys.argv[1:] and (not made.exists() or made.stat().st_mtime < (ROOT / clip["scene"]).stat().st_mtime):
                 print(name, flush=True)

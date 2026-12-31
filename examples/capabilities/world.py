@@ -28,10 +28,10 @@ def places():
 def hours():
     """They sit. Only the hour changes."""
     s = Scene(144, layers=None, background=None, place={"name": "meadow", "time": "dawn", "seed": 3}, look="paper")
-    s.actor("chair", None, [k(0, 452)], prop="chair", size=190)
-    s.actor("he", None, [k(0, 500, gaze={"x": 1300, "y": 200})], cast=OLD_HE, size=360, view="side", ahead=60, actions=[{"type": "sit", "start": 0}])
-    s.actor("dog", None, [k(0, 735)], cast={"as": "beagle", "seed": 2}, size=190, ahead=60, actions=[{"type": "sit", "start": 0}])
-    s.data["camera"] = {"keys": [k(0, 610, 510, zoom=1.5, ease="inout"), k(143, 640, 500, zoom=1.62)]}
+    s.actor("chair", None, [k(0, 452)], prop="chair", size=112)
+    s.actor("he", None, [k(0, 482, gaze={"x": 1300, "y": 200})], cast=OLD_HE, size=212, view="side", ahead=60, actions=[{"type": "sit", "start": 0}])
+    s.actor("dog", None, [k(0, 625)], cast={"as": "beagle", "seed": 2}, size=112, ahead=60, actions=[{"type": "sit", "start": 0}])
+    s.data["camera"] = {"keys": [k(0, 600, 400, zoom=1.12, ease="inout"), k(143, 590, 420, zoom=1.24)]}
     s.save("hours")
 
 
@@ -59,18 +59,19 @@ def plane():
     s.save("plane")
 
 
-def talk():
-    """Somebody has to explain the vase."""
-    s = Scene(212)
-    s.picture("ridge", "site", "ridge_0", "back", [k(0, 600, 740, 1.2)])
-    s.picture("tree", "site", "tree_1", "back", [k(0, 1080, 690, 1.9)])
-    s.actor("nan", keys=[k(0, 390, 700, gaze={"actor": "kid"}, face={"anger": .55}), k(150, face={"anger": .1, "joy": 0}), k(170, face={"anger": 0, "joy": .9})], cast=OLD_SHE, size=430, view="side",
-            actions=[{"type": "hands_on_hips", "start": 4, "duration": 96}, {"type": "shake_head", "start": 120}, {"type": "laugh", "start": 172, "duration": 34}])
-    s.actor("kid", keys=[k(0, 745, 700, gaze={"x": 640, "y": 760}, face={"sad": .7}), k(84, gaze={"actor": "nan"}, face={"sad": .4, "fear": .5}), k(184, face={"sad": 0, "fear": 0, "joy": .7})], cast=KID, size=330, view="side", facing="left",
-            actions=[{"type": "shrug", "start": 96, "duration": 26}])
-    s.data["look"] = CALM
-    s.data["shots"] = [{"type": "wide"}, {"type": "eyes", "on": ["nan", "kid"], "start": 34, "duration": 24}, {"type": "close", "on": "kid", "start": 58}, {"type": "medium", "on": "kid", "start": 88}, {"type": "close", "on": "nan", "start": 136}, {"type": "two", "on": ["nan", "kid"], "start": 172}]
-    s.save("talk")
+def meeting():
+    """She meets her own sketch. Five shots, and nobody says a word."""
+    s = Scene(190)
+    s.mary()
+    s.picture("far", "site", "town_back", "back", [k(0, 640, 650, 1.35)])
+    s.picture("ridge", "site", "ridge_0", "back", [k(0, 600, 735, 1.2)])
+    s.ground(400, 702, 280)
+    s.ground(800, 702, 280)
+    s.actor("mary", keys=[k(0, 390, 700, .72, pose="@stand"), k(118, pose="@stand", ease="inout"), k(130, pose="@hands_on_hips")], rig="mary", actions=[{"type": "wave", "start": 14}, {"type": "laugh", "start": 150, "duration": 36}])
+    s.actor("sketch", keys=[k(0, 810, 700, .72, flip_x=True, pose="@stand")], rig="mary", skins=["sketch"], actions=[{"type": "think", "start": 40, "duration": 30}, {"type": "wave", "start": 84}, {"type": "bow", "start": 146, "duration": 36}])
+    head = lambda who, y=0: {"actor": who, "bone": "head", "y": y, "lag": 3}
+    s.data["camera"] = {"shots": [{"start": 0, "to": {"zoom": 1.05}}, {"start": 38, "zoom": 3.1, "track": head("sketch", 10)}, {"start": 74, "zoom": 1.9, "track": head("sketch", 90)}, {"start": 112, "zoom": 3.1, "track": head("mary", 10)}, {"start": 146, "zoom": 1.3, "x": 600, "y": 440, "to": {"zoom": 1.2}}]}
+    s.save("meeting")
 
 
 def tune():
@@ -139,4 +140,4 @@ def stick():
     s.save("stick")
 
 
-SCENES = [looks, places, hours, plane, talk, tune, cut_out, overlay, stick]
+SCENES = [looks, places, hours, plane, meeting, tune, cut_out, overlay, stick]

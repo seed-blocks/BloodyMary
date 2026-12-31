@@ -25,7 +25,7 @@ def vase():
     s.thing("vase", {"type": "shape", "parts": [{"d": pot, "fill": solid(RED)}, {"d": "M-61 -62C-30 -50 30 -50 61 -62L64 -44C30 -32 -30 -32 -64 -44Z", "fill": solid(BONE)}]}, keys=[k(0, 960, 550), k("hit", visible=False)])
     s.shadow("vase")
     s.actor("kid", keys=[k(0, 260, 700), k(4, face={"joy": .6}), k("hit+6", face={"joy": 0, "surprise": 1}, gaze={"x": 960, "y": 500}), k("hit+44", face={"surprise": 0, "fear": .8}, gaze={"camera": True})],
-            cast={"as": "boy", "seed": 2, "hair": "short", "wear": "hoodie", "palette": {"top": OCHRE, "pants": "#3e3440"}}, size=360, actions=[{"type": "kick", "id": "shot", "low": True, "start": 14}])
+            cast={"as": "boy", "seed": 2, "hair": "short", "wear": "hoodie", "palette": {"top": OCHRE, "pants": "#3e3440"}}, size=310, actions=[{"type": "kick", "id": "shot", "low": True, "start": 14}])
     s.actor("ball", cast=None, prop={"as": "ball"}, size=74, flights=[{"start": "shot.contact", "by": "kid", "to": {"x": 960, "y": 470}, "height": 130, "duration": 18, "spin": 2}, {"start": "hit", "to": {"x": 1120, "y": 660}, "height": 30, "duration": 22, "spin": 1, "bounces": 2}])
     del s.actors[-1]["cast"], s.actors[-1]["keys"]
     s.data["beats"] = {"hit": "shot.contact+18"}
@@ -163,4 +163,11 @@ def storm():
     s.save("storm")
 
 
-SCENES = [duel, vase, letters, harvest, shapes, bloom, filled, solids, wind, storm]
+def logo():
+    """The logo of examples/logo.json on this page's paper."""
+    data = json.loads((EXAMPLES / "logo.json").read_text())
+    data["canvas"]["background"] = solid(PAPER)
+    (HERE / "logo.json").write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+
+
+SCENES = [logo, duel, vase, letters, harvest, shapes, bloom, filled, solids, wind, storm]

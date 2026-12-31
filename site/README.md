@@ -14,6 +14,9 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 |---|---|
 | `src/pages`, `src/sections`, `src/styles`, `src/scripts` | the page |
 | `src/data/site.js` | names, links and facts of the page |
+| `src/data/capabilities.js` | the words of `/capabilities/`. The build stops when a line of `bm features` is missing there |
+| `src/data/features.json` | what `bm` says about itself. `capabilities.py` writes it |
+| `public/media/can/` | the films of that page. `examples/capabilities/film.py` makes them from the scenes beside it |
 | `src/data/measured.json` | numbers from the README of the engine. `make.py` writes it |
 | `public/` | what is served as it is. `make.sh` writes `llms.txt`, `llms-full.txt`, `features.md`, `evidence.md`, `schema.json`, `skill/`, `.well-known/`, the icons and the card |
 | `public/_headers` | types, caching and the security policy; its hashes are filled in after the build |
