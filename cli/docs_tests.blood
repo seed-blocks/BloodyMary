@@ -330,6 +330,15 @@ priv fn install(force: bool) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.F
     bmcli.guide.skill(bmcli.Skill { file: .None, install: .Some("/agent/skills"), force, json: false })?
 }
 
+test "bm skill can install below the chosen skills directory when its parent is linked" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/private/home")?
+        std.sys.Fs.symlink("/private/home", "/agent")?
+        install(false)?
+        assert std.sys.Fs.read_text("/private/home/skills/bloodymary/SKILL.md")?.starts_with("---\nname: bloodymary\n")
+    }
+}
+
 test "bm skill writes the skill, and leaves alone what somebody changed" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         install(false)?
@@ -344,6 +353,24 @@ test "bm skill writes the skill, and leaves alone what somebody changed" {
         assert std.sys.Fs.read_text(entry)? == "mine"
         install(true)?
         assert std.sys.Fs.read_text(entry)? == whole
+    }
+}
+
+test "bm skill refuses linked install paths before touching any file even with force" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let root = "/agent/skills/bloodymary"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside", "$root/references")?
+        for force in [false, true] {
+            let .Err(e) = try install(force) else { assert false; return }
+            assert e.error == "linked" && e.message.contains("references")
+            assert std.sys.Fs.list("/outside")?.is_empty() && !std.sys.Fs.exists("$root/SKILL.md")?
+        }
+        std.sys.Fs.remove("$root/references")?
+        std.sys.Fs.symlink("/outside/missing", "$root/.bm-skill.json")?
+        assert (try install(true)) is .Err(_)
+        assert !std.sys.Fs.exists("$root/SKILL.md")?
     }
 }
 

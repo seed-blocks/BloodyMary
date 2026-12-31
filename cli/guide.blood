@@ -124,6 +124,19 @@ priv fn written(path: str) -> Map<str, str> needs { std.sys.Fs } {
     kept ?? Map.new()
 }
 
+/// Check each component before following it, including a dangling link at the destination.
+priv fn unlinked(base: str, path: str) needs { std.sys.Fs } fails { bmcli.Failure } {
+    let at = base.clone()
+    for name in path.split("/") {
+        if name.is_empty() || name == "." { continue }
+        at = std.path.join(at, name)
+        match (try std.sys.Fs.lstat(at)) {
+            .Ok(s) => if s.kind is .Symlink { fail bmcli.failure(bmcli.IO, "linked", "cannot install through the link $at; use real folders and files") },
+            .Err(e) => if !(e.kind is .NotFound) { fail bmcli.failure(bmcli.IO, "io", "could not inspect $at: $e") },
+        }
+    }
+}
+
 pub fn skill(a: bmcli.Skill) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
     let .Some(dir) = a.install else {
         let name = a.file ?? "SKILL.md"
@@ -133,7 +146,17 @@ pub fn skill(a: bmcli.Skill) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.F
         bmcli.command.say(text.trim_end())?
         return
     }
-    let target = if (std.path.file_name(dir) ?? "") == NAME { dir.clone() } else { std.path.join(dir, NAME) }
+    // The caller chooses the skills folder. Only the tree that we put in it must have no links.
+    let folder = if (std.path.file_name(dir) ?? "") == NAME { bmcli.library.folder_of(dir) } else { dir.clone() }
+    let full = if std.path.is_abs(folder) { folder.clone() } else {
+        let cwd = std.sys.Fs.resolve(".") catch { e => fail bmcli.failure(bmcli.IO, "io", "could not resolve the current folder: $e") }
+        std.path.join(cwd, folder)
+    }
+    let .Some(base) = bmcli.rooted.inside("/", full) else { fail bmcli.failure(bmcli.IO, "io", "could not resolve $folder") }
+    unlinked(base, NAME)?
+    let target = std.path.join(base, NAME)
+    unlinked(target, RECORD)?
+    for f in bmcli.book.FILES { unlinked(target, f.path)? }
     let kept = written(std.path.join(target, RECORD))
     let changed: Vec<str> = []
     for f in bmcli.book.FILES {
