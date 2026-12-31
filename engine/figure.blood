@@ -42,9 +42,18 @@ pub struct Joints {
     pictures: Map<str, Map<str, str>> = Map.new()
     /// Without bones, the joints are those of a person.
     bones: Vec<Line> = []
+    /// Bones that hang on those of a person: a ponytail, a scarf, a skirt.
+    more: Vec<Line> = []
     ik: Vec<bm.spec.Ik> = []
     roles: Option<bm.spec.Roles> = .None
     groups: Vec<Group> = []
+    /// As in a rig, so that hair and cloth follow by themselves.
+    springs: Vec<bm.spec.Spring> = []
+    /// Pictures of the same size that hold only one group, whole, with what the rest of the figure hides of it: by slot.
+    /// The first picture then shows the figure without these.
+    layers: Map<str, str> = Map.new()
+    /// All slots from back to front, with "body" for the figure itself, where the usual order does not fit the view.
+    order: Vec<str> = []
 }
 
 /// A decoded picture. `file` is what the scene calls it.
@@ -108,7 +117,7 @@ priv fn Joints.place(j: Joints, name: str, mut n: Log) -> Option<bm.num.Vec2> {
 /// The bones of a person, with the names that `bm new humanoid` has.
 priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
     for id in j.joints.keys_view() {
-        if !PERSON.to_vec().contains(id) {
+        if !PERSON.to_vec().contains(id) && !j.more.any({ b => b.start == id || b.end == id }) {
             n.say(.Error, .UnknownRef, "/joints/$id", "a person has no joint \"$id\"", "the joints are ${std.text.join(PERSON.to_vec(), ", ")}; for another creature write \"bones\"")
         }
     }
@@ -152,7 +161,30 @@ priv fn person(j: Joints, mut n: Log) -> Option<Plan> {
         hip: "hip", spine: "spine", chest: "chest", neck: .Some("neck"), head: "head", hand_f: "hand_l", hand_b: "hand_r",
         foot_f: "foot_l", foot_b: "foot_r",
     }
-    .Some(Plan { bones, ik, roles: .Some(roles), groups })
+    let first = bones.len()
+    for i in 0..j.more.len() {
+        let b = j.more[i]
+        let up: i32 = -1
+        for k in 0..bones.len() {
+            if b.parent == Option<str>.Some(bones[k].id.clone()) { up = k.to_i32() }
+            if bones[k].id == b.id { n.say(.Error, .DuplicateId, "/more/$i/id", "there are two bones \"${b.id}\"") }
+        }
+        if up < 0 { n.say(.Error, .UnknownRef, "/more/$i/parent", "write the bone that \"${b.id}\" hangs on, which is a person's or comes before it") }
+        let ends: Vec<bm.num.Vec2> = []
+        for (name, field) in [(b.start.clone(), "from"), (b.end.clone(), "to")] {
+            if at.lookup(name) is .Some(p) { ends.push(p); continue }
+            let p = j.place(name, mut n)
+            if p is .None { n.say(.Error, .UnknownRef, "/more/$i/$field", "there is no joint \"$name\"") }
+            ends.push(p ?? bm.num.vec2(0.0, 0.0))
+        }
+        bones.push(Bone { id: b.id.clone(), parent: up, a: ends[0], b: ends[1], limit: b.limit, free: up >= first.to_i32(), limb: up >= first.to_i32() })
+    }
+    // What the caller draws before or behind the rest is outermost.
+    let mine: Vec<Group> = [g.clone() for g in j.groups if g.behind]
+    for g in groups { mine.push(g.clone()) }
+    for g in j.groups { if !g.behind { mine.push(g.clone()) } }
+    if n.errors > 0 { return .None }
+    .Some(Plan { bones, ik, roles: .Some(roles), groups: mine })
 }
 
 priv fn spot(at: Map<str, bm.num.Vec2>, name: str) -> bm.num.Vec2 { at.lookup(name) ?? bm.num.vec2(0.0, 0.0) }
@@ -232,7 +264,7 @@ priv struct Mask {
     deep: Vec<f32>
 }
 
-priv fn mask(pictures: Vec<Picture>, mut n: Log) -> Option<Mask> {
+priv fn mask(pictures: Vec<Picture>, at: str, mut n: Log) -> Option<Mask> {
     let (pw, ph) = (pictures[0].width.to_u64(), pictures[0].height.to_u64())
     let size = (std.num.max(pw, ph) + CELLS - 1) / CELLS
     let (w, h) = ((pw + size - 1) / size, (ph + size - 1) / size)
@@ -244,7 +276,7 @@ priv fn mask(pictures: Vec<Picture>, mut n: Log) -> Option<Mask> {
     let painted: u64 = 0
     for k in on { if k { painted += 1 } }
     if painted * 100 > w * h * 97 {
-        n.say(.Error, .BadAsset, "", "the picture has no transparent background", "remove what is behind the figure first, so that its alpha is 0 there")
+        n.say(.Error, .BadAsset, at.clone(), "the picture has no transparent background", "remove what is behind the figure first, so that its alpha is 0 there")
         return .None
     }
     // The largest connected part is the figure.
@@ -274,13 +306,13 @@ priv fn mask(pictures: Vec<Picture>, mut n: Log) -> Option<Mask> {
     let main: u64 = 0
     for i in 1..sizes.len() { if sizes[i] > sizes[main] { main = i } }
     if sizes[main] < 64 {
-        n.say(.Error, .BadAsset, "", "the picture is empty")
+        n.say(.Error, .BadAsset, at.clone(), "the picture is empty")
         return .None
     }
     for i in 1..sizes.len() {
         if i == main || sizes[i] * 500 < sizes[main] { continue }
         let (x, y) = (seeds[i] % w * size, seeds[i] / w * size)
-        n.say(.Warning, .BadAsset, "", "a part of the picture at $x, $y does not touch the figure, and is left out", "join it to the figure, or give it a slot of its own")
+        n.say(.Warning, .BadAsset, at.clone(), "a part of the picture at $x, $y does not touch the figure, and is left out", "join it to the figure, or give it a slot of its own")
     }
     // Distances grow from the figure, over the whole mask one way and then back.
     let out: Vec<f32> = [if k == main.to_u32() { 0.0f32 } else { 1.0e9f32 } for k in part]
@@ -612,6 +644,7 @@ priv fn heat(m: Mask, w: Web, bones: Vec<Bone>, tall: f64, mut near: Vec<u32>) -
     let warm: Vec<Vec<f64>> = [Vec.filled(n, 0.0) for _ in bones]
     let away: Vec<f64> = Vec.filled(bones.len(), 0.0)
     let reach = REACH * tall
+    let unseen: Vec<u32> = []
     for i in 0..n {
         let p = w.points[i]
         let least: f64 = 1.0e18
@@ -630,16 +663,42 @@ priv fn heat(m: Mask, w: Web, bones: Vec<Bone>, tall: f64, mut near: Vec<u32>) -
             away[b] = d
             if d < least { least = d; if i < near.len() { near[i] = b.to_u32() } else { near.push(b.to_u32()) } }
         }
+        // No bone is in sight, as in a curl behind a gap: what the place is joined to decides, below.
+        if least >= 1.0e6 { unseen.push(i.to_u32()) }
         // Around a joint, two bones are equally near, and share.
         let count: f64 = 0.0
         for d in away { if d <= least + 0.01 { count += 1.0 } }
         for b in 0..bones.len() { if away[b] <= least + 0.01 { warm[b][i] = 1.0 / count } }
         hold.push(0.866 * w.pitch * w.pitch / (reach * reach))
     }
+    if !unseen.is_empty() && unseen.len() < n { follow(w, unseen, mut near, mut warm) }
     let net = links(m, w, bones, near)
     let out: Vec<Vec<f64>> = []
     for b in 0..bones.len() { out.push(settle(net, hold, warm[b])) }
     out
+}
+
+/// Gives points that see no bone the bone of the nearest point that does, along the triangles.
+priv fn follow(w: Web, unseen: Vec<u32>, mut near: Vec<u32>, mut warm: Vec<Vec<f64>>) {
+    let next: Vec<Vec<u32>> = [[] for _ in w.points]
+    for (a, b, c) in w.triangles { for (p, q) in [(a, b), (b, c), (c, a)] { next[p.to_u64()].push(q); next[q.to_u64()].push(p) } }
+    let known: Vec<bool> = Vec.filled(w.points.len(), true)
+    for i in unseen { known[i.to_u64()] = false }
+    let line: Vec<u64> = []
+    for i in 0..known.len() { if known[i] && next[i].any({ k => !known[k.to_u64()] }) { line.push(i) } }
+    let at: u64 = 0
+    while at < line.len() {
+        let i = line[at]
+        at += 1
+        for k in next[i] {
+            let to = k.to_u64()
+            if known[to] { continue }
+            known[to] = true
+            near[to] = near[i]
+            for b in 0..warm.len() { warm[b][to] = if b == near[i].to_u64() { 1.0 } else { 0.0 } }
+            line.push(to)
+        }
+    }
 }
 
 /// Solves `(links + hold) x = hold * warm` by conjugate gradients.
@@ -738,17 +797,18 @@ priv fn touching(m: Mask, w: Web, bones: Vec<Bone>, near: Vec<u32>, mut n: Log) 
         if k < 3 { continue }
         let (a, b) = (bones[key >> 32].id.clone(), bones[key & 0xffffffff].id.clone())
         n.say(.Warning, .BadWeights, "", "$a and $b touch near ${(x / k.to_f64() * m.size).round()}, ${(y / k.to_f64() * m.size).round()}, so they were taken apart there, and what one hides of the other is missing when it moves",
-            "leave ${(SKIRT * 2.0 * m.size + 2.0).ceil()} clear pixels between them in the picture")
+            "leave ${(SKIRT * 2.0 * m.size + 2.0).ceil()} clear pixels between them in the picture, or draw one of them in a picture of its own and name it in \"layers\"")
     }
 }
 
-/// Every joint has to lie in the figure.
-priv fn covered(m: Mask, j: Joints, mut n: Log) {
+/// Every joint has to lie in one of the pictures of the figure.
+priv fn covered(masks: Vec<Mask>, j: Joints, mut n: Log) {
+    let m = masks[0]
     let room = bm.num.max(AIR, 0.008 * m.h.to_f64())
     for id in j.joints.keys_view() {
         let p = j.place(id, mut n) ?? continue
         let (x, y) = (p.x / m.size, p.y / m.size)
-        if m.gap(x, y) <= room { continue }
+        if masks.any({ k => k.gap(x, y) <= room }) { continue }
         let (best, bx, by) = (1.0e18f64, 0.0f64, 0.0f64)
         for i in 0..m.out.len() {
             if m.out[i] > 0.0 { continue }
@@ -759,6 +819,92 @@ priv fn covered(m: Mask, j: Joints, mut n: Log) {
         n.say(.Error, .OutOfRange, "/joints/$id", "the joint at ${p.x}, ${p.y} lies outside the figure",
             "the nearest pixel of the figure is ${(bx * m.size).round()}, ${(by * m.size).round()}")
     }
+}
+
+/// Puts the groups in the order that the caller wrote.
+priv fn ordered(j: Joints, mut plan: Plan, mut n: Log) {
+    let names: Vec<str> = [g.slot.clone() for g in plan.groups]
+    names.push("body")
+    let list: Vec<Group> = []
+    let behind = true
+    for slot in j.order {
+        if slot == "body" { behind = false }
+        for g in plan.groups { if g.slot == slot { list.push(Group { slot: slot.clone(), bones: g.bones.clone(), behind }) } }
+    }
+    if j.order.len() != names.len() || names.any({ x => !j.order.contains(x) }) {
+        n.say(.Error, .UnknownRef, "/order", "the order has to name every slot once", "the slots are ${std.text.join(names, ", ")}")
+        return
+    }
+    plan.groups = list
+}
+
+/// How far off the middle of its limb a joint may lie, as a part of the width there.
+const OFF: f64 = 0.2
+
+/// How far the figure reaches from `p` along `way`, in cells.
+priv fn Mask.reach(m: Mask, p: bm.num.Vec2, way: bm.num.Vec2) -> f64 {
+    let d: f64 = 0.0
+    while m.gap(p.x + way.x * d, p.y + way.y * d) == 0.0 { d += 0.5 }
+    d
+}
+
+/// Moves elbows, knees, wrists and ankles that lie at the side of their limb to its middle. A limb that bends
+/// about such a place gets a spur on one side and shrinks on the other.
+priv fn centred(masks: Vec<Mask>, on: Vec<u64>, mut bones: Vec<Bone>, mut n: Log) {
+    for i in 0..bones.len() {
+        if bones[i].parent < 0 { continue }
+        let up = bones[i].parent.to_u64()
+        let (top, at) = (bones[up].a, bones[i].a)
+        if !(bones[i].limb && bones[up].limb) || on[i] != on[up] || at.dist(bones[up].b) > 0.01 || top.dist(at) < 1.0 { continue }
+        let m = masks[on[i]]
+        let long = top.dist(at)
+        let across = bm.num.vec2(-(at.y - top.y) / long, (at.x - top.x) / long)
+        let back = bm.num.vec2(-across.x, -across.y)
+        // At the joint itself a hand or a foot flares, so the limb is measured at two places before it. They have to
+        // agree and be narrow for its length, or the limb lies on something there.
+        let found: Vec<(f64, f64)> = []
+        for f in [0.7f64, 0.85] {
+            let p = top.lerp(at, f)
+            let (l, r) = (m.reach(p, across), m.reach(p, back))
+            found.push(((l - r) / 2.0 / f, l + r))
+        }
+        let (off, wide) = found[1]
+        if found.any({ x => x.1 == 0.0 || x.1 > long * 0.75 }) || bm.num.abs(found[0].1 - wide) > wide * 0.25 || bm.num.abs(found[0].0 - off) > wide * 0.1 { continue }
+        if bm.num.abs(off) < OFF * wide { continue }
+        let to = bm.num.vec2(at.x + across.x * off, at.y + across.y * off)
+        if m.gap(to.x, to.y) > 0.0 { continue }
+        for b in 0..bones.len() {
+            if bones[b].a.dist(at) < 0.01 { bones[b].a = to }
+            if bones[b].b.dist(at) < 0.01 { bones[b].b = to }
+        }
+        n.say(.Warning, .OutOfRange, "/joints", "${bones[i].id} starts ${(bm.num.abs(off) * m.size).round()} pixels off the middle of its limb, which is ${(wide * m.size).round()} wide there, so the joint was moved to it",
+            "write ${(to.x * m.size).round()}, ${(to.y * m.size).round()}")
+    }
+}
+
+/// The points of one picture with the bones that hold them.
+priv struct Skin { mesh: bm.spec.Attachment, points: u64, triangles: u64 }
+
+/// Spreads a mesh over one picture for those of the bones that are drawn in it.
+priv fn skinned(m: Mask, plan: Vec<Bone>, on: Vec<u64>, layer: u64, points: i64, tall: f64, ground: Ground, page: (f64, f64), asset: str, mut n: Log) -> Skin {
+    let place: Vec<i32> = Vec.filled(plan.len(), -1)
+    let bones: Vec<Bone> = []
+    for i in 0..plan.len() { if on[i] == layer { place[i] = bones.len().to_i32(); bones.push(plan[i].clone()) } }
+    for b in 0..bones.len() { if bones[b].parent >= 0 { bones[b].parent = place[bones[b].parent.to_u64()] } }
+    let net = web(m, points)
+    let near: Vec<u32> = []
+    let warmth = heat(m, net, bones, tall, mut near)
+    touching(m, net, bones, near, mut n)
+    let strong = strongest(warmth, bones)
+    let from: Vec<u32> = []
+    net = parted(m, net, bones, near, mut from)
+    let mesh = bm.spec.Attachment.Mesh {
+        asset: .Some(asset.clone()), skin: .Volume, weights: [strong[i.to_u64()].clone() for i in from],
+        vertices: [[r3(ground.place(p).x), r3(ground.place(p).y)] for p in net.points],
+        uvs: [[(p.x * m.size / page.0 * 1000000.0).round() / 1000000.0, (p.y * m.size / page.1 * 1000000.0).round() / 1000000.0] for p in net.points],
+        triangles: [[a.to_i64(), b.to_i64(), c.to_i64()] for (a, b, c) in net.triangles],
+    }
+    Skin { mesh, points: net.points.len(), triangles: net.triangles.len() }
 }
 
 // ---- the scene ----
@@ -775,9 +921,12 @@ priv fn r3(v: f64) -> f64 { (v * 1000.0).round() / 1000.0 }
 /// The names that a picture has in the scene.
 pub fn asset_of(j: Joints, bone: str, name: str) -> str { "${j.id}_${bone}_$name" }
 
+/// The name that the picture of a layer has in the scene.
+pub fn layer_asset(j: Joints, slot: str) -> str { "${j.id}_$slot" }
+
 /// Makes the rig and a scene that shows it. `pictures[0]` is the figure, and the others follow the order of
-/// `extra`: the bone and the name that each is for.
-pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>) -> Made {
+/// `extra`: the bone and the name that each is for. `layers` are the pictures of `Joints.layers`, by slot.
+pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>, layers: Vec<(str, Picture)> = []) -> Made {
     let n = Log { notes: [], errors: 0 }
     if j.points < 100 || j.points > MAX_POINTS { n.say(.Error, .OutOfRange, "/points", "write 100 to $MAX_POINTS points") }
     if !(j.height >= 10.0 && j.height <= 10000.0) { n.say(.Error, .OutOfRange, "/height", "write 10 to 10000 pixels") }
@@ -789,55 +938,86 @@ pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>) -> Made {
             n.say(.Error, .BadAsset, "/pictures/${extra[i - 1].0}/${extra[i - 1].1}", "the picture is ${p.width} by ${p.height}, and the figure $w by $h", "all pictures show the same figure in the same place")
         }
     }
+    for (slot, p) in layers {
+        if p.width != w || p.height != h {
+            n.say(.Error, .BadAsset, "/layers/$slot", "the picture is ${p.width} by ${p.height}, and the figure $w by $h", "all pictures have the same size, and everything stays in its place in them")
+        }
+    }
     let plan = if j.bones.is_empty() { person(j, mut n) } else { written(j, mut n) }
     let .Some(plan) = plan else { return Made { scene: .None, notes: n.notes } }
     for (bone, name) in extra {
         if !plan.bones.any({ b => b.id == bone }) { n.say(.Error, .UnknownRef, "/pictures/$bone", "there is no bone \"$bone\"", "the bones are ${std.text.join([b.id.clone() for b in plan.bones], ", ")}") }
     }
+    if !j.order.is_empty() { ordered(j, mut plan, mut n) }
+    // The picture that each bone is drawn in: 0 is the figure, and the layers follow.
+    let on: Vec<u64> = Vec.filled(plan.bones.len(), 0)
+    for k in 0..layers.len() {
+        let known = false
+        for g in plan.groups {
+            if g.slot != layers[k].0 { continue }
+            known = true
+            for i in 0..plan.bones.len() { if g.bones.contains(plan.bones[i].id) { on[i] = k + 1 } }
+        }
+        if !known { n.say(.Error, .UnknownRef, "/layers/${layers[k].0}", "there is no group \"${layers[k].0}\"", "the groups are ${std.text.join([g.slot.clone() for g in plan.groups], ", ")}") }
+    }
+    if n.errors == 0 && on.all({ k => k > 0 }) { n.say(.Error, .UnknownRef, "/layers", "the layers take every bone, and leave none for the figure") }
     if n.errors > 0 { return Made { scene: .None, notes: n.notes } }
-    let .Some(m) = mask(pictures, mut n) else { return Made { scene: .None, notes: n.notes } }
-    covered(m, j, mut n)
+    let masks: Vec<Mask> = []
+    for k in 0..layers.len() + 1 {
+        // A picture that shows a bone in another way belongs to the picture that the bone is in.
+        let shown: Vec<Picture> = [if k == 0 { pictures[0].clone() } else { layers[k - 1].1.clone() }]
+        for e in 0..extra.len() { for i in 0..plan.bones.len() { if plan.bones[i].id == extra[e].0 && on[i] == k { shown.push(pictures[e + 1].clone()) } } }
+        let .Some(m) = mask(shown, if k == 0 { "" } else { "/layers/${layers[k - 1].0}" }, mut n) else { return Made { scene: .None, notes: n.notes } }
+        masks.push(move m)
+    }
+    covered(masks, j, mut n)
     if n.errors > 0 { return Made { scene: .None, notes: n.notes } }
+    let size = masks[0].size
     for i in 0..plan.bones.len() {
-        plan.bones[i].a = bm.num.vec2(plan.bones[i].a.x / m.size, plan.bones[i].a.y / m.size)
-        plan.bones[i].b = bm.num.vec2(plan.bones[i].b.x / m.size, plan.bones[i].b.y / m.size)
+        plan.bones[i].a = bm.num.vec2(plan.bones[i].a.x / size, plan.bones[i].a.y / size)
+        plan.bones[i].b = bm.num.vec2(plan.bones[i].b.x / size, plan.bones[i].b.y / size)
         for k in 0..plan.bones[i].also.len() {
             let (p, q) = plan.bones[i].also[k]
-            plan.bones[i].also[k] = (bm.num.vec2(p.x / m.size, p.y / m.size), bm.num.vec2(q.x / m.size, q.y / m.size))
+            plan.bones[i].also[k] = (bm.num.vec2(p.x / size, p.y / size), bm.num.vec2(q.x / size, q.y / size))
         }
     }
-    let (top, low) = (m.h, 0u64)
-    for i in 0..m.out.len() { if m.out[i] == 0.0 { top = std.num.min(top, i / m.w); low = std.num.max(low, i / m.w + 1) } }
-    let net = web(m, j.points)
-    let near: Vec<u32> = []
-    let warmth = heat(m, net, plan.bones, (low - top).to_f64(), mut near)
-    touching(m, net, plan.bones, near, mut n)
-    let strong = strongest(warmth, plan.bones)
-    let from: Vec<u32> = []
-    net = parted(m, net, plan.bones, near, mut from)
-    let weights = [strong[i.to_u64()].clone() for i in from]
+    centred(masks, on, mut plan.bones, mut n)
+    let (top, low) = (masks[0].h, 0u64)
+    let (areas, all): (Vec<u64>, u64) = ([], 0)
+    for m in masks {
+        let area: u64 = 0
+        for i in 0..m.out.len() { if m.out[i] == 0.0 { area += 1; top = std.num.min(top, i / m.w); low = std.num.max(low, i / m.w + 1) } }
+        areas.push(area)
+        all += area
+    }
     // The figure stands on the ground, which is its lowest pixel, with its first bone over the origin.
     let k = j.height / (low - top).to_f64()
-    let on = Ground { x: plan.bones[0].a.x, y: low.to_f64(), kx: if j.faces is .Left { -k } else { k }, ky: k }
-    let mesh = bm.spec.Attachment.Mesh {
-        asset: .Some(j.id.clone()), skin: .Volume, weights,
-        vertices: [[r3(on.place(p).x), r3(on.place(p).y)] for p in net.points],
-        uvs: [[(p.x * m.size / w.to_f64() * 1000000.0).round() / 1000000.0, (p.y * m.size / h.to_f64() * 1000000.0).round() / 1000000.0] for p in net.points],
-        triangles: [[a.to_i64(), b.to_i64(), c.to_i64()] for (a, b, c) in net.triangles],
+    if k > size * 1.05 {
+        n.say(.Warning, .OutOfRange, "/height", "the figure is ${((low - top).to_f64() * size).round()} pixels tall in the picture and ${j.height} in the scene, so it will look soft", "draw it two to three times as tall as it is shown")
     }
-    let rig = bm.spec.Rig { id: j.id.clone(), bones: laid([(on.place(b.a), on.place(b.b)) for b in plan.bones], plan.bones), ik: plan.ik.clone(), roles: plan.roles.clone() }
+    let ground = Ground { x: plan.bones[0].a.x, y: low.to_f64(), kx: if j.faces is .Left { -k } else { k }, ky: k }
+    let skins: Vec<Skin> = []
+    for l in 0..masks.len() {
+        let asset = if l == 0 { j.id.clone() } else { layer_asset(j, layers[l - 1].0) }
+        let share = std.num.max(100, (j.points.to_f64() * areas[l].to_f64() / all.to_f64()).round().to_i64())
+        skins.push(skinned(masks[l], plan.bones, on, l, share, (low - top).to_f64(), ground, (w.to_f64(), h.to_f64()), asset, mut n))
+    }
+    let rig = bm.spec.Rig { id: j.id.clone(), bones: laid([(ground.place(b.a), ground.place(b.b)) for b in plan.bones], plan.bones), ik: plan.ik.clone(), roles: plan.roles.clone(), springs: j.springs.clone() }
     if j.bones.is_empty() {
-        let sole = 0.0 - (on.place(plan.bones[9].b).y + on.place(plan.bones[15].b).y) / 2.0
+        let sole = 0.0 - (ground.place(plan.bones[9].b).y + ground.place(plan.bones[15].b).y) / 2.0
         if rig.roles is .Some(r) { rig.roles = .Some(bm.spec.Roles { sole: .Some(r3(bm.num.max(0.0, sole))), ..r.clone() }) }
     }
-    slots(j, plan, extra, move mesh, mut rig)
+    slots(plan, extra, j, [s.mesh.clone() for s in skins], [l.0.clone() for l in layers], mut rig)
     let scene = bm.spec.Scene {
         canvas: bm.spec.Canvas { width: (j.height * 2.0).ceil().to_i64(), height: (j.height * 1.25).ceil().to_i64() }, duration: 48, rigs: [rig], layers: [bm.spec.Layer { id: "main" }],
         assets: [bm.spec.Asset { id: j.id.clone(), kind: .Image, path: pictures[0].file.clone() }],
         actors: [bm.spec.Actor { id: j.id.clone(), rig: j.id.clone(), layer: "main", keys: [bm.spec.Key { t: 0, x: .Some((j.height).round()), y: .Some((j.height * 1.12).round()) }] }],
     }
     for i in 0..extra.len() { scene.assets.push(bm.spec.Asset { id: asset_of(j, extra[i].0, extra[i].1), kind: .Image, path: pictures[i + 1].file.clone() }) }
-    Made { scene: .Some(scene), notes: n.notes, points: net.points.len(), triangles: net.triangles.len() }
+    for (slot, p) in layers { scene.assets.push(bm.spec.Asset { id: layer_asset(j, slot), kind: .Image, path: p.file.clone() }) }
+    let made = Made { scene: .Some(scene), notes: n.notes }
+    for s in skins { made.points += s.points; made.triangles += s.triangles }
+    made
 }
 
 /// Bones as a rig counts them: each from the tip of its parent, in its parent's direction.
@@ -874,7 +1054,8 @@ priv fn out_by(l: bm.spec.Range, a: f64) -> f64 { bm.num.max(0.0, bm.num.max(l.m
 
 /// The slots from back to front: the groups behind, the figure, the groups before it. A bone with pictures of
 /// its own gets a slot directly over the group that it is in.
-priv fn slots(j: Joints, plan: Plan, extra: Vec<(str, str)>, move mesh: bm.spec.Attachment, mut rig: bm.spec.Rig) {
+/// `meshes` are those of the figure and of the layers with the slots `own`.
+priv fn slots(plan: Plan, extra: Vec<(str, str)>, j: Joints, meshes: Vec<bm.spec.Attachment>, own: Vec<str>, mut rig: bm.spec.Rig) {
     let changing: Vec<str> = []
     for (bone, _) in extra { if !changing.contains(bone) { changing.push(bone.clone()) } }
     let first = plan.bones[0].id.clone()
@@ -885,9 +1066,11 @@ priv fn slots(j: Joints, plan: Plan, extra: Vec<(str, str)>, move mesh: bm.spec.
         if pass == 1 { here.push(("body", [])) }
         for g in plan.groups { if (pass == 0 && g.behind) || (pass == 2 && !g.behind) { here.push((g.slot.clone(), g.bones.clone())) } }
         for (slot, bones) in here {
+            let layer: u64 = 0
+            for k in 0..own.len() { if own[k] == slot { layer = k + 1 } }
             rig.slots.push(bm.spec.Slot {
                 id: slot.clone(), bone: if bones.is_empty() { first.clone() } else { bones[0].clone() },
-                shape: .Some(if bones.is_empty() { mesh.clone() } else { bm.spec.Attachment.Piece { of: "body", bones: bones.clone() } }),
+                shape: .Some(if bones.is_empty() || layer > 0 { meshes[layer].clone() } else { bm.spec.Attachment.Piece { of: "body", bones: bones.clone() } }),
             })
             for bone in changing {
                 let grouped = plan.groups.any({ g => g.bones.contains(bone) })

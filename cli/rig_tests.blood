@@ -56,3 +56,21 @@ test "pictures that are too large together are refused before one of them is unp
         if f is .Some(x) { assert x.message.contains("pixels together") } else { assert false }
     }
 }
+
+test "a figure on one flat colour is keyed, and its picture is written beside the scene" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/w")?
+        let pixels: Vec<u8> = []
+        for y in 0..100u64 { for x in 0..60u64 { if y >= 10 && y < 90 && x >= 20 && x < 40 { for c in [200u8, 120, 60, 255] { pixels.push(c) } } else { for c in [0u8, 255, 0, 255] { pixels.push(c) } } } }
+        let bytes = (try image.png_encode(image.Image { w: 60, h: 100, pixels })).ok()
+        if bytes is .Some(b) { std.sys.Fs.write("/w/green.png", b)? }
+        let text = r#"{"id":"bar","joints":{"a":[30,85],"b":[30,15]},"points":100,"height":70,"bones":[{"id":"low","from":"a","to":"b"}]}"#
+        std.sys.Fs.write("/w/bar.json", std.bytes.of_str(text))?
+        bmcli.rig.rig(bmcli.Rig { picture: "/w/green.png", joints: "/w/bar.json", out: "/w/scene.json", json: false })?
+        let s = bm.spec.parse(std.sys.Fs.read_text("/w/scene.json")?)?
+        assert [x.path.clone() for x in s.assets] == ["bar_clear.png"]
+        let made = image.decode(std.sys.Fs.read("/w/bar_clear.png")?, image.Caps { max_pixels: 10000 })?
+        assert made.pixels[3] == 0 && made.pixels[(50 * 60 + 30) * 4 + 3] == 255
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("rgb(0, 255, 0)")
+    }
+}
