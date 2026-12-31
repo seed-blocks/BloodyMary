@@ -439,3 +439,82 @@ test "a ball that is struck needs no sound beside that of the blow" {
         assert codes(p) == says
     }
 }
+
+/// A voice from tick 20 whose file begins and has pauses of `quiet` ticks, and a mouth that follows it `off` ticks late.
+priv fn follower(quiet: i64, off: i64, keyed: bool) -> Vec<bm.critique.Finding> {
+    // Said, not said, said, each with the silence of a real recording around it.
+    let words: Vec<(i64, i64)> = [(quiet, 24), (2 * quiet + 24, 26), (3 * quiet + 50, 22)]
+    let long = 4 * quiet + 72
+    let x: Vec<f32> = Vec.filled(long.to_u64() * 1000, 0.0f32)
+    let d = Dice.new(71 + quiet.to_u64())
+    for (at, n) in words {
+        // Each word begins and ends with a loud sound, so that the pauses are as long as they are written.
+        let said = talk(mut d, n.to_f64() / 24.0, 24000.0)
+        for i in 0..said.len() {
+            let edge = i < 2400 || i + 2400 >= said.len()
+            x[at.to_u64() * 1000 + i] = if edge { (0.35 * std.f64.sin(i.to_f64() * 0.06)).to_f32() } else { said[i] }
+        }
+    }
+    let s = bm.preset.humanoid()
+    s.duration = 20 + long + 50
+    s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+    s.actors[0].actions = []
+    s.actors[0].say = []
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+    if keyed {
+        let list: Vec<(i64, str)> = [(4, "m")]
+        for (at, n) in words {
+            let t = 20 + at + off
+            let k = 0i64
+            while k < n - 2 { list.push((t + k, ["a", "e", "m", "o"][(k / 3 % 4).to_u64()].clone())); k += 3 }
+            list.push((t + n, "m"))
+        }
+        list.push((20 + long + off, "rest"))
+        for (t, shape) in list {
+            let slots: Map<str, bm.spec.SlotPose> = Map.new()
+            slots.insert("mouth", bm.spec.SlotPose { attachment: .Some(shape.clone()) })
+            s.actors[0].keys.push(bm.spec.Key { t, slots })
+        }
+    } else { s.actors[0].say = [bm.spec.Say { start: .Some(20 + off), track: .Some("a1") }] }
+    s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 20 }] })
+    let all = bm.check.Assets.none()
+    all.files.insert("v", as_file(x, 24000))
+    let c = bm.check.compile(s, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return [] }
+    heard(bm.eval.prepare(move m))
+}
+
+@timeout(ms: 90000)
+test "closed lips before a line and in its pauses are no speech" {
+    for quiet in [7i64, 12, 19, 26] {
+        for keyed in [false, true] {
+            let r = follower(quiet, 0, keyed)
+            for f in r { if f.part == "hero" { let _ = dbg("quiet $quiet keyed $keyed ${f.from}:${f.to} ${f.message}") } }
+            assert !r.any({ f => f.part == "hero" })
+        }
+        assert follower(quiet, 10, true).any({ f => f.code is .OffSync && f.part == "hero" && f.value < 0.0 })
+        assert follower(quiet, -10, true).any({ f => f.code is .OffSync && f.part == "hero" && (f.value > 0.0) })
+    }
+}
+
+@timeout(ms: 60000)
+test "a line that is said with shut lips is told at its place" {
+    // Nothing but letters that close the lips.
+    for (text, shut) in [("M M M M M M", true), ("we are all there", false)] {
+        let d = Dice.new(5)
+        let s = bm.preset.humanoid()
+        s.duration = 120
+        s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+        s.actors[0].actions = []
+        s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+        s.actors[0].say = [bm.spec.Say { start: .Some(40), text: .Some(text.clone()), track: .Some("a1"), duration: .Some(36) }]
+        s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 40 }] })
+        let all = bm.check.Assets.none()
+        all.files.insert("v", as_file(talk(mut d, 1.5, 24000.0), 24000))
+        let c = bm.check.compile(s, all)
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { assert false; return }
+        assert heard(bm.eval.prepare(move m)).any({ f => f.code is .OffSync && f.part == "hero" && f.from >= 38 && f.to <= 78 }) == shut
+    }
+}
