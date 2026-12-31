@@ -35,6 +35,8 @@ def show(s,start,tall,short):
         py=h-at(86,229)
         # The labels ride up with the spill, then float in cream on the ink.
         wet=name.startswith('gait')
+        if name=='rush':
+            s['layers'].append(dict(id='cameraTitles',space='screen'))
         for suffix,txt,font,color,left,size in [('Label',title,'serif',RED,at(80,83),at(59,65)),
                 ('Snippet',line,'sans',INK,at(355,382),at(46,51))]:
             if suffix=='Snippet':size=min(size,at(830,972)//len(txt))
@@ -45,6 +47,12 @@ def show(s,start,tall,short):
                 turn=a+at(19,20)
                 prop(name+suffix+'Dry',dict(style,fill=solid(color)),a,turn,[k(a,left,py)],'readout')
                 prop(name+suffix,dict(style,fill=solid('#fff3db')),turn,b,[k(turn,left,py)],'readout')
+            elif name=='rush':
+                # Lift the lettering off the wolf's feet and the passing trees.
+                prop(name+suffix,dict(style,fill=solid(color)),a,b,[k(a,left,py)],'cameraTitles')
+                s['effects'].append(dict(id=name+suffix+'Edge',layer='cameraTitles',start=a,
+                    duration=b-a,target=dict(actor=name+suffix),kind=dict(type='filter',
+                    filter=dict(type='outline',width=6,color='#fff2dd',mode='outside'))))
             else:
                 prop(name+suffix,dict(style,fill=solid(color)),a,b,[k(a,left,py)],'readout')
     def shadow(name,a,b,x,y,size):image(name+'Ground','shade',a,b,[k(a,x,y,size)],'back')
