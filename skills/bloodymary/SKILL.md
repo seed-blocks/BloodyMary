@@ -39,7 +39,7 @@ bm check scene.json
 
 1. **Reuse.** `bm lib list` first. Somebody from `cast` comes back by the same line: copy the actor with its `cast`, `seed` and `size`; there is nothing to put into the library. A rig of your own or from a picture belongs there: `bm lib add ana.json`, then `"use": ["lib:ana"]`. Change it with `"extends"` and a `palette`; do not copy a rig into the scene, because a rig is 100 KB and a variant is one line.
 2. **Write small.** Get every shot blocked with plain shapes and actions, then add. Tie things to names, not to numbers: `beats`, lines (`hello`, `hello.end`) and actions with an `id` (`cut.contact`) can stand wherever a tick is asked for, with an offset (`"cut.contact-6"`). When the voice changes length, everything follows.
-3. **`bm check scene.json`** names every error with its place and a hint. Fix them all in one go.
+3. **`bm check scene.json`** names the errors with their places, often with a hint. Fix them all in one go.
 4. **Voice before polish.** `bm voice scene.json` makes the recordings, and real lengths replace guesses. Without Vois, see `references/sound.md`.
 5. **`bm critique scene.json --full --strips look`** finds sliding feet, popped limbs, covered or tiny text, flicker, a voice under the music, sounds off their blow. Fix each fault or say why it stays. `references/notes.md` explains the codes.
 6. **Look.** `bm render scene.json -o sheet.png --sheet 6x4`, open it, then open the strips in `look/`. The critic measures defects, not taste: only your eyes tell whether the frame is empty, the pose is weak or a card is overfull. Check full-size stills (`--frame N`) for text, faces and the moment of each contact; `scripts/moment.py` tells the tick of a name like `cut.contact`.

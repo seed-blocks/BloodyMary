@@ -8,7 +8,7 @@ bm new teacher -o scene.json           # or anybody that `cast` knows: woman, ro
 bm new humanoid -o scene.json          # a character with its whole rig written out; also stick, bird, spider
 bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of a whole figure
 bm lib list                            # what a scene can use without writing it
-bm check scene.json --json             # every problem, each with a JSON pointer and a hint
+bm check scene.json --json             # the problems, each with a JSON pointer and often a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
 bm pose scene.json --frames 0:132      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
