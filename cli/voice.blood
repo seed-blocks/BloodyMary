@@ -58,6 +58,10 @@ pub fn takes(scene: str, text: str) -> bm.voice.Takes needs { std.sys.Fs } fails
     let wants = bm.voice.wants(v)
     if wants.is_empty() { return out }
     for t in lock_of(scene)?.takes { if t.held is .None { out.seconds.insert(t.key.clone(), t.seconds) } }
+    // What the scene holds itself comes first, so that a bundle is the same film in every folder.
+    let own = bm.voice.held(v)
+    for key in own.seconds.keys_view() { out.seconds.insert(key.clone(), own.seconds.lookup(key) ?? 0.0) }
+    for key in own.files.keys_view() { out.files.insert(key.clone(), own.files.lookup(key) ?? []) }
     let from = folder(scene)
     for w in wants {
         if out.files.contains(w.key) { continue }
@@ -330,16 +334,17 @@ pub fn voice(a: bmcli.Voice) needs { std.sys.Fs, std.sys.Process, std.sys.Env, s
     let v = std.json.Value.parse(text) catch { e => fail bmcli.failure(bmcli.INVALID, "bad_json", "$scene: ${e.format_in(bytes)}") }
     let wants = bm.voice.wants(v)
     let wish = wished(a, wants)?
-    if a.dry_run || wants.is_empty() { tell(a, make(a, scene, wants, wish)?)?; return }
+    let inside = bm.voice.held(v)
+    if a.dry_run || wants.is_empty() { tell(a, make(a, scene, wants, wish, inside)?)?; return }
     let here = folder(scene)
     std.sys.Fs.make_dir_all(here) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not make $here: $e") }
     // Nothing is read before this is held, so a second `bm voice` waits and then sees what the first one made.
     let own = std.sys.Fs.lock_path(std.path.join(here, "voice")) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not lock $here: $e") }
     defer std.sys.Fs.Lock.release(move own)
-    tell(a, make(a, scene, wants, wish)?)?
+    tell(a, make(a, scene, wants, wish, inside)?)?
 }
 
-priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<str>) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
+priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<str>, inside: bm.voice.Takes) -> Report needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let here = folder(scene)
     let lock = lock_of(scene)?
     let (seen, todo): (Set<str>, Vec<u64>) = (Set.new(), [])
@@ -351,7 +356,8 @@ priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<st
         let path = std.path.join(here, "${w.key}.wav")
         let known = lock.takes.find_index { t => t.key == w.key }
         let entry = if known is .Some(k) { if lock.takes[k].held is .Some(_) { bmcli.ledger.Entry.Asked } else { bmcli.ledger.Entry.Made } } else { bmcli.ledger.Entry.Free }
-        let had = measure(w, std.sys.Fs.read(path) ?? [])
+        let own = inside.files.lookup(w.key)
+        let had = measure(w, if own is .Some(b) { b.clone() } else { std.sys.Fs.read(path) ?? [] })
         let part: Vec<u8> = std.sys.Fs.read(working(path)) ?? []
         let left: Option<Take> = if bm.wav.is_whole(part) { measure(w, part) } else { .None }
         let count: u64 = 0
@@ -361,7 +367,7 @@ priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<st
             .Keep => if had is .Some(t) {
                 line.seconds = .Some(t.seconds)
                 out.kept += 1
-                if !(entry is .Made) && !a.dry_run {
+                if own is .None && !(entry is .Made) && !a.dry_run {
                     lock.takes.retain { x => x.key != w.key }
                     lock.takes.push(t.clone())
                     save(scene, lock)?

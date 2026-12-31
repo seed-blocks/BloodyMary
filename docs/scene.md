@@ -191,7 +191,7 @@ bm lib rm hero@1 && bm lib gc    # by the name that `add` printed: that of the r
 
 `lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. `gc` removes nothing when it meets something among the items that it cannot read. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
 
-`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
+`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send. The recordings of its `lines` go into `takes`, so it sounds the same and keeps its timing in any folder, and `bm voice` does not make them again.
 
 ## Rigs
 
