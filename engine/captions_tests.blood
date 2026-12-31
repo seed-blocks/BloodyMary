@@ -15,7 +15,7 @@ fn caption_at(s: bm.spec.Scene, tick: i64) -> str {
 
 test "captions show each line while it is spoken, two rows at a time, in the font of the scene" {
     let s = bm.spec.parse(TWO.replace("ASSETS", ",\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}]"))?
-    let c = captioned(s, bm.voice.Takes.none())
+    let c = captioned(s, Assets.none())
     let spans = bm.voice.spans(s, bm.voice.wants_of(s), bm.voice.Takes.none())
     let end = spans[1].start
     assert caption_at(c, 9) == "" && caption_at(c, 10).starts_with("One two") && !caption_at(c, 10).contains("fourteen") && caption_at(c, end - 1).ends_with("fourteen")
@@ -29,4 +29,24 @@ test "captions show each line while it is spoken, two rows at a time, in the fon
 test "captions without a font are an error that says what to add" {
     let c = compile(bm.spec.parse(TWO.replace("ASSETS", ""))?, Assets.none())
     assert c.model is .None && c.notes[0].code == .BadAsset && c.notes[0].path == "/captions"
+}
+
+test "a line that begins during another is read first, and the other one comes back" {
+    let text = "{\"canvas\":{\"width\":400,\"height\":200,\"fps\":10},\"duration\":300,\"captions\":true,\"lines\":[{\"id\":\"a\",\"start\":0,\"text\":\"This one goes on for quite some time\"},{\"id\":\"b\",\"start\":5,\"text\":\"Oh\"}],\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}]}"
+    let s = bm.spec.parse(text)?
+    let c = captioned(s, Assets.none())
+    let spans = bm.voice.spans(s, bm.voice.wants_of(s), bm.voice.Takes.none())
+    let (one, two) = (spans[0].length, 5 + spans[1].length)
+    assert two < one
+    assert caption_at(c, 4).starts_with("This") && caption_at(c, 5) == "Oh" && caption_at(c, two - 1) == "Oh"
+    assert caption_at(c, two).starts_with("This") && caption_at(c, one - 1).starts_with("This") && caption_at(c, one) == ""
+}
+
+test "a word that is wider than the picture is cut into rows, and no character is lost" {
+    let word = bm.textlayout.chars_of("https://example.org/äöü/日本語日本語日本語")
+    let rows = wrap(word, Vec.filled(word.len(), 10.0), 95.0)
+    assert std.text.join(rows, "") == "https://example.org/äöü/日本語日本語日本語"
+    for r in rows { assert bm.textlayout.chars_of(r).len() <= 9 }
+    let mixed = bm.textlayout.chars_of("one two  three")
+    assert wrap(mixed, Vec.filled(mixed.len(), 10.0), 75.0) == ["one two", "three"]
 }
