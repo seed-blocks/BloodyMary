@@ -1,5 +1,6 @@
 /// `piece`: triangles of a mesh in a slot of their own, so that one weighted figure can have an arm in
-/// front of its trunk. Each piece becomes a mesh, and what it was taken from no longer draws it.
+/// front of its trunk. Each piece becomes a mesh, and what it was taken from no longer draws it. Pieces that
+/// differ only in their picture share one.
 namespace bm.check
 
 /// The mesh that a piece came from still draws the triangles that its bones hold less than this. The two
@@ -60,90 +61,152 @@ priv fn take_pieces(mut n: Notes, r: bm.spec.Rig, scope: Scope, rn: RigNames, mu
         .Ok(o) => o.clone(),
         .Err(i) => { n.err(.Cycle, "${list[i].at}/of", "this piece is taken from itself"); return }
     }
-    // What others have taken of each part, by triangle. The parts keep all of it until the end.
-    let taken: Map<u32, Vec<bool>> = Map.new()
-    // How much of each triangle the pieces of a part hold together.
-    let shared: Map<u32, Vec<f64>> = Map.new()
+    // The mesh of each part before anything is taken of it, and which cuts take of it. Parts that show the same
+    // triangles in other pictures share both, so the pictures cost nothing.
+    let whole: Vec<u32> = [if q.attachment is .Mesh { mesh, .. } { mesh } else { 0 } for q in rig.parts]
+    let takes: Vec<Vec<u32>> = [[] for _ in rig.parts]
+    let cuts: Vec<Taken> = []
+    let known: Map<str, u32> = Map.new()
     let late: Vec<u64> = []
+    let size: u64 = 0
     for o in order {
         let p = list[o.to_u64()]
         let .Piece { asset, bones, above, .. } = shapes[o.to_u64()] else { continue }
-        let .Mesh { mesh } = rig.parts[p.from].attachment else { continue }
-        let whole = pictured(mut n, scope, mesh, asset, p.at)
+        let source = whole[p.from]
+        rig.parts[p.part].attachment = pictured(mut n, scope, rig.meshes[source.to_u64()].image, rig.parts[p.from].attachment, asset, p.at)
+        whole[p.part] = source
         if bones.is_empty() {
             if asset is .None { n.err(.OutOfRange, "${p.at}/bones", "name the bones whose part of the mesh this is, or another asset for all of it") }
             late.push(o.to_u64())
-            rig.parts[p.part].attachment = .Mesh { mesh: whole }
             continue
         }
         let least = n.range(above, 0.0, 0.95, p.at, "above")
-        // How far along the list the bones of each vertex are, and how much of the vertex they hold.
-        let rank: Vec<i32> = Vec.filled(rig.bones.len(), -1)
-        for i in 0..bones.len() { if n.find(rn.bones, bones[i], "bone", "${p.at}/bones", "$i") is .Some(b) { rank[b.to_u64()] = i.to_i32() } }
-        let held: Vec<f64> = []
-        let along: Vec<f64> = []
-        for v in 0..whole.vertices.len() {
-            let (sum, far) = (0.0f64, 0.0f64)
-            for i in whole.first[v].to_u64()..whole.first[v + 1].to_u64() {
-                let w = whole.influences[i]
-                let k = rank[w.bone.to_u64()]
-                if k >= 0 { sum += w.weight; far += w.weight * k.to_f64() }
-            }
-            held.push(sum)
-            along.push(far)
+        let ids: Vec<u32> = []
+        for i in 0..bones.len() { if n.find(rn.bones, bones[i], "bone", "${p.at}/bones", "$i") is .Some(b) { ids.push(b) } }
+        let key = "$source $least ${std.json.encode(ids)}"
+        if known.lookup(key) is .Some(c) {
+            takes[p.from].push(c)
+            whole[p.part] = cuts[c.to_u64()].mesh
+            continue
         }
-        let gone = taken.lookup(p.from.to_u32()) ?? Vec.filled(whole.triangles.len(), false)
-        let pull = shared.lookup(p.from.to_u32()) ?? Vec.filled(whole.triangles.len(), 0.0)
-        let mine: Vec<(i64, bm.model.Tri)> = []
-        for i in 0..whole.triangles.len() {
-            let t = whole.triangles[i]
-            let (a, b, c) = (t.a.to_u64(), t.b.to_u64(), t.c.to_u64())
-            let low = bm.num.min(held[a], bm.num.min(held[b], held[c]))
-            if low > least { mine.push((((along[a] + along[b] + along[c]) * 1000.0).to_i64(), t)) }
-            if low >= SHARED { gone[i] = true }
-            pull[i] += held[a] + held[b] + held[c]
-        }
-        taken.insert(p.from.to_u32(), move gone)
-        shared.insert(p.from.to_u32(), move pull)
+        let made = Taken { mesh: rig.meshes.len().to_u32(), bones: ids }
+        let mine = taken_by(rig, rig.meshes[source.to_u64()], made, least)
         if mine.is_empty() {
             n.err(.BadWeights, "${p.at}/bones", "no triangle is held by these bones more than $least")
             continue
         }
-        // Later bones of the list lie over earlier ones, as a forearm does over a sleeve.
-        mine.sort_by { a, b => a.0.cmp(b.0) }
-        rig.parts[p.part].attachment = .Mesh { mesh: with_triangles(whole, [t.1 for t in mine]) }
+        size += weight(rig.meshes[source.to_u64()], mine.len())
+        if size > MAX_CUT { too_much(mut n, p.at); return }
+        rig.meshes.push(with_triangles(rig.meshes[source.to_u64()], mine))
+        let c = cuts.len().to_u32()
+        takes[p.from].push(c)
+        whole[p.part] = made.mesh
+        known.insert(key, c)
+        cuts.push(move made)
     }
-    // The same mesh in another picture has the same triangles, and lacks what is taken of either.
-    for o in late {
-        let p = list[o]
-        let gone = taken.lookup(p.from.to_u32()) ?? continue
-        if taken.lookup(p.part.to_u32()) is .Some(own) { for i in 0..own.len() { gone[i] = gone[i] || own[i] } }
-        taken.insert(p.part.to_u32(), move gone)
-        if shared.lookup(p.from.to_u32()) is .Some(pull) { shared.insert(p.part.to_u32(), pull.clone()) }
+    // The same mesh in another picture lacks what is taken of either.
+    for o in late { for c in takes[list[o].from].clone() { takes[list[o].part].push(c) } }
+    let left: Map<str, u32> = Map.new()
+    for k in 0..rig.parts.len() {
+        if !(rig.parts[k].attachment is .Mesh { .. }) { continue }
+        let mesh = whole[k]
+        if !takes[k].is_empty() {
+            takes[k].sort()
+            let own: Vec<u32> = []
+            for c in takes[k] { if own.is_empty() || own[own.len() - 1] != c { own.push(c) } }
+            let key = "$mesh ${std.json.encode(own)}"
+            if left.lookup(key) is .Some(m) { mesh = m } else {
+                let rest = kept(rig, rig.meshes[mesh.to_u64()], [cuts[c.to_u64()].bones.clone() for c in own])
+                // Each cut is looked at once more.
+                size += weight(rig.meshes[mesh.to_u64()], rest.len()) + weight(rig.meshes[mesh.to_u64()], 0) * own.len()
+                if size > MAX_CUT { too_much(mut n, at); return }
+                rig.meshes.push(with_triangles(rig.meshes[mesh.to_u64()], rest))
+                mesh = (rig.meshes.len() - 1).to_u32()
+                left.insert(key, mesh)
+            }
+        }
+        if rig.parts[k].attachment is .Mesh { image, fill, kx, ky, .. } { rig.parts[k].attachment = .Mesh { mesh, image, fill: fill.clone(), kx, ky } }
     }
-    for id in taken.keys_view() {
-        let k = id.to_u64()
-        let gone = taken.lookup(id) ?? []
-        let .Mesh { mesh } = rig.parts[k].attachment else { continue }
-        // What moves with a piece lies under the rest, or shreds of a shoulder would cross the trunk.
-        let pull = shared.lookup(id) ?? Vec.filled(gone.len(), 0.0)
-        let left: Vec<(i64, bm.model.Tri)> = []
-        for i in 0..mesh.triangles.len() { if !gone[i] { left.push((-(pull[i] * 1000.0).to_i64(), mesh.triangles[i])) } }
-        left.sort_by { a, b => a.0.cmp(b.0) }
-        rig.parts[k].attachment = .Mesh { mesh: with_triangles(mesh, [t.1 for t in left]) }
-    }
+    // What no part shows any more needs no room.
+    let shown = Vec.filled(rig.meshes.len(), false)
+    for q in rig.parts { if q.attachment is .Mesh { mesh, .. } { shown[mesh.to_u64()] = true } }
+    for i in 0..shown.len() { if !shown[i] { rig.meshes[i] = with_triangles(rig.meshes[i], []) } }
 }
 
-/// The mesh with another picture on it, laid on as the first one was.
-priv fn pictured(mut n: Notes, scope: Scope, m: bm.model.Mesh, asset: Option<str>, at: str) -> bm.model.Mesh {
-    let .Some(id) = asset else { return m.clone() }
-    let .Some(i) = n.find(scope.images, id, "image", at, "asset") else { return m.clone() }
-    if m.image < 0 {
-        n.err(.OutOfRange, "$at/asset", "the mesh has a fill and no picture to replace")
-        return m.clone()
+/// The triangles that some bones take of a mesh, as a mesh of their own.
+priv struct Taken { mesh: u32, bones: Vec<u32> }
+
+/// The most triangles that all different pieces of a rig have, with a part of what they are looked for in.
+const MAX_CUT: u64 = 4000000
+
+priv fn weight(m: bm.model.Mesh, triangles: u64) -> u64 { triangles + (m.triangles.len() + m.vertices.len()) / 16 }
+
+priv fn too_much(mut n: Notes, at: str) {
+    n.err(.OutOfRange, at.clone(), "the different pieces of the rig have more than $MAX_CUT triangles together", "pieces with the same `of`, `bones` and `above` share theirs, whatever their `asset`")
+}
+
+/// How much `bones` hold of each vertex, and how far along the list the ones that hold it are.
+priv fn held(rig: bm.model.Rig, m: bm.model.Mesh, bones: Vec<u32>) -> (Vec<f64>, Vec<f64>) {
+    let rank: Vec<i32> = Vec.filled(rig.bones.len(), -1)
+    for i in 0..bones.len() { rank[bones[i].to_u64()] = i.to_i32() }
+    let (sums, along): (Vec<f64>, Vec<f64>) = ([], [])
+    for v in 0..m.vertices.len() {
+        let (sum, far) = (0.0f64, 0.0f64)
+        for i in m.first[v].to_u64()..m.first[v + 1].to_u64() {
+            let w = m.influences[i]
+            let k = rank[w.bone.to_u64()]
+            if k >= 0 { sum += w.weight; far += w.weight * k.to_f64() }
+        }
+        sums.push(sum)
+        along.push(far)
     }
-    let (old, new) = (scope.sizes[m.image.to_u64()], scope.sizes[i.to_u64()])
-    bm.model.Mesh { image: i.to_i32(), uvs: [bm.num.vec2(q.x * new.x / old.x, q.y * new.y / old.y) for q in m.uvs], ..m.clone() }
+    (sums, along)
+}
+
+/// The triangles that a piece has. Later bones of its list lie over earlier ones, as a forearm does over a sleeve.
+priv fn taken_by(rig: bm.model.Rig, m: bm.model.Mesh, c: Taken, least: f64) -> Vec<bm.model.Tri> {
+    let (sums, along) = held(rig, m, c.bones)
+    let mine: Vec<(i64, bm.model.Tri)> = []
+    for t in m.triangles {
+        let (a, b, d) = (t.a.to_u64(), t.b.to_u64(), t.c.to_u64())
+        if bm.num.min(sums[a], bm.num.min(sums[b], sums[d])) > least { mine.push((((along[a] + along[b] + along[d]) * 1000.0).to_i64(), t)) }
+    }
+    mine.sort_by { a, b => a.0.cmp(b.0) }
+    [t.1 for t in mine]
+}
+
+/// The triangles that a mesh keeps when pieces are taken of it. What moves with a piece lies under the rest, or
+/// shreds of a shoulder would cross the trunk.
+priv fn kept(rig: bm.model.Rig, m: bm.model.Mesh, cuts: Vec<Vec<u32>>) -> Vec<bm.model.Tri> {
+    let gone = Vec.filled(m.triangles.len(), false)
+    let pull: Vec<f64> = Vec.filled(m.triangles.len(), 0.0)
+    for bones in cuts {
+        let (sums, _) = held(rig, m, bones)
+        for i in 0..m.triangles.len() {
+            let t = m.triangles[i]
+            let (a, b, d) = (sums[t.a.to_u64()], sums[t.b.to_u64()], sums[t.c.to_u64()])
+            if bm.num.min(a, bm.num.min(b, d)) >= SHARED { gone[i] = true }
+            pull[i] += a + b + d
+        }
+    }
+    let left: Vec<(i64, bm.model.Tri)> = []
+    for i in 0..m.triangles.len() { if !gone[i] { left.push((-(pull[i] * 1000.0).to_i64(), m.triangles[i])) } }
+    left.sort_by { a, b => a.0.cmp(b.0) }
+    [t.1 for t in left]
+}
+
+/// The part `of` with another picture on it, laid on as the first one was. `first` is the picture that the
+/// texture coordinates of the mesh count in.
+priv fn pictured(mut n: Notes, scope: Scope, first: i32, of: bm.model.Attachment, asset: Option<str>, at: str) -> bm.model.Attachment {
+    let .Some(id) = asset else { return of.clone() }
+    let .Some(i) = n.find(scope.images, id, "image", at, "asset") else { return of.clone() }
+    let .Mesh { mesh, .. } = of else { return of.clone() }
+    if first < 0 {
+        n.err(.OutOfRange, "$at/asset", "the mesh has a fill and no picture to replace")
+        return of.clone()
+    }
+    let (old, new) = (scope.sizes[first.to_u64()], scope.sizes[i.to_u64()])
+    .Mesh { mesh, image: i.to_i32(), fill: .None, kx: new.x / old.x, ky: new.y / old.y }
 }
 
 /// The mesh with these triangles only, and the vertices that they use.
@@ -152,7 +215,7 @@ priv fn with_triangles(m: bm.model.Mesh, list: Vec<bm.model.Tri>) -> bm.model.Me
     let used = Vec.filled(m.vertices.len(), false)
     for t in list { for k in [t.a, t.b, t.c] { used[k.to_u64()] = true } }
     let out = bm.model.Mesh {
-        image: m.image, fill: m.fill.clone(), vertices: [], uvs: [], triangles: [], first: [0], influences: [], outline: [], volume: m.volume,
+        image: m.image, vertices: [], uvs: [], triangles: [], first: [0], influences: [], outline: [], volume: m.volume,
     }
     for v in 0..used.len() {
         if !used[v] { continue }
