@@ -74,13 +74,13 @@ priv fn set_words(mut s: Stage, w: std.json.Value) {
 /// Bars that grow one after the other: `{"values", "labels", "start", "each", "title", "base", "prefix", "x", "y", "width",
 /// "height", "colors"}`. What is over `base` has a colour of its own. The bars are actors `bar_0`, `bar_1` and so on.
 priv fn set_chart(mut s: Stage, c: std.json.Value) {
-    if c is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["values", "labels", "start", "each", "title", "base", "prefix", "suffix", "x", "y", "width", "height", "colors"].to_vec(), "/chart", keys[i]) } }
+    if c is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["values", "labels", "start", "each", "title", "base", "prefix", "suffix", "x", "y", "width", "height", "colors", "unit"].to_vec(), "/chart", keys[i]) } }
     if s.font.is_empty() { s.notes.err(.UnsupportedFont, "/chart", "a chart needs a font for its numbers", "add {\"id\": \"font\", \"type\": \"font\", \"path\": \"/path/to/a.ttf\"} to assets") }
     let values = [x.as_f64() ?? 0.0 for x in list_of(c, "values")]
     if values.is_empty() || values.len() > 40 { s.notes.err(.OutOfRange, "/chart/values", "a chart has 1 to 40 values") }
     if s.notes.errors > 0 { return }
     let (ww, h) = (s.width, s.height)
-    let (x, y, w, high) = (num_of(c, "x", ww * 0.42), num_of(c, "y", h * 0.1), num_of(c, "width", ww * 0.53), num_of(c, "height", h * 0.74))
+    let (x, y, w, high) = (num_of(c, "x", ww * 0.375), num_of(c, "y", h * 0.05), num_of(c, "width", ww * 0.605), num_of(c, "height", h * 0.89))
     let labels = list_of(c, "labels")
     let starts = list_of(c, "start")
     let start = field(c, "start")
@@ -95,15 +95,24 @@ priv fn set_chart(mut s: Stage, c: std.json.Value) {
     let title = text_of(c, "title")
     let r = h * 0.03
     let card = "M${num(x + r)} ${num(y)}h${num(w - 2.0 * r)}a${num(r)} ${num(r)} 0 0 1 ${num(r)} ${num(r)}v${num(high - 2.0 * r)}a${num(r)} ${num(r)} 0 0 1 ${num(-r)} ${num(r)}h${num(2.0 * r - w)}a${num(r)} ${num(r)} 0 0 1 ${num(-r)} ${num(-r)}v${num(2.0 * r - high)}a${num(r)} ${num(r)} 0 0 1 ${num(r)} ${num(-r)}Z"
-    let (left, right, floor, top) = (x + w * 0.05, x + w * 0.95, y + high * 0.87, y + high * (if title.is_empty() { 0.17 } else { 0.34 }))
+    let (left, right, floor, top) = (x + w * 0.05, x + w * 0.95, y + high * 0.89, y + high * (if title.is_empty() && base <= 0.0 { 0.15 } else { 0.33 }))
+    // With a base the board has a counter: what it comes to by now.
+    let counted = base > 0.0 && values.len() > 1
+    let (sw, sh) = (w * 0.3, high * 0.17)
     s.art("board", "chart", [part_of(card, "#fffaf0"), part_of(box_of(left, floor, right - left, h * 0.005), ink)], 0.0, 0.0)
     s.effects.push("{'id':'chart_shade','layer':'chart','start':0,'duration':${s.duration},'target':{'actor':'place_board'},'kind':{'type':'filter','filter':{'type':'shadow','color':'#2a1a3c','radius':${num(h * 0.03)},'offset_x':${num(h * 0.006)},'offset_y':${num(h * 0.014)},'opacity':0.26}}}")
-    if !title.is_empty() { s.label("chart_title", title, x + w * 0.5, y + high * 0.12, high * 0.09, ink, "") }
+    if counted { s.art("counter", "chart", [part_of("M${num(left + r * 0.6)} ${num(y + high * 0.05)}h${num(sw - 1.2 * r)}q${num(r * 0.6)} 0 ${num(r * 0.6)} ${num(r * 0.6)}v${num(sh - 1.2 * r)}q0 ${num(r * 0.6)} ${num(-0.6 * r)} ${num(r * 0.6)}h${num(1.2 * r - sw)}q${num(-0.6 * r)} 0 ${num(-0.6 * r)} ${num(-0.6 * r)}v${num(1.2 * r - sh)}q0 ${num(-0.6 * r)} ${num(r * 0.6)} ${num(-0.6 * r)}Z", ink)], 0.0, 0.0) }
+    if !title.is_empty() {
+        let from = if counted { left + sw } else { left }
+        let letters = bm.num.max(1.0, title.len().to_f64())
+        s.label("chart_title", title, (from + right) / 2.0 + (if counted { w * 0.015 } else { 0.0 }), y + high * 0.135, bm.num.min(high * 0.1, (right - from) * 0.94 / (letters * 0.54)), ink, "")
+    }
     let most = 0.000001f64
     for v in values { most = bm.num.max(most, v) }
     let n = values.len()
     let step = (right - left) / n.to_f64()
-    let wide = step * 0.66
+    let wide = step * 0.72
+    let when: Vec<std.json.Value> = []
     let small = bm.num.min(high * 0.08, step * 0.4)
     for i in 0..n {
         let cx = left + step * (i.to_f64() + 0.5)
@@ -113,6 +122,7 @@ priv fn set_chart(mut s: Stage, c: std.json.Value) {
         // The first one is there from the start, so that the board is never empty.
         let early = i == 0 && (starts.is_empty() || starts[0].as_f64() == .Some(0.0))
         if early { from = .from_i64(0) }
+        when.push(from.clone())
         let life = s.ticks(16.0)
         let split = if base > 0.0 { bm.num.div_or(own, full, 1.0) } else { 1.0 }
         let k = wide * 0.5
@@ -128,11 +138,48 @@ priv fn set_chart(mut s: Stage, c: std.json.Value) {
         let least = 0.034 * h
         let every: u64 = if n <= 7 { 1 } else { ((least * 2.4 / step).ceil()).to_u64() }
         let named = i == 0 || i + 1 == n || ((n - 1 - i) % every == 0 && i >= every)
-        let shown = i == 0 || i + 1 == n || n <= 6
-        if shown { s.label("bar_${i}_value", "$prefix${values[i].round()}$suffix".replace(".0", ""), cx, floor - full - small * 0.75, if i + 1 == n && n > 1 { bm.num.max(1.5 * least, bm.num.min(small * 1.6, step * 0.62)) } else { bm.num.max(1.1 * least, small * 1.1) }, if i + 1 == n && n > 1 { bm.preset.dim_hex(two, 0.35) } else { ink }, later(from, life / 2)) }
-        if named && i < labels.len() { s.label("bar_${i}_name", labels[i].as_str() ?? labels[i].encode(), cx, floor + bm.num.max(1.1 * least, small), bm.num.max(least, small * 0.86), ink, "") }
+        let few = n <= 7
+        let last = i + 1 == n && n > 1
+        let gain = values[i] - base
+        if base > 0.0 && gain != 0.0 {
+            // What came on top is named on the bar, as long as the names have room beside each other.
+            let text = "${if gain > 0.0 { "+" } else { "-" }}$prefix${figure(bm.num.abs(gain))}$suffix"
+            let fits = step / (0.6 * text.len().to_f64())
+            let size = if last && !few { bm.num.max(1.2 * least, fits) } else { bm.num.min(bm.num.max(least, bm.num.min(high * 0.075, step * 0.3)), fits) }
+            if size >= 0.85 * least { s.label("bar_${i}_value", text, bm.num.min(cx, right - size), floor - bm.num.max(full, own) - size * 0.75, size, bm.preset.dim_hex(two, 0.42), later(from, life / 2)) }
+        } else if i == 0 || last || few {
+            let size = if last { bm.num.max(1.5 * least, bm.num.min(small * 1.6, step * 0.5)) } else { bm.num.max(1.1 * least, small * 1.1) }
+            if base <= 0.0 || step * 0.26 < least { s.label("bar_${i}_value", "$prefix${figure(values[i])}$suffix", cx, floor - full - size * 0.7, size, if last { bm.preset.dim_hex(two, 0.42) } else { ink }, later(from, life / 2)) }
+        }
+        if base > 0.0 && step * 0.26 >= least { s.label("bar_${i}_base", "$prefix${figure(base)}$suffix", cx, floor - own * 0.5, step * 0.26, "#ffffff", later(from, life)) }
+        let name = if i < labels.len() { labels[i].as_str() ?? labels[i].encode() } else { "" }
+        if named && i < labels.len() { s.label("bar_${i}_name", name.clone(), cx, floor + bm.num.max(1.1 * least, small), bm.num.max(least, small * 0.86), ink, "") }
+    }
+    if !counted { return }
+    // Labels that are plain numbers count something: years, unless the chart says what.
+    let unit = text_of(c, "unit", "Year")
+    // Bars that follow each other fast do not each get a count, for nobody could read it.
+    let stride = std.num.max(1u64, (0.85 * s.fps / bm.num.max(each, 1.0)).ceil().to_u64())
+    let counts: Vec<u64> = [i for i in 0..n if i + 1 < std.num.max(starts.len(), 2) || i + 1 == n || (n - 1 - i) % stride == 0]
+    for c in 0..counts.len() {
+        let i = counts[c]
+        // Each count stands until the next one takes its place.
+        let until = if c + 1 < counts.len() { ",{'t':${later(when[counts[c + 1]], 0)},'visible':false}" } else { "" }
+        let hidden = if when[i].as_f64() == .Some(0.0) { "{'t':0,'visible':true}" } else { "{'t':0,'visible':false},{'t':${later(when[i], 0)},'visible':true}" }
+        let name = if i < labels.len() { labels[i].as_str() ?? labels[i].encode() } else { "" }
+        let total = "$prefix${figure(values[i])}$suffix"
+        let size = bm.num.min(sh * 0.62, sw * 0.86 / (0.6 * total.len().to_f64()))
+        for (id, text, size, up) in [("name", if labels.len() > 1 && labels[1].as_str().is_none() && i > 0 { "$unit $name" } else { name.clone() }, sh * 0.24, 0.24f64), ("sum", total, size, 0.66)] {
+            if text.is_empty() { continue }
+            let own = "count_${i}_$id"
+            s.label(own, text, 0.0, 0.0, size, if id == "sum" { "#ffffff" } else { "#cfd3ff" }, "")
+            for a in mut s.actors { if a.starts_with("{'id':'$own'") { a = "{'id':'$own','rig':'$own','layer':'chart','keys':[${hidden.replace("'t':0,", "'t':0,'x':${num(left + sw / 2.0)},'y':${num(y + high * 0.05 + sh * up + size * 0.35)},")}$until]}" } }
+        }
     }
 }
+
+/// A number as people write it.
+priv fn figure(v: f64) -> str { if v == v.round() { "${v.round().to_i64()}" } else { num(v) } }
 
 /// A short text that is there from the start, or pops up at `start`.
 priv fn Stage.label(mut s: Stage, id: str, text: str, x: f64, y: f64, size: f64, color: str, start: str) {
