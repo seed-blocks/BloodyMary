@@ -385,37 +385,55 @@ priv fn compile_actors(
         if depth[i] == 33 { n.err(.OutOfRange, "/actors/$i/attach", "actors hang more than 32 deep") }
     }
     if transfers > 0 && n.errors == 0 {
-        // Each handover samples one pair of actors and their dependencies once.
         if transfers > 256 || transfers * out.len() > 1000000 {
             n.err(.OutOfRange, "/actors", "at most 256 transfers, and at most a million actors times transfers")
         } else {
-            let ready = Vec.filled(out.len(), false)
-            let sorted: Vec<u32> = []
-            while sorted.len() < order.len() {
-                let before = sorted.len()
-                for i in order {
-                    if ready[i.to_u64()] { continue }
-                    if out[i.to_u64()].attach is .Some(j) {
-                        if !ready[j.actor.to_u64()] || (j.transfer is .Some(x) && !ready[x.source.to_u64()]) { continue }
-                    }
-                    sorted.push(i)
-                    ready[i.to_u64()] = true
+            let ticks: Set<i64> = Set.new()
+            for i in 0..out.len() {
+                let .Some(j) = out[i].attach else { continue }
+                let .Some(x) = j.transfer else { continue }
+                let path = "/actors/$i/attach/transfer"
+                let source = x.source.to_u64()
+                let p = x.source.to_i32()
+                while p >= 0 && p.to_u64() != i { p = parents[p.to_u64()] }
+                if p >= 0 { n.err(.Cycle, "$path/from", "a transfer depends on itself"); continue }
+                if out[source].attach is .Some(a) && a.transfer.is_some() {
+                    n.err(.OutOfRange, "$path/from", "a transferred prop cannot be the source of another transfer")
+                    continue
                 }
-                if sorted.len() == before {
-                    for i in order {
-                        if !ready[i.to_u64()] && out[i.to_u64()].attach is .Some(j) && j.transfer.is_some() {
-                            n.err(.Cycle, "/actors/$i/attach/transfer/from", "a transfer depends on itself")
-                            break
-                        }
-                    }
-                    break
-                }
+                if !ticks.insert(x.t.to_i64()) { n.err(.OutOfRange, "$path/t", "only one transfer can settle at this tick") }
+                let issue = transfer_issue(s, i, source, j.actor.to_u64(), parents[source])
+                if !issue.is_empty() { n.err(.OutOfRange, path, issue) }
             }
-            order = sorted
         }
     }
     if n.errors == 0 { check_scales(mut n, out, order, rigs) }
     (out, order)
+}
+
+/// Studio can cut under a closed hand when a smooth handover is not possible. An explicit
+/// transfer instead gets the reason at the field. Only a terminal prop can be adjusted after
+/// springs and contact targets have been prepared.
+pub fn transfer_issue(s: bm.spec.Scene, held: u64, source: u64, receiver: u64, giver: i32) -> str {
+    for i in [held, source, receiver, if giver >= 0 { giver.to_u64() } else { receiver }] {
+        let a = s.actors[i]
+        if a.ahead != 0 || a.actions.any({ x => x is .Freeze { .. } }) {
+            return "actor \"${a.id}\" uses ahead or freeze; the two holders and the prop need the scene clock"
+        }
+        if i == held || i == source {
+            if !a.contacts.is_empty() || s.rigs.any({ r => r.id == a.rig && !r.springs.is_empty() }) {
+                return "a prop with contacts or springs cannot transfer"
+            }
+        }
+    }
+    let id = s.actors[held].id
+    for a in s.actors {
+        if a.attach is .Some(j) && j.actor == id { return "a transferred prop cannot hold another actor" }
+        for c in a.contacts {
+            if c.target is .Some(q) && q.actor is .Some(v) && v == id { return "a transferred prop cannot be a contact target" }
+        }
+    }
+    ""
 }
 
 /// Refuses chains of attached actors whose scales multiply past what one actor may have.
@@ -439,7 +457,6 @@ priv fn check_scales(mut n: Notes, actors: Vec<bm.model.Actor>, order: Vec<u32>,
             }
         }
         if a.attach is .Some(j) && j.scale { own *= most[j.actor.to_u64()] }
-        if a.attach is .Some(j) && j.transfer is .Some(x) { own = bm.num.max(own, most[x.source.to_u64()]) }
         most[i] = own
         if own > 1000.0 {
             n.err(.OutOfRange, "/actors/$i/attach", "with the scale it inherits this actor grows up to $own times, over 1000",
