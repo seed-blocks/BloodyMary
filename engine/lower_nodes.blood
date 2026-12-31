@@ -1,0 +1,509 @@
+/// Writes scenes as Stick Nodes files (`docs/spec/codecs.md` 6), at version 431 and build 117.
+/// No Stick Nodes app has confirmed these files. Only our own reader has.
+///
+/// The canvas of a project is always 1920 by 1080. Ours keeps its size in pixels and sits in the middle of it.
+/// Every tick is a frame of its own, so easing, clips, IK, paths and follow need no equal in the file.
+namespace bm.lower_nodes
+
+/// One node to write, in depth-first order. Node 0 is the root.
+@derive(Copy)
+priv struct Stem {
+    parent: i32
+    role: Role
+    /// The bone it ends on the start or the tip of, or -1.
+    bone: i32
+    /// The part it draws, and that part's slot, or -1.
+    slot: i32
+    part: i32
+}
+
+/// `Gap` leads from the parent's end to a bone that starts elsewhere. `Copy` draws one more part on
+/// a bone. `Anchor` has no length and holds a polyfill.
+@derive(Copy, std.Eq)
+priv enum Role { Root, Gap, Bone, Copy, Anchor }
+
+priv struct Plan {
+    stems: Vec<Stem>
+    ids: Vec<i32>
+    /// The node at each bone's tip.
+    tips: Vec<u32>
+    figure: bm.sticknodes.Figure
+}
+
+/// Where a rig's joints are on the canvas.
+priv struct Body { origin: bm.num.Vec2, starts: Vec<bm.num.Vec2>, tips: Vec<bm.num.Vec2>, scale: f64 }
+
+/// Each kind of loss once.
+priv struct Losses { seen: Set<str>, notes: Vec<bm.check.Note> }
+
+priv fn Losses.new() -> Losses { Losses { seen: Set.new(), notes: [] } }
+
+priv fn Losses.drop(mut l: Losses, path: str, message: str) {
+    if l.seen.insert(message.clone()) { l.notes.push(bm.sticknodes.dropped(path, message)) }
+}
+
+// ---- colours ----
+
+priv fn plain(c: bm.model.Color, palette: Vec<u32>) -> u32 {
+    if c.name >= 0 && c.name.to_u64() < palette.len() { palette[c.name.to_u64()] } else { c.rgba }
+}
+
+/// `base` moved toward `tint` by the tint's alpha.
+priv fn tinted(base: u32, tint: u32) -> u32 {
+    let k = (tint & 255).to_f64() / 255.0
+    if k == 0.0 { return base }
+    let out = base & 255
+    for s in [8u32, 16, 24] {
+        let v = bm.num.lerp(((base >> s) & 255).to_f64(), ((tint >> s) & 255).to_f64(), k)
+        out = out | (v.round().to_u32() << s)
+    }
+    out
+}
+
+priv fn faded(c: u32, k: f64) -> u32 {
+    (c & 0xffffff00) | ((c & 255).to_f64() * bm.num.unit(k)).round().to_u32()
+}
+
+priv fn first_color(f: bm.model.Paint, palette: Vec<u32>) -> u32 {
+    match f {
+        .Solid { color } => plain(color, palette),
+        .Linear { stops, .. } | .Radial { stops, .. } => if stops.is_empty() { 0 } else { plain(stops[0].color, palette) },
+    }
+}
+
+// ---- the figure of a rig ----
+
+/// The rig's slots from back to front, untouched by keys.
+priv fn slot_order(rig: bm.model.Rig) -> Vec<u32> {
+    let order: Vec<u32> = [i.to_u32() for i in 0..rig.slots.len()]
+    order.sort_by { a, b =>
+        let x: f64 = rig.slots[a.to_u64()].z
+        let y: f64 = rig.slots[b.to_u64()].z
+        if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+    }
+    order
+}
+
+/// What each slot of the rig shows when nothing is keyed.
+priv fn rest_slots(rig: bm.model.Rig) -> Vec<bm.eval.Slot> {
+    let out: Vec<bm.eval.Slot> = []
+    for i in 0..rig.slots.len() {
+        let s = rig.slots[i]
+        let yaw = rig.bones[s.bone.to_u64()].yaw
+        let (name, faced) = bm.eval.choose(bm.model.NAME_AUTO, s, i.to_u32(), .None, yaw)
+        // No skin list has this number, which leaves the default skin.
+        let part = bm.eval.lookup(rig, 4294967295, i.to_u32(), name)
+        out.push(bm.eval.Slot { part, faced, z: s.z, opacity: s.opacity, tint: s.tint, width: 1.0 })
+    }
+    out
+}
+
+/// Whether a part has an equal in the format. Says so when it has none.
+priv fn holds(a: bm.model.Attachment, mut lost: Losses, at: str) -> bool {
+    let what = match a {
+        .Capsule { cap, .. } => {
+            if cap is .Square { lost.drop(at, "square ends become flat") }
+            return true
+        }
+        .Disc { .. } => return true,
+        .Polygon { bones, fill, .. } => {
+            if !(fill is .Solid { .. }) { lost.drop(at, "gradients become their first colour") }
+            return !bones.is_empty()
+        }
+        // A named place draws nothing.
+        .Point { .. } => return false,
+        .Shape { .. } => "shapes and text",
+        .Sprite { .. } | .Span { .. } => "images",
+        .Mesh { .. } => "meshes",
+        .Brush { .. } => "brush strokes",
+        .Clip { .. } => "clips",
+    }
+    lost.drop(at, "$what are left out")
+    false
+}
+
+/// Lays out the nodes for a rig. `gaps` marks the bones that ever start away from their parent's tip.
+/// With `all`, every part of every skin gets a node, so that frames can show any of them.
+priv fn plan(rig: bm.model.Rig, gaps: Vec<bool>, all: bool, mut lost: Losses, at: str) -> Plan {
+    let n = rig.bones.len()
+    // A chain deeper than the format allows is written with every bone on the root.
+    let deep: Vec<u32> = []
+    let flat = false
+    for b in 0..n {
+        let up: u32 = if rig.bones[b].parent < 0 { 0 } else { deep[rig.bones[b].parent.to_u64()] }
+        deep.push(up + (if gaps[b] { 2 } else { 1 }))
+        if deep[b] >= bm.sticknodes.MAX_DEPTH { flat = true }
+    }
+    let stems: Vec<Stem> = [Stem { parent: -1, role: .Root, bone: -1, slot: -1, part: -1 }]
+    let tips: Vec<u32> = []
+    let hangs: Vec<i32> = []
+    for b in 0..n {
+        let from: i32 = if flat || rig.bones[b].parent < 0 { 0 } else { tips[rig.bones[b].parent.to_u64()].to_i32() }
+        if gaps[b] || flat {
+            stems.push(Stem { parent: from, role: .Gap, bone: b.to_i32(), slot: -1, part: -1 })
+            from = stems.len().to_i32() - 1
+        }
+        hangs.push(from)
+        tips.push(stems.len().to_u32())
+        stems.push(Stem { parent: from, role: .Bone, bone: b.to_i32(), slot: -1, part: -1 })
+    }
+    let by_slot: Vec<Vec<u32>> = Vec.filled(rig.slots.len(), [])
+    let shown = rest_slots(rig)
+    for i in 0..rig.parts.len() {
+        let s = rig.parts[i].slot.to_u64()
+        if all || shown[s].part == i.to_i32() { by_slot[s].push(i.to_u32()) }
+    }
+    let drawn: Vec<u32> = []
+    for o in slot_order(rig) {
+        let s = o.to_u64()
+        let b = rig.slots[s].bone.to_u64()
+        if !(rig.slots[s].blend is .Normal) { lost.drop(at, "blend modes are left out") }
+        for i in by_slot[s] {
+            let a = rig.parts.get_view(i.to_u64()) ?? continue
+            if !holds(a.attachment, mut lost, at) { continue }
+            if stems.len() + 1 >= bm.sticknodes.MAX_NODES {
+                lost.drop(at, "a figure has ${bm.sticknodes.MAX_NODES} nodes at most, so further parts are left out")
+                break
+            }
+            let own = tips[b].to_u64()
+            if a.attachment is .Polygon { bones, .. } {
+                // The anchor sits on the first corner, so it changes nothing if an app counts it as one.
+                let corner: i32 = if bones[0] < 0 { 0 } else { tips[bones[0].to_u64()].to_i32() }
+                stems.push(Stem { parent: corner, role: .Anchor, bone: -1, slot: s.to_i32(), part: i.to_i32() })
+            } else if stems[own].part < 0 {
+                stems[own].slot = s.to_i32()
+                stems[own].part = i.to_i32()
+                drawn.push(own.to_u32())
+                continue
+            } else {
+                stems.push(Stem { parent: hangs[b], role: .Copy, bone: b.to_i32(), slot: s.to_i32(), part: i.to_i32() })
+            }
+            drawn.push((stems.len() - 1).to_u32())
+        }
+    }
+    sorted(rig, stems, drawn, tips)
+}
+
+/// Puts the nodes in depth-first order and numbers them, with what is drawn first at the back.
+priv fn sorted(rig: bm.model.Rig, stems: Vec<Stem>, drawn: Vec<u32>, tips: Vec<u32>) -> Plan {
+    let ids: Vec<i32> = Vec.filled(stems.len(), 0)
+    let next: i32 = 1
+    for i in 1..stems.len() {
+        if stems[i].part < 0 {
+            ids[i] = next
+            next += 1
+        }
+    }
+    for d in drawn {
+        ids[d.to_u64()] = next
+        next += 1
+    }
+    let kids: Vec<Vec<u32>> = Vec.filled(stems.len(), [])
+    for i in 1..stems.len() { kids[stems[i].parent.to_u64()].push(i.to_u32()) }
+    let place: Vec<u32> = Vec.filled(stems.len(), 0)
+    let out = Plan { stems: [], ids: [], tips: [], figure: bm.sticknodes.Figure { name: rig.id.clone() } }
+    let todo: Vec<u32> = [0]
+    while !todo.is_empty() {
+        let i = todo[todo.len() - 1].to_u64()
+        todo.truncate(todo.len() - 1)
+        place[i] = out.stems.len().to_u32()
+        let parent: i32 = if i == 0 { -1 } else { place[stems[i].parent.to_u64()].to_i32() }
+        out.stems.push(Stem { parent, ..stems[i] })
+        out.ids.push(ids[i])
+        let k = kids[i].len()
+        while k > 0 {
+            k -= 1
+            todo.push(kids[i][k])
+        }
+    }
+    out.tips = [place[t.to_u64()] for t in tips]
+    out
+}
+
+/// Fills in the figure itself: its nodes as `rest` has them, and its polyfills.
+priv fn Plan.define(mut p: Plan, rig: bm.model.Rig, rest: Vec<bm.sticknodes.Pose>) {
+    for i in 0..p.stems.len() {
+        let s = p.stems[i]
+        let q = rest[i]
+        let n = bm.sticknodes.Node {
+            parent: s.parent, id: p.ids[i], kind: if i == 0 { -1 } else { 0 }, use_color: true, hollow: q.hollow,
+            length: q.length, thickness: q.thickness, angle: q.angle, color: q.color,
+        }
+        if s.role is .Bone {
+            let b = rig.bones[s.bone.to_u64()]
+            n.fixed = b.fixed
+            n.stretchy = b.min_length < b.max_length
+        }
+        if s.part >= 0 {
+            match rig.parts[s.part.to_u64()].attachment {
+                .Capsule { cap, .. } => { if !(cap is .Round) { n.kind = 1 } }
+                .Disc { mode, .. } => { n.kind = if mode is .Fill { 4 } else { 2 } }
+                .Polygon { bones, .. } => {
+                    let ids: Vec<i32> = [if b < 0 { 0 } else { p.ids[p.tips[b.to_u64()].to_u64()] } for b in bones]
+                    p.figure.polyfills.push(bm.sticknodes.Polyfill { anchor: p.ids[i], color: q.fill, use_color: true, ids })
+                }
+                _ => {}
+            }
+        }
+        p.figure.nodes.push(n)
+    }
+}
+
+// ---- poses ----
+
+priv fn body(rig: bm.model.Rig, bones: Vec<bm.pose.Frame>, world: svg.Transform, scale: f64, dx: f64, dy: f64) -> Body {
+    let out = Body {
+        origin: bm.num.vec2(world.e + dx, world.f + dy), starts: [], tips: [], scale: if scale > 0.000001 { scale } else { 1.0 },
+    }
+    for f in bones {
+        let a = bm.pose.project(rig, f.start)
+        let b = bm.pose.project(rig, f.tip)
+        let p = world.apply(a.x, a.y)
+        let q = world.apply(b.x, b.y)
+        out.starts.push(bm.num.vec2(p.x + dx, p.y + dy))
+        out.tips.push(bm.num.vec2(q.x + dx, q.y + dy))
+    }
+    out
+}
+
+/// Marks the bones that start away from the tip they hang from.
+priv fn mark_gaps(rig: bm.model.Rig, b: Body, mut gaps: Vec<bool>) {
+    for i in 0..rig.bones.len() {
+        let from = if rig.bones[i].parent < 0 { b.origin } else { b.tips[rig.bones[i].parent.to_u64()] }
+        if from.dist(b.starts[i]) > 0.0001 { gaps[i] = true }
+    }
+}
+
+/// The pose of every node. Angles are in degrees from the parent, with y up.
+priv fn poses(
+    p: Plan, rig: bm.model.Rig, b: Body, slots: Vec<bm.eval.Slot>, palette: Vec<u32>, tint: u32, mut lost: Losses, at: str,
+) -> Vec<bm.sticknodes.Pose> {
+    let out: Vec<bm.sticknodes.Pose> = []
+    let ends: Vec<bm.num.Vec2> = []
+    let heads: Vec<f64> = []
+    for s in p.stems {
+        let q = bm.sticknodes.Pose { use_color: true, color: 0, fill: 0 }
+        if s.role is .Root {
+            ends.push(b.origin)
+            heads.push(0.0)
+            out.push(q)
+            continue
+        }
+        let from = ends[s.parent.to_u64()]
+        let head = heads[s.parent.to_u64()]
+        let end = match s.role {
+            .Gap => b.starts[s.bone.to_u64()],
+            .Bone | .Copy => b.tips[s.bone.to_u64()],
+            _ => from,
+        }
+        let far = from.dist(end)
+        if far > 0.000000001 {
+            let own = std.f64.atan2(end.y - from.y, end.x - from.x)
+            q.angle = 0.0 - bm.num.deg(bm.num.shortest(head, own))
+            head = own
+        }
+        q.length = far / b.scale
+        ends.push(end)
+        heads.push(head)
+        if s.part >= 0 {
+            let k = slots[s.slot.to_u64()]
+            // A node whose part is not on now is there, but clear.
+            let on: f64 = if k.part == s.part { k.opacity } else { 0.0 }
+            let width: f64 = 0.0
+            match rig.parts[s.part.to_u64()].attachment {
+                .Capsule { width: w, color, .. } => {
+                    width = w * k.width
+                    q.color = plain(color, palette)
+                }
+                .Disc { mode, width: w, color } => {
+                    width = w * k.width
+                    q.color = plain(color, palette)
+                    q.hollow = mode is .Ring
+                }
+                .Polygon { fill, .. } => {
+                    q.use_fill = true
+                    q.fill = faded(tinted(tinted(first_color(fill, palette), k.tint), tint), on)
+                }
+                _ => {}
+            }
+            q.thickness = bm.num.min(width, 1000000.0).round().to_i32()
+            if on > 0.0 && bm.num.abs(q.thickness.to_f64() - width) > 0.001 {
+                lost.drop(at, "widths become whole numbers")
+            }
+            q.color = faded(tinted(tinted(q.color, k.tint), tint), on)
+        }
+        out.push(q)
+    }
+    out
+}
+
+// ---- whole files ----
+
+/// The first rig at rest, as a `.nodes` figure.
+pub fn nodes(p: bm.eval.Prepared) -> bm.codec.Lowered {
+    let lost = Losses.new()
+    let m = p.model
+    if m.rigs.is_empty() {
+        lost.drop("", "there is no rig, so the figure is only a root")
+        let empty = bm.sticknodes.Figure { nodes: [bm.sticknodes.Node { kind: -1 }] }
+        return bm.codec.Lowered { bytes: bm.sticknodes.write_figure(empty), losses: lost.notes }
+    }
+    if m.rigs.len() > 1 { lost.drop("/rigs/1", "a figure file holds only the first rig") }
+    if !m.actors.is_empty() || !m.effects.is_empty() {
+        lost.drop("/actors", "a figure file holds a rest pose, so actors, effects and the camera are left out")
+    }
+    let rig = m.rigs[0]
+    let b = body(rig, p.rigs[0].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
+    let gaps = Vec.filled(rig.bones.len(), false)
+    mark_gaps(rig, b, mut gaps)
+    let plan = plan(rig, gaps, false, mut lost, "/rigs/0")
+    bends(rig, p.rigs[0].rest, mut lost, "/rigs/0")
+    let rest = poses(plan, rig, b, rest_slots(rig), rig.palette, 0, mut lost, "/rigs/0")
+    plan.define(rig, rest)
+    bm.codec.Lowered { bytes: bm.sticknodes.write_figure(plan.figure), losses: lost.notes }
+}
+
+priv fn bends(rig: bm.model.Rig, frames: Vec<bm.pose.Frame>, mut lost: Losses, at: str) {
+    for f in frames { if bm.num.abs(f.bend) > 0.000001 { lost.drop(at, "bent bones become straight"); return } }
+}
+
+/// The losses that show in the model, before any frame.
+priv fn scene_losses(m: bm.model.Model, mut lost: Losses) {
+    let (w, h) = (bm.sticknodes.WIDTH, bm.sticknodes.HEIGHT)
+    if m.width.to_f64() != w || m.height.to_f64() != h {
+        lost.drop("/canvas", "the canvas becomes $w by $h pixels, with the scene in the middle")
+    }
+    if m.background is .Some(b) { if !(b is .Solid { .. }) { lost.drop("/canvas/background", "gradients become their first colour") } }
+    for i in 0..m.layers.len() {
+        let l = m.layers[i]
+        if l.opacity < 1.0 { lost.drop("/layers/$i", "layer opacity is left out") }
+        if !(l.blend is .Normal) { lost.drop("/layers/$i", "blend modes are left out") }
+    }
+    for i in 0..m.effects.len() {
+        lost.drop("/effects/$i", if m.effects[i].filter is .Some(_) { "filters are left out" } else { "effects are left out" })
+    }
+    for i in 0..m.actors.len() {
+        if m.actors[i].attach is .Some(a) {
+            if a.under >= 0 { lost.drop("/actors/$i/attach/under", "attached actors are drawn in actor order, not under a slot") }
+        }
+    }
+}
+
+/// How far an actor moves from its place in the scene to its place in the file.
+priv fn shift(m: bm.model.Model, f: bm.eval.Frame, actor: u64) -> (f64, f64) {
+    let (w, h) = (m.width.to_f64(), m.height.to_f64())
+    let l = m.layers[bm.eval.root_layer(m, actor.to_u32()).to_u64()]
+    (
+        (bm.sticknodes.WIDTH - w) / 2.0 + bm.camera.parallax(l.parallax_x, f.calm.x, w / 2.0),
+        (bm.sticknodes.HEIGHT - h) / 2.0 + bm.camera.parallax(l.parallax_y, f.calm.y, h / 2.0),
+    )
+}
+
+priv fn on_stage(m: bm.model.Model, f: bm.eval.Frame, i: u64) -> bool {
+    f.actors[i].visible && m.layers[m.actors[i].layer.to_u64()].visible
+}
+
+/// The camera with its centre as the lower left corner that the format keeps.
+priv fn view_of(m: bm.model.Model, v: bm.camera.View) -> bm.sticknodes.View {
+    let (w, h) = (bm.sticknodes.WIDTH, bm.sticknodes.HEIGHT)
+    let x = v.x + (w - m.width.to_f64()) / 2.0
+    let y = v.y + (h - m.height.to_f64()) / 2.0
+    bm.sticknodes.View {
+        zoom: bm.num.div_or(1.0, v.span, 1.0), x: x - w / 2.0 * v.span, y: h - y - h / 2.0 * v.span,
+        angle: 0.0 - bm.num.deg(v.angle),
+    }
+}
+
+/// The scene as a `.stknds` project: a figure for each rig and a frame for each tick.
+pub fn stknds(p: bm.eval.Prepared) -> bm.codec.Lowered {
+    let lost = Losses.new()
+    let m = p.model
+    scene_losses(m, mut lost)
+    let ticks: u64 = m.duration.to_u64()
+    if ticks > bm.sticknodes.MAX_FRAMES {
+        ticks = bm.sticknodes.MAX_FRAMES
+        lost.drop("/duration", "a project has $ticks frames at most, so the ticks after them are left out")
+    }
+    // A figure keeps its nodes for the whole project, so every tick has a say in which ones there are.
+    let gaps: Vec<Vec<bool>> = [Vec.filled(r.bones.len(), false) for r in m.rigs]
+    for r in 0..m.rigs.len() {
+        mark_gaps(m.rigs[r], body(m.rigs[r], p.rigs[r].rest, svg.tf_identity(), 1.0, 0.0, 0.0), mut gaps[r])
+    }
+    let f = bm.eval.Frame.new()
+    for t in 0..ticks {
+        bm.eval.frame(p, t.to_f64(), mut f)
+        for i in 0..m.actors.len() {
+            if !on_stage(m, f, i) { continue }
+            let g = m.actors[i].rig.to_u64()
+            let a = f.actors[i]
+            mark_gaps(m.rigs[g], body(m.rigs[g], a.bones, a.world, a.scale, 0.0, 0.0), mut gaps[g])
+            bends(m.rigs[g], a.bones, mut lost, "/actors/$i")
+        }
+    }
+
+    let out = bm.sticknodes.Project { name: "scene", fps: m.fps.to_i32() }
+    let plans: Vec<Plan> = []
+    let orders: Vec<Vec<u32>> = []
+    for r in 0..m.rigs.len() {
+        let rig = m.rigs[r]
+        let at = "/rigs/$r"
+        let q = plan(rig, gaps[r], true, mut lost, at)
+        let b = body(rig, p.rigs[r].rest, svg.tf_identity(), 1.0, 0.0, 0.0)
+        let rest = poses(q, rig, b, rest_slots(rig), rig.palette, 0, mut lost, at)
+        q.define(rig, rest)
+        out.figures.push(q.figure.clone())
+        plans.push(move q)
+        orders.push(slot_order(rig))
+    }
+
+    let color: u32 = 0xffffff00
+    if m.background is .Some(b) { color = first_color(b, []) }
+    let (instances, records) = (0u64, 0u64)
+    for t in 0..ticks {
+        bm.eval.frame(p, t.to_f64(), mut f)
+        let cast: Vec<u32> = [i.to_u32() for i in 0..m.actors.len() if on_stage(m, f, i)]
+        instances += cast.len()
+        for i in cast { records += plans[m.actors[i.to_u64()].rig.to_u64()].stems.len() }
+        if instances > bm.sticknodes.MAX_INSTANCES || records > bm.sticknodes.MAX_POSES {
+            lost.drop("/duration", "the project is full, so the ticks from $t on are left out")
+            break
+        }
+        cast.sort_by { a, b =>
+            let (i, j) = (a.to_u64(), b.to_u64())
+            let (x, y) = (f.actors[i].z, f.actors[j].z)
+            let (l, k) = (m.actors[i].layer, m.actors[j].layer)
+            if l != k { l.cmp(k) } else if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+        }
+        let frame = bm.sticknodes.Frame { color, view: view_of(m, f.view) }
+        for c in cast {
+            let i = c.to_u64()
+            let a = f.actors[i]
+            let g = m.actors[i].rig.to_u64()
+            if a.order != orders[g] { lost.drop("/actors/$i", "slots keep the order they have at rest") }
+            let (dx, dy) = shift(m, f, i)
+            let b = body(m.rigs[g], a.bones, a.world, a.scale, dx, dy)
+            let at = "/actors/$i"
+            if m.actors[i].attach is .Some(j) {
+                let k = j.actor.to_u64()
+                // A child held at a tip can hang there. Any other place is only written down.
+                if j.bone >= 0 && on_stage(m, f, k) {
+                    let e = bm.eval.corner(m.rigs[m.actors[k].rig.to_u64()], f.actors[k], j.bone)
+                    if e.dist(bm.num.vec2(a.world.e, a.world.f)) < 0.0001 {
+                        let host = plans[m.actors[k].rig.to_u64()].tips[j.bone.to_u64()].to_u64()
+                        frame.joins.push(bm.sticknodes.Join {
+                            child: frame.items.len().to_i32(), parent: k.to_i32() + 1,
+                            node: plans[m.actors[k].rig.to_u64()].ids[host],
+                        })
+                    }
+                }
+            }
+            frame.items.push(bm.sticknodes.Instance {
+                asset: g.to_i32(), id: i.to_i32() + 1, style: bm.sticknodes.Style { opacity: a.opacity },
+                x: b.origin.x, y: bm.sticknodes.HEIGHT - b.origin.y, scale: b.scale,
+                poses: poses(plans[g], m.rigs[g], b, a.slots, m.actors[i].palette, a.tint, mut lost, at),
+            })
+        }
+        out.frames.push(move frame)
+    }
+    bm.codec.Lowered { bytes: std.compress.gzip.compress(bm.sticknodes.write_project(out)), losses: lost.notes }
+}
