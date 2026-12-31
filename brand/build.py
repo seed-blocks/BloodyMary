@@ -58,9 +58,9 @@ def path_from_lid(cx, y, r, down):
 # Each is a list of (path, fill, width of the ink line or None, open line?).
 
 MARK_LINE = 30
-MARK_BODY = ("M610 318C802 318 955 470 955 668C955 836 838 962 700 997C662 1007 647 1022 647 1052"
-             "C647 1074 650 1086 650 1108C650 1132 632 1148 610 1148C588 1148 570 1132 570 1108"
-             "C570 1086 573 1074 573 1052C573 1022 558 1007 520 997C382 962 265 836 265 668"
+MARK_BODY = ("M610 318C802 318 955 470 955 668C955 850 822 988 670 1007C652 1009 643 1015 643 1027"
+             "C643 1037 647 1043 647 1053C647 1073 631 1088 610 1088C589 1088 573 1073 573 1053"
+             "C573 1043 577 1037 577 1027C577 1015 568 1009 550 1007C398 988 265 850 265 668"
              "C265 470 418 318 610 318Z")
 MARK_LEAF = ("M727 157C690 196 676 250 684 302C760 262 860 268 922 312C880 314 836 334 812 360"
              "C890 384 960 460 988 545C930 490 870 456 792 441C804 466 806 494 796 516"
@@ -314,7 +314,7 @@ def text_path(text, size, x, y, colour, font):
 
 
 def main():
-    big = place(mark(), 0.47, 256 - 610 * 0.47, 256 - 651 * 0.47)
+    big = place(mark(), 0.495, 256 - 610 * 0.495, 256 - 622.5 * 0.495)
     svg("mark.svg", "0 0 512 512", draw(big))
     svg("mark-ink.svg", "0 0 512 512", single(big, INK, True))
     svg("mark-bone.svg", "0 0 512 512", single(big, BONE, False))
@@ -336,14 +336,6 @@ def main():
     svg("wordmark-ink.svg", box, put(flat(INK, True)))
     svg("wordmark-bone.svg", box, put(flat(BONE, False)))
 
-    # Lockups. The mark is as wide as three letters; the gap is half of its width.
-    whole = place(mark(), 1, 0, 0)
-    for suffix, c, fall in (("", INK, RED), ("-dark", BONE, RED), ("-on-red", INK, INK)):
-        body = group(draw(whole), 0.86, -190, -258) + "\n" + group(colour(c, fall), 1, 812, 20)
-        svg(f"lockup-horizontal{suffix}.svg", f"0 -160 {right + 850:.0f} 930", body)
-        body = group(draw(whole), 1.1, right / 2 - 610 * 1.1, -153) + "\n" + group(colour(c, fall), 1, 0, 1140)
-        svg(f"lockup-stacked{suffix}.svg", f"-20 -20 {right + 40:.0f} 1860", body)
-
     svg("icon.svg", "0 0 1024 1024", draw(close_up()))
     k = 880 / right
     line = "Animation for AI agents. He has notes."
@@ -359,9 +351,7 @@ def pngs():
     out.mkdir(exist_ok=True)
     jobs = {"mark": (256, 512, 1024), "mark-ink": (1024,), "mark-bone": (1024,), "mark-small": (16, 24, 32, 48),
             "wordmark": (600, 1200, 2400), "wordmark-dark": (600, 1200, 2400), "wordmark-on-red": (1200, 2400), "wordmark-ink": (2400,),
-            "wordmark-bone": (2400,), "lockup-horizontal": (1600,), "lockup-horizontal-dark": (1600,), "lockup-horizontal-on-red": (1600,),
-            "lockup-stacked": (1200,), "lockup-stacked-dark": (1200,),
-            "lockup-stacked-on-red": (1200,), "icon": (180, 192, 512, 1024), "card": (1200,)}
+            "wordmark-bone": (2400,), "icon": (180, 192, 512, 1024), "card": (1200,)}
     for name, widths in jobs.items():
         for w in widths:
             subprocess.run(["rsvg-convert", "-w", str(w), HERE / f"{name}.svg", "-o", out / f"{name}-{w}.png"], check=True)

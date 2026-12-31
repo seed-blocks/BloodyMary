@@ -26,13 +26,16 @@ Short sentences, a full stop, no exclamation marks. He states a fact, then lets 
 | `mark.svg` | the tomato, 48 px and up |
 | `mark-small.svg`, `favicon.svg`, `favicon.ico` | 16 to 47 px: fewer leaves, larger eyes, no drip |
 | `wordmark.svg`, `-dark`, `-on-red` | the name, on light, dark and tomato grounds |
-| `lockup-horizontal`, `lockup-stacked` | mark and name together, each also `-dark` and `-on-red` |
 | `*-ink.svg`, `*-bone.svg` | one colour: ink on light or red, bone on dark. They are two drawings, so that his eyes stay light on both |
 | `icon.svg` | apps: a full square, let the system round its corners |
 | `card.svg` | link card, 1200 x 630 |
 | `png/` | all of these as pictures, the width in the name |
 
 Change a curve in `build.py`, never in an SVG: `uv run brand/build.py` draws them all, `uv run brand/logo_scene.py` writes `examples/logo.json` from the same curves, and `python3 brand/tomato_scene.py` writes `examples/tomato.json`.
+
+## The logo is the wordmark
+
+The name stands alone. It already has two tomatoes in it, so never set the mark beside, above or below it. Use the mark where the name does not fit or is already said: avatars, stickers, the end of a page.
 
 ## Colours
 
@@ -49,7 +52,7 @@ Body text is ink on paper or bone on ink. Tomato and leaf are for shapes and for
 ## Space and size
 
 - Clear space on all sides: the width of one of his eyes in the mark, the width of the `l` in the wordmark.
-- Smallest: mark 48 px, small mark 16 px, wordmark 200 px wide, lockup horizontal 280 px, stacked 200 px. Below that, use the small mark alone. In print: mark 10 mm, wordmark 35 mm.
+- Smallest: mark 48 px, small mark 16 px, wordmark 200 px wide. Below that, use the small mark alone. In print: mark 10 mm, wordmark 35 mm.
 
 ## Outlines
 
