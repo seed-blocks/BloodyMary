@@ -485,6 +485,25 @@ test "wrappers and archives" {
     assert (try bm.sticknodes.decode(raw, "a.doc")) is .Err(bm.codec.CodecError { code: .Unsupported, .. })
 }
 
+test "a zip64 archive is refused" {
+    let z = zip.Archive.new()
+    z.put("arm.nodes", bm.sticknodes.write_figure(arm()), .Stored)?
+    let d = z.to_bytes()
+    assert (try bm.sticknodes.decode(d, "a.zip")).is_ok()
+    // The ZIP64 end record and its locator go between the directory and the end record.
+    let end = d.len() - 22
+    let size = d[end + 12].to_u32() + d[end + 13].to_u32() * 256
+    let out = d[..end].to_vec()
+    for b in hex("504B0606 2C00000000000000 2D00 2D00 00000000 00000000 0100000000000000 0100000000000000") { out.push(b) }
+    out.push_u64_le(size.to_u64())
+    out.push_u64_le(end - size.to_u64())
+    for b in hex("504B0607 00000000") { out.push(b) }
+    out.push_u64_le(end)
+    for b in hex("01000000") { out.push(b) }
+    for b in d[end..] { out.push(b) }
+    assert (try bm.sticknodes.decode(out, "a.zip")) is .Err(bm.codec.CodecError { code: .Unsupported, .. })
+}
+
 test "every random project makes a scene that compiles" {
     let versions = [version(160, 1), version(300, 1), version(417, 35), version(431, 117)]
     verify.property(seed: 7, trials: 150) { mut t =>
