@@ -2,7 +2,7 @@
 namespace bmcli.render
 
 @derive(Copy, std.Eq)
-priv enum Format { Mp4, Webm, Gif, Apng, Png, Jpg, Svg }
+priv enum Format { Mp4, Webm, Gif, Apng, Png, Jpg, Svg, Wav }
 
 priv fn format_of(path: str) -> Option<Format> {
     let low = std.text.ascii_lower_str(path)
@@ -13,6 +13,7 @@ priv fn format_of(path: str) -> Option<Format> {
     if low.ends_with(".png") { return .Some(.Png) }
     if low.ends_with(".jpg") || low.ends_with(".jpeg") { return .Some(.Jpg) }
     if low.ends_with(".svg") { return .Some(.Svg) }
+    if low.ends_with(".wav") { return .Some(.Wav) }
     .None
 }
 
@@ -185,25 +186,28 @@ priv fn animate(
         _ => {
             let mp4 = f is .Mp4
             let quality: Option<u32> = if a.quality is .Some(q) { .Some(q.to_u32()) } else { .None }
+            let audio: Option<str> = if a.mute { .None } else { bmcli.sound.stage(p, a.out, from, to)? }
             let job = bmcli.video.Job {
                 container: if mp4 { .Mp4 } else { .Webm }, width: if mp4 { w + w % 2 } else { w },
-                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality,
+                height: if mp4 { h + h % 2 } else { h }, fps: p.model.fps, path: a.out.clone(), quality, audio: audio.clone(),
             }
-            provide { bmcli.video.Encoder.Ffmpeg } {
-                bmcli.video.export(job, to - from, { i, mut buffer =>
+            let done = provide { bmcli.video.Encoder.Ffmpeg } {
+                try bmcli.video.export(job, to - from, { i, mut buffer =>
                     if mp4 {
                         c.take(p, i, mut pixels)
                         let _ = bmcli.video.matte_even(pixels, w, h, mut buffer)
                     } else { c.take(p, i, mut buffer) }
-                }) catch { e => fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message) }
+                })
             }
+            if audio is .Some(path) { let _ = try std.sys.Fs.remove(path) }
+            if done is .Err(e) { fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message.clone()) }
         }
     }
 }
 
 pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { bmcli.Failure } {
     let .Some(f) = format_of(a.out) else {
-        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg or .svg")
+        fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .mp4, .webm, .gif, .apng, .png, .jpg, .svg or .wav")
     }
     if a.quality is .Some(q) && q > 51 { fail bmcli.failure(bmcli.USAGE, "usage", "--quality is 0 to 51") }
     let p = bmcli.command.load(a.scene)?
@@ -219,6 +223,11 @@ pub fn render(a: bmcli.Render) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
     }
     if from >= to || to > p.model.duration.to_u64() {
         fail bmcli.failure(bmcli.USAGE, "usage", "ticks $from to $to are not in the scene, which has ticks 0 to ${p.model.duration - 1}")
+    }
+    if f is .Wav {
+        if a.mute { fail bmcli.failure(bmcli.USAGE, "usage", "--mute would leave nothing in a .wav") }
+        bmcli.sound.write(a, p, from, to)?
+        return
     }
     let (w, h) = (p.model.width, p.model.height)
     if a.size is .Some(s) {

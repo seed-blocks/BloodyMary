@@ -1,0 +1,50 @@
+/// Sound in real files.
+namespace bmcli.sound_tests
+
+fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.Process.run(cmd)?.stdout
+}
+
+test "a sound goes into ffmpeg beside the frames, and without one the command is as it was" {
+    let job = bmcli.video.Job { container: .Mp4, width: 2, height: 2, fps: 24, path: "/a.mp4", quality: .None }
+    let bare = bmcli.video.arguments(job)
+    assert !std.text.join(bare, " ").contains("-map")
+    let with = std.text.join(bmcli.video.arguments(bmcli.video.Job { audio: .Some("/m.wav"), ..job.clone() }), " ")
+    assert with.contains("-i - -i /m.wav -map 0:v -map 1:a -c:a aac -b:a 256k -vf")
+    let webm = std.text.join(bmcli.video.arguments(bmcli.video.Job { audio: .Some("/m.wav"), container: .Webm, ..job }), " ")
+    assert webm.contains("-c:a libopus")
+}
+
+const SCENE: str = "{\"canvas\":{\"width\":32,\"height\":32,\"fps\":25},\"duration\":60,\"audio\":{\"sounds\":[{\"start\":10,\"type\":\"hit\"}]}}"
+
+fn render(scene: str, out: str) -> bmcli.Render {
+    bmcli.Render {
+        scene: scene.clone(), out: out.clone(), frame: .None, frames: .Some("5:55"), size: .None, quality: .None, sheet: .None, jobs: .Some(1),
+        mute: false, json: false,
+    }
+}
+
+test "a video has a sound stream as long as its frames, and leaves no other file" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("bm-sound")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let scene = dir.join("s.json")?
+        std.sys.Fs.write(scene, std.bytes.of_str(SCENE))?
+        let probe = std.sys.which("ffprobe", .BinaryOnly)
+        if probe is .None {
+            // Without ffmpeg there is no video to look at, only a file less.
+            assert (try bmcli.render.render(render(scene, dir.join("a.mp4")?))).is_err()
+        }
+        if probe is .Some(probe) {
+            for name in ["a.mp4", "a.mov.mp4"] { bmcli.render.render(render(scene, dir.join(name)?))? }
+            let said = run(probe, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name,duration", "-of", "csv=p=0", dir.join("a.mp4")?])?
+            assert said.trim() == "aac,2.000000"
+            let quiet = bmcli.Render { mute: true, ..render(scene, dir.join("m.mp4")?) }
+            bmcli.render.render(quiet)?
+            assert run(probe, ["-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0", dir.join("m.mp4")?])?.trim() == ""
+            assert std.sys.Fs.list(dir.path())?.len() == 4
+        }
+    }
+}

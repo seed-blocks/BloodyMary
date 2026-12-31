@@ -25,7 +25,7 @@ pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { bmcli.Failure 
 }
 
 /// Parses and compiles a scene file, with the assets it names next to it.
-pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcli.Failure } {
+pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let bytes = read(path)?
     let text = std.text.from_utf8_slice(bytes) catch {
         std.Malformed { at } => fail bmcli.failure(bmcli.INVALID, "bad_json", "$path is not UTF-8 at byte $at")
@@ -38,13 +38,15 @@ pub fn compile(path: str) -> bm.check.Compiled needs { std.sys.Fs } fails { bmcl
     for a in scene.assets {
         // A file that cannot be read is a note on the asset, with every other problem.
         let full = std.path.join(if folder.is_empty() { "." } else { folder }, a.path)
-        if (try std.sys.Fs.read(full)) is .Ok(b) { files.files.insert(a.id.clone(), b.clone()) }
+        if (try std.sys.Fs.read(full)) is .Ok(b) {
+            files.files.insert(a.id.clone(), if a.kind is .Audio { bmcli.sound.as_wav(full, b.clone()) } else { b.clone() })
+        }
     }
     bm.check.compile(scene, files)
 }
 
 /// A scene that is ready to evaluate, or a failure with every note.
-pub fn load(path: str) -> bm.eval.Prepared needs { std.sys.Fs } fails { bmcli.Failure } {
+pub fn load(path: str) -> bm.eval.Prepared needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let c = compile(path)?
     let notes = c.notes.clone()
     let .Some(m) = move c.model else {
@@ -61,7 +63,7 @@ pub fn load(path: str) -> bm.eval.Prepared needs { std.sys.Fs } fails { bmcli.Fa
 @derive(std.Json)
 pub struct Report { ok: bool, notes: Vec<bm.check.Note> }
 
-pub fn check(a: bmcli.Check) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+pub fn check(a: bmcli.Check) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let c = compile(a.scene)?
     let ok = c.model.is_some()
     if a.json {
