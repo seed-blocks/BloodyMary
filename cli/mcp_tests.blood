@@ -137,3 +137,28 @@ test "scenes with packs, beats and library items work, and nothing of a library 
         assert after.get("use")?.len() == 1 && after.get("beats")?.get("hit")?.as_u64() == .Some(5)
     }
 }
+
+test "the root is not cut out of what is no path" {
+    for root in ["/", "/w"] {
+        provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+            std.sys.Fs.make_dir_all("/w")?
+            let bad = bm.preset.stick()
+            bad.actors[0].rig = "/w/x"
+            std.sys.Fs.write("/w/s.json", std.bytes.of_str(bm.spec.write(bad)))?
+            let scene = if root == "/" { "w/s.json" } else { "s.json" }
+            std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+            std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+            std.sys.Stdio.Capture.feed_text(call(2, "schema", "{\"part\":\"Bone\"}"))
+            std.sys.Stdio.Capture.feed_text(call(3, "check", "{\"scene\":\"$scene\"}"))
+            std.sys.Stdio.Capture.feed_text(call(4, "pose", "{\"scene\":\"$scene\",\"frame\":0}"))
+            std.sys.Stdio.Capture.feed_text(call(5, "check", "{\"scene\":\"w/none.json\"}"))
+            bmcli.mcp.serve(bmcli.Mcp { root: .Some(root.clone()) })?
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert answer(lines, 2).1.contains("#/$$defs/Range")
+            assert answer(lines, 3).1.contains("\"/actors/0/rig\"") && answer(lines, 3).1.contains("/w/x")
+            // Paths still come back without the folder.
+            assert answer(lines, 4).1.contains("\"$scene has 1 error\"")
+            assert answer(lines, 5).0 && !answer(lines, 5).1.contains("/w/none.json")
+        }
+    }
+}

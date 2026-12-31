@@ -141,8 +141,14 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
     ]
 }
 
-/// The path of an argument, or a refusal that names it as it was given.
+/// The path of an argument as it counts from the root, or a refusal that names it as it was given. The
+/// commands see only such paths, so what they say about files needs no change afterwards.
 priv fn place(root: str, path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
+    std.path.relative(root, whole(root, path)?)
+}
+
+/// The same path in full, for a program that is started and does not know the root.
+priv fn whole(root: str, path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
     bmcli.rooted.inside(root, path) ?? { fail bmcli.failure(bmcli.USAGE, "outside_root", "$path is outside the server's folder") }
 }
 
@@ -151,7 +157,7 @@ priv fn args<T: std.Json>(call: mcp.Tool.Call) -> T fails { bmcli.Failure } {
 }
 
 /// The library folder that every tool looks in first, wherever the scene is.
-priv fn shelf(root: str) -> Option<str> { .Some(std.path.join(root, ".bm/lib")) }
+priv fn shelf() -> Option<str> { .Some(".bm/lib") }
 
 /// The environment for the tools: a library that it names outside the root is not looked in.
 priv fn walled(root: str) -> std.sys.EnvPatch needs { std.sys.Fs, std.sys.Env } {
@@ -177,19 +183,19 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
         }
         "patch" => {
             let a = args<PatchArgs>(call)?
-            let notes = bmcli.patch.change(place(root, a.scene)?, a.patch, a.dry_run, shelf(root))?
+            let notes = bmcli.patch.change(place(root, a.scene)?, a.patch, a.dry_run, shelf())?
             bmcli.command.say(std.json.encode(bmcli.command.Report { ok: true, notes }))?
         }
-        "lib_search" => bmcli.shelf.search(bmcli.LibSearch { text: args<SearchArgs>(call)?.text, json: false, lib: shelf(root) })?,
-        "lib_show" => bmcli.shelf.show(bmcli.LibShow { id: args<ShowArgs>(call)?.id, full: false, lib: shelf(root) })?,
-        "check" => bmcli.command.check(bmcli.Check { scene: place(root, args<CheckArgs>(call)?.scene)?, json: true, lib: shelf(root) })?,
+        "lib_search" => bmcli.shelf.search(bmcli.LibSearch { text: args<SearchArgs>(call)?.text, json: false, lib: shelf() })?,
+        "lib_show" => bmcli.shelf.show(bmcli.LibShow { id: args<ShowArgs>(call)?.id, full: false, lib: shelf() })?,
+        "check" => bmcli.command.check(bmcli.Check { scene: place(root, args<CheckArgs>(call)?.scene)?, json: true, lib: shelf() })?,
         "critique" => {
             let a = args<CritiqueArgs>(call)?
-            bmcli.critique.critique(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: false, lib: shelf(root) })?
+            bmcli.critique.critique(bmcli.Critique { scene: place(root, a.scene)?, frames: a.frames, actor: a.actor, strict: false, json: false, lib: shelf() })?
         }
         "pose" => {
             let a = args<PoseArgs>(call)?
-            bmcli.pose.pose(bmcli.Pose { scene: place(root, a.scene)?, frame: a.frame, trail: a.trail, json: true, lib: shelf(root) })?
+            bmcli.pose.pose(bmcli.Pose { scene: place(root, a.scene)?, frame: a.frame, trail: a.trail, json: true, lib: shelf() })?
         }
         "sheet" => {
             let a = args<SheetArgs>(call)?
@@ -199,16 +205,18 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
             let (png, about) = bmcli.render.picture(bmcli.Render {
                 scene: place(root, a.scene)?, out: "", frame: a.frame, frames: a.frames, size: a.size, quality: .None,
                 sheet: if a.frame.is_some() { .None } else { .Some("${a.cols}x${a.rows}") }, onion: a.onion, trail: a.trail,
-                jobs: .None, json: true, lib: shelf(root),
+                jobs: .None, json: true, lib: shelf(),
             })?
             bmcli.command.say(about)?
             return .Some(png)
         }
         "render" => {
             let a = args<RenderArgs>(call)?
+            let low = std.text.ascii_lower_str(a.out)
+            let video = low.ends_with(".mp4") || low.ends_with(".webm")
             bmcli.render.render(bmcli.Render {
-                scene: place(root, a.scene)?, out: place(root, a.out)?, frame: a.frame, frames: a.frames, size: a.size,
-                quality: a.quality, sheet: .None, onion: .None, trail: .None, jobs: .None, json: true, lib: shelf(root),
+                scene: place(root, a.scene)?, out: if video { whole(root, a.out)? } else { place(root, a.out)? }, frame: a.frame, frames: a.frames, size: a.size,
+                quality: a.quality, sheet: .None, onion: .None, trail: .None, jobs: .None, json: true, lib: shelf(),
             })?
             bmcli.command.say("wrote ${a.out}")?
         }
@@ -219,7 +227,7 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
         }
         "export" => {
             let a = args<ExportArgs>(call)?
-            bmcli.convert.write(bmcli.Export { scene: place(root, a.scene)?, out: place(root, a.out)?, allow_lossy: a.allow_lossy, json: true, lib: shelf(root) })?
+            bmcli.convert.write(bmcli.Export { scene: place(root, a.scene)?, out: place(root, a.out)?, allow_lossy: a.allow_lossy, json: true, lib: shelf() })?
         }
         _ => fail bmcli.failure(bmcli.USAGE, "usage", "there is no tool ${call.name}"),
     }
@@ -229,12 +237,10 @@ priv fn act(root: str, call: mcp.Tool.Call) -> Option<Vec<u8>> needs {
 priv fn answer(root: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
     std.sys.Fs, std.sys.Process, std.sys.Env, std.tasks.Tasks
 } {
-    // Paths come back as they were given: without the folder.
-    let wall = if root.ends_with("/") { root.clone() } else { "$root/" }
     let env = walled(root)
     provide { bmcli.rooted.Rooted(root), std.sys.Env.Overlay(move env), std.sys.Stdio.Capture } {
         let done = try act(root, call)
-        let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim().replace(wall, "")
+        let said = std.text.from_utf8_lossy(std.sys.Stdio.Capture.stdout_bytes()).trim().clone()
         match done {
             .Ok(picture) => {
                 let out = mcp.Tool.Result { content: [] }
@@ -246,7 +252,7 @@ priv fn answer(root: str, call: mcp.Tool.Call) -> mcp.Tool.Result needs {
             }
             // `check` has said it all.
             .Err(e) if e.message.is_empty() => mcp.Tool.Result.text(said),
-            .Err(e) => mcp.Tool.Result.error(std.json.encode(e).replace(wall, "")),
+            .Err(e) => mcp.Tool.Result.error(std.json.encode(e)),
         }
     }
 }
