@@ -102,17 +102,14 @@ priv fn soft(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, count: u
     out
 }
 
-/// A key of the gaze: when it starts, and what it says.
-priv fn looks(a: bm.model.Actor, t: f64) -> (Option<(f64, bm.model.ChannelKey)>, Option<(f64, bm.model.ChannelKey)>) {
+/// The starts of the last few gaze keys at `t`, the oldest first. A gaze that is cut short is left from where it was.
+priv fn looks(a: bm.model.Actor, t: f64) -> Vec<f64> {
     for c in a.channels {
         if !(c.prop is .Gaze) { continue }
         let n = bm.channel.upto(c.keys, t)
-        if n == 0 { return (.None, .None) }
-        let now = (0.0 + c.keys[n - 1].t, c.keys[n - 1])
-        if n < 2 { return (.Some(now), .None) }
-        return (.Some(now), .Some((0.0 + c.keys[n - 2].t, c.keys[n - 2])))
+        return [0.0 + c.keys[k].t for k in (if n > 4 { n - 4 } else { 0 })..n]
     }
-    (.None, .None)
+    []
 }
 
 /// 0 open to 1 closed, `e` ticks after a blink starts, at `k` ticks for each at 24 a second.
@@ -146,8 +143,8 @@ priv fn blinking(a: bm.model.Actor, seed: u32, t: f64, fps: f64) -> f64 {
         if bm.brush.rand(i.to_u32(), 2, seed) < 0.18 { out = bm.num.max(out, lid(t - at - 9.0 * k, k)) }
     }
     // The eyes blink as they leap to something new, and faster.
-    let (now, before) = looks(a, t)
-    if now is .Some((from, _)) && before.is_some() { out = bm.num.max(out, 0.9 * lid(t - from + 0.5 * k, 0.75 * k)) }
+    let turns = looks(a, t)
+    if turns.len() > 1 { let from = turns[turns.len() - 1]; out = bm.num.max(out, 0.9 * lid(t - from + 0.5 * k, 0.75 * k)) }
     out
 }
 
@@ -308,32 +305,28 @@ pub fn follow(
 ) {
     let .Some(f) = rig.face else { return }
     let .Some(r) = rig.roles else { return }
-    let (last, before) = looks(a, t)
-    let .Some((from, _)) = last else { return }
+    let turns = looks(a, t)
+    if turns.is_empty() { return }
     let .Some(back) = world.invert() else { return }
     let k = p.model.fps.to_f64() / 24.0
     let eye = centre(rig, f, frames, world)
-    let yaw = bones[f.bone.to_u64()].yaw
-    let next = goal(p, a, from, now)
-    let (yaw1, nod1) = turned(next, eye, back, yaw)
-    let (yaw0, nod0, head0): (f64, f64, f64) = (0.0, 0.0, 0.0)
-    if before is .Some((old, _)) {
-        let l = goal(p, a, old, now)
-        let (y, n) = turned(l, eye, back, yaw)
-        yaw0 = y * l.head
-        nod0 = n * l.head
+    let own = bones[f.bone.to_u64()].yaw
+    let (yaw, nod, bow) = (0.0f64, 0.0f64, 0.0f64)
+    for from in turns {
+        let l = goal(p, a, from, now)
+        let (y, n) = turned(l, eye, back, own)
+        // Someone who looks from the first tick on has looked there all along.
+        let e = if from <= 0.0 { 1000.0 } else { (t - from) / k }
+        let head = bm.num.smooth((e - 2.0) / 9.0)
+        yaw = bm.num.lerp(yaw, y * l.head, head)
+        nod = bm.num.lerp(nod, n * l.head, head)
+        bow = bm.num.lerp(bow, n * l.head, bm.num.smooth((e - 5.0) / 13.0))
     }
-    let e = (t - from) / k
-    // Someone who looks from the first tick on has looked there all along.
-    if from <= 0.0 { e = 1000.0 }
-    let head = bm.num.smooth((e - 2.0) / 9.0)
-    let chest = bm.num.smooth((e - 5.0) / 13.0)
-    let nod = bm.num.lerp(nod0, nod1 * next.head, head)
-    bones[f.bone.to_u64()].yaw += bm.num.lerp(yaw0, yaw1 * next.head, head)
+    bones[f.bone.to_u64()].yaw += yaw
     let share: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
     if r.neck >= 0 { bones[r.neck.to_u64()].angle += share * nod }
     bones[r.head.to_u64()].angle += (1.0 - share) * nod
-    bones[r.chest.to_u64()].angle += 0.18 * bm.num.lerp(nod0, nod1 * next.head, chest)
+    bones[r.chest.to_u64()].angle += 0.18 * bow
 }
 
 /// The middle between the eyes on the canvas, or of the head without eyes.
@@ -526,14 +519,14 @@ priv fn eyes(
 ) -> bm.num.Vec2 {
     let droop = 0.35 * m.eyes[SAD] + 0.3 * m.moods[TIRED]
     let idle = bm.num.vec2(m.dart.x * room.x, (m.dart.y + droop) * room.y)
-    let (last, before) = looks(a, t)
-    let .Some((from, _)) = last else { return idle }
     let plane = svg.tf_mul(world, bone.plane(rig, false))
-    let next = toward(goal(p, a, from, now), plane, c, room, m.dart, idle)
-    if from <= 0.0 { return next }
-    let w = bm.num.smooth((t - from) * 24.0 / p.model.fps.to_f64() / 2.5)
-    let old = if before is .Some((s, _)) { toward(goal(p, a, s, now), plane, c, room, m.dart, idle) } else { idle }
-    old.lerp(next, w)
+    let out = idle
+    for from in looks(a, t) {
+        let there = toward(goal(p, a, from, now), plane, c, room, m.dart, idle)
+        let w = if from <= 0.0 { 1.0 } else { bm.num.smooth((t - from) * 24.0 / p.model.fps.to_f64() / 2.5) }
+        out = out.lerp(there, w)
+    }
+    out
 }
 
 /// The turn of a slot that has forms by yaw: the two forms around it, and which way it faces.

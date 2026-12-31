@@ -1,0 +1,643 @@
+/// The starter character: a face that moves, hands with fingers, and hair and cloth on springs.
+/// Every curve is drawn through points, so that two forms with as many points can turn into each other.
+namespace bm.preset
+
+/// One drawing for the left and the right slot of a pair.
+priv fn both(slot: str, name: str, move shape: bm.spec.Attachment) -> bm.spec.Part {
+    bm.spec.Part { slot: "${slot}_l", also: ["${slot}_r"], name: name.clone(), shape }
+}
+
+// ---- drawing through points ----
+
+/// Two decimals are finer than a pixel at any size that a character is drawn at.
+priv fn r2(v: f64) -> f64 { (v * 100.0).round() / 100.0 }
+
+/// A closed curve through points, or one with straight sides where `k` is 0.
+priv fn loop_of(p: Vec<(f64, f64)>, k: f64 = 1.0) -> str {
+    let n = p.len()
+    let d = "M${r2(p[0].0)} ${r2(p[0].1)}"
+    for i in 0..n {
+        let (a, b, c, e) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n], p[(i + 2) % n])
+        let s = k / 6.0
+        d = "${d}C${r2(b.0 + (c.0 - a.0) * s)} ${r2(b.1 + (c.1 - a.1) * s)} ${r2(c.0 - (e.0 - b.0) * s)} ${r2(c.1 - (e.1 - b.1) * s)} ${r2(c.0)} ${r2(c.1)}"
+    }
+    "${d}Z"
+}
+
+/// An open curve through points.
+priv fn line_of(p: Vec<(f64, f64)>) -> str {
+    let n = p.len()
+    let d = "M${r2(p[0].0)} ${r2(p[0].1)}"
+    for i in 0..n - 1 {
+        let (b, c) = (p[i], p[i + 1])
+        let a = if i > 0 { p[i - 1] } else { b }
+        let e = if i + 2 < n { p[i + 2] } else { c }
+        d = "${d}C${r2(b.0 + (c.0 - a.0) / 6.0)} ${r2(b.1 + (c.1 - a.1) / 6.0)} ${r2(c.0 - (e.0 - b.0) / 6.0)} ${r2(c.1 - (e.1 - b.1) / 6.0)} ${r2(c.0)} ${r2(c.1)}"
+    }
+    d
+}
+
+priv fn blob(p: Vec<(f64, f64)>, c: str) -> bm.spec.ShapePart { filled(loop_of(p), c) }
+
+/// An oval of eight points, whatever its size.
+priv fn oval(x: f64, y: f64, rx: f64, ry: f64, c: str) -> bm.spec.ShapePart {
+    let (a, b) = (rx * 0.707, ry * 0.707)
+    blob([(x, y - ry), (x + a, y - b), (x + rx, y), (x + a, y + b), (x, y + ry), (x - a, y + b), (x - rx, y), (x - a, y - b)], c)
+}
+
+priv fn fade_to(d: str, x1: f64, y1: f64, x2: f64, y2: f64, from: str, to: str) -> bm.spec.ShapePart {
+    bm.spec.ShapePart {
+        d: d.clone(),
+        fill: .Some(bm.spec.Paint.Linear { x1, y1, x2, y2, stops: [bm.spec.Stop { at: 0.0, color: from.clone() }, bm.spec.Stop { at: 1.0, color: to.clone() }] }),
+    }
+}
+
+// ---- the face ----
+
+/// Half an eye across, and its height above and below the corners.
+const EYE_W: f64 = 6.6
+const EYE_UP: f64 = 8.2
+const EYE_LOW: f64 = 6.6
+
+/// The two curves of a lid edge from corner to corner, by the heights of its ends and its middle. `out` is the side of the temple.
+priv fn edge(y0: f64, m: f64, y1: f64, back: bool) -> str {
+    let w = EYE_W
+    if back { return "L$w ${y1}C$w ${r2(y1 + (m - y1) * 0.62)} ${r2(w * 0.55)} $m 0 ${m}C${r2(-w * 0.55)} $m ${-w} ${r2(y0 + (m - y0) * 0.62)} ${-w} $y0" }
+    "M${-w} ${y0}C${-w} ${r2(y0 + (m - y0) * 0.62)} ${r2(-w * 0.55)} $m 0 ${m}C${r2(w * 0.55)} $m $w ${r2(y1 + (m - y1) * 0.62)} $w $y1"
+}
+
+priv fn upper_lid(y0: f64, m: f64, y1: f64, out: f64) -> bm.spec.Attachment {
+    let w = EYE_W
+    let lash = edge(y0, m, y1, false)
+    // The lash runs on past the corner at the temple.
+    let (tx, ty) = (out * (w + 2.4), (if out < 0.0 { y0 } else { y1 }) - 1.8)
+    let flick = "M${out * w} ${if out < 0.0 { y0 } else { y1 }}L$tx $ty"
+    shape([
+        filled("${edge(0.0, -EYE_UP - 1.2, 0.0, false)}${edge(y0, m, y1, true)}Z", "$$lid"), stroked(lash, "$$ink", 2.5), stroked(flick, "$$ink", 1.9),
+    ])
+}
+
+priv fn lower_lid(y0: f64, m: f64, y1: f64) -> bm.spec.Attachment {
+    shape([filled("${edge(0.0, EYE_LOW + 1.4, 0.0, false)}${edge(y0, m, y1, true)}Z", "$$skin"), stroked(edge(y0, m, y1, false), "$$blushline", 1.1)])
+}
+
+priv fn eye_parts(mut out: Vec<bm.spec.Part>) {
+    let ball_d = "${edge(0.0, -EYE_UP, 0.0, false)}${edge(0.0, EYE_LOW, 0.0, true)}Z"
+    for (s, temple) in [("l", -1.0f64), ("r", 1.0)] {
+        out.push(part("eye_$s", "eye", shape([fade_to(ball_d, 0.0, -8.0, 0.0, 4.0, "$$whiteshade", "$$white")])))
+        out.push(part("eye_cut_$s", "cut", bm.spec.Attachment.Clip { d: ball_d.clone(), until: "pupil_$s" }))
+        out.push(part("pupil_$s", "pupil", shape([
+            bm.spec.ShapePart {
+                d: "M-4.9 0a4.9 5.7 0 1 1 9.8 0a4.9 5.7 0 1 1 -9.8 0Z",
+                fill: .Some(bm.spec.Paint.Linear { x1: 0.0, y1: -5.0, x2: 0.0, y2: 6.0, stops: [bm.spec.Stop { at: 0.15, color: "$$irisdark" }, bm.spec.Stop { at: 1.0, color: "$$iris" }] }),
+            },
+            ball(0.0, 0.0, 2.5, 3.1, "$$ink"), ball(1.9, -2.6, 1.7, 1.9, "#ffffff"), ball(-1.9, 2.5, 0.9, 1.0, "#ffffffb0"),
+        ])))
+        // The lower number is the higher edge. At rest the lid already covers the top of the iris.
+        let (near, far): (f64, f64) = if temple < 0.0 { (0.0, 1.0) } else { (1.0, 0.0) }
+        out.push(part("lid_$s", "open", upper_lid(0.0, -EYE_UP + 1.0, 0.0, temple)))
+        out.push(part("lid_$s", "closed", upper_lid(1.6, EYE_LOW - 1.2, 1.6, temple)))
+        out.push(part("lid_$s", "anger", upper_lid(-1.0 + 3.4 * far, -4.6, -1.0 + 3.4 * near, temple)))
+        out.push(part("lid_$s", "sad", upper_lid(-1.0 + 3.0 * near, -5.4, -1.0 + 3.0 * far, temple)))
+        out.push(part("under_$s", "open", lower_lid(0.0, EYE_LOW + 0.2, 0.0)))
+        out.push(part("under_$s", "closed", lower_lid(-1.0, -EYE_UP + 2.4, -1.0)))
+        // A brow is thick toward the nose and thin toward the temple.
+        let t = -temple
+        out.push(part("brow_$s", "flat", shape([blob([
+            (t * 6.6, -2.7), (t * 1.5, -4.0), (-t * 4.4, -3.1), (-t * 8.6, 1.2), (-t * 4.2, -1.0), (t * 1.4, -0.9), (t * 6.4, 0.7),
+        ], "$$brow")])))
+        out.push(part("cheek_$s", "cheek", shape([ball(0.0, 0.0, 5.4, 3.1, "$$blush")])))
+    }
+}
+
+/// A mouth by its corners, the middles of its upper and lower edge, how much of the teeth shows and how high the tongue is.
+@derive(Copy)
+priv struct Mouth { x0: f64, y0: f64, x1: f64, y1: f64, up: f64, low: f64, teeth: f64 = 0.0, tongue: f64 = 0.0, full: f64 = 0.55 }
+
+priv fn mouth(m: Mouth) -> bm.spec.Attachment {
+    let mid = (m.x0 + m.x1) / 2.0
+    let (a, b) = ((mid - m.x0) * m.full, (m.x1 - mid) * m.full)
+    // The corners lead into the edges at a slope, so that a smile turns up at its ends.
+    let top = "M${r2(m.x0)} ${r2(m.y0)}C${r2(m.x0 + a * 0.35)} ${r2(bm.num.lerp(m.y0, m.up, 0.75))} ${r2(mid - a)} ${r2(m.up)} ${r2(mid)} ${r2(m.up)}C${r2(mid + b)} ${r2(m.up)} ${r2(m.x1 - b * 0.35)} ${r2(bm.num.lerp(m.y1, m.up, 0.75))} ${r2(m.x1)} ${r2(m.y1)}"
+    let under = "C${r2(m.x1 - b * 0.1)} ${r2(bm.num.lerp(m.y1, m.low, 0.75))} ${r2(mid + b)} ${r2(m.low)} ${r2(mid)} ${r2(m.low)}C${r2(mid - a)} ${r2(m.low)} ${r2(m.x0 + a * 0.1)} ${r2(bm.num.lerp(m.y0, m.low, 0.75))} ${r2(m.x0)} ${r2(m.y0)}Z"
+    let ty = bm.num.min(m.low, m.up + m.teeth)
+    let inset: f64 = 0.86
+    let (tx0, tx1) = (mid + (m.x0 - mid) * inset, mid + (m.x1 - mid) * inset)
+    let (ty0, ty1) = (bm.num.lerp(m.y0, m.up, 0.4), bm.num.lerp(m.y1, m.up, 0.4))
+    let h = (m.low - m.up) * m.tongue
+    let g = bm.num.max(0.0, bm.num.min(a, b) * 0.95)
+    shape([
+        filled("$top$under", "$$mouth"),
+        filled("M${r2(tx0)} ${r2(ty0)}C${r2(mid - a)} ${r2(m.up)} ${r2(mid + b)} ${r2(m.up)} ${r2(tx1)} ${r2(ty1)}C${r2(tx1 - 0.4)} ${r2(ty)} ${r2(mid + b)} ${r2(ty)} ${r2(mid)} ${r2(ty)}C${r2(mid - a)} ${r2(ty)} ${r2(tx0 + 0.4)} ${r2(ty)} ${r2(tx0)} ${r2(ty0)}Z", "$$white"),
+        filled("M${r2(mid - g)} ${r2(m.low - 0.4)}C${r2(mid - g)} ${r2(m.low - h)} ${r2(mid + g)} ${r2(m.low - h)} ${r2(mid + g)} ${r2(m.low - 0.4)}C${r2(mid + g * 0.6)} ${r2(m.low)} ${r2(mid - g * 0.6)} ${r2(m.low)} ${r2(mid - g)} ${r2(m.low - 0.4)}Z", "$$tongue"),
+        stroked("$top$under", "$$lip", 1.7),
+    ])
+}
+
+priv fn mouths() -> Vec<bm.spec.Part> {
+    let list: Vec<(str, Mouth)> = [
+        ("rest", Mouth { x0: -5.0, y0: -0.6, x1: 5.6, y1: -1.2, up: 0.5, low: 0.7 }),
+        ("joy", Mouth { x0: -9.0, y0: -3.6, x1: 9.0, y1: -4.0, up: -1.9, low: 7.6, teeth: 3.0, tongue: 0.42 }),
+        ("sad", Mouth { x0: -6.0, y0: 3.6, x1: 6.4, y1: 3.4, up: -0.6, low: 0.0 }),
+        ("anger", Mouth { x0: -7.6, y0: 3.4, x1: 7.6, y1: 3.0, up: -2.0, low: 3.6, teeth: 5.6, full: 0.86 }),
+        ("fear", Mouth { x0: -7.6, y0: 3.8, x1: 7.6, y1: 3.8, up: -2.2, low: 5.4, teeth: 1.8, tongue: 0.3, full: 0.7 }),
+        ("surprise", Mouth { x0: -4.2, y0: 2.4, x1: 4.2, y1: 2.4, up: -4.2, low: 9.0, tongue: 0.24, full: 0.62 }),
+        ("disgust", Mouth { x0: -6.8, y0: 3.4, x1: 7.0, y1: -0.6, up: -0.6, low: 2.0, teeth: 2.0 }),
+        ("smirk", Mouth { x0: -7.6, y0: -3.4, x1: 5.0, y1: 1.0, up: 0.9, low: 1.3 }),
+        ("focus", Mouth { x0: -3.8, y0: 0.6, x1: 4.2, y1: 0.4, up: 0.0, low: 0.2 }),
+        ("a", Mouth { x0: -6.2, y0: 0.4, x1: 6.2, y1: 0.2, up: -2.4, low: 7.8, teeth: 1.8, tongue: 0.4, full: 0.66 }),
+        ("e", Mouth { x0: -7.2, y0: -0.4, x1: 7.2, y1: -0.6, up: -1.7, low: 4.0, teeth: 2.0, tongue: 0.4, full: 0.68 }),
+        ("i", Mouth { x0: -7.8, y0: -1.0, x1: 7.8, y1: -1.2, up: -1.4, low: 2.6, teeth: 2.6, full: 0.72 }),
+        ("o", Mouth { x0: -4.0, y0: 1.2, x1: 4.0, y1: 1.2, up: -3.0, low: 6.0, tongue: 0.24, full: 0.6 }),
+        ("u", Mouth { x0: -2.8, y0: 1.0, x1: 2.8, y1: 1.0, up: -1.4, low: 3.4, full: 0.6 }),
+        ("m", Mouth { x0: -4.6, y0: 0.4, x1: 4.8, y1: 0.2, up: 0.0, low: 0.2 }),
+        ("f", Mouth { x0: -5.0, y0: 0.6, x1: 5.0, y1: 0.4, up: -1.0, low: 2.0, teeth: 2.0 }),
+        ("l", Mouth { x0: -5.6, y0: 0.0, x1: 5.6, y1: 0.0, up: -2.0, low: 5.0, teeth: 1.4, tongue: 0.86, full: 0.66 }),
+    ]
+    [part("mouth", id, mouth(m)) for (id, m) in list]
+}
+
+/// The head, its hair and what else turns with it, seen from the front, from between and from the side.
+priv fn heads(mut out: Vec<bm.spec.Part>) {
+    let skull: Vec<(str, Vec<(f64, f64)>)> = [
+        ("front", [(0.0, -31.0), (17.0, -27.0), (25.0, -13.0), (25.0, 2.0), (20.6, 16.0), (10.0, 26.4), (0.0, 29.0), (-10.0, 26.4), (-20.6, 16.0), (-25.0, 2.0), (-25.0, -13.0), (-17.0, -27.0)]),
+        ("quarter", [(-2.0, -31.0), (15.6, -28.0), (24.6, -14.0), (24.4, -1.0), (23.6, 13.0), (16.6, 25.4), (8.4, 29.0), (-3.0, 25.4), (-14.6, 16.0), (-23.4, 3.0), (-27.6, -12.0), (-20.0, -27.0)]),
+        ("side", [(-4.0, -31.0), (12.0, -28.6), (21.4, -16.0), (21.6, -3.0), (22.0, 12.0), (19.0, 25.4), (12.6, 28.6), (1.0, 24.0), (-8.6, 15.0), (-23.0, 4.0), (-30.0, -12.0), (-23.0, -27.0)]),
+    ]
+    let shades: Vec<Vec<(f64, f64)>> = [
+        [(-25.0, -4.0), (-23.0, 8.0), (-14.0, 21.0), (0.0, 27.0), (14.0, 21.0), (20.6, 16.0), (10.0, 26.4), (0.0, 29.0), (-10.0, 26.4), (-20.6, 16.0)],
+        [(-24.0, -4.0), (-15.0, 6.0), (-7.0, 17.0), (4.0, 24.0), (14.0, 25.0), (16.6, 25.4), (8.4, 29.0), (-3.0, 25.4), (-14.6, 16.0), (-23.4, 3.0)],
+        [(-24.0, -4.0), (-12.0, 4.0), (-2.0, 15.0), (8.0, 23.0), (16.0, 25.4), (19.0, 25.4), (12.6, 28.6), (1.0, 24.0), (-8.6, 15.0), (-23.0, 4.0)],
+    ]
+    // The near ear, then the far one, which the head hides as it turns.
+    let ears: Vec<((f64, f64), (f64, f64), f64)> = [((-25.0, 3.0), (25.0, 3.0), 1.0), ((-14.0, 3.6), (14.0, 3.0), 1.1), ((-6.0, 4.0), (-6.0, 4.0), 1.2)]
+    // A crown with a swept fringe. Points go round from the parting over the far side.
+    let hair: Vec<Vec<(f64, f64)>> = [
+        [(-4.0, -38.0), (14.0, -37.0), (27.0, -24.0), (29.0, -6.0), (26.0, 9.0), (23.0, -3.0), (19.0, -15.0), (10.0, -19.0), (12.0, -11.0), (1.0, -18.0), (-7.0, -23.0), (-12.0, -14.0), (-19.0, -5.0), (-23.0, 1.0), (-26.0, 11.0), (-30.0, -6.0), (-27.0, -26.0), (-16.0, -36.0)],
+        [(-4.0, -39.0), (13.0, -38.0), (26.0, -26.0), (29.0, -11.0), (26.0, 3.0), (24.0, -8.0), (20.4, -17.0), (15.0, -20.0), (14.4, -11.0), (4.0, -17.0), (-4.0, -22.0), (-7.0, -11.0), (-10.0, -2.0), (-12.0, 4.0), (-16.0, 15.0), (-29.0, 5.0), (-33.0, -16.0), (-22.0, -34.0)],
+        [(-6.0, -39.0), (9.0, -38.0), (21.0, -29.0), (27.0, -14.0), (22.0, 0.0), (21.0, -9.0), (18.0, -18.0), (13.0, -21.0), (12.0, -11.0), (6.0, -17.0), (1.0, -21.0), (-1.0, -11.0), (-1.0, -3.0), (-1.0, 3.0), (-4.0, 14.0), (-22.0, 12.0), (-35.0, -10.0), (-26.0, -34.0)],
+    ]
+    let shine: Vec<Vec<(f64, f64)>> = [
+        [(-19.0, -26.0), (-6.0, -33.0), (11.0, -31.0), (21.0, -20.0), (10.0, -26.0), (-6.0, -28.0)],
+        [(-22.0, -23.0), (-9.0, -32.0), (8.0, -32.0), (20.0, -22.0), (8.0, -27.0), (-8.0, -26.0)],
+        [(-26.0, -20.0), (-13.0, -31.0), (3.0, -32.0), (15.0, -24.0), (4.0, -27.0), (-12.0, -25.0)],
+    ]
+    let behind: Vec<Vec<(f64, f64)>> = [
+        [(0.0, -36.0), (24.0, -26.0), (30.0, -4.0), (27.0, 16.0), (12.0, 22.0), (-12.0, 22.0), (-27.0, 16.0), (-30.0, -4.0), (-24.0, -26.0)],
+        [(-4.0, -36.0), (18.0, -26.0), (20.0, -4.0), (12.0, 14.0), (0.0, 20.0), (-18.0, 21.0), (-31.0, 11.0), (-35.0, -10.0), (-26.0, -30.0)],
+        [(-8.0, -36.0), (10.0, -26.0), (10.0, -4.0), (4.0, 12.0), (-6.0, 18.0), (-22.0, 19.0), (-34.0, 8.0), (-37.0, -12.0), (-28.0, -30.0)],
+    ]
+    let short: Vec<Vec<(f64, f64)>> = [
+        [(-2.0, -40.0), (15.0, -37.0), (27.0, -25.0), (28.0, -9.0), (25.0, 2.0), (22.0, -9.0), (17.0, -17.0), (12.0, -20.0), (7.0, -15.0), (1.0, -21.0), (-6.0, -16.0), (-13.0, -20.0), (-20.0, -12.0), (-23.0, -5.0), (-25.0, 3.0), (-29.0, -9.0), (-27.0, -27.0), (-16.0, -39.0)],
+        [(-2.0, -42.0), (14.0, -40.0), (28.0, -30.0), (27.0, -15.0), (24.0, -7.0), (21.0, -14.0), (17.0, -20.0), (12.0, -23.0), (9.0, -16.0), (2.0, -22.0), (-3.0, -15.0), (-8.0, -20.0), (-11.0, -10.0), (-13.0, -3.0), (-16.0, 6.0), (-27.0, 6.0), (-33.0, -14.0), (-20.0, -38.0)],
+        [(-4.0, -42.0), (11.0, -40.0), (23.0, -31.0), (24.0, -17.0), (20.0, -9.0), (18.0, -15.0), (14.0, -21.0), (10.0, -23.0), (8.0, -16.0), (4.0, -22.0), (0.0, -15.0), (-2.0, -18.0), (-3.0, -9.0), (-4.0, -3.0), (-7.0, 6.0), (-22.0, 11.0), (-35.0, -10.0), (-24.0, -37.0)],
+    ]
+    let nose: Vec<Vec<(f64, f64)>> = [
+        [(0.0, 4.0), (1.6, 6.6), (2.4, 9.4), (0.0, 10.8), (-2.4, 9.4), (-1.6, 6.6)],
+        [(16.0, 1.0), (19.4, 5.4), (21.6, 9.4), (17.6, 11.0), (14.6, 9.8), (14.8, 6.0)],
+        [(20.0, -3.0), (22.8, 3.6), (25.6, 7.8), (23.2, 10.4), (20.0, 10.0), (18.6, 5.0)],
+    ]
+    let under_nose: Vec<Vec<(f64, f64)>> = [
+        [(-2.2, 9.6), (0.0, 10.8), (2.4, 9.4)], [(14.6, 10.0), (17.6, 11.2), (21.2, 9.8)], [(20.4, 10.2), (23.0, 10.8), (25.2, 8.6)],
+    ]
+    for i in 0..3u64 {
+        let id = skull[i].0
+        out.push(part("head", id, shape([blob(skull[i].1, "$$skin"), blob(shades[i], "$$skinshade")])))
+        let (a, b, k) = ears[i]
+        out.push(part("ears", id, shape([
+            oval(a.0, a.1, 4.8 * k, 7.0, "$$skin"), stroked("M${a.0 - 1.4} ${a.1 - 3.4}q3.4 0.4 2.6 4.2q-0.4 2 -1.8 2.4", "$$skinshade", 1.4),
+        ])))
+        out.push(part("hair", id, shape([blob(hair[i], "$$hair"), blob(shine[i], "$$hairlight")])))
+        out.push(part("hair_back", id, shape([blob(behind[i], "$$hairdark"), oval(b.0, b.1, 4.6, 6.8, "$$skinshade")])))
+        out.push(part("nose", id, shape([blob(nose[i], "$$skin"), stroked(line_of(under_nose[i]), "$$skinline", 1.5)])))
+        // Short hair for the skin `short`.
+        out.push(part("short/hair", id, shape([blob(short[i], "$$hair"), blob(shine[i], "$$hairlight")])))
+    }
+}
+
+// ---- hands ----
+
+/// Fingers as `(points, width)` from the back to the front, each with a thin edge so that it reads when small.
+priv fn fingers(list: Vec<Vec<(f64, f64)>>, wide: f64 = 4.6) -> Vec<bm.spec.ShapePart> {
+    let out: Vec<bm.spec.ShapePart> = []
+    for f in list {
+        let d = line_of(f)
+        out.push(stroked(d, "$$skinline", wide + 1.5))
+        out.push(stroked(d, "$$skin", wide))
+    }
+    out
+}
+
+/// A closed finger: from the knuckle round and back into the palm.
+priv fn folded(y: f64) -> Vec<(f64, f64)> { [(9.4, y), (14.4, y + 0.2), (11.4, y + 0.6)] }
+
+/// The hand points along x with the thumb toward minus y.
+priv fn hand_poses() -> Vec<(str, Vec<bm.spec.ShapePart>)> {
+    let thumb: Vec<(f64, f64)> = [(4.0, -4.0), (8.5, -8.6), (12.6, -11.6)]
+    let tucked: Vec<(f64, f64)> = [(4.0, -4.6), (9.4, -6.6), (14.0, -6.0)]
+    let over: Vec<(f64, f64)> = [(4.6, -5.0), (9.4, -4.4), (12.4, -0.4)]
+    let index: Vec<(f64, f64)> = [(11.0, -4.6), (17.0, -5.4), (25.0, -5.8)]
+    let shut: Vec<Vec<(f64, f64)>> = [folded(5.4), folded(1.9), folded(-1.6), folded(-5.0)]
+    let out: Vec<(str, Vec<bm.spec.ShapePart>)> = []
+    out.push(("open", fingers([
+        [(10.0, 5.4), (16.0, 8.4), (20.6, 11.0)], [(11.0, 2.0), (18.4, 3.6), (24.6, 5.0)], [(11.4, -1.4), (19.0, -1.6), (26.0, -2.0)],
+        [(11.0, -4.6), (18.0, -7.0), (23.8, -9.4)], thumb,
+    ])))
+    out.push(("relaxed", fingers([
+        [(9.6, 5.0), (15.0, 5.8), (19.0, 3.8)], [(10.4, 2.0), (17.0, 2.6), (21.4, 0.2)], [(10.6, -1.2), (17.8, -1.2), (22.0, -3.8)],
+        [(10.0, -4.2), (16.0, -5.0), (20.0, -7.6)], [(3.8, -4.6), (8.6, -7.6), (13.0, -8.6)],
+    ], 4.4)))
+    out.push(("flat", fingers([
+        [(9.6, 4.8), (16.0, 4.6), (21.0, 4.0)], [(10.4, 1.7), (18.0, 1.6), (24.4, 1.2)], [(10.6, -1.4), (18.6, -1.4), (25.4, -1.6)],
+        [(10.0, -4.4), (17.4, -4.4), (23.6, -4.4)], tucked,
+    ], 4.2)))
+    let fist = shut.clone()
+    fist.push(over.clone())
+    out.push(("fist", fingers(fist, 5.2)))
+    let grip: Vec<Vec<(f64, f64)>> = [
+        [(4.4, 6.6), (11.6, 6.0), (12.6, 4.8), (5.4, 4.2)], [(4.4, 3.0), (13.0, 2.8), (13.8, 1.6), (5.4, 1.2)],
+        [(4.4, -0.6), (13.2, -0.6), (14.0, -1.8), (5.4, -2.0)], [(4.4, -4.2), (12.4, -4.0), (13.2, -5.0), (5.4, -5.2)],
+    ]
+    out.push(("grip", fingers(grip, 3.6)))
+    let point: Vec<Vec<(f64, f64)>> = [index.clone()]
+    point.append_move([folded(5.0), folded(1.8), folded(-1.4)])
+    point.push([(4.6, -5.0), (9.0, -3.6), (12.6, -1.2)])
+    out.push(("point", fingers(point, 5.0)))
+    let peace: Vec<Vec<(f64, f64)>> = [index.clone(), [(11.2, -1.4), (18.0, 0.8), (25.0, 3.4)], folded(5.4), folded(2.2), over.clone()]
+    peace[0] = [(11.0, -4.6), (17.6, -8.0), (24.4, -11.4)]
+    out.push(("peace", fingers(peace, 4.8)))
+    let three: Vec<Vec<(f64, f64)>> = [
+        [(11.0, -4.6), (17.6, -8.0), (24.4, -11.4)], [(11.2, -1.4), (18.6, -1.8), (26.0, -2.2)], [(11.0, 2.0), (18.0, 4.4), (24.4, 7.0)], folded(5.6), over.clone(),
+    ]
+    out.push(("three", fingers(three, 4.6)))
+    let four: Vec<Vec<(f64, f64)>> = [
+        [(10.0, 5.4), (16.0, 8.4), (20.6, 11.0)], [(11.0, 2.0), (18.4, 3.6), (24.6, 5.0)], [(11.4, -1.4), (19.0, -1.6), (26.0, -2.0)],
+        [(11.0, -4.6), (18.0, -7.0), (23.8, -9.4)], [(5.0, -4.0), (8.6, -1.4), (10.4, 1.8)],
+    ]
+    out.push(("four", fingers(four)))
+    let up = shut.clone()
+    up.push([(4.4, -4.0), (6.0, -10.6), (5.6, -17.4)])
+    out.push(("thumb_up", fingers(up, 5.2)))
+    out.push(("claw", fingers([
+        [(9.6, 5.4), (17.0, 9.4), (17.6, 3.8)], [(10.4, 2.0), (20.6, 4.4), (20.8, -1.2)], [(10.6, -1.4), (21.4, -1.0), (21.4, -6.4)],
+        [(10.0, -4.6), (18.6, -7.6), (18.4, -12.6)], [(3.8, -4.6), (7.6, -12.0), (13.0, -11.4)],
+    ], 4.4)))
+    out
+}
+
+// ---- clothes ----
+
+/// A strip of cloth over hip, spine and chest: `(y, left, right)` rows in the rest pose.
+priv fn cloth(rows: Vec<(f64, f64, f64)>, fill: bm.spec.Paint) -> bm.spec.Attachment {
+    let vertices: Vec<Vec<f64>> = []
+    let weights: Vec<Vec<bm.spec.Weight>> = []
+    let triangles: Vec<Vec<i64>> = []
+    for (y, a, b) in rows {
+        // Up the trunk each bone hands over to the next across its joint.
+        let up = -HIP - y
+        let s = bm.num.smooth((up + 4.0) / 26.0)
+        let c = bm.num.smooth((up - SPINE + 14.0) / 28.0)
+        for x in [a, a + (b - a) / 3.0, a + (b - a) * 2.0 / 3.0, b] {
+            vertices.push([r2(x), y])
+            let list: Vec<bm.spec.Weight> = []
+            for (id, w) in [("hip", 1.0 - s), ("spine", s * (1.0 - c)), ("chest", s * c)] {
+                if w > 0.0 { list.push(bm.spec.Weight { bone: id.clone(), weight: w }) }
+            }
+            weights.push(move list)
+        }
+    }
+    for r in 0..rows.len() - 1 {
+        let i = (r * 4).to_i64()
+        for k in [i, i + 1, i + 2] {
+            triangles.push([k, k + 1, k + 5])
+            triangles.push([k, k + 5, k + 4])
+        }
+    }
+    bm.spec.Attachment.Mesh { asset: .None, fill: .Some(fill.clone()), vertices, uvs: [], triangles, weights }
+}
+
+/// The height of the hips and the lengths of the trunk.
+const HIP: f64 = -144.0
+const SPINE: f64 = 42.0
+const CHEST: f64 = 46.0
+
+/// Rows between two heights whose sides run smoothly through `(y, left, right)`.
+priv fn rows(p: Vec<(f64, f64, f64)>) -> Vec<(f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64)> = []
+    for i in 0..p.len() - 1 {
+        let (a, b) = (p[i], p[i + 1])
+        let before = if i > 0 { p[i - 1] } else { a }
+        let after = if i + 2 < p.len() { p[i + 2] } else { b }
+        for k in 0..3u64 {
+            let u = k.to_f64() / 3.0
+            out.push((a.0 + (b.0 - a.0) * u, curve(before.1, a.1, b.1, after.1, u), curve(before.2, a.2, b.2, after.2, u)))
+        }
+    }
+    out.push(p[p.len() - 1])
+    out
+}
+
+priv fn curve(p: f64, a: f64, b: f64, n: f64, u: f64) -> f64 {
+    0.5 * (2.0 * a + (b - p) * u + (2.0 * p - 5.0 * a + 4.0 * b - n) * u * u + (3.0 * a - p - 3.0 * b + n) * u * u * u)
+}
+
+priv fn paint(c: str) -> bm.spec.Paint { bm.spec.Paint.Solid { color: c.clone() } }
+
+priv fn clothes(mut out: Vec<bm.spec.Part>) {
+    // The jacket from the hem up to the shoulders.
+    let coat = rows([(-142.0, -17.6, 16.6), (-152.0, -18.2, 17.2), (-166.0, -15.8, 15.4), (-184.0, -17.6, 17.4), (-204.0, -21.4, 20.8), (-220.0, -22.0, 21.0), (-230.0, -15.0, 15.0), (-236.0, -7.0, 8.6)])
+    out.push(part("torso", "torso", cloth(coat, bm.spec.Paint.Linear {
+        x1: -22.0, y1: 0.0, x2: 22.0, y2: 0.0,
+        stops: [bm.spec.Stop { at: 0.0, color: "$$shade" }, bm.spec.Stop { at: 0.34, color: "$$shade" }, bm.spec.Stop { at: 0.36, color: "$$top" }, bm.spec.Stop { at: 1.0, color: "$$top" }],
+    })))
+    // The shirt in the open front, which sits toward the side that the chest faces.
+    out.push(part("shirt", "shirt", cloth(rows([(-143.0, 4.0, 10.6), (-162.0, 3.6, 9.8), (-184.0, 2.6, 11.6), (-206.0, 0.4, 14.4), (-226.0, -2.0, 14.0), (-236.0, -3.0, 9.0)]), paint("$$shirt"))))
+    // Its edges, which show on both sides of the shirt.
+    out.push(part("lapel", "lapel", cloth(rows([(-143.0, 1.8, 12.4), (-162.0, 1.2, 11.6), (-184.0, 0.0, 13.6), (-206.0, -2.8, 16.8), (-226.0, -5.4, 16.0), (-236.0, -5.0, 10.0)]), paint("$$trim"))))
+    out.push(part("hem", "hem", cloth(rows([(-138.0, -17.0, 16.0), (-142.0, -18.6, 17.6), (-147.0, -18.6, 17.6)]), paint("$$trim"))))
+    out.push(part("pelvis", "pelvis", shape([
+        blob([(-15.4, -9.0), (0.0, -10.0), (15.0, -9.0), (17.4, 2.0), (14.6, 14.0), (1.0, 17.0), (-13.6, 14.0), (-17.4, 2.0)], "$$pants"),
+    ])))
+    out.push(part("neck", "neck", shape([limb(18.0, 7.0, 6.6, "$$skinshade")])))
+    out.push(part("collar", "collar", shape([
+        blob([(-7.0, -13.0), (1.0, -15.4), (9.0, -11.0), (11.0, 0.0), (9.0, 11.6), (1.0, 15.0), (-6.0, 12.0), (-9.0, 0.0)], "$$scarfshade"),
+        blob([(-4.0, -14.0), (4.0, -15.0), (11.4, -9.0), (12.4, 1.0), (10.0, 12.0), (3.0, 16.0), (2.4, 9.0), (5.4, 0.0), (3.0, -8.0)], "$$scarf"),
+        stroked("M8 -11C9.4 -4 9 5 6 12", "$$scarfshade", 1.5),
+    ])))
+    for (k, w0, w1) in [(1u64, 7.6f64, 8.4f64), (2, 8.4, 9.0), (3, 9.0, 8.0)] {
+        let c = if k == 3 { "$$scarfshade" } else { "$$scarf" }
+        out.push(part("tail_$k", "tail", shape([if k == 3 {
+            filled("M-2 ${-w0}C6 ${-w0} 12 ${-w1 - 0.6} 19 ${-w1}L17.4 ${-w1 / 3.0}L20 ${w1 / 5.0}L17 ${w1 * 0.55}L18.6 ${w1}C12 ${w1 + 0.6} 6 ${w0} -2 ${w0}Z", "$$scarf")
+        } else { limb(18.0, w0, w1, c) }, stroked("M0 ${w0 * 0.3}C6 ${w0 * 0.5} 12 ${w1 * 0.2} 17 ${w1 * 0.4}", "$$scarfshade", 1.4)])))
+    }
+    for (k, w0, w1) in [(1u64, 6.4f64, 9.0f64), (2, 9.0, 8.4), (3, 8.4, 1.6)] {
+        out.push(part("lock_$k", "lock", shape([limb(if k == 3 { 20.0 } else { 17.0 }, w0, w1, "$$hair"), stroked("M1 ${-w0 * 0.3}C7 ${-w0 * 0.55} 11 ${-w1 * 0.5} 15 ${-w1 * 0.3}", "$$hairlight", 1.8)])))
+    }
+    out.push(part("tie", "tie", shape([ball(0.0, 0.0, 4.4, 5.8, "$$scarf")])))
+    out.push(both("upper_arm", "arm", shape([
+        blob([(-8.6, -5.0), (0.0, -10.0), (14.0, -9.4), (30.0, -8.2), (44.0, -7.6), (48.0, 0.0), (44.0, 7.8), (28.0, 9.0), (12.0, 9.8), (-1.0, 9.6), (-9.4, 4.0)], "$$sleeve"),
+        blob([(-4.0, 8.2), (10.0, 5.4), (28.0, 4.2), (46.0, 4.0), (44.0, 7.8), (28.0, 9.0), (12.0, 9.8), (-1.0, 9.6)], "$$shade"),
+        filled("M17.4 -9.4C18.6 -3 18.6 3 17.4 9.7L21.4 9.4C22.6 3 22.6 -3 21.4 -9.1Z", "$$shirt"), filled("M24 -8.9C25 -3 25 3 24 9.3L26 9.2C27 3 27 -3 26 -8.7Z", "$$shirt"),
+    ])))
+    out.push(both("forearm", "arm", shape([
+        blob([(-7.6, 0.0), (-3.0, -7.2), (6.0, -8.4), (20.0, -8.0), (34.0, -6.8), (36.0, 0.0), (34.0, 6.8), (20.0, 8.4), (6.0, 8.8), (-3.0, 7.4)], "$$sleeve"),
+        blob([(-4.0, 6.6), (6.0, 5.0), (20.0, 4.0), (34.0, 3.6), (34.0, 6.8), (20.0, 8.4), (6.0, 8.8)], "$$shade"),
+        block(29.0, -7.4, 8.0, 14.8, 2.8, "$$trim"),
+    ])))
+    // The calf is behind the shin, which is the side of plus y.
+    out.push(both("thigh", "leg", shape([
+        blob([(-11.0, -6.0), (-4.0, -13.0), (14.0, -13.6), (36.0, -11.4), (62.0, -9.4), (75.0, -6.0), (76.0, 4.0), (64.0, 8.8), (36.0, 11.8), (12.0, 14.0), (-6.0, 13.0), (-12.0, 5.0)], "$$pants"),
+        blob([(-6.0, 9.4), (12.0, 8.2), (36.0, 5.6), (68.0, 3.6), (70.0, 7.4), (62.0, 9.0), (36.0, 11.8), (12.0, 14.0), (-6.0, 13.0)], "$$pantshade"),
+    ])))
+    out.push(both("shin", "leg", shape([
+        blob([(-8.4, 0.0), (-4.0, -8.2), (8.0, -9.2), (26.0, -8.0), (48.0, -6.8), (54.0, 0.0), (48.0, 8.0), (28.0, 10.8), (12.0, 10.8), (-4.0, 8.4)], "$$pants"),
+        blob([(-2.0, 6.6), (12.0, 5.8), (28.0, 5.0), (50.0, 3.4), (48.0, 8.0), (28.0, 10.8), (12.0, 10.8)], "$$pantshade"),
+        filled("M49 -9.4C54 -10.4 60 -9.8 67 -8.6L67 8.8C60 10.4 54 10.6 49 9.8C47.4 4 47.4 -4 49 -9.4Z", "$$shoe"),
+        block(41.0, -9.6, 9.6, 19.4, 3.2, "$$pantshade"), stroked("M52.6 -8.6C52 -3 52 3 52.6 9", "$$shoeline", 1.4),
+    ])))
+    out.push(both("foot", "foot", shape([
+        filled("M-9.4 -9C-3 -11 5 -10 9 -6.6C14 -3.6 21 -3.4 25 1C27.4 4 27 7 26.6 8.4L-10 8.4C-11.6 3 -11 -5 -9.4 -9Z", "$$shoe"),
+        filled("M12 -4.4C17 -3 22 -2 25 1C26.6 3 27 5 26.8 6.4L15.4 6.4C15.8 2 14.4 -2 12 -4.4Z", "$$shoetoe"),
+        filled("M-10.4 5.6L27 5.6C27.6 8 27.2 10.4 25.6 10.4L-9 10.4C-10.8 10.4 -11 8 -10.4 5.6Z", "$$sole"),
+        stroked("M4.6 -5.6l5 -2.6M7.8 -3l5 -2.8", "$$shoeline", 1.6),
+    ])))
+    out.push(both("hand", "hand", shape([
+        blob([(-1.0, -4.2), (5.0, -6.6), (11.0, -6.4), (13.0, 0.0), (11.0, 6.6), (5.0, 6.8), (-1.0, 4.6)], "$$skin"),
+    ])))
+    for (id, list) in hand_poses() { out.push(both("fingers", id, shape(list.clone()))) }
+    for s in ["l", "r"] {
+        // The grip lies across the palm, so a held thing points up from a hanging hand.
+        out.push(part("hand_$s", "hand_$s", bm.spec.Attachment.Point { x: 8.0, y: 0.0, rotation: -90.0 }))
+    }
+}
+
+// ---- the rig ----
+
+priv fn foot(t: i64, id: str, x: f64, y: f64, rotation: f64) -> bm.spec.Key {
+    let ik: Map<str, bm.spec.IkPose> = Map.new()
+    ik.insert("foot_$id", bm.spec.IkPose {
+        x: .Some(x), y: .Some(y), rotation: .Some(rotation), space: .Some(bm.spec.Space.Actor),
+    })
+    bm.spec.Key { t, ik }
+}
+
+/// Ground speed of the `walk` clip in pixels per tick. An actor that moves so keeps its feet still.
+pub const WALK_SPEED: f64 = 6.0
+
+/// One step cycle in 24 ticks. Each foot is on the ground for 12 of them.
+priv fn walk() -> bm.spec.Clip {
+    let steps: Vec<(i64, f64, f64, f64)> = [
+        // The foot in actor space from its landing on: it stands still in the world, then swings.
+        (0, 36.0, -10.0, 0.0), (12, -36.0, -10.0, 0.0), (15, -37.0, -26.0, 38.0), (19, 8.0, -28.0, 10.0), (22, 39.0, -17.0, -16.0),
+        (24, 36.0, -10.0, 0.0),
+    ]
+    let keys: Vec<bm.spec.Key> = []
+    for (t, x, y, a) in steps { keys.push(foot(t, "l", x, y, a)) }
+    // The other foot is half a cycle later, so its swing starts the clip.
+    for (t, x, y, a) in [
+        (0i64, -36.0f64, -10.0f64, 0.0f64), (3, -37.0, -26.0, 38.0), (7, 8.0, -28.0, 10.0), (10, 39.0, -17.0, -16.0),
+        (12, 36.0, -10.0, 0.0), (24, -36.0, -10.0, 0.0),
+    ] { keys.push(foot(t, "r", x, y, a)) }
+    let swings: Vec<(i64, f64, f64, f64, f64, f64, f64)> = [
+        // Hip height, spine, then upper arm and forearm of each side.
+        (0, -134.0, -86.0, 208.0, -18.0, 152.0, -42.0), (6, -140.0, -87.0, 180.0, -28.0, 180.0, -28.0),
+        (12, -134.0, -86.0, 152.0, -42.0, 208.0, -18.0), (18, -140.0, -87.0, 180.0, -28.0, 180.0, -28.0),
+        (24, -134.0, -86.0, 208.0, -18.0, 152.0, -42.0),
+    ]
+    for (t, y, spine, ul, fl, ur, fr) in swings {
+        let bones = turns([("spine", spine), ("upper_arm_l", ul), ("forearm_l", fl), ("upper_arm_r", ur), ("forearm_r", fr)])
+        bones.insert("hip", bm.spec.BonePose { y: .Some(y) })
+        keys.push(bm.spec.Key { t, ease: .InOut, bones })
+    }
+    keys.sort_by { a, b => a.t.cmp(b.t) }
+    bm.spec.Clip { id: "walk", duration: 24, keys }
+}
+
+priv fn idle() -> bm.spec.Clip {
+    let keys: Vec<bm.spec.Key> = []
+    for (t, chest, arm) in [(0i64, 0.0f64, 176.0f64), (24, 2.5, 172.0), (48, 0.0, 176.0)] {
+        keys.push(bm.spec.Key { t, ease: .InOut, bones: turns([("chest", chest), ("neck", -chest), ("upper_arm_l", arm), ("upper_arm_r", 360.0 - arm)]) })
+    }
+    bm.spec.Clip { id: "idle", duration: 48, keys }
+}
+
+priv fn expressions() -> Vec<bm.spec.Expression> {
+    let raise: Map<str, bm.spec.BonePose> = Map.new()
+    for s in ["l", "r"] { raise.insert("brow_$s", bm.spec.BonePose { y: .Some(-4.0) }) }
+    let frown: Map<str, bm.spec.BonePose> = Map.new()
+    frown.insert("brow_l", bm.spec.BonePose { y: .Some(3.0), angle: .Some(16.0) })
+    frown.insert("brow_r", bm.spec.BonePose { y: .Some(3.0), angle: .Some(-16.0) })
+    [
+        bm.spec.Expression { id: "neutral" },
+        bm.spec.Expression { id: "happy", slots: names([("mouth", "joy")]), bones: raise.clone() },
+        bm.spec.Expression { id: "angry", slots: names([("mouth", "anger"), ("lid_l", "anger"), ("lid_r", "anger")]), bones: frown },
+        bm.spec.Expression { id: "surprised", slots: names([("mouth", "surprise")]), bones: raise },
+        bm.spec.Expression { id: "blink", slots: names([("lid_l", "closed"), ("lid_r", "closed")]) },
+    ]
+}
+
+/// The character with every part it has. `look` is one of `LOOKS`.
+pub fn humanoid_rig(look: str = "ember") -> bm.spec.Rig {
+    let bones: Vec<bm.spec.Bone> = [
+        // The actor's origin is on the ground between the feet, and the figure faces right.
+        bm.spec.Bone { y: HIP, ..bone("hip", "", 0.0, 0.0) },
+        bone("spine", "hip", SPINE, -90.0), bone("chest", "spine", CHEST, 0.0), bone("neck", "chest", 11.0, 0.0), bone("head", "neck", 58.0, 0.0),
+        // The face is upright, so its yaw turns the head. What lies on it stands out toward the viewer by `z`.
+        bm.spec.Bone { x: -29.0, yaw: 35.0, ..bone("face", "head", 0.0, 90.0) },
+    ]
+    for (s, side) in [("l", -1.0f64), ("r", 1.0)] {
+        bones.push(bm.spec.Bone { x: side * 10.6, y: 2.0, z: 18.6, yaw: side * 12.0, ..bone("eye_$s", "face", 0.0, 0.0) })
+        bones.push(bm.spec.Bone { x: side * 10.8, y: -9.6, z: 18.8, yaw: side * 12.0, ..bone("brow_$s", "face", 0.0, 0.0) })
+        bones.push(bm.spec.Bone { x: side * 15.0, y: 11.6, z: 14.6, yaw: side * 24.0, ..bone("cheek_$s", "face", 0.0, 0.0) })
+    }
+    bones.push(bm.spec.Bone { y: 17.4, z: 19.4, ..bone("mouth", "face", 0.0, 0.0) })
+    // A bound tail of hair, high on the back of the head.
+    bones.push(bm.spec.Bone { x: -15.0, y: -27.0, ..bone("lock_1", "head", 17.0, -134.0) })
+    bones.push(bone("lock_2", "lock_1", 17.0, -22.0))
+    bones.push(bone("lock_3", "lock_2", 20.0, -12.0))
+    // The scarf hangs down the back.
+    bones.push(bm.spec.Bone { x: -4.0, y: -11.0, ..bone("tail_1", "chest", 18.0, -152.0) })
+    bones.push(bone("tail_2", "tail_1", 18.0, -14.0))
+    bones.push(bone("tail_3", "tail_2", 18.0, -6.0))
+    for s in ["l", "r"] {
+        // The near leg stands a little behind, so that both are seen.
+        let (side, hip, back): (f64, f64, f64) = if s == "l" { (-16.4, -7.4, 5.0) } else { (14.6, 7.4, -7.0) }
+        bones.push(bm.spec.Bone { x: -9.0, y: side, ..bone("upper_arm_$s", "chest", 40.0, 180.0) })
+        bones.push(bm.spec.Bone {
+            limit: .Some(bm.spec.Range { min: -155.0, max: 155.0 }), ..bone("forearm_$s", "upper_arm_$s", 36.0, -12.0)
+        })
+        bones.push(bone("hand_$s", "forearm_$s", 16.0, 0.0))
+        bones.push(bm.spec.Bone { x: hip, ..bone("thigh_$s", "hip", 68.0, 90.0 + back) })
+        bones.push(bm.spec.Bone {
+            limit: .Some(bm.spec.Range { min: 0.0, max: 150.0 }), ..bone("shin_$s", "thigh_$s", 66.0, 2.0)
+        })
+        bones.push(bone("foot_$s", "shin_$s", 26.0, -92.0 - back))
+    }
+    let slots: Vec<bm.spec.Slot> = []
+    slots.push(turning("hair_back"))
+    for k in ["3", "2", "1"] { slots.push(slot("lock_$k", "lock_$k", "lock")) }
+    slots.push(slot("tie", "lock_1", "tie"))
+    // The far side is a little darker.
+    let far = Option<str>.Some("#3a1c5030")
+    for (id, on, shows) in [("upper_arm_r", "upper_arm_r", "arm"), ("forearm_r", "forearm_r", "arm"), ("hand_r", "hand_r", "hand"), ("fingers_r", "hand_r", "relaxed"), ("shin_r", "shin_r", "leg"), ("foot_r", "foot_r", "foot"), ("thigh_r", "thigh_r", "leg")] {
+        slots.push(bm.spec.Slot { tint: far.clone(), ..slot(id, on, shows) })
+    }
+    for (id, on, shows) in [("shin_l", "shin_l", "leg"), ("foot_l", "foot_l", "foot"), ("thigh_l", "thigh_l", "leg"), ("pelvis", "hip", "pelvis"),
+        ("tail_3", "tail_3", "tail"), ("tail_2", "tail_2", "tail"), ("tail_1", "tail_1", "tail"), ("neck", "neck", "neck"),
+        ("torso", "chest", "torso"), ("lapel", "chest", "lapel"), ("shirt", "chest", "shirt"), ("hem", "hip", "hem"), ("collar", "neck", "collar")] {
+        slots.push(slot(id, on, shows))
+    }
+    slots.push(turning("head"))
+    slots.push(turning("ears"))
+    for s in ["l", "r"] { slots.push(slot("cheek_$s", "cheek_$s", "cheek")) }
+    slots.push(slot("mouth", "mouth", "rest"))
+    slots.push(turning("nose"))
+    for s in ["r", "l"] {
+        slots.push(slot("eye_$s", "eye_$s", "eye"))
+        slots.push(slot("eye_cut_$s", "eye_$s", "cut"))
+        slots.push(slot("pupil_$s", "eye_$s", "pupil"))
+        slots.push(slot("under_$s", "eye_$s", "open"))
+        slots.push(slot("lid_$s", "eye_$s", "open"))
+    }
+    slots.push(turning("hair"))
+    for s in ["r", "l"] { slots.push(slot("brow_$s", "brow_$s", "flat")) }
+    for (id, on, shows) in [("upper_arm_l", "upper_arm_l", "arm"), ("forearm_l", "forearm_l", "arm"), ("hand_l", "hand_l", "hand"), ("fingers_l", "hand_l", "relaxed")] {
+        slots.push(slot(id, on, shows))
+    }
+    let parts: Vec<bm.spec.Part> = []
+    clothes(mut parts)
+    heads(mut parts)
+    eye_parts(mut parts)
+    parts.append_move(mouths())
+    parts.push(part("head", "head_top", bm.spec.Attachment.Point { y: -34.0 }))
+    let short: Vec<bm.spec.Part> = []
+    for p in mut parts { if p.slot == "short/hair" { p.slot = "hair"; short.push(p.clone()); p.slot = "" } }
+    parts.retain { p => !p.slot.is_empty() }
+    for k in ["1", "2", "3"] { short.push(part("lock_$k", "lock", shape([]))) }
+    short.push(part("tie", "tie", shape([])))
+    let ik: Vec<bm.spec.Ik> = []
+    for s in ["l", "r"] {
+        ik.push(bm.spec.Ik { id: "hand_$s", tip: "forearm_$s", bend: 1, foot: .Some("hand_$s") })
+        ik.push(bm.spec.Ik { id: "foot_$s", tip: "shin_$s", bend: -1, foot: .Some("foot_$s") })
+    }
+    bm.spec.Rig {
+        id: "humanoid", bones, slots,
+        skins: [bm.spec.Skin { id: "default", parts }, bm.spec.Skin { id: "short", parts: short }],
+        expressions: expressions(), ik, clips: [walk(), idle()],
+        springs: [
+            bm.spec.Spring { id: "hair", bones: ["lock_1", "lock_2", "lock_3"], stiffness: 0.4, gravity: 0.4 },
+            bm.spec.Spring { id: "scarf", bones: ["tail_1", "tail_2", "tail_3"], stiffness: 0.2, wind: 1.4 },
+        ],
+        roles: .Some(bm.spec.Roles {
+            hip: "hip", spine: "spine", chest: "chest", neck: .Some("neck"), head: "head", hand_f: "hand_l", hand_b: "hand_r",
+            foot_f: "foot_l", foot_b: "foot_r", sole: .Some(10.0),
+        }),
+        face: .Some(bm.spec.Face {
+            head: .Some("face"), brow_l: .Some("brow_l"), brow_r: .Some("brow_r"), eye_l: .Some("eye_l"), eye_r: .Some("eye_r"),
+            pupil_l: .Some("pupil_l"), pupil_r: .Some("pupil_r"), lid_l: .Some(bm.spec.Lids { upper: .Some("lid_l"), lower: .Some("under_l") }),
+            lid_r: .Some(bm.spec.Lids { upper: .Some("lid_r"), lower: .Some("under_r") }), mouth: .Some("mouth"), nose: .Some("nose"),
+            cheek_l: .Some("cheek_l"), cheek_r: .Some("cheek_r"),
+        }),
+        hands: .Some(bm.spec.Hands { f: "fingers_l", b: "fingers_r" }),
+        palette: palette_of(look),
+    }
+}
+
+priv fn turning(id: str) -> bm.spec.Slot {
+    bm.spec.Slot {
+        turns: [bm.spec.TurnTo { yaw: 0.0, attachment: "front" }, bm.spec.TurnTo { yaw: 40.0, attachment: "quarter" }, bm.spec.TurnTo { yaw: 80.0, attachment: "side" }],
+        ..slot(id, "face", "quarter")
+    }
+}
+
+/// The looks that `bm new humanoid --look` knows: a palette, and long or short hair.
+pub const LOOKS: [str; 4] = ["ember", "mint", "noir", "rose"]
+
+priv fn palette_of(look: str) -> Map<str, str> {
+    // Skin, its shade and lines, lids and blush; hair and its light; iris.
+    let out = names([
+        ("skin", "#f7c9a6"), ("skinshade", "#e6a383"), ("skinline", "#c97f63"), ("lid", "#efb591"), ("blush", "#f0826a66"), ("blushline", "#d98f74"),
+        ("hair", "#4a2c54"), ("hairlight", "#7a4a80"), ("hairdark", "#33203c"), ("brow", "#241229"), ("iris", "#3fa7a0"), ("irisdark", "#1d4f5c"),
+        ("ink", "#2a1a30"), ("white", "#ffffff"), ("whiteshade", "#d9dcec"), ("mouth", "#6e2236"), ("tongue", "#ef7f7c"), ("lip", "#8a3b3f"),
+        ("top", "#e9573f"), ("sleeve", "#e9573f"), ("shade", "#c23f35"), ("trim", "#8f2b34"), ("shirt", "#fff1dc"), ("scarf", "#f8b83c"), ("scarfshade", "#dc8f22"),
+        ("pants", "#2c3a62"), ("pantshade", "#1f2a4a"), ("shoe", "#f4efe6"), ("shoetoe", "#ffffff"), ("shoeline", "#c9bfb2"), ("sole", "#e9573f"),
+    ])
+    let own: Vec<(str, str)> = match look {
+        "mint" => [
+            ("skin", "#a86b48"), ("skinshade", "#8a5236"), ("skinline", "#6d3d28"), ("lid", "#99603f"), ("blush", "#d0604a55"), ("blushline", "#7d4a31"),
+            ("hair", "#241c24"), ("hairlight", "#4b3c4c"), ("hairdark", "#171117"), ("brow", "#1c151c"), ("iris", "#8a5a2c"), ("irisdark", "#3a2412"),
+            ("top", "#37b596"), ("sleeve", "#37b596"), ("shade", "#238670"), ("trim", "#155648"), ("scarf", "#ff7d6b"), ("scarfshade", "#d9564c"),
+            ("pants", "#4a3f5e"), ("pantshade", "#352c47"), ("sole", "#37b596"),
+        ].to_vec(),
+        "noir" => [
+            ("skin", "#efd3c2"), ("skinshade", "#d3a898"), ("skinline", "#a97668"), ("lid", "#e2bcaa"), ("blushline", "#c39080"), ("hair", "#e8e4ee"), ("hairlight", "#ffffff"), ("hairdark", "#b9b3c8"),
+            ("brow", "#a29bb4"), ("iris", "#d8463f"), ("irisdark", "#6a1722"), ("top", "#34343f"), ("sleeve", "#34343f"), ("shade", "#22222b"), ("trim", "#d8463f"),
+            ("shirt", "#e9e6ef"), ("scarf", "#d8463f"), ("scarfshade", "#a72c30"), ("pants", "#23232c"), ("pantshade", "#17171e"), ("shoe", "#3c3c49"), ("shoetoe", "#525262"), ("shoeline", "#77778a"), ("sole", "#e9e6ef"),
+        ].to_vec(),
+        "rose" => [
+            ("skin", "#fbd8c4"), ("skinshade", "#efb3a0"), ("skinline", "#d18a78"), ("lid", "#f5c3ae"), ("hair", "#d9612f"), ("hairlight", "#f58d50"), ("hairdark", "#a8431d"), ("brow", "#a8431d"),
+            ("iris", "#5c8f3e"), ("irisdark", "#274b1f"), ("top", "#f3a6bb"), ("sleeve", "#f3a6bb"), ("shade", "#d77f9b"), ("trim", "#a84d72"), ("scarf", "#6f7fd6"), ("scarfshade", "#4d5bb0"),
+            ("pants", "#5c4a7a"), ("pantshade", "#453760"), ("sole", "#a84d72"),
+        ].to_vec(),
+        _ => [],
+    }
+    for (k, v) in own { out.insert(k.clone(), v.clone()) }
+    out
+}
+
+/// A figure that walks in, turns to the viewer, smiles and waves.
+pub fn humanoid(look: str = "ember") -> bm.spec.Scene {
+    let keys: Vec<bm.spec.Key> = [
+        bm.spec.Key { t: 0, x: .Some(110.0), y: .Some(330.0) },
+        bm.spec.Key { t: 50, gaze: .Some(bm.spec.Gaze { camera: true }), face: .Some(bm.spec.Feelings { joy: .Some(0.0) }) },
+        bm.spec.Key { t: 58, face: .Some(bm.spec.Feelings { joy: .Some(0.9) }) },
+    ]
+    bm.spec.Scene {
+        canvas: bm.spec.Canvas { width: 640, height: 360 }, duration: 132, rigs: [humanoid_rig(look)],
+        layers: [bm.spec.Layer { id: "main" }],
+        actors: [bm.spec.Actor {
+            id: "hero", rig: "humanoid", layer: "main", keys, skins: if look == "mint" || look == "noir" { ["short"] } else { [] },
+            actions: [bm.spec.Action.Move { to: 360.0 }, bm.spec.Action.Wave { start: .Some(62) }],
+        }],
+    }
+}

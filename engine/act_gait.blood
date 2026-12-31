@@ -235,6 +235,9 @@ priv fn ground_at(list: Vec<bm.spec.Ground>, x: f64, flat: f64) -> f64 {
     list[list.len() - 1].y
 }
 
+/// How far ahead of the hips a foot can come down without pulling them low.
+const REACH: f64 = 0.62
+
 /// What a trip starts from.
 @derive(Copy)
 pub struct Setting {
@@ -313,6 +316,9 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
         for i in 0..p.phase.len() { p.phase[i] = begin + (p.phase[i] - begin) * k }
         end = stop
     }
+    // Where the near hip is well behind the far one, the feet come to rest that way too, or they would hide each other.
+    let gap = s.home_front - s.home_back
+    let apart = if gap < 0.06 * s.leg { bm.num.min(0.0, -0.13 * s.leg - gap) / 2.0 } else { 0.0 }
     for side in 0..2u64 {
         let list: Vec<Plant> = []
         let offset: f64 = if side == 0 { 0.0 } else { 0.5 }
@@ -340,11 +346,21 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
             let m = p.when(on + here.stance / 2.0)
             let x = p.x(m) + way * here.shift * s.leg * p.amount(m) + s.face * home * (1.0 - 0.5 * p.amount(m))
             // The last landing of each foot is where it stands afterwards.
-            if !flows && on > end - 0.75 { x = to + s.face * home }
+            if !flows && on > end - 0.75 { x = to + s.face * (home + apart * (if side == 0 { 1.0 } else { -1.0 })) }
             // Not farther ahead than the leg can land.
             let most = p.x(t) + way * 0.5 * s.leg
             if flows || on <= end - 0.75 { x = if way > 0.0 { bm.num.min(x, most) } else { bm.num.max(x, most) } }
-            let next = Plant { on, off: on + here.stance, x }
+            // A fast runner is still far off when a foot is due where it will stand, so it lands once the leg gets there.
+            let land = on
+            if !flows && on > end - 0.75 && way * (x - p.x(t)) > REACH * s.leg {
+                let (lo, hi) = (on, end)
+                for _ in 0..24 {
+                    let mid = (lo + hi) / 2.0
+                    if way * (x - p.x(p.when(mid))) > REACH * s.leg { lo = mid } else { hi = mid }
+                }
+                land = hi
+            }
+            let next = Plant { on: land, off: on + here.stance, x }
             next.off = p.let_go(next)
             list.push(next)
             on += 1.0

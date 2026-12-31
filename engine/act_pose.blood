@@ -2,7 +2,7 @@
 /// A stance is worked out on the rig that takes it, so that a hand on the hip lies on that rig's hip.
 namespace bm.act
 
-/// Where a foot is in a stance: ahead of its hip at rest and off the ground.
+/// Where a foot is in a stance: ahead of the middle between the hips at rest, and off the ground.
 @derive(Copy)
 pub struct Footing { x: f64 = 0.0, lift: f64 = 0.0, pitch: f64 = 0.0 }
 
@@ -30,6 +30,8 @@ pub const STANCES: [str; 44] = [
     "throw", "punch", "guard", "kick", "push", "pull", "reach_up", "cower", "sneak", "stretch", "relax", "lie", "star", "dance", "present",
     "phone", "facepalm",
 ]
+
+priv fn Body.middle(b: Body) -> f64 { (b.front_leg.joint.x + b.back_leg.joint.x) / 2.0 }
 
 /// The bones of a rig in a pose, with the legs reaching for the feet.
 pub fn posed(rig: bm.model.Rig, b: Body, p: Pose, feet: Option<(Footing, Footing)>) -> (Vec<bm.pose.Bone>, Vec<bm.pose.Frame>) {
@@ -63,7 +65,7 @@ pub fn posed(rig: bm.model.Rig, b: Body, p: Pose, feet: Option<(Footing, Footing
         for (l, f) in [(b.front_leg, front), (b.back_leg, back)] {
             let o = b.roll(f.pitch)
             let goal = bm.pose.Goal {
-                x: l.joint.x + f.x * b.leg + o.x, y: b.ground - f.lift * b.leg - o.y, mix: 1.0, rotation: bm.num.rad(l.flat + f.pitch), turn_mix: 1.0,
+                x: b.middle() + f.x * b.leg + o.x, y: b.ground - f.lift * b.leg - o.y, mix: 1.0, rotation: bm.num.rad(l.flat + f.pitch), turn_mix: 1.0,
             }
             bm.pose.reach(rig, held, rig.iks[l.ik.to_u64()], goal, svg.tf_identity(), mut v, mut frames, mut scratch)
         }
@@ -247,7 +249,7 @@ pub fn stance(name: str, rig: bm.model.Rig, b: Body) -> Option<Stance> {
         }
         _ => return .None,
     }
-    if s.balanced { balance(rig, b, mut s) }
+    settle(rig, b, mut s)
     .Some(s)
 }
 
@@ -270,14 +272,26 @@ priv fn thinker(rig: bm.model.Rig, b: Body, n: Pose) -> Stance {
     s
 }
 
-/// Moves the hips until the weight is well inside the feet.
-priv fn balance(rig: bm.model.Rig, b: Body, mut s: Stance) {
-    for _ in 0..4 {
+/// Lowers the hips until both legs reach their places, and moves them until the weight is well inside the feet.
+priv fn settle(rig: bm.model.Rig, b: Body, mut s: Stance) {
+    for _ in 0..8 {
         let (_, f) = posed(rig, b, s.p, .Some((s.front, s.back)))
+        let short: f64 = 0.0
+        for (l, at) in [(b.front_leg, s.front), (b.back_leg, s.back)] {
+            let c = rig.iks[l.ik.to_u64()].chain
+            let t = f[c[c.len() - 1].to_u64()].tip
+            let o = b.roll(at.pitch)
+            short = bm.num.max(short, bm.num.hypot(b.middle() + at.x * b.leg + o.x - t.x, b.ground - at.lift * b.leg - o.y - t.y))
+        }
+        s.p.hy -= 1.2 * short / b.leg
+        if !s.balanced {
+            if short < 0.002 * b.leg { return }
+            continue
+        }
         let (at, left, right) = weight(rig, b, f)
         let room = 0.28 * (right - left)
         let to = bm.num.clamp(at, left + room, right - room)
-        if bm.num.abs(to - at) < 0.002 * b.leg { return }
+        if bm.num.abs(to - at) + short < 0.002 * b.leg { return }
         s.p.hx += (to - at) / b.leg
     }
 }
@@ -292,7 +306,7 @@ pub fn pose_of(name: str, mirror: bool, rig: bm.model.Rig, roles: bm.model.Roles
     if mirror {
         // The other side leads: arms and legs change places, and the figure still faces the same way.
         s = Stance { p: s.p.other(), front: s.back, back: s.front, hand_f: s.hand_b.clone(), hand_b: s.hand_f.clone(), over: s.over, balanced: s.balanced }
-        if s.balanced { balance(rig, b, mut s) }
+        settle(rig, b, mut s)
     }
     let (v, _) = posed(rig, b, s.p, .Some((s.front, s.back)))
     let used: Vec<u32> = [roles.hip, roles.spine, roles.chest, roles.head]
