@@ -411,25 +411,28 @@ pub fn add(a: bmcli.LibAdd) needs { std.sys.Fs, std.sys.Process, std.sys.Env, st
             if had != kind { fail bmcli.failure(bmcli.INVALID, "duplicate_id", "\"$id\" is a $kind here and a $had in the library; choose a name with --name") }
         }
     }
-    let out: Vec<Stored> = []
-    for (id, kind, body, blobs) in ready {
-        let total = body.len()
-        solid(folder, "items/$id")?
-        for b in blobs { keep(folder, b)?; total += b.len() }
-        let old = versions_in(folder, id)?
-        let last = if old.is_empty() { 0 } else { old[old.len() - 1] }
-        if last > 0 && version_in(folder, id, last)?.text == body {
-            out.push(Stored { id: id.clone(), version: last, kind: kind.clone(), bytes: total, new: false })
-            continue
+    let out: Vec<Stored> = bmcli.publish.all({ mut files =>
+        let made: Vec<Stored> = []
+        for (id, kind, body, blobs) in ready {
+            let total = body.len()
+            solid(folder, "items/$id")?
+            for b in blobs { keep(mut files, folder, b)?; total += b.len() }
+            let old = versions_in(folder, id)?
+            let last = if old.is_empty() { 0 } else { old[old.len() - 1] }
+            if last > 0 && version_in(folder, id, last)?.text == body {
+                made.push(Stored { id: id.clone(), version: last, kind: kind.clone(), bytes: total, new: false })
+                continue
+            }
+            let top = bmcli.library.highest(folder, id) catch { e => fail io("read the library", e) }
+            if top >= 999999999 { fail bmcli.failure(bmcli.INVALID, "out_of_range", "\"$id\" has no version left") }
+            let dir = bmcli.library.item_dir(folder, id)
+            solid(folder, "items/$id/@${top + 1}.json")?
+            files.folder(dir)?
+            files.put(std.path.join(dir, "@${top + 1}.json"), body)?
+            made.push(Stored { id: id.clone(), version: top + 1, kind: kind.clone(), bytes: total, new: true })
         }
-        let top = bmcli.library.highest(folder, id) catch { e => fail io("read the library", e) }
-        if top >= 999999999 { fail bmcli.failure(bmcli.INVALID, "out_of_range", "\"$id\" has no version left") }
-        let dir = bmcli.library.item_dir(folder, id)
-        solid(folder, "items/$id/@${top + 1}.json")?
-        std.sys.Fs.make_dir_all(dir) catch { e => fail io("make $dir", e) }
-        bmcli.command.write(std.path.join(dir, "@${top + 1}.json"), body)?
-        out.push(Stored { id: id.clone(), version: top + 1, kind: kind.clone(), bytes: total, new: true })
-    }
+        made
+    })?
     if a.json { return bmcli.command.say(std.json.encode(AddReport { ok: true, folder, items: out }))? }
     for s in out {
         bmcli.command.say("lib:${s.id}@${s.version}  ${s.kind}  ${size(s.bytes)}  ${if s.new { "added to $folder" } else { "unchanged" }}")?
@@ -460,13 +463,13 @@ priv fn hash(bytes: [u8]) -> str {
 }
 
 /// Stores a file under the hash of what is in it, once.
-priv fn keep(folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Failure } {
+priv fn keep(mut files: bmcli.publish.Batch, folder: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { bmcli.Failure } {
     let dir = std.path.join(folder, "blobs")
     let path = std.path.join(dir, hash(bytes))
     solid(folder, "blobs/${hash(bytes)}")?
-    if (try std.sys.Fs.exists(path)) == .Ok(true) { return }
-    std.sys.Fs.make_dir_all(dir) catch { e => fail io("make $dir", e) }
-    bmcli.command.write(path, bytes)?
+    if files.has(path) || (try std.sys.Fs.exists(path)) == .Ok(true) { return }
+    files.folder(dir)?
+    files.put(path, bytes)?
 }
 
 pub fn remove(a: bmcli.LibRemove) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
