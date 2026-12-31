@@ -1,0 +1,113 @@
+/// Puts what recipes made among what the scene says itself, once every tick is known. What somebody wrote stays, in the
+/// order in which it was written, and has the word where both speak of the same thing at the same tick.
+namespace bm.studio
+
+/// Where a key of an actor comes from: key `own` of the scene file, or else what stands at `at`. `flight` counts the
+/// flights of a thing.
+pub struct Mark { own: i64 = -1, at: str = "", flight: i64 = -1 }
+
+fn Mark.is_own(m: Mark) -> bool { m.own >= 0 }
+
+/// The indexes of `marks` in the order of their ticks: those of the file as they stand, and the others among them.
+priv fn order(marks: Vec<Mark>, ticks: Vec<i64>) -> Vec<u64> {
+    let made: Vec<u64> = [i for i in 0..marks.len() if !marks[i].is_own()]
+    made.sort_by { a, b => ticks[a].cmp(ticks[b]) }
+    let out: Vec<u64> = []
+    let next: u64 = 0
+    for i in 0..marks.len() {
+        if !marks[i].is_own() { continue }
+        while next < made.len() && ticks[made[next]] < ticks[i] { out.push(made[next]); next += 1 }
+        out.push(i)
+    }
+    while next < made.len() { out.push(made[next]); next += 1 }
+    out
+}
+
+/// The flights of a thing that is struck again in the air: the later one has the word from there on.
+priv fn cut_short(marks: Vec<Mark>, ticks: Vec<i64>) -> Vec<bool> {
+    let keep = Vec.filled(marks.len(), true)
+    let last: Vec<u64> = []
+    for i in 0..marks.len() {
+        if marks[i].flight < 0 { continue }
+        while !last.is_empty() && ticks[last[last.len() - 1]] >= ticks[i] {
+            keep[last[last.len() - 1]] = false
+            last.truncate(last.len() - 1)
+        }
+        last.push(i)
+    }
+    keep
+}
+
+/// Takes from a key that was made what `other`, at the same tick, says too.
+priv fn yield_to(mut k: bm.spec.Key, other: bm.spec.Key) {
+    if other.x.is_some() { k.x = .None }
+    if other.y.is_some() { k.y = .None }
+    if other.rotation.is_some() { k.rotation = .None }
+    if other.scale.is_some() { k.scale = .None }
+    if other.flip_x.is_some() { k.flip_x = .None }
+    if other.visible.is_some() { k.visible = .None }
+    if other.pose.is_some() { k.pose = .None }
+    if other.face.is_some() { k.face = .None }
+    if other.gaze.is_some() { k.gaze = .None }
+    if other.alive.is_some() { k.alive = .None }
+    if other.hands.is_some() { k.hands = .None }
+    for b in other.bones.keys() { let _ = k.bones.remove(b) }
+}
+
+/// Keys in order, of which no two at one tick say the same.
+pub fn settle_keys(mut keys: Vec<bm.spec.Key>) {
+    keys.sort_by { a, b => a.t.cmp(b.t) }
+    let first: u64 = 0
+    for i in 1..std.num.max(keys.len(), 1) {
+        if keys[i].t != keys[first].t { first = i }
+        for j in std.num.max(first, i - std.num.min(i, 32))..i { let other = keys[j].clone(); yield_to(mut keys[i], other) }
+    }
+}
+
+/// The keys of an actor in order, and which of `marks` each of them is.
+priv fn woven(keys: Vec<bm.spec.Key>, marks: Vec<Mark>) -> (Vec<bm.spec.Key>, Vec<u64>) {
+    let ticks: Vec<i64> = [k.t for k in keys]
+    let keep = cut_short(marks, ticks)
+    let from: Vec<u64> = [i for i in order(marks, ticks) if keep[i]]
+    let out: Vec<bm.spec.Key> = [keys[i].clone() for i in from]
+    let first: u64 = 0
+    while first < out.len() {
+        let end = first + 1
+        while end < out.len() && out[end].t == out[first].t { end += 1 }
+        for i in first..end {
+            if marks[from[i]].is_own() { continue }
+            for j in first..end {
+                // Of two that were made, the later one has the word.
+                if marks[from[j]].is_own() || j > i { let other = out[j].clone(); yield_to(mut out[i], other) }
+            }
+        }
+        first = end
+    }
+    (out, from)
+}
+
+/// Finishes a scene that `expand` has written out, now that its ticks are numbers. Answers the way back from there.
+pub fn arrange(mut s: bm.spec.Scene, e: Expanded) -> Trail {
+    let trail = e.trail.clone()
+    for i in 0..s.actors.len() {
+        let own = i < e.marks.len()
+        let n = s.actors[i].keys.len()
+        let marks: Vec<Mark> = if own { e.marks[i].clone() } else { [Mark {} for _ in 0..n] }
+        if marks.len() != n || marks.all({ m => m.is_own() }) { continue }
+        let (keys, from) = woven(s.actors[i].keys, marks)
+        s.actors[i].keys = keys
+        if own { trail.keys(i, [marks[k].clone() for k in from]) }
+    }
+    if s.camera is .Some(c) {
+        // Of two that start together, the one written last stays.
+        let shots = c.shots.clone()
+        shots.sort_by { a, b => a.start.cmp(b.start) }
+        let out: Vec<bm.spec.Shot> = []
+        for x in shots {
+            if !out.is_empty() && out[out.len() - 1].start == x.start { out.truncate(out.len() - 1) }
+            if x.start < s.duration { out.push(x.clone()) }
+        }
+        s.camera = .Some(bm.spec.Camera { shots: out, ..c.clone() })
+    }
+    trail
+}

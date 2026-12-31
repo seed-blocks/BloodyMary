@@ -7,9 +7,9 @@ priv fn compiled(text: str) -> bm.check.Compiled fails { std.json.Bad, bm.beats.
     let got = bm.beats.read_value(e.value)?
     let .Some(s) = got.scene else { return bm.check.Compiled { model: .None, notes: got.notes } }
     let own = s.clone()
-    bm.studio.arrange(mut own)
+    let trail = bm.studio.arrange(mut own, e)
     let c = bm.check.compile(own, bm.check.Assets.none())
-    for n in mut c.notes { n.path = e.trail.back(n.path) }
+    for n in mut c.notes { n.path = trail.back(n.path) }
     c
 }
 
@@ -119,6 +119,7 @@ test "every thing and every starter passes the check" {
     // Their words need the fonts, which the library brings, so only those without words are built here.
     for k in ["fight", "teacher", "robot", "puppy", "horse", "tabby"] {
         let .Some(text) = bm.studio.starter(k) else { assert false; return }
+        assert std.text.join(told(text)?, "; ") == ""
         assert compiled(text)?.model.is_some()
     }
 }
@@ -223,4 +224,32 @@ test "a note on what was written out names the line that it comes from" {
         ("\"actors\":[$man],\"rigs\":[{\"id\":\"cast_a\",\"bones\":[{\"id\":\"b\"}]}]", "duplicate_id /actors/0/cast"),
         ("\"actors\":[$man,{\"id\":\"words_0\",\"cast\":\"man\"}],\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"words\":[{\"text\":\"Hi\"}]", "duplicate_id /words/0"),
     ] { assert "${note}: ${told(scene(text))?.contains(note)}" == "$note: true" }
+}
+
+test "a flight leaves the keys of a thing alone, and those of a rig that is named like one" {
+    let flown = "{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0,\"x\":50},{\"t\":12,\"opacity\":0.5},{\"t\":30,\"visible\":false},{\"t\":80,\"x\":9}],\"flights\":[{\"start\":10,\"to\":{\"x\":200},\"duration\":20,\"bounces\":1}]}"
+    let rig = "{\"id\":\"prop_x\",\"bones\":[{\"id\":\"b\",\"length\":9}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":3,\"color\":\"#ffffff\"}}]}]}"
+    let own = "{\"id\":\"o\",\"rig\":\"prop_x\",\"size\":20,\"keys\":[{\"t\":0,\"x\":5},{\"t\":0,\"y\":7},{\"t\":40,\"x\":60}]}"
+    let .Some(m) = compiled(scene("\"rigs\":[$rig],\"actors\":[$flown,$own]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 29.0, mut f)
+    assert f.actors[0].visible && bm.num.abs(f.actors[0].opacity - 0.5) < 0.001
+    assert bm.num.abs(f.actors[1].world.e - 44.875) < 0.01 && f.actors[1].world.f == 7.0
+    bm.eval.frame(p, 31.0, mut f)
+    assert !f.actors[0].visible
+    // It flies from where it lies then, not from where it goes later.
+    assert bm.num.abs(tip(p, "b", 10.0).x - 50.0) < 1.0 && bm.num.abs(tip(p, "b", 30.0).x - 200.0) < 1.0 && bm.num.abs(tip(p, "b", 80.0).x - 9.0) < 1.0
+}
+
+test "a key that is out of order is named as it was written, beside a flight" {
+    assert told(scene("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"keys\":[{\"t\":0},{\"t\":30,\"opacity\":1},{\"t\":20,\"opacity\":0}],\"flights\":[{\"start\":5}]}]"))? == ["key_order /actors/0/keys/2/t"]
+}
+
+test "moments are known when a flight that waits for one passes a key of the file" {
+    let ball = "{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0},{\"t\":25,\"opacity\":0.5}],\"flights\":[{\"start\":\"go.contact\",\"by\":\"a\",\"to\":{\"x\":250},\"duration\":40}]}"
+    let kid = "{\"id\":\"a\",\"cast\":\"boy\",\"size\":100,\"actions\":[{\"type\":\"kick\",\"id\":\"go\",\"low\":true}]}"
+    let .Some(m) = compiled(scene("\"actors\":[$ball,$kid],\"shots\":[{\"type\":\"eyes\",\"on\":\"a\"}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    assert tip(p, "b", 100.0).x >= 250.0
 }

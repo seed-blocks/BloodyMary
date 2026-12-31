@@ -64,7 +64,8 @@ priv fn thing_color(o: std.json.Value, kind: str) -> str { text_of(o, "color", m
 priv fn prop_height(kind: str) -> f64 { match kind { "goal" => 123.0, "ball" => 40.0, "bottle" => 91.0, "gift" => 78.0, "laptop" => 57.0, "bulb" => 68.0, "chair" => 144.0, "table" => 96.0, "book" => 52.0, "phone" => 48.0, "cup" => 30.0, "balloon" => 206.0, "flower" => 80.0, "sword" => 215.0, "staff" => 220.0, "umbrella" => 160.0, _ => 60.0 } }
 
 /// An actor that is a thing: `{"id", "prop": "bottle", "size": 300}`. It stands on the ground, upright.
-fn Stage.thing(mut s: Stage, a: std.json.Value, at: str, actors: Vec<std.json.Value>) -> std.json.Value {
+fn Stage.thing(mut s: Stage, a: std.json.Value, index: u64, actors: Vec<std.json.Value>) -> std.json.Value {
+    let at = "/actors/$index"
     let p = field(a, "prop")
     let o = if p.as_str() is .Some(k) { json("{'as':${quoted(k)}}") } else { p }
     let kind = text_of(o, "as")
@@ -78,17 +79,24 @@ fn Stage.thing(mut s: Stage, a: std.json.Value, at: str, actors: Vec<std.json.Va
     s.stamp("$at/prop")
     s.trail.made("$at/rig", "$at/prop")
     let keys = list_of(out, "keys")
-    if keys.is_empty() { keys.push(json("{'t':0}")) }
+    if keys.is_empty() { keys.push(json("{'t':0}")); s.marks[index].push(Mark { at: at.clone() }) }
     let k = keys[0].clone()
     let scale = num_of(a, "size", 0.3 * s.height) / high
-    if field(k, "x").is_null() { k = with(k, "x", .from_f64((s.width / 2.0).round())) }
-    if field(k, "y").is_null() { k = with(k, "y", .from_f64((s.ground - foot * scale).round())) }
-    if field(k, "scale").is_null() { s.trail.made("$at/keys/0/scale", if field(a, "size").is_null() { at } else { "$at/size" }); k = with(k, "scale", .from_f64((scale * 1000.0).round() / 1000.0)) }
-    s.cast.push(Who { id: text_of(a, "id"), rig: name.clone(), x: num_of(k, "x", 0.0), y: num_of(k, "y", 0.0), size: scale * high, left: false, beast: true, face: "b", eyes: (0.0, 0.0), palette: Map.new() })
+    if free(k, keys, "x") { k = with(k, "x", .from_f64((s.width / 2.0).round())) }
+    if free(k, keys, "y") { k = with(k, "y", .from_f64((s.ground - foot * scale).round())) }
+    if free(k, keys, "scale") { s.trail.made("$at/keys/0/scale", if field(a, "size").is_null() { at } else { "$at/size" }); k = with(k, "scale", .from_f64((scale * 1000.0).round() / 1000.0)) }
+    s.cast.push(Who { id: text_of(a, "id"), rig: name.clone(), x: at_first(k, keys, "x"), y: at_first(k, keys, "y"), size: scale * high, left: false, beast: true, face: "b", eyes: (0.0, 0.0), palette: Map.new() })
     keys[0] = k
     let flights = list_of(a, "flights")
+    // Its own place on the ground counts more than the foot that it is laid before.
+    let said = list_of(a, "keys")
+    let (free, before) = ((said.is_empty() || !starts_with(said, "x"), said.is_empty() || !starts_with(said, "y")), keys.len())
     out = without(out, "flights")
-    for i in 0..flights.len() { s.fly(flights[i], i, "$at/flights/$i", scale * high, actors, mut keys); s.stamp("$at/flights/$i") }
+    for i in 0..flights.len() {
+        s.fly(flights[i], i, "$at/flights/$i", scale * high, actors, free, before, mut keys)
+        s.stamp("$at/flights/$i")
+        while s.marks[index].len() < keys.len() { s.marks[index].push(Mark { at: "$at/flights/$i", flight: i.to_i64() }) }
+    }
     out = with(with(out, "rig", .Str(name)), "keys", list_from(keys))
     if field(out, "layer").is_null() { out = with(out, "layer", .Str("stage")) }
     // A thing has the light of the people round it.
@@ -117,7 +125,7 @@ priv fn Stage.goes_to(s: Stage, a: std.json.Value) -> f64 {
 
 /// One flight of a thing: `{"start", "by", "to": {"x", "y"}, "height", "duration", "spin", "bounces"}`. It goes as thrown things do,
 /// and hops on when it comes down on the ground.
-priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f64, actors: Vec<std.json.Value>, mut keys: Vec<std.json.Value>) {
+priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f64, actors: Vec<std.json.Value>, free: (bool, bool), before: u64, mut keys: Vec<std.json.Value>) {
     let floor = s.ground - size / 2.0
     let by = text_of(f, "by")
     if !by.is_empty() && !actors.any({ a => text_of(a, "id") == by }) {
@@ -133,13 +141,21 @@ priv fn Stage.fly(mut s: Stage, f: std.json.Value, index: u64, at: str, size: f6
             let to = field(f, "to")
             let from = s.goes_to(a)
             let side: f64 = if num_of(to, "x", from + 1.0) >= from { if text_of(a, "facing") == "left" && num_of(to, "x", from) == from { -1.0 } else { 1.0 } } else { -1.0 }
-            keys[0] = with(with(keys[0], "x", .from_f64((from + side * (0.19 * num_of(a, "size", 0.6 * s.height) + size * 0.4)).round())), "y", .from_f64(floor.round()))
+            if free.0 { let k = with(keys[0], "x", .from_f64((from + side * (0.19 * num_of(a, "size", 0.6 * s.height) + size * 0.4)).round())); keys[0] = k }
+            if free.1 { let k = with(keys[0], "y", .from_f64(floor.round())); keys[0] = k }
         }
     }
     let start = field(f, "start")
     if start.is_null() { start = .from_i64(0) }
     let (x, y, turned) = (0.0f64, 0.0f64, 0.0f64)
-    for k in keys { x = num_of(k, "x", x); y = num_of(k, "y", y); turned = num_of(k, "rotation", turned) }
+    for i in 0..keys.len() {
+        let k = keys[i].clone()
+        // A key that the scene has for later says nothing of where it is now.
+        if start.as_f64() is .Some(now) && field(k, "t").as_f64() is .Some(then) && then > now && i < before { continue }
+        x = num_of(k, "x", x)
+        y = num_of(k, "y", y)
+        turned = num_of(k, "rotation", turned)
+    }
     let to = field(f, "to")
     let (tx, ty) = (num_of(to, "x", x), num_of(to, "y", floor))
     let high = bm.num.max(num_of(f, "height", bm.num.max(0.12 * s.height, 0.25 * bm.num.abs(tx - x))), 1.0)
