@@ -595,3 +595,56 @@ test "sampled: actions together keep the feet down, the joints whole and the roo
         ok
     }
 }
+
+/// Two figures, the second to the right of the first and facing it.
+fn pair(first: str, second: str, duration: i64) -> bm.spec.Scene fails { std.json.Bad } {
+    let s = stage(figure(0), first, "{\"t\":0,\"x\":300,\"y\":500}", duration, 24)?
+    s.canvas.width = 1200
+    s.canvas.height = 700
+    let foe = stage(figure(0), second, "{\"t\":0,\"x\":440,\"y\":500,\"flip_x\":true}", duration, 24)?.actors[0].clone()
+    foe.id = "foe"
+    s.actors.push(foe)
+    s
+}
+
+test "a blow that stops holds both figures as it lands, without a jolt" {
+    for blow in ["slash", "slash\",\"direction\":\"up", "slash\",\"direction\":\"across", "thrust", "punch", "kick", "slam", "land"] {
+        let s = pair("{\"type\":\"$blow\",\"start\":10,\"stop\":6,\"stops\":[\"foe\"]}", "{\"type\":\"move\",\"to\":900,\"start\":4}", 110)?
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        assert errors(c) == ""
+        let .Some(m) = c.model else { assert false; return }
+        let p = bm.eval.prepare(m.clone())
+        assert m.actors[0].freezes.len() == 1 && m.actors[1].freezes.len() == 1
+        let at: f64 = m.actors[0].freezes[0].start
+        // Neither has been late before, so their clocks agree.
+        assert m.actors[1].freezes[0].start == at && at > 10.0
+        for i in 0..2u64 {
+            let (a, b): (Vec<bm.eval.Actor>, Vec<bm.eval.Actor>) = ([], [])
+            bm.eval.actors(p, at, mut a)
+            bm.eval.actors(p, at + 6.0, mut b)
+            for k in 0..a[i].bones.len() { assert tip(a[i], k).dist(tip(b[i], k)) < 0.000001 }
+        }
+        for f in bm.critique.watch(p, 0, 110).findings { if f.level is .Fault { let _ = dbg("$blow ${f.actor} ${f.from} ${f.message}"); assert false } }
+    }
+}
+
+test "stops and freezes on both sides come in the order of the screen" {
+    // The first blow makes the foe late, so its own blow lands late by as much.
+    let s = pair("{\"type\":\"punch\",\"stop\":5,\"stops\":[\"foe\"]}", "{\"type\":\"kick\",\"start\":20,\"stop\":3,\"stops\":[\"a\"]}", 90)?
+    let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+    let hero = m.actors[0]
+    let foe = m.actors[1]
+    let kick: f64 = foe.freezes[1].start
+    assert foe.tick_of(kick) == kick + 5.0 && hero.tick_of(0.0 + hero.freezes[1].start) == kick + 5.0
+}
+
+test "a freeze in the middle of a blow warns, one as it lands does not" {
+    let blow = "{\"type\":\"slash\",\"start\":10}"
+    for (start, many) in [(24i64, 1u64), (28, 0), (60, 0)] {
+        let c = bm.check.compile(stage(figure(0), "$blow,{\"type\":\"freeze\",\"start\":$start,\"duration\":5}", START, 90, 24)?, bm.check.Assets.none())
+        let found: u64 = 0
+        for n in c.notes { if n.path == "/actors/0/actions/1/start" && n.level is .Warning && n.hint.contains("\"stop\"") { found += 1 } }
+        if found != many { let _ = dbg("$start: $found") }
+        assert found == many
+    }
+}

@@ -41,6 +41,10 @@ priv fn actions(mut n: Notes, a: bm.spec.Actor, scope: Scope, at: str) {
         }
         if c.duration is .Some(d) { let _ = n.range(d.to_f64(), 1.0, 100000.0, here, "duration") }
         let _ = n.range(c.intensity, 0.0, 2.0, here, "intensity")
+        let (stop, others) = bm.act.stops(a.actions[i])
+        let _ = n.range(stop.to_f64(), 0.0, 240.0, here, "stop")
+        for k in 0..others.len() { let _ = n.find(scope.actors, others[k], "actor", "$here/stops", "$k") }
+        if stop == 0 && !others.is_empty() { n.err(.OutOfRange, "$here/stops", "it stops others for no time", "say how many ticks with \"stop\"") }
         match a.actions[i] {
             .Move { origin, to, speed, lean, energy, path, .. } => {
                 let _ = n.coord(to, here, "to")
@@ -93,6 +97,40 @@ priv fn lay(mut own: Vec<bm.model.Channel>, move written: Vec<bm.model.Channel>)
     }
 }
 
+/// Adds one freeze to a clock, in the order of their starts.
+priv fn stop_at(mut clock: Vec<bm.model.Freeze>, at: f64, ticks: i64) {
+    let f = bm.model.Freeze { start: bm.num.Coord.check(at) ?? 0.0, ticks: bm.num.Coord.check(ticks.to_f64()) ?? 0.0 }
+    clock.push(f)
+    let k = clock.len() - 1
+    while k > 0 && clock[k - 1].start > at {
+        clock[k] = clock[k - 1]
+        k -= 1
+    }
+    clock[k] = f
+}
+
+/// Holds the actors of each blow, and those it names, from the moment it lands. A stop makes what comes
+/// after it late, so the first one on the screen goes first.
+priv fn hold(mut actors: Vec<bm.model.Actor>, scope: Scope, stops: Vec<(u64, f64, i64, Vec<str>)>) {
+    let done = Vec.filled(stops.len(), false)
+    for _ in 0..stops.len() {
+        let first: u64 = 0
+        while done[first] { first += 1 }
+        for i in first + 1..stops.len() {
+            if !done[i] && actors[stops[i].0].tick_of(stops[i].1) < actors[stops[first].0].tick_of(stops[first].1) { first = i }
+        }
+        done[first] = true
+        let (who, own, ticks) = (stops[first].0, stops[first].1, stops[first].2)
+        let tick = actors[who].tick_of(own)
+        stop_at(mut actors[who].freezes, own, ticks)
+        for id in stops[first].3 {
+            let .Some(i) = scope.actors.index.lookup(id) else { continue }
+            let k = i.to_u64()
+            if k != who { let at = actors[k].time(tick); stop_at(mut actors[k].freezes, at, ticks) }
+        }
+    }
+}
+
 /// Writes the keys of every actor's actions.
 priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>) {
     for i in 0..s.actors.len() {
@@ -108,11 +146,14 @@ priv fn act(mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.mod
     }
     if n.errors > 0 { return }
     let planned: f64 = 0.0
+    let stops: Vec<(u64, f64, i64, Vec<str>)> = []
     for i in 0..actors.len() {
         if s.actors[i].actions.is_empty() { continue }
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, "/actors/$i/actions")
         lay(mut actors[i].channels, w.channels)
         actors[i].freezes = w.freezes
         actors[i].sneaks = w.sneaks
+        for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
     }
+    if n.errors == 0 { hold(mut actors, scope, stops) }
 }

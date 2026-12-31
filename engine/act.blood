@@ -18,6 +18,17 @@ const UNTIL_NEXT: f64 = 1.0e9
 @derive(Copy)
 pub struct Common { start: Option<i64>, duration: Option<i64>, intensity: f64 }
 
+priv fn blow(a: bm.spec.Action) -> bool { a is .Slash { .. } | .Thrust { .. } | .Punch { .. } | .Kick { .. } | .Slam { .. } }
+
+/// The ticks that a blow holds its actor for when it lands, and who else it holds.
+pub fn stops(a: bm.spec.Action) -> (i64, Vec<str>) {
+    match a {
+        .Land { stop, stops, .. } | .Slash { stop, stops, .. } | .Thrust { stop, stops, .. } | .Punch { stop, stops, .. } |
+            .Kick { stop, stops, .. } | .Slam { stop, stops, .. } => (stop, stops.clone()),
+        _ => (0, []),
+    }
+}
+
 pub fn Common.of(a: bm.spec.Action) -> Common {
     match a {
         .Move { start, duration, .. } => Common { start, duration, intensity: 1.0 },
@@ -283,7 +294,10 @@ priv struct Stage {
     feet_in: Vec<Ease>
 }
 
-pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze>, sneaks: Vec<bm.model.Span> }
+pub struct Written { channels: Vec<bm.model.Channel>, freezes: Vec<bm.model.Freeze>, sneaks: Vec<bm.model.Span>, stops: Vec<Stop> }
+
+/// A blow that lands at `at` on the actor's own clock and holds it and others.
+pub struct Stop { at: f64, ticks: i64, others: Vec<str> }
 
 // ---- reading what the actor shows without its actions ----
 
@@ -1144,7 +1158,7 @@ priv fn Out.rest(mut o: Out, _: f64) {
 pub fn write(
     mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, at: str,
 ) -> Written {
-    let out = Written { channels: [], freezes: [], sneaks: [] }
+    let out = Written { channels: [], freezes: [], sneaks: [], stops: [] }
     let .Some(roles) = rig.roles else { return out }
     let body = Body.of(rig, roles)
     let still = Foot { x: 0.0, y: 0.0, lift: 0.0, pitch: 0.0 }
@@ -1210,6 +1224,19 @@ pub fn write(
         }
         ends = s.begin(list[i], follow, wait, t, mut n, "$at/$i")
         if n.errors > before { return out }
+        let run = s.runs[s.runs.len() - 1]
+        if run.start == t && run.kind is .Played && run.script.contact >= 0.0 {
+            let lands = t + (run.script.contact * run.pace).round()
+            let (ticks, others) = stops(list[i])
+            if ticks > 0 { out.stops.push(Stop { at: lands, ticks, others }) }
+            // To stop in full swing is a jolt, whatever does it.
+            for k in 0..list.len() {
+                if list[k] is .Freeze { start: cold, .. } && cold.to_f64() > t + run.script.wind * run.pace && cold.to_f64() < lands - 1.0 && blow(list[i]) {
+                    n.warn(.OutOfRange, "$at/$k/start", "this freeze stops the blow of action $i in full swing, so the limb jolts",
+                        "leave the freeze out and give that action \"stop\": the ticks to hold, or start the freeze at ${lands.to_i64()}, when it lands")
+                }
+            }
+        }
         if list[i] is .Move { style, .. } && style is .Sneak { out.sneaks.push(bm.model.Span { start: t, end: ends }) }
     }
     planned += s.planned
