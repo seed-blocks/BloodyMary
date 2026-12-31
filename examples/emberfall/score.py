@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The score of EMBERFALL, synthesised from nothing: python3 score.py out/emberfall.wav
 
-`bm` writes silent video, so ffmpeg joins the two afterwards. Times are the ticks of make.py.
+It is older than the `audio` of scenes, so ffmpeg joins the two afterwards. Times are the ticks of make.py.
 """
 import sys
 import wave
