@@ -1,0 +1,171 @@
+/// Moving text: pieces that come in and go out, numbers that count and lines that type themselves.
+/// All of it follows from the tick alone.
+namespace bm.kinetic
+
+/// Where a unit is on its way: 0 is at home and 1 is wholly away.
+@derive(Copy)
+priv struct Stand { x: f64, y: f64, turn: f64, scale: f64, opacity: f64, blur: f64 }
+
+const HOME: Stand = Stand { x: 0.0, y: 0.0, turn: 0.0, scale: 1.0, opacity: 1.0, blur: 0.0 }
+
+priv fn Stand.away(s: Stand, m: bm.model.TextMove, k: f64) -> Stand {
+    Stand {
+        x: s.x + m.x * k, y: s.y + m.y * k, turn: s.turn + m.rotation * k,
+        scale: s.scale * bm.num.max(0.0, bm.num.lerp(1.0, m.scale, k)),
+        opacity: s.opacity * bm.num.unit(bm.num.lerp(1.0, m.opacity, k)), blur: s.blur + bm.num.max(0.0, m.blur * k),
+    }
+}
+
+/// Where unit `i` stands at `t`, or `.None` when nothing of the text shows.
+priv fn stand(x: bm.model.Text, i: u64, t: f64) -> Option<Stand> {
+    if t < x.start || t >= x.end { return .None }
+    let s = HOME
+    if x.enter is .Some(m) {
+        s = s.away(m, 1.0 - bm.ease.progress(m.ease, m.curve, (t - x.start - m.wait[i]) / m.duration))
+    }
+    if x.leave is .Some(m) {
+        s = s.away(m, bm.ease.progress(m.ease, m.curve, (t - (x.end - m.total) - m.wait[i]) / m.duration))
+    }
+    .Some(s)
+}
+
+/// `v` with `decimals` places and a mark between thousands, as places in `Counter.signs`.
+pub fn signs_of(v: f64, decimals: u32, grouped: bool) -> Vec<u32> {
+    let unit: u64 = 1
+    for _ in 0..decimals { unit *= 10 }
+    let n = (bm.num.abs(v) * unit.to_f64()).round().to_u64()
+    let back: Vec<u32> = []
+    let rest = n
+    for _ in 0..decimals { back.push((rest % 10).to_u32()); rest /= 10 }
+    if decimals > 0 { back.push(POINT) }
+    let k: u64 = 0
+    while k == 0 || rest > 0 {
+        if grouped && k > 0 && k % 3 == 0 { back.push(MARK) }
+        back.push((rest % 10).to_u32())
+        rest /= 10
+        k += 1
+    }
+    if v < 0.0 && n > 0 { back.push(MINUS) }
+    back.reverse()
+    back
+}
+
+const POINT: u32 = 10
+const MINUS: u32 = 11
+const MARK: u32 = 12
+
+priv fn number(c: bm.model.Counter, t: f64) -> svg.PathBuf {
+    let k = bm.ease.progress(c.ease, c.curve, (t - c.start) / c.duration)
+    // The last value is told exactly, whatever the steps to it round to.
+    let v = if k == 1.0 { c.last } else { bm.num.lerp(c.first, c.last, k) }
+    let signs = signs_of(v, c.decimals, !c.signs[MARK.to_u64()].is_empty())
+    let w = c.before + c.after
+    for s in signs { w += c.widths[s.to_u64()] }
+    let x = match c.align { .Left => 0.0, .Center => -w / 2.0, .Right => -w }
+    let path = svg.path_buf_new(64)
+    bm.textlayout.join(mut path, c.prefix, x)
+    x += c.before
+    for s in signs {
+        bm.textlayout.join(mut path, c.signs[s.to_u64()], x)
+        x += c.widths[s.to_u64()]
+    }
+    bm.textlayout.join(mut path, c.suffix, x)
+    path
+}
+
+/// How a text is drawn, apart from its tick.
+pub struct Ink { palette: Vec<u32>, plane: svg.Transform, tone: bm.draw.Tone, blend: bm.spec.Blend }
+
+priv fn piece(x: bm.model.Text, style: u32, move path: svg.PathBuf, tf: svg.Transform, ink: Ink, tone: bm.draw.Tone, mut out: Vec<bm.draw.Item>) {
+    let s = x.styles[style.to_u64()]
+    if s.stroke is .Some(c) {
+        out.push(.Fill { path: path.clone(), tf, rule: .NonZero, paint: bm.draw.paint_of(s.fill, ink.palette, tone), blend: ink.blend })
+        let pen = svg.StrokeStyle { width: s.width, cap: .Round, join: .Round, miter_limit: 4.0 }
+        out.push(.Stroke { path, tf, style: pen, paint: bm.draw.paint_of(c, ink.palette, tone), blend: ink.blend })
+        return
+    }
+    out.push(.Fill { path, tf, rule: .NonZero, paint: bm.draw.paint_of(s.fill, ink.palette, tone), blend: ink.blend })
+}
+
+priv fn unit(x: bm.model.Text, i: u64, s: Stand, t: Option<f64>, ink: Ink, mut out: Vec<bm.draw.Item>) {
+    if !(s.opacity > 0.0) || !(s.scale > 0.0) { return }
+    let u = x.units[i]
+    let (sin, cos) = (std.f64.sin(s.turn) * s.scale, std.f64.cos(s.turn) * s.scale)
+    let own = svg.tf_mul(
+        svg.Transform { a: cos, b: sin, c: -sin, d: cos, e: u.middle.x + s.x, f: u.middle.y + s.y },
+        svg.tf_translate(-u.middle.x, -u.middle.y),
+    )
+    let base = svg.tf_mul(ink.plane, x.tf)
+    let tf = if s.x == 0.0 && s.y == 0.0 && s.turn == 0.0 && s.scale == 1.0 { base } else { svg.tf_mul(base, own) }
+    let tone = ink.tone
+    // A fill and its stroke fade as one.
+    let whole = s.blur > 0.0 || (s.opacity < 1.0 && (u.pieces.len() > 1 || x.styles.len() > 0 && x.styles[0].stroke.is_some()))
+    if whole {
+        let group = bm.draw.plain_group()
+        group.opacity = s.opacity
+        if s.blur > 0.0 {
+            let r = bm.num.Len.check(bm.num.clamp(s.blur, 0.0, 128.0)) ?? 0.0
+            group.filters.push(bm.draw.sized(.Blur { radius: r }, bm.draw.scale_of(base)))
+        }
+        out.push(.Push(move group))
+    } else { tone.opacity *= s.opacity }
+    if x.counter is .Some(c) { piece(x, 0, number(c, t ?? c.start + c.duration), tf, ink, tone, mut out) } else {
+        for p in u.pieces { piece(x, p.style, p.path.clone(), tf, ink, tone, mut out) }
+    }
+    if whole { out.push(.Pop) }
+}
+
+/// Characters that are there at `t`.
+priv fn typed(k: bm.model.Typing, t: f64) -> u64 {
+    let n = k.places.len() - 1
+    if t < k.start { return 0 }
+    if k.each <= 0.0 { return n }
+    bm.num.min(((t - k.start) / k.each).floor() + 1.0, n.to_f64()).to_u64()
+}
+
+priv fn caret(x: bm.model.Text, k: bm.model.Typing, n: u64, t: f64, ink: Ink, mut out: Vec<bm.draw.Item>) {
+    let done = k.start + k.each * (k.places.len() - 1).to_f64()
+    // It stands still while it types, and starts its rest by being seen.
+    if t < k.start || (k.blink > 0.0 && t >= done && ((t - done) / k.blink).floor() % 2.0 == 1.0) { return }
+    let at = k.places[n]
+    let path = svg.path_buf_new(5)
+    svg.build_rect_path(mut path, at.x, at.y - x.ascent * 0.82, k.width, x.ascent * 0.82 + x.descent * 0.5, 0.0, 0.0)
+    let paint = match k.color {
+        .Some(c) => bm.draw.paint_of(.Solid { color: c }, ink.palette, ink.tone),
+        .None => bm.draw.paint_of(x.styles[0].fill, ink.palette, ink.tone),
+    }
+    out.push(.Fill { path, tf: svg.tf_mul(ink.plane, x.tf), rule: .NonZero, paint, blend: ink.blend })
+}
+
+/// The box of one line, open to both sides.
+priv fn line_box(x: bm.model.Text, line: u64, plane: svg.Transform) -> bm.draw.Group {
+    let g = bm.draw.plain_group()
+    let path = svg.path_buf_new(5)
+    let y = x.lines[line]
+    svg.build_rect_path(mut path, x.low.x - 10000.0, y - x.ascent, x.high.x - x.low.x + 20000.0, x.ascent + x.descent, 0.0, 0.0)
+    g.clips.push(bm.draw.Clip { path, tf: svg.tf_mul(plane, x.tf) })
+    g
+}
+
+/// Draws a text as it is at tick `t`, or at rest and whole without one.
+pub fn draw(x: bm.model.Text, ink: Ink, t: Option<f64>, mut out: Vec<bm.draw.Item>) {
+    let shown = x.units.len()
+    if x.typing is .Some(k) && t is .Some(now) { shown = typed(k, now) }
+    let open: Option<u32> = .None
+    for i in 0..shown {
+        let s = HOME
+        if t is .Some(now) {
+            let .Some(at) = stand(x, i, now) else { break }
+            s = at
+        }
+        let line = x.units[i].line
+        if x.mask && t.is_some() && open != .Some(line) {
+            if open.is_some() { out.push(.Pop) }
+            out.push(.Push(line_box(x, line.to_u64(), ink.plane)))
+            open = .Some(line)
+        }
+        unit(x, i, s, t, ink, mut out)
+    }
+    if open.is_some() { out.push(.Pop) }
+    if x.typing is .Some(k) && k.caret && t is .Some(now) { caret(x, k, shown, now, ink, mut out) }
+}

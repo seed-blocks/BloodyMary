@@ -117,6 +117,7 @@ priv struct Brushwork {
     screen: svg.Transform
     tone: Tone
     blend: bm.spec.Blend
+    tick: f64
 }
 
 /// The mean scale of a transform.
@@ -224,9 +225,11 @@ priv fn polygon(rig: bm.model.Rig, a: bm.eval.Actor, bones: Vec<i32>) -> svg.Pat
     path
 }
 
-/// Draws a part that keeps its form in bone space. `plane` maps that space to the screen.
+/// Draws a part that keeps its form in bone space. `plane` maps that space to the screen. Text that
+/// moves is at rest without a `tick`.
 pub fn still(
-    a: bm.model.Attachment, palette: Vec<u32>, plane: svg.Transform, tone: Tone, blend: bm.spec.Blend, mut out: Vec<Item>,
+    a: bm.model.Attachment, palette: Vec<u32>, plane: svg.Transform, tone: Tone, blend: bm.spec.Blend, tick: Option<f64>,
+    mut out: Vec<Item>,
 ) {
     match a {
         .Shape { tf, parts } => {
@@ -251,6 +254,7 @@ pub fn still(
                 })
             }
         }
+        .Text { text } => bm.kinetic.draw(text, bm.kinetic.Ink { palette: palette.clone(), plane, tone: tone, blend: blend }, tick, mut out),
         _ => {}
     }
 }
@@ -265,7 +269,8 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
     match rig.parts[w.part].attachment {
         .Capsule { width, color, cap } => capsule(p, a, w, width, resolve(color, palette, w.tone), cap, mut out),
         .Disc { mode, width, color } => disc(p, a, w, mode, width, resolve(color, palette, w.tone), mut out),
-        .Shape { .. } | .Sprite { .. } | .Brush { .. } => still(rig.parts[w.part].attachment, palette, plane, w.tone, w.blend, mut out),
+        .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } =>
+            still(rig.parts[w.part].attachment, palette, plane, w.tone, w.blend, .Some(w.tick), mut out),
         .Span { image, a: from, b: to, mirror, nearest } => {
             let (s, t) = ends(rig, a, f)
             if s.dist(t) < 0.000001 { return }
@@ -302,7 +307,7 @@ priv fn overlaps(a: bm.model.Attachment) -> bool {
     match a {
         .Shape { parts, .. } => parts.len() > 1 || (parts.len() == 1 && parts[0].fill.is_some() && parts[0].stroke.is_some()),
         .Disc { mode, .. } => mode is .White,
-        .Brush { .. } => true,
+        .Brush { .. } | .Text { .. } => true,
         _ => false,
     }
 }
@@ -379,7 +384,7 @@ priv fn draw_actor(
             } else if s.opacity > 0.0 {
                 if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
                 let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
-                let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend }
+                let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend, tick: frame.tick }
                 // Overlapping pieces fade and blend as one.
                 if overlaps(rig.parts[n].attachment) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
                     out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clips: [], filters: [] }))

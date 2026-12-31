@@ -72,10 +72,28 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `span` | an image with two of its pixels pinned to the bone's ends |
 | `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
-| `text` | text from a TrueType font asset |
+| `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure |
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
+
+### Moving text
+
+`text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
+
+```json
+{"type": "text", "asset": "display", "text": "MOVE EVERY LETTER", "size": 180, "fill": {"type": "solid", "color": "#ffffff"},
+ "spans": [{"match": "EVERY", "fill": {"type": "solid", "color": "#ff5533"}}],
+ "animate": {"by": "char", "mask": true, "start": 10, "end": 90,
+   "in": {"from": {"y": 200}, "ease": "expo", "each": 1.2, "duration": 18},
+   "out": {"to": {"y": -200}, "ease": "expo_in"}}}
+```
+
+- **`animate`** moves a text `by` `char`, `word` or `line`. Each piece sets off `each` ticks after the one before it, in the `order` `forward`, `backward`, `center` or `random`. `from` and `to` say how far away it is: `x, y, rotation, scale, blur` and `opacity`, which is 0 unless you say otherwise. Nothing shows before `start`; from `end` on all of it is gone. `mask` cuts each line at its own height, so that letters rise from behind an edge.
+- **`count`** stands in place of `text`: `{"from": 0, "to": 1284.5, "decimals": 1, "group": ",", "prefix": "$", "suffix": "M", "start": 0, "duration": 60, "ease": "expo"}`.
+- **`type_on`** types a text with a caret: `{"start": 6, "each": 1.5}`. `color` colours the caret, `blink` sets its beat, and `"caret": false` leaves it out.
+
+Their ticks are those of the scene.
 
 ## Keys
 

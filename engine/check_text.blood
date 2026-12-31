@@ -1,0 +1,319 @@
+namespace bm.check
+
+/// Pieces that one text may move by themselves.
+pub const MAX_UNITS: u64 = 2000
+const MAX_CHARS: u64 = 200000
+
+/// The numbers of a text apart from its words.
+priv struct TextSpec {
+    asset: str
+    text: str
+    size: f64
+    align: bm.spec.Align
+    fill: bm.model.Paint
+    stroke: Option<bm.model.Paint>
+    stroke_width: bm.num.Len
+    tracking: f64
+    leading: f64
+    width: Option<f64>
+}
+
+priv fn is_blank(c: u32) -> bool { c == 32 || c == 9 || c == 10 || c == 13 }
+
+priv fn set(
+    mut n: Notes, scope: Scope, chars: Vec<u32>, looks: Vec<bm.textlayout.Look>, of: Vec<u32>, t: TextSpec, at: str,
+) -> bm.textlayout.Block {
+    let s = bm.textlayout.Setting {
+        size: bm.num.clamp(t.size, 0.1, 10000.0), align: t.align, tracking: t.tracking, leading: t.leading, width: t.width ?? 0.0,
+    }
+    bm.textlayout.block(scope.font_bytes, chars, looks, of, s) catch {
+        bm.textlayout.Error.UnsupportedFont => {
+            n.err(.UnsupportedFont, "$at/asset", "\"${t.asset}\" has no TrueType outlines", "use a .ttf font")
+            bm.textlayout.Block { glyphs: [], lines: [], ascent: 0.0, descent: 0.0 }
+        }
+        bm.textlayout.Error.BadFont => {
+            let read = true
+            for l in looks { read = read && !scope.font_bytes[l.font.to_u64()].is_empty() }
+            if read { n.err(.BadAsset, "$at/asset", "\"${t.asset}\" is not a readable font", "use a .ttf font") }
+            bm.textlayout.Block { glyphs: [], lines: [], ascent: 0.0, descent: 0.0 }
+        }
+    }
+}
+
+/// Gives the characters that a span names its look, which is number `look`.
+priv fn choose(mut n: Notes, s: bm.spec.TextSpan, chars: Vec<u32>, look: u32, mut of: Vec<u32>, at: str) {
+    if s.words is .Some(w) {
+        if s.first.is_some() || s.last.is_some() { n.err(.OutOfRange, at.clone(), "write match, or from and to, not both") }
+        let want = bm.textlayout.chars_of(w)
+        let found = false
+        let i: u64 = 0
+        while !want.is_empty() && i + want.len() <= chars.len() {
+            let same = for k in 0..want.len() { if chars[i + k] != want[k] { break false } } else { true }
+            if !same { i += 1; continue }
+            for k in 0..want.len() { of[i + k] = look }
+            found = true
+            i += want.len()
+        }
+        if !found { n.err(.UnknownRef, "$at/match", "the text does not say \"$w\"", "capitals count") }
+        return
+    }
+    let all = chars.len().to_f64()
+    let from = n.range((s.first ?? 0).to_f64(), 0.0, all, at, "from").to_u64()
+    let to = n.range((s.last ?? chars.len().to_i64()).to_f64(), from.to_f64(), all, at, "to").to_u64()
+    for i in from..to { of[i] = look }
+}
+
+/// The turn of each of `count` things, counted from 0.
+pub fn turns(order: bm.spec.Order, count: u64, seed: u32) -> Vec<f64> {
+    let last = bm.num.max(count.to_f64() - 1.0, 0.0)
+    match order {
+        .Forward => [i.to_f64() for i in 0..count],
+        .Backward => [last - i.to_f64() for i in 0..count],
+        .Center => {
+            let near: f64 = if count % 2 == 0 { 0.5 } else { 0.0 }
+            [bm.num.abs(i.to_f64() - last / 2.0) - near for i in 0..count]
+        }
+        .Random => {
+            let list: Vec<u32> = [i.to_u32() for i in 0..count]
+            list.sort_by { a, b =>
+                let (x, y) = (bm.brush.rand(a, 11, seed), bm.brush.rand(b, 11, seed))
+                if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+            }
+            let out: Vec<f64> = Vec.filled(count, 0.0)
+            for i in 0..count { out[list[i].to_u64()] = i.to_f64() }
+            out
+        }
+    }
+}
+
+priv fn text_move(
+    mut n: Notes, a: bm.spec.Away, ease: bm.spec.Ease, curve: Vec<f64>, each: f64, duration: i64, order: bm.spec.Order,
+    count: u64, seed: u32, at: str, side: str,
+) -> bm.model.TextMove {
+    let time = n.timing(0, ease, curve, .Shortest, at)
+    let gap = n.range(each, 0.0, 10000.0, at, "each")
+    let there = "$at/$side"
+    let ticks = n.ticks(duration, at, "duration")
+    let wait: Vec<f64> = [k * gap for k in turns(order, count, seed)]
+    let most: f64 = 0.0
+    for w in wait { most = bm.num.max(most, w) }
+    bm.model.TextMove {
+        x: n.coord(a.x, there, "x"), y: n.coord(a.y, there, "y"), rotation: n.angle(a.rotation, there, "rotation"),
+        scale: bm.num.Gain.check(n.range(a.scale, 0.0, 1000.0, there, "scale")) ?? 1.0,
+        opacity: n.unit(a.opacity, there, "opacity"),
+        blur: bm.num.Len.check(n.range(a.blur, 0.0, 128.0, there, "blur")) ?? 0.0,
+        ease: time.ease, curve: time.curve, duration: ticks, wait, total: most + ticks,
+    }
+}
+
+/// Outlines of glyphs `from` to `to` that one unit draws, one piece for each style.
+priv fn pieces(b: bm.textlayout.Block, list: Vec<u64>) -> Vec<bm.model.TextPiece> {
+    let out: Vec<bm.model.TextPiece> = []
+    for i in list {
+        let g = b.glyphs[i]
+        let at = out.len()
+        for k in 0..out.len() { if out[k].style == g.look { at = k } }
+        if at == out.len() { out.push(bm.model.TextPiece { style: g.look, path: svg.path_buf_new(16) }) }
+        bm.textlayout.join(mut out[at].path, g.path)
+    }
+    out
+}
+
+priv fn unit_of(b: bm.textlayout.Block, list: Vec<u64>, size: f64) -> bm.model.TextUnit {
+    let (i, k) = (list[0], list[list.len() - 1])
+    let (left, right) = (b.glyphs[i].x, b.glyphs[k].x + b.glyphs[k].width)
+    bm.model.TextUnit {
+        pieces: pieces(b, list), middle: bm.num.vec2((left + right) / 2.0, b.glyphs[i].y - size * 0.35), line: b.glyphs[i].line,
+    }
+}
+
+/// The glyphs of a block as the units that move by themselves. Blanks move with nothing.
+priv fn units(b: bm.textlayout.Block, by: bm.spec.TextUnit, size: f64) -> Vec<bm.model.TextUnit> {
+    let out: Vec<bm.model.TextUnit> = []
+    let open: Vec<u64> = []
+    for i in 0..=b.glyphs.len() {
+        let end = i == b.glyphs.len()
+        let cut = end || (!open.is_empty() && match by {
+            .Char => true,
+            .Word => is_blank(b.glyphs[i].char) || b.glyphs[i].line != b.glyphs[open[0]].line,
+            .Line => b.glyphs[i].line != b.glyphs[open[0]].line,
+        })
+        if cut && !open.is_empty() {
+            out.push(unit_of(b, open, size))
+            open.clear()
+        }
+        if !end && !is_blank(b.glyphs[i].char) { open.push(i) }
+    }
+    out
+}
+
+priv fn counter(
+    mut n: Notes, scope: Scope, font: u32, c: bm.spec.Count, t: TextSpec, at: str,
+) -> bm.model.Counter {
+    let group = bm.textlayout.chars_of(c.group)
+    if group.len() > 1 { n.err(.OutOfRange, "$at/group", "write one character, such as \",\"") }
+    let look = bm.textlayout.Look { font, scale: 1.0 }
+    let signs: Vec<svg.PathBuf> = []
+    let widths: Vec<f64> = []
+    let all = bm.textlayout.chars_of("0123456789.-")
+    if group.len() == 1 { all.push(group[0]) }
+    let plain = TextSpec { align: .Left, width: .None, ..t.clone() }
+    let b = set(mut n, scope, all, [look], Vec.filled(all.len(), 0), plain, at)
+    let wide: f64 = 0.0
+    for i in 0..std.num.min(b.glyphs.len(), 10) { wide = bm.num.max(wide, b.glyphs[i].width) }
+    for i in 0..b.glyphs.len() {
+        let g = b.glyphs[i]
+        let room = if i < 10 { wide } else { g.width }
+        let path = svg.path_buf_new(16)
+        bm.textlayout.join(mut path, g.path, (room - g.width) / 2.0 - g.x)
+        signs.push(move path)
+        widths.push(room + t.tracking)
+    }
+    while signs.len() < 13 { signs.push(svg.path_buf_new(0)); widths.push(0.0) }
+    let (prefix, before) = run(mut n, scope, look, c.prefix, plain, at)
+    let (suffix, after) = run(mut n, scope, look, c.suffix, plain, at)
+    let time = n.timing(0, c.ease, c.curve, .Shortest, at)
+    bm.model.Counter {
+        first: n.range(c.first, -1.0e12, 1.0e12, at, "from"), last: n.range(c.last, -1.0e12, 1.0e12, at, "to"),
+        decimals: n.range(c.decimals.to_f64(), 0.0, 6.0, at, "decimals").to_u32(), start: n.tick(c.start, at, "start"),
+        duration: n.ticks(c.duration, at, "duration"), ease: time.ease, curve: time.curve, signs, widths, prefix, suffix,
+        before, after, align: t.align,
+    }
+}
+
+/// Words on one line from x = 0, and where the pen is after them.
+priv fn run(
+    mut n: Notes, scope: Scope, look: bm.textlayout.Look, s: str, t: TextSpec, at: str,
+) -> (svg.PathBuf, f64) {
+    let chars = bm.textlayout.chars_of(s)
+    let b = set(mut n, scope, chars, [look], Vec.filled(chars.len(), 0), t, at)
+    let path = svg.path_buf_new(16)
+    for g in b.glyphs { bm.textlayout.join(mut path, g.path) }
+    if b.glyphs.is_empty() { return (path, 0.0) }
+    let last = b.glyphs[b.glyphs.len() - 1]
+    (path, last.x + last.width + t.tracking)
+}
+
+priv fn typing(mut n: Notes, k: bm.spec.TypeOn, b: bm.textlayout.Block, size: f64, palette: Names, at: str) -> bm.model.Typing {
+    let places: Vec<bm.num.Vec2> = [bm.num.vec2(g.x, g.y) for g in b.glyphs]
+    let end = bm.num.vec2(0.0, 0.0)
+    if !b.glyphs.is_empty() {
+        let g = b.glyphs[b.glyphs.len() - 1]
+        end = if g.char == 10 { bm.num.vec2(0.0, b.lines[b.lines.len() - 1]) } else { bm.num.vec2(g.x + g.width, g.y) }
+    }
+    places.push(end)
+    bm.model.Typing {
+        start: n.tick(k.start, at, "start"), each: bm.num.Len.check(n.range(k.each, 0.0, 10000.0, at, "each")) ?? 0.0, places,
+        caret: k.caret, color: if k.color is .Some(c) { .Some(n.color(c, palette, at, "color")) } else { .None },
+        blink: bm.num.Len.check(n.range(k.blink, 0.0, 10000.0, at, "blink")) ?? 0.0,
+        width: bm.num.Len.check(bm.num.max(1.0, size * 0.08)) ?? 1.0,
+    }
+}
+
+/// Text at rest is a shape with one part for each style. Text that moves keeps its pieces apart.
+priv fn text(
+    mut n: Notes, scope: Scope, palette: Names, tf: svg.Transform, move t: TextSpec, spans: Vec<bm.spec.TextSpan>,
+    animate: Option<bm.spec.Animate>, count: Option<bm.spec.Count>, type_on: Option<bm.spec.TypeOn>, at: str,
+) -> bm.model.Attachment {
+    let _ = n.range(t.size, 0.1, 10000.0, at, "size")
+    t.tracking = n.range(t.tracking, -1000.0, 1000.0, at, "tracking")
+    t.leading = n.range(t.leading, 0.0, 10.0, at, "leading")
+    if t.width is .Some(w) { t.width = .Some(n.range(w, 1.0, 100000.0, at, "width")) }
+    let nothing = bm.model.Attachment.Shape { tf, parts: [] }
+    let .Some(font) = n.find(scope.fonts, t.asset, "font", at, "asset") else { return nothing }
+    let chars = bm.textlayout.chars_of(t.text)
+    if chars.len() > MAX_CHARS { n.err(.OutOfRange, "$at/text", "a text can have $MAX_CHARS characters"); return nothing }
+    let looks = [bm.textlayout.Look { font, scale: 1.0 }].to_vec()
+    let styles = [bm.model.TextStyle { fill: t.fill.clone(), stroke: t.stroke.clone(), width: t.stroke_width }].to_vec()
+    let of: Vec<u32> = Vec.filled(chars.len(), 0)
+    if spans.len() > 64 { n.err(.OutOfRange, "$at/spans", "a text can have 64 spans"); return nothing }
+    for i in 0..spans.len() {
+        let s = spans[i]
+        let here = "$at/spans/$i"
+        let own = font
+        if s.asset is .Some(id) { own = n.find(scope.fonts, id, "font", here, "asset") ?? font }
+        looks.push(bm.textlayout.Look { font: own, scale: n.range(s.scale, 0.01, 100.0, here, "scale") })
+        styles.push(bm.model.TextStyle {
+            fill: if s.fill is .Some(p) { n.paint(p, palette, "$here/fill") } else { t.fill.clone() },
+            stroke: if s.stroke is .Some(p) { .Some(n.paint(p, palette, "$here/stroke")) } else { t.stroke.clone() },
+            width: t.stroke_width,
+        })
+        choose(mut n, s, chars, (i + 1).to_u32(), mut of, here)
+    }
+    let b = set(mut n, scope, chars, looks, of, t, at)
+    if animate is .None && count is .None && type_on is .None {
+        if t.text.is_empty() { n.warn(.OutOfRange, "$at/text", "the text is empty") }
+        let parts: Vec<bm.model.ShapePart> = []
+        for p in pieces(b, [i for i in 0..b.glyphs.len()]) {
+            let s = styles[p.style.to_u64()]
+            parts.push(bm.model.ShapePart {
+                path: p.path.clone(), fill: .Some(s.fill.clone()), stroke: s.stroke.clone(), width: s.width, cap: .Round,
+                join: .Round, rule: .NonZero,
+            })
+        }
+        return bm.model.Attachment.Shape { tf, parts }
+    }
+    if type_on.is_some() && (animate.is_some() || count.is_some()) {
+        n.err(.OutOfRange, "$at/type_on", "a text types itself, or it has animate or count, not both")
+    }
+    if count.is_some() && (!chars.is_empty() || !spans.is_empty()) {
+        n.err(.OutOfRange, "$at/count", "a count takes the place of text and spans", "write the words around it in prefix and suffix")
+    }
+    let made = bm.model.Text {
+        tf, styles, units: [], lines: b.lines.clone(), ascent: b.ascent, descent: b.descent, start: bm.num.Coord(0.0),
+        end: bm.model.NO_END, enter: .None, leave: .None, mask: false, typing: .None, counter: .None,
+        low: bm.num.vec2(0.0, 0.0), high: bm.num.vec2(0.0, 0.0),
+    }
+    let box = bm.camera.Box.empty()
+    if count is .Some(c) {
+        let k = counter(mut n, scope, font, c, t, "$at/count")
+        // As wide as the number gets at either end.
+        let w: f64 = 0.0
+        for v in [k.first, k.last] {
+            let own = k.before + k.after
+            for s in bm.kinetic.signs_of(v, k.decimals, !k.signs[12].is_empty()) { own += k.widths[s.to_u64()] }
+            w = bm.num.max(w, own)
+        }
+        let x = match t.align { .Left => 0.0, .Center => -w / 2.0, .Right => -w }
+        box = box.add(x, -b.ascent, 0.0).add(x + w, b.descent, 0.0)
+        made.units.push(bm.model.TextUnit { pieces: [], middle: bm.num.vec2(x + w / 2.0, -t.size * 0.35), line: 0 })
+        made.counter = .Some(move k)
+    } else {
+        for g in b.glyphs { box = box.add(g.x, g.y - b.ascent, 0.0).add(g.x + g.width, g.y + b.descent, 0.0) }
+        if type_on is .Some(k) {
+            // Every character takes its time, blanks too.
+            for i in 0..b.glyphs.len() { made.units.push(unit_of(b, [i], t.size)) }
+            made.typing = .Some(typing(mut n, k, b, t.size, palette, "$at/type_on"))
+        } else if animate is .Some(a) { made.units = units(b, a.by, t.size) }
+    }
+    if box.valid { made.low = bm.num.vec2(box.x0, box.y0); made.high = bm.num.vec2(box.x1, box.y1) }
+    if animate is .Some(a) {
+        let here = "$at/animate"
+        let k = made.units.len()
+        if k > MAX_UNITS {
+            n.err(.OutOfRange, "$here/by", "a text can move in $MAX_UNITS pieces, not $k", "move it by word or by line")
+            return nothing
+        }
+        let seed = n.seed(a.seed, here)
+        made.start = n.tick(a.start, here, "start")
+        made.mask = a.mask
+        if a.enter is .Some(m) {
+            made.enter = .Some(text_move(mut n, m.away, m.ease, m.curve, m.each, m.duration, m.order, k, seed, "$here/in", "from"))
+        }
+        if a.leave is .Some(m) {
+            made.leave = .Some(text_move(mut n, m.away, m.ease, m.curve, m.each, m.duration, m.order, k, seed, "$here/out", "to"))
+        }
+        if a.end is .Some(e) {
+            let end: f64 = n.tick(e, here, "end")
+            let start: f64 = made.start
+            let needs = if made.leave is .Some(m) { m.total } else { 1.0 }
+            if end - start < needs {
+                n.err(.OutOfRange, "$here/end", "from $start to $end is too short for the way out, which takes $needs ticks")
+            }
+            made.end = bm.num.Val.check(end) ?? 0.0
+        } else if a.leave.is_some() {
+            n.err(.OutOfRange, "$here/out", "the text has a way out but no end", "say in end when it is gone")
+        }
+    }
+    bm.model.Attachment.Text { text: move made }
+}

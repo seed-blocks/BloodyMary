@@ -1,0 +1,87 @@
+namespace bm.kinetic_tests
+
+fn words(more: str) -> str {
+    bm.stage_tests.single("{\"type\":\"text\",\"asset\":\"f\",\"size\":10,\"fill\":${bm.stage_tests.solid("#ff0000")}$more}")
+}
+
+const SAID: str = ",\"text\":\"to be or\\nnot to be\""
+
+test "whatever a text moves by, all of it stands in its place once it is in" {
+    let still = bm.stage_tests.shot(words(SAID), 0.0)?
+    assert bm.stage_tests.inked(still) > 0
+    for by in ["char", "word", "line"] {
+        for order in ["forward", "backward", "center", "random"] {
+            let way = "{\"from\":{\"x\":9,\"y\":30,\"rotation\":40,\"scale\":2,\"blur\":3},\"each\":1.5,\"duration\":8,\"ease\":\"back\",\"order\":\"$order\"}"
+            let p = bm.stage_tests.ready(words("$SAID,\"animate\":{\"by\":\"$by\",\"start\":5,\"end\":90,\"in\":$way,\"out\":{\"duration\":10}}"))?
+            assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 4.0)?) == 0
+            assert bm.stage_tests.pixels(p, 10.0)? != still
+            assert bm.stage_tests.pixels(p, 50.0)? == still
+            assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 90.0)?) == 0
+        }
+    }
+}
+
+test "a mask hides what is not yet up to its line" {
+    let way = "\"in\":{\"from\":{\"y\":20,\"opacity\":1},\"duration\":10,\"ease\":\"linear\"}"
+    let p = bm.stage_tests.ready(words(",\"text\":\"a\",\"animate\":{\"mask\":true,$way}"))?
+    // The box is 7 high. A tenth of the way up it is still under the edge.
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 1.0)?) == 0
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 10.0)?) == 4 * 7
+}
+
+test "a text wraps between words, and never inside one" {
+    let chars = bm.textlayout.chars_of("aa bb cccccc dd")
+    let set = bm.textlayout.Setting { size: 10.0, width: 30.0 }
+    let b = bm.textlayout.block([bm.stage_tests.font()], chars, [bm.textlayout.Look { font: 0, scale: 1.0 }], Vec.filled(chars.len(), 0), set)?
+    // "aa bb" is 29 wide. "cccccc" is 36, and stands alone.
+    assert [g.line for g in b.glyphs] == [0u32, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2]
+    assert b.glyphs[6].x == 0.0 && b.glyphs[13].x == 0.0
+}
+
+fn text(v: f64, decimals: u32, grouped: bool) -> str {
+    std.text.join(["0123456789.-,"[s.to_u64()..s.to_u64() + 1].clone() for s in bm.kinetic.signs_of(v, decimals, grouped)], "")
+}
+
+test "a number ends on its last value, with its marks" {
+    assert text(1284.5, 1, true) == "1,284.5"
+    assert text(-0.001, 2, true) == "0.00"
+    assert text(-1234567.0, 0, true) == "-1,234,567"
+    assert text(999.96, 1, false) == "1000.0"
+    let p = bm.stage_tests.ready(words(",\"count\":{\"from\":5,\"to\":120,\"duration\":10,\"ease\":\"spring\"}"))?
+    // Every figure is one box, so boxes count figures.
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 0.0)?) == 4 * 7
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(p, 10.0)?) == 3 * 4 * 7
+}
+
+test "typing adds one character at a time, and the caret waits after the last" {
+    let p = bm.stage_tests.ready(words(",\"text\":\"ab cd\",\"type_on\":{\"start\":10,\"each\":4,\"caret\":false}"))?
+    let shown = [bm.stage_tests.inked(bm.stage_tests.pixels(p, t)?) / 28 for t in [9.0f64, 10.0, 13.0, 14.0, 18.0, 22.0, 26.0, 99.0]]
+    assert shown == [0u64, 1, 1, 2, 2, 3, 4, 4]
+    let q = bm.stage_tests.ready(words(",\"text\":\"ab\",\"type_on\":{\"each\":4,\"blink\":10}"))?
+    let without = bm.stage_tests.inked(bm.stage_tests.shot(words(",\"text\":\"ab\""), 0.0)?)
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(q, 9.0)?) > without
+    assert bm.stage_tests.inked(bm.stage_tests.pixels(q, 19.0)?) == without
+}
+
+test "a span changes only the words it names, wherever they are" {
+    let fill = bm.stage_tests.solid("#0000ff")
+    let px = bm.stage_tests.shot(words(",\"text\":\"ab ab\",\"spans\":[{\"match\":\"b\",\"fill\":$fill}]"), 0.0)?
+    let (red, blue): (u64, u64) = (0, 0)
+    for i in 0..px.len() / 4 { if px[i * 4] == 255 { red += 1 }; if px[i * 4 + 2] == 255 { blue += 1 } }
+    assert red == 2 * 28 && blue == 2 * 28
+}
+
+test "text that cannot be as it is written is refused at its place" {
+    let cases = [
+        (",\"text\":\"ab\",\"spans\":[{\"match\":\"c\"}]", "spans/0/match"),
+        (",\"text\":\"ab\",\"spans\":[{\"from\":1,\"to\":3}]", "spans/0/to"),
+        (",\"text\":\"ab\",\"animate\":{\"out\":{}}", "animate/out"),
+        (",\"text\":\"ab\",\"animate\":{\"end\":5,\"out\":{\"duration\":10}}", "animate/end"),
+        (",\"text\":\"ab\",\"count\":{\"to\":5}", "count"),
+        (",\"text\":\"ab\",\"type_on\":{},\"animate\":{}", "type_on"),
+    ]
+    for (more, at) in cases {
+        let c = bm.stage_tests.compiled(words(more))?
+        assert c.model is .None && c.notes[0].path == "/rigs/0/slots/0/shape/$at"
+    }
+}

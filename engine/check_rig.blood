@@ -251,26 +251,6 @@ priv fn brush_ok(mut n: Notes, b: bm.spec.Brush, at: str) {
     }
 }
 
-priv fn text_shape(
-    mut n: Notes, scope: Scope, at: str, asset: str, content: str, size: f64, align: bm.spec.Align,
-) -> svg.PathBuf {
-    let _ = n.range(size, 0.1, 10000.0, at, "size")
-    let .Some(f) = n.find(scope.fonts, asset, "font", at, "asset") else { return svg.path_buf_new(0) }
-    let px = bm.num.clamp(size, 0.1, 10000.0)
-    bm.textlayout.layout(scope.font_bytes[f.to_u64()], content, px, align) catch {
-        bm.textlayout.Error.UnsupportedFont => {
-            n.err(.UnsupportedFont, "$at/asset", "\"$asset\" has no TrueType outlines", "use a .ttf font")
-            svg.path_buf_new(0)
-        }
-        bm.textlayout.Error.BadFont => {
-            if !scope.font_bytes[f.to_u64()].is_empty() {
-                n.err(.BadAsset, "$at/asset", "\"$asset\" is not a readable font", "use a .ttf font")
-            }
-            svg.path_buf_new(0)
-        }
-    }
-}
-
 priv fn local(mut n: Notes, x: f64, y: f64, rotation: f64, sx: f64, sy: f64, at: str) -> svg.Transform {
     let tx = n.coord(x, at, "x")
     let ty = n.coord(y, at, "y")
@@ -342,15 +322,17 @@ priv fn attachment(
             }
             bm.model.Attachment.Polygon { bones: out, fill: n.paint(fill, rn.palette, "$at/fill"), rule: rule_of(rule) }
         }
-        .Text { asset, text, size, align, x, y, rotation, fill, stroke, stroke_width } => {
+        .Text {
+            asset, text: words, size, align, x, y, rotation, fill, stroke, stroke_width, tracking, leading, width, spans,
+            animate, count, type_on,
+        } => {
             let tf = local(mut n, x, y, rotation, 1.0, 1.0, at)
-            let part = bm.model.ShapePart {
-                path: text_shape(mut n, scope, at, asset, text, size, align),
-                fill: .Some(n.paint(fill, rn.palette, "$at/fill")),
-                stroke: n.maybe_paint(stroke, rn.palette, at, "stroke"),
-                width: n.len(stroke_width, at, "stroke_width"), cap: .Round, join: .Round, rule: .NonZero,
+            let t = TextSpec {
+                asset: asset.clone(), text: words.clone(), size, align, fill: n.paint(fill, rn.palette, "$at/fill"),
+                stroke: n.maybe_paint(stroke, rn.palette, at, "stroke"), stroke_width: n.len(stroke_width, at, "stroke_width"),
+                tracking, leading, width,
             }
-            bm.model.Attachment.Shape { tf, parts: [move part] }
+            text(mut n, scope, rn.palette, tf, move t, spans, animate, count, type_on, at)
         }
         .Brush { strokes } => {
             let out: Vec<bm.model.BrushStroke> = []

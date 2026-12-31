@@ -1,0 +1,119 @@
+/// What the tests of motion graphics share: a small stage and a font of boxes.
+namespace bm.stage_tests
+
+priv fn be(mut o: Vec<u8>, v: u32, bytes: u32) {
+    for i in 0..bytes { o.push((v >> ((bytes - 1 - i) * 8) & 255).to_u8()) }
+}
+
+/// A TrueType font of 1000 units an em. A space is 500 wide and empty. Every other character is 600
+/// wide, with a box from 100 to 500 across that stands 700 high on the baseline.
+pub fn font() -> Vec<u8> {
+    let head: Vec<u8> = []
+    for (v, n) in [(0x10000u32, 4u32), (0, 4), (0, 4), (0x5f0f3cf5, 4), (0, 2), (1000, 2), (0, 4), (0, 4), (0, 4), (0, 4), (0, 2), (0, 2), (600, 2), (700, 2), (0, 2), (8, 2), (2, 2), (1, 2), (0, 2)] {
+        be(mut head, v, n)
+    }
+    let hhea: Vec<u8> = []
+    for (v, n) in [(0x10000u32, 4u32), (800, 2), (65336, 2), (0, 2), (600, 2), (0, 2), (0, 2), (500, 2), (1, 2), (0, 2), (0, 2), (0, 4), (0, 4), (0, 2), (3, 2)] {
+        be(mut hhea, v, n)
+    }
+    let maxp: Vec<u8> = []
+    for (v, n) in [(0x10000u32, 4u32), (3, 2), (4, 2), (1, 2), (0, 4), (2, 2), (0, 4), (0, 4), (0, 4), (0, 4)] { be(mut maxp, v, n) }
+    let hmtx: Vec<u8> = []
+    for v in [600u32, 0, 500, 0, 600, 100] { be(mut hmtx, v, 2) }
+    let cmap: Vec<u8> = []
+    for (v, n) in [(0u32, 2u32), (1, 2), (3, 2), (10, 2), (12, 4), (12, 2), (0, 2), (0, 4), (0, 4), (0, 4)] { be(mut cmap, v, n) }
+    let groups: u32 = 95
+    for c in 32..127u32 { for v in [c, c, if c == 32 { 1u32 } else { 2 }] { be(mut cmap, v, 4) } }
+    let whole = 16 + 12 * groups
+    for i in 0..4u32 {
+        cmap[(16 + i).to_u64()] = (whole >> ((3 - i) * 8) & 255).to_u8()
+        cmap[(24 + i).to_u64()] = (groups >> ((3 - i) * 8) & 255).to_u8()
+    }
+    let glyf: Vec<u8> = []
+    for v in [1u32, 100, 0, 500, 700, 3, 0] { be(mut glyf, v, 2) }
+    for _ in 0..4 { glyf.push(1) }
+    for v in [100u32, 0, 400, 0, 0, 700, 0, 65536 - 700] { be(mut glyf, v, 2) }
+    while glyf.len() % 4 != 0 { glyf.push(0) }
+    let loca: Vec<u8> = []
+    for v in [0u32, 0, 0, glyf.len().to_u32()] { be(mut loca, v, 4) }
+    let out: Vec<u8> = []
+    for (v, n) in [(0x10000u32, 4u32), (7, 2), (64, 2), (2, 2), (48, 2)] { be(mut out, v, n) }
+    let at: u32 = 12 + 7 * 16
+    let body: Vec<u8> = []
+    for (tag, t) in [("cmap", cmap), ("glyf", glyf), ("head", head), ("hhea", hhea), ("hmtx", hmtx), ("loca", loca), ("maxp", maxp)] {
+        out.push_bytes(std.bytes.of_str(tag).view_of())
+        be(mut out, 0, 4)
+        be(mut out, at + body.len().to_u32(), 4)
+        be(mut out, t.len().to_u32(), 4)
+        body.push_bytes(t.view_of())
+        while body.len() % 4 != 0 { body.push(0) }
+    }
+    out.push_bytes(body.view_of())
+    out
+}
+
+/// A scene of 120 by 80 with one actor, whose rig is `rig` and which ends in `more`. The font is "f".
+pub fn stage(rig: str, more: str, rest: str = "") -> str {
+    "{\"canvas\":{\"width\":120,\"height\":80},\"duration\":100,\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f\"}],\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":20}],$rig}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\"$more}]$rest}"
+}
+
+/// One slot that shows `shape`, on an actor at 60, 40.
+pub fn single(shape: str) -> str {
+    stage("\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":$shape}]", ",\"keys\":[{\"t\":0,\"x\":60,\"y\":40}]")
+}
+
+pub fn compiled(s: str) -> bm.check.Compiled fails { std.json.Bad } {
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("f", font())
+    bm.check.compile(bm.spec.parse(s)?, bm.check.Assets { files })
+}
+
+@derive(std.Show)
+pub struct Refused { why: str }
+
+pub fn ready(s: str) -> bm.eval.Prepared fails { std.json.Bad, Refused } {
+    let c = compiled(s)?
+    for n in c.notes { fail Refused { why: "${n.path}: ${n.message}" } }
+    let .Some(m) = move c.model else { fail Refused { why: "no notes and no model" } }
+    bm.eval.prepare(move m)
+}
+
+pub fn items(p: bm.eval.Prepared, t: f64) -> Vec<bm.draw.Item> {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let out: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut out)
+    out
+}
+
+pub fn pixels(p: bm.eval.Prepared, t: f64) -> Vec<u8> fails { svg.Error } {
+    let r = bm.raster.Renderer.new(p, p.model.width, p.model.height)?
+    let out: Vec<u8> = []
+    r.render(p, items(p, t), mut out)
+    out
+}
+
+/// The picture of a scene at a tick.
+pub fn shot(s: str, t: f64) -> Vec<u8> fails { std.json.Bad, svg.Error, Refused } { pixels(ready(s)?, t)? }
+
+/// The greatest difference between two pictures in any byte.
+pub fn apart(a: Vec<u8>, b: Vec<u8>) -> i64 {
+    if a.len() != b.len() { return 256 }
+    let most: i64 = 0
+    for i in 0..a.len() { most = std.num.max(most, std.num.max(a[i].to_i64() - b[i].to_i64(), b[i].to_i64() - a[i].to_i64())) }
+    most
+}
+
+/// Pixels that something was drawn on.
+pub fn inked(px: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for i in 0..px.len() / 4 { if px[i * 4 + 3] > 0 { n += 1 } }
+    n
+}
+
+pub fn solid(c: str) -> str { "{\"type\":\"solid\",\"color\":\"$c\"}" }
+
+test "the font of boxes is one that the engine reads" {
+    let px = shot(single("{\"type\":\"text\",\"asset\":\"f\",\"text\":\"a\",\"size\":20,\"fill\":${solid("#ff0000")}}"), 0.0)?
+    assert inked(px) == 8 * 14
+}
