@@ -32,6 +32,9 @@ priv fn tag_is(b: [u8], i: u64, tag: str) -> bool {
 /// Whether the bytes begin as a WAV file does.
 pub fn is_wav(b: [u8]) -> bool { b.len() >= 12 && tag_is(b, 0, "RIFF") && tag_is(b, 8, "WAVE") }
 
+/// Whether a WAV file is as long as it says, so that its writer had come to the end.
+pub fn is_whole(b: [u8]) -> bool { is_wav(b) && u32_at(b, 4).to_u64() + 8 <= b.len() }
+
 @derive(Copy)
 priv struct Format { float: bool, bits: u32, channels: u64, rate: u32 }
 
@@ -126,8 +129,18 @@ const WINGS: u64 = 16
 const STEPS: u64 = 256
 
 /// The same sound at another rate, through a windowed sinc. Nothing changes when the rates are equal.
-pub fn resample(x: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
-    if from == to || x.is_empty() { return x.clone() }
+pub fn resample(x: Vec<f32>, from: u32, to: u32) -> Vec<f32> { resample_part(x, from, to, 0, resampled(x.len(), from, to)) }
+
+/// How many samples `n` samples become at another rate.
+pub fn resampled(n: u64, from: u32, to: u32) -> u64 { if from == to { n } else { (n * to.to_u64() + from.to_u64() - 1) / from.to_u64() } }
+
+/// `count` samples of that sound from sample `first` on, or as many as there are. Nothing is made of the rest.
+pub fn resample_part(x: Vec<f32>, from: u32, to: u32, first: u64, count: u64) -> Vec<f32> {
+    let end = resampled(x.len(), from, to)
+    let start = std.num.min(first, end)
+    let n = std.num.min(count, end - start)
+    if from == to { return x.view_of()[start..start + n].to_vec() }
+    if n == 0 { return [] }
     // Half of the filter, whose cut-off follows the lower of the two rates.
     let wing: Vec<f64> = []
     for i in 0..=WINGS * STEPS + 1 {
@@ -139,11 +152,10 @@ pub fn resample(x: Vec<f32>, from: u32, to: u32) -> Vec<f32> {
     let ratio = from.to_f64() / to.to_f64()
     let cut = bm.num.min(1.0, 1.0 / ratio)
     let reach = WINGS.to_f64() / cut
-    let n = (x.len() * to.to_u64() + from.to_u64() - 1) / from.to_u64()
     let out: Vec<f32> = Vec.with_capacity(n)
     let last = x.len().to_f64() - 1.0
     for i in 0..n {
-        let at = i.to_f64() * ratio
+        let at = (start + i).to_f64() * ratio
         let lo = bm.num.max((at - reach).ceil(), 0.0)
         let hi = bm.num.min((at + reach).floor(), last)
         let sum: f64 = 0.0

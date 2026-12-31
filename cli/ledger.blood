@@ -1,0 +1,58 @@
+/// What `bm voice` may do about one recording. Asking for one can cost money, so at most one request for a line is ever
+/// under way or in doubt. `cli/ledger_tests.blood` tries every order of events against these two functions.
+namespace bmcli.ledger
+
+/// What the lock file says. `Asked` is written before the service is, and stays until the answer is certain.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Entry { Free, Asked, Made }
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Plan {
+    /// The recording is in place.
+    Keep
+    /// A whole recording was left under its working name.
+    Adopt
+    Export
+    /// It may have been charged for, or was made and is gone. Only the user can ask again.
+    Stop
+}
+
+/// `word` is the user's own wish to have this line made once more.
+pub fn plan(entry: Entry, placed: bool, left: bool, word: bool) -> Plan {
+    if placed { return .Keep }
+    if left { return .Adopt }
+    if entry is .Free || word { .Export } else { .Stop }
+}
+
+/// What came back from one request.
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub struct Answer {
+    /// The exit code, or `.None` when the program was killed or its end is not known.
+    code: Option<u8>
+    /// What the answer says about asking again.
+    safe: Option<bool>
+    /// It speaks of a charge that is not settled.
+    owes: bool
+    /// There is something under the working name, and it is a whole recording.
+    left: bool
+    whole: bool
+}
+
+@derive(Copy, std.Eq, std.Hash, std.Show)
+pub enum Verdict { Keep, Clear, Hold }
+
+/// The codes with which the service refuses before it makes anything: wrong arguments, no such voice, no licence, no
+/// quota, a full queue, too little memory and wrong usage.
+const REFUSALS: [u8; 7] = [3, 4, 7, 8, 10, 11, 64]
+
+/// Only what proves that nothing was charged frees the line. A timeout, an export that failed and an app that went away
+/// prove nothing.
+pub fn judge(a: Answer) -> Verdict {
+    if a.whole { return .Keep }
+    if a.owes || a.left || a.safe == .Some(false) { return .Hold }
+    let .Some(code) = a.code else { return .Hold }
+    if code == 0 { return .Hold }
+    if a.safe == .Some(true) { return .Clear }
+    for x in REFUSALS { if x == code { return .Clear } }
+    .Hold
+}

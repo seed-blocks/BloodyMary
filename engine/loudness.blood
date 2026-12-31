@@ -97,8 +97,9 @@ pub fn limits(s: bm.wav.Stereo, drive: f64, ceiling: f64) -> Vec<f32> {
 /// nothing is raised by more than `most` times. The answer is the loudness it has then.
 pub fn master(mut s: bm.wav.Stereo, target: f64, volume: f64, ceiling: f64, most: f64) -> f64 {
     let n = s.len()
-    let .Some(before) = lufs(s, 0, n) else { return -200.0 }
-    let drive = bm.num.min(std.f64.pow(10.0, (target - before) / 20.0), most)
+    // What is too short or too quiet to be measured is not raised, but it still has a volume and a ceiling.
+    let before = lufs(s, 0, n)
+    let drive = if before is .Some(b) { bm.num.min(std.f64.pow(10.0, (target - b) / 20.0), most) } else { 1.0 }
     let gains = limits(s, drive, ceiling)
     // Holding the peaks down makes the mix quieter, so it is asked once how much, and driven that much harder.
     let held = bm.wav.Stereo.new(n)
@@ -107,7 +108,7 @@ pub fn master(mut s: bm.wav.Stereo, target: f64, volume: f64, ceiling: f64, most
         held.l[i] = (s.l[i].to_f64() * g).to_f32()
         held.r[i] = (s.r[i].to_f64() * g).to_f32()
     }
-    let lost = if drive < most { (target - (lufs(held, 0, n) ?? target)) } else { 0.0 }
+    let lost = if before.is_some() && drive < most { (target - (lufs(held, 0, n) ?? target)) } else { 0.0 }
     drive *= std.f64.pow(10.0, bm.num.clamp(lost * 1.3, 0.0, 3.0) / 20.0)
     gains = limits(s, drive * volume, ceiling)
     for i in 0..n {

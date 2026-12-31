@@ -342,6 +342,8 @@ Animals take the same `actions` by roles of their own. `bm new dog`, `cat`, `hor
 
 `{"type": "move", "to": 900, "style": "trot"}` takes `speed`, `duration`, `lean`, `energy`, `face` and `path` as above. On a `path` the body pitches with the ground. Moves that follow each other the same way run into each other, so walk, trot, canter and gallop in a row speed up.
 
+A stated `start` always holds: whatever still runs then, even a flight or a leap, ends there and goes on from where the animal is. A key for `x` or `y` at the tick a move starts is where it starts.
+
 | `style` | Feet | Leg lengths a second |
 |---|---|---|
 | `walk` | four beats: a hind foot, then the fore one of its side | 1.75 |
@@ -484,7 +486,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 }
 ```
 
-- **`tracks`** play files. WAV needs nothing; other formats need `ffmpeg`, and a `data:` URI must hold a WAV. Sounds can come from packs and the library like every asset. Times are ticks. `offset` skips the beginning of the file, `pan` runs from -1 to 1, and `duck` makes room while another track, or everything in `lines`, is heard.
+- **`tracks`** play files. WAV needs nothing; other formats need `ffmpeg`. Sounds can come from packs and the library like every asset. Times are ticks. `offset` skips the beginning of the file, `pan` runs from -1 to 1, and `duck` makes room while another track, or everything in `lines`, is heard.
 - **`sounds`** are made from nothing: `whoosh`, `hit`, `boom`, `sword`, `step`, `cloth`, `wind`, `rain`, `fire`, `drone`, `riser`, `sub_drop`, `click`, `pop`, `chime`, `type`, `glitch`, `magic`, `heartbeat`. `pitch` is in semitones. Another `seed` is another take of the same sound. A `whoosh` is loudest after half its length and a `riser` at its end, so start them before the moment they lead to.
 - **`auto`** adds sounds that fit what is seen: footfalls, fast swings, blows, camera impacts, effects, wind, words that fly in and characters that are typed, each from its side of the picture. `auto_volume` sets them all.
 - **`music`** is composed from a `mood` (`calm`, `tense`, `heroic`, `dark`, `playful`, `tender`); `key`, `tempo` and `layers` are optional. A bar starts on every named beat of the scene that is four quarter notes or more from the last one, and the tempo bends a little for it; `"hits": false` turns that off. It makes room for `lines` by itself. Or write `notes`: `{"t": 24, "note": "F#3", "length": 12, "instrument": "pluck", "velocity": 0.8}`, with `pluck`, `pad`, `bass`, `bell`, `lead` and `drum`; a drum's note can be `kick`, `snare`, `hat`, `tom` or `crash`.
@@ -510,7 +512,9 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 
 Every line is a **beat**: `hello` is its first tick and `hello.end` the tick after its last, so keys, sounds, shots and other lines can follow the voice. A line without `start` follows the line before it after `gap` ticks. Vois Studio gives no times for single words, so make one line for each thing that something else waits for.
 
-Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine and language, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it never makes the same line twice. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
+Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine and language, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it makes a line that is there never again. Keep `lock.json` with the scene. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
+
+With a Vois subscription a line that failed is simply asked for again by the next `bm voice`. Where each recording costs a credit, `bm voice` never asks for a line twice by itself, not even after a crash, a timeout or when a recording was deleted: it stops, and `--again hello` is your word to have that line made, and perhaps charged for, once more. While Vois has a charge that is not settled it asks for nothing; `--settled` goes on when `vois-cli status` is too old to say that it is. This guard counts for one scene folder: a copy without `.bm/voice` knows nothing of what was paid for.
 
 Writing recordings needs a paid Vois plan or export credits. `bm voice` finds the program by `$BM_VOIS`, then on the `PATH`, then in `/Applications/Vois.app`.
 
@@ -526,7 +530,7 @@ A line with an `actor` moves its mouth. Without a recording, or for a track of y
 
 A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. `style` is `talk`, `whisper`, `shout` or `sing`.
 
-The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
+The rig needs a slot `mouth` with the attachments `a`, `e`, `o`, `m`, `f` and `rest`. Those that are missing are replaced by the nearest one, a closed mouth by the slot's default, and without `rest` the expression has the mouth back in pauses. A key of the actor for the slot goes before speech, until a key with `"@auto"`. `speech` in the rig names other ones, and a jaw: `{"slot": "lips", "shapes": {"a": "wide"}, "jaw": "jaw", "open": {"angle": 14}}`.
 ## Changing a scene
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
@@ -555,6 +559,7 @@ All steps are done or none. The file is written only when the result passes the 
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
 | `no_voice` | a warning: a line has no recording, so it is silent and may have another length |
 | `empty_scene` | a warning: there is nothing to see |
+| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks; the hint names the actor or effect that takes most |
 
 Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something, 6 the voice service. With `--json`, an error is one JSON object.
 

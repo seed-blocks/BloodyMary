@@ -423,6 +423,24 @@ test "critique hears a walk with its feet in the wrong order, and sees a joint t
     assert codes(s).contains("backward_joint")
 }
 
+/// The notes of a dog whose rig has these roles.
+fn dog_with(r: bm.spec.Roles) -> str fails { std.json.Bad } {
+    let dog = figure("dog")
+    dog.roles = .Some(r.clone())
+    errors(bm.check.compile(stage(dog, "{\"type\":\"idle\"}", START, 60, 24)?, bm.check.Assets.none()))
+}
+
+test "a bone has one role, and the parts of an animal hang where they belong" {
+    let .Some(r) = figure("dog").roles else { assert false; return }
+    assert dog_with(r)? == ""
+    assert dog_with(bm.spec.Roles { head: "withers", ..r.clone() })?.starts_with("out_of_range /rigs/0/roles/head bone \"withers\" already is part of `chest`")
+    assert dog_with(bm.spec.Roles { ears: ["ear_l", "ear_l"], ..r.clone() })?.starts_with("out_of_range /rigs/0/roles/ears/1 bone \"ear_l\" already is part of `ears/0`")
+    assert dog_with(bm.spec.Roles { jaw: .Some("head"), ..r.clone() })?.contains("/roles/jaw ")
+    assert dog_with(bm.spec.Roles { chest: "croup", ..r.clone() })?.contains("/roles/chest the withers and the croup are the same bone")
+    assert dog_with(bm.spec.Roles { tail: ["tail_2", "tail_1"], ..r.clone() })?.contains("/roles/tail/1 bone \"tail_1\" does not hang from \"tail_2\"")
+    assert dog_with(bm.spec.Roles { foot_fl: "foot_bl", foot_bl: "foot_fl", ..r.clone() })?.contains("/roles/foot_fl this leg does not hang from the chest")
+}
+
 test "the actions of a herd have a start and an end that ticks can stand on" {
     let s = stage(figure("dog"), "{\"type\":\"idle\"}", START, 200, 24)?
     // The herd. If each could act for as long as an actor may, it would be too much for one scene.
@@ -442,4 +460,178 @@ test "the actions of a herd have a start and an end that ticks can stand on" {
     // An animal has no other moments.
     let wrong = bm.beats.read(whole.replace("cry.end", "cry.contact"))?
     assert wrong.scene.is_none() && wrong.notes.len() == 1 && wrong.notes[0].code is .UnknownRef
+}
+
+fn ends_at(text: str) -> f64 {
+    let .Some(p) = (play(figure("dog"), text, START, 400, 24) catch { e => fail_with(e) }) else { return 0.0 }
+    shown(p, 399.0).world.e
+}
+
+test "a tiny move takes nothing from the ones after it" {
+    let (a, b) = ("{\"type\":\"move\",\"to\":300.01}", "{\"type\":\"move\",\"to\":800}")
+    assert ends_at("$a,$b") == 800.0
+    assert ends_at("$b,{\"type\":\"move\",\"to\":800.01},{\"type\":\"move\",\"to\":1200,\"style\":\"trot\"}") == 1200.0
+    assert ends_at("{\"type\":\"move\",\"to\":299.99},$b") == 800.0
+    // A stated time is kept, even for going nowhere.
+    let .Some(p) = play(figure("dog"), "{\"type\":\"move\",\"to\":300.01,\"duration\":48},$b", START, 400, 24)? else { assert false; return }
+    assert shown(p, 47.0).world.e < 301.0 && shown(p, 90.0).world.e > 400.0
+}
+
+test "a move starts where the actor is keyed at that tick, whatever else it says" {
+    let go = "{\"type\":\"move\",\"start\":0,\"from\":500,\"to\":1100,\"path\":[{\"x\":300,\"y\":350},{\"x\":600,\"y\":350},{\"x\":1200,\"y\":350}]}"
+    let .Some(p) = play(figure("dog"), go, START, 300, 24)? else { assert false; return }
+    let r = follow(p, 0, 1000.0)
+    assert r.ends == 300.0 && shown(p, 0.0).world.f == 400.0
+    // On from there without a jump, and up to the path.
+    for t in 1..60u64 { assert shown(p, t.to_f64()).world.e - shown(p, t.to_f64() - 1.0).world.e < 12.0 && bm.num.abs(shown(p, t.to_f64()).world.f - shown(p, t.to_f64() - 1.0).world.f) < 4.0 }
+    assert shown(p, 299.0).world.e == 1100.0 && shown(p, 299.0).world.f == 350.0
+    // The same for a later move.
+    let .Some(q) = play(figure("dog"), go.replace("\"start\":0", "\"start\":40"), "$START,{\"t\":40,\"x\":420}", 300, 24)? else { assert false; return }
+    assert bm.num.abs(shown(q, 40.0).world.e - 420.0) < 0.001 && shown(q, 299.0).world.e == 1100.0
+}
+
+test "an animal that has grown moves with the legs it has now" {
+    let text = "{\"type\":\"move\",\"start\":30,\"to\":1500}"
+    let .Some(p) = play(figure("dog"), text, "{\"t\":0,\"x\":300,\"y\":400,\"scale\":1},{\"t\":30,\"scale\":2}", 300, 24)? else { assert false; return }
+    let .Some(q) = play(figure("dog"), text.replace("\"start\":30", "\"start\":0"), "{\"t\":0,\"x\":300,\"y\":400,\"scale\":2}", 300, 24)? else { assert false; return }
+    // It goes as one that was as large from the start, and reaches the ground on the way there.
+    for t in [40.0f64, 60.0, 100.0] { assert bm.num.abs(shown(p, t + 30.0).world.e - shown(q, t).world.e) < 3.0 }
+    let r = follow(p, 299, 400.0)
+    assert r.short < 0.5 && r.back < 1.0
+    assert bm.num.abs(toes(p, 15.0) - toes(p, 0.0)) < 6.0 && r.ends == 1500.0
+}
+
+/// A random run of actions for one kind of figure. About half of them state when they start, often in the middle
+/// of the one before.
+struct Plan { text: str, starts: Vec<(u64, i64)>, to: f64, last_moves: bool }
+
+fn schedule(mut t: std.Tape, kind: str) -> Plan {
+    let out = Plan { text: "", starts: [], to: 0.0, last_moves: false }
+    let list: Vec<str> = []
+    let (at, x) = (0i64, 300.0f64)
+    let n = 3 + t.pick(4)
+    for i in 0..n {
+        let head = "\"id\":\"a$i\""
+        if i > 0 && t.pick(2) == 0 {
+            at += 1 + t.pick(60).to_i64()
+            head.push(",\"start\":$at")
+            out.starts.push((i, at))
+        } else { at += 4 }
+        let what = t.pick(8)
+        let near = if t.pick(8) == 0 { 0.4 } else { 20.0 + t.pick(500).to_f64() }
+        let to = x + (if t.pick(3) == 0 { -1.0 } else { 1.0 }) * near
+        out.last_moves = false
+        let line = if kind == "bird" && what < 4 {
+            x = to
+            "\"type\":\"fly\",\"to\":$to,\"height\":${[0i64, 0, 90, 160][t.pick(4)]}"
+        } else if what < 5 || kind == "spider" && what < 7 {
+            x = to
+            out.last_moves = true
+            out.to = to
+            let style = if kind == "bird" { ["walk", "hop"][t.pick(2)] } else if kind == "spider" { ["walk", "run"][t.pick(2)] } else { ["walk", "trot", "canter", "gallop", "bound"][t.pick(5)] }
+            "\"type\":\"move\",\"to\":$to,\"style\":\"$style\""
+        } else if kind != "spider" && t.pick(4) == 0 {
+            "\"type\":\"look\",\"at\":{\"x\":${100 + t.pick(700).to_i64()},\"y\":${t.pick(400).to_i64()}}"
+        } else if kind == "bird" { "\"type\":\"${["peck", "idle", "eat"][t.pick(3)]}\"" }
+        else if kind == "spider" { "\"type\":\"idle\"" }
+        else { "\"type\":\"${["jump", "pounce", "sit", "lie", "bark", "shake", "stretch", "eat", "scratch", "howl"][t.pick(10)]}\"" }
+        // Where a leap or a cut trip ends is not known here, so only a long way from the last one says left from right.
+        list.push("{$head,$line}")
+    }
+    out.text = std.text.join(list, ",")
+    out
+}
+
+/// What is wrong with a schedule, or nothing: a start that was moved, a part that jumps, a last move that never arrives.
+fn trouble(kind: str, plan: Plan, fps: i64) -> str fails { std.json.Bad } {
+    let rig = bm.preset.animal_rig(kind) ?? plain_rig()
+    rig.id = "beast"
+    let c = bm.check.compile(stage(rig, plan.text, START, 700, fps)?, bm.check.Assets.none())
+    if errors(c) != "" { return errors(c) }
+    let .Some(m) = c.model else { return "no model" }
+    for (i, at) in plan.starts { for k in m.moments { if k.name == "a$i.start" && k.tick != at { return "a$i starts at ${k.tick}, not at $at" } } }
+    let p = bm.eval.prepare(m.clone())
+    let r = bm.critique.watch(p, 0, 700)
+    for f in r.findings { if f.code is .Pop { return "${f.part} at ${f.from}: ${f.message}" } }
+    if plan.last_moves && shown(p, 699.0).world.e != plan.to && shown(p, 640.0).world.e == shown(p, 699.0).world.e { return "ends at ${shown(p, 699.0).world.e}, not at ${plan.to}" }
+    ""
+}
+
+@timeout(ms: 280000)
+test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing" {
+    verify.property(seed: 45, trials: 150) { mut t =>
+        let kind = ["dog", "bird", "horse", "spider", "cat", "bird"][t.pick(6)]
+        let fps = [24i64, 30, 60][t.pick(3)]
+        let plan = schedule(mut t, kind)
+        let bad = trouble(kind, plan, fps) catch { e => "$e" }
+        if bad != "" { let _ = dbg("$kind $fps $bad [${plan.text}]") }
+        bad == ""
+    }
+}
+
+test "a stated start cuts a flight and a leap short where they are" {
+    let bird = bm.preset.animal_rig("bird") ?? plain_rig()
+    let fly = "{\"type\":\"fly\",\"to\":1100,\"height\":200,\"duration\":100}"
+    let .Some(whole) = play(bird.clone(), fly, START, 200, 24)? else { assert false; return }
+    let .Some(p) = play(bird.clone(), "$fly,{\"type\":\"peck\",\"start\":40}", START, 200, 24)? else { assert false; return }
+    // The same way up to there, then down near that place and not at the end of the flight.
+    assert shown(p, 39.0).world.e == shown(whole, 39.0).world.e && shown(p, 39.0).world.f < 390.0
+    let (x, y) = (shown(p, 39.0).world.e, shown(p, 39.0).world.f)
+    assert bm.num.abs(shown(p, 41.0).world.e - x) < 32.0 && bm.num.abs(shown(p, 41.0).world.f - y) < 32.0
+    assert shown(p, 199.0).world.e < 900.0 && shown(p, 199.0).world.f == 400.0
+    let .Some(q) = play(figure("dog"), "{\"type\":\"jump\",\"to_x\":700},{\"type\":\"move\",\"start\":18,\"to\":100}", START, 260, 24)? else { assert false; return }
+    let high = shown(q, 17.0).world.f
+    assert high < 380.0 && bm.num.abs(shown(q, 18.0).world.f - high) < 25.0
+    let r = follow(q, 259, toes(q, 0.0))
+    assert shown(q, 259.0).world.e == 100.0 && shown(q, 40.0).world.f == 400.0 && r.back < 1.0
+}
+
+/// The spider with its eight legs twice.
+fn millipede() -> bm.spec.Rig {
+    let r = bm.preset.animal_rig("spider") ?? plain_rig()
+    r.id = "beast"
+    let more: Vec<bm.spec.Bone> = []
+    for b in r.bones {
+        if b.id == "body" || b.id == "abdomen" || b.id == "fang" { continue }
+        more.push(bm.spec.Bone { id: "x_${b.id}", parent: if b.parent == .Some("body") { .Some("body") } else { .Some("x_${b.parent ?? ""}") }, ..b.clone() })
+    }
+    r.bones.append_move(move more)
+    let twins: Vec<bm.spec.Ik> = [bm.spec.Ik { id: "x_${k.id}", tip: "x_${k.tip}", ..k.clone() } for k in r.ik]
+    r.ik.append_move(move twins)
+    if r.roles is .Some(o) {
+        let legs = o.legs.clone()
+        for id in o.legs { legs.push("x_$id") }
+        r.roles = .Some(bm.spec.Roles { legs, ..o.clone() })
+    }
+    r
+}
+
+/// The notes of a scene of one tick in which many of these start on the same action.
+fn crowd(text: str, count: u64) -> str fails { std.json.Bad } {
+    let s = stage(millipede(), text, START, 1, 24)?
+    let one = s.actors[0].clone()
+    for i in 1..count { s.actors.push(bm.spec.Actor { id: "a$i", ..one.clone() }) }
+    errors(bm.check.compile(s, bm.check.Assets.none()))
+}
+
+@timeout(ms: 20000)
+test "the work of a trip is refused before it is done, for every leg and however short the scene" {
+    assert crowd("{\"type\":\"move\",\"to\":9000}", 2)? == ""
+    // Each could go, but not all of them.
+    let far = crowd("{\"type\":\"move\",\"to\":25000,\"speed\":0.5}", 400)?
+    assert far.contains("/actions/0 the actions of the scene come to more than")
+    // None could.
+    let slow = crowd("{\"type\":\"move\",\"to\":900000,\"speed\":0.1}", 400)?
+    assert slow.starts_with("out_of_range /actors/0/actions/0 this move ends after tick")
+}
+
+test "a bird that hovers turns its head to what it looks at" {
+    let up = "{\"type\":\"fly\",\"to\":600,\"height\":150}"
+    let bird = bm.preset.animal_rig("bird") ?? plain_rig()
+    let .Some(p) = play(bird.clone(), "$up,{\"type\":\"idle\",\"duration\":40}", START, 120, 24)? else { assert false; return }
+    let .Some(q) = play(bird.clone(), "$up,{\"type\":\"look\",\"at\":{\"x\":700,\"y\":400},\"duration\":40}", START, 120, 24)? else { assert false; return }
+    let head = p.model.rigs[0].bone_names.find_index { n => n == "head" } ?? 0
+    let most = 0.0
+    for t in 0..120u64 { most = bm.num.max(most, bm.num.deg(shown(q, t.to_f64()).bones[head].m.heading() - shown(p, t.to_f64()).bones[head].m.heading())) }
+    assert most > 25.0
 }

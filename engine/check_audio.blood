@@ -6,7 +6,12 @@ pub const MAX_SECONDS: f64 = 1200.0
 /// Seconds of made sounds that one scene can hold together.
 pub const MAX_MADE: f64 = 3600.0
 pub const MAX_SOUNDS: u64 = 4000
+/// One for each instrument.
+pub const MAX_LAYERS: u64 = 6
+/// Seconds of tracks, and of written notes, that one scene can hold together. Only what is heard counts.
+pub const MAX_LAID: f64 = 14400.0
 pub const MAX_TRACKS: u64 = 256
+pub const MAX_LINES: u64 = 1000
 
 priv fn letters_of(a: bm.spec.Attachment) -> u32 {
     if a is .Text { text, .. } { std.num.min(text.len(), 1000000).to_u32() } else { 0 }
@@ -48,6 +53,7 @@ priv fn check_lines(mut n: Notes, s: bm.spec.Scene, takes: bm.voice.Takes) -> Ve
     if (s.captions ?? false) && font is .None {
         n.err(.BadAsset, "/captions", "captions need a font, and the scene has none", "add an asset {\"id\": \"font\", \"type\": \"font\", \"path\": \"some.ttf\"}")
     }
+    if s.lines.len() > MAX_LINES { n.err(.OutOfRange, "/lines", "a scene has $MAX_LINES lines at most"); return [] }
     let ids = Names.new()
     let wants = bm.voice.wants_of(s)
     let spans = bm.voice.spans(s, wants, takes)
@@ -112,7 +118,9 @@ priv fn music(mut n: Notes, m: bm.spec.Music, s: bm.spec.Scene, tracks: Names) -
     let start = n.tick(m.start, at, "start")
     let whole = bm.num.max(bm.num.clamp(s.duration.to_f64(), 1.0, MAX_TICKS), start + 1.0)
     let end: f64 = whole
-    if m.duration is .Some(d) { end = start + n.ticks(d, at, "duration") }
+    // What comes after the scene is not heard, so it is not composed either.
+    if m.duration is .Some(d) { end = bm.num.min(start + n.ticks(d, at, "duration"), whole) }
+    if m.layers.len() > MAX_LAYERS { n.err(.OutOfRange, "$at/layers", "a score has $MAX_LAYERS layers at most") }
     let key = m.key ?? bm.music.default_key(m.mood)
     let (root, scale) = bm.music.scale(key) ?? {
         n.err(.OutOfRange, "$at/key", "\"$key\" is not a key", "write a note and a scale, as in \"D minor\"; the scales are major, minor, dorian, phrygian, lydian and mixolydian")
@@ -135,6 +143,10 @@ priv fn music(mut n: Notes, m: bm.spec.Music, s: bm.spec.Scene, tracks: Names) -
             instrument: q.instrument, drum: drum ?? .Kick, velocity: n.unit(q.velocity, here, "velocity"),
         })
     }
+    let fps = bm.num.clamp(s.canvas.fps.to_f64(), 1.0, 240.0)
+    let sung: f64 = 0.0
+    for q in notes { sung += bm.num.min(q.length, bm.num.max(whole - q.t, 0.0)) / fps }
+    if sung > MAX_LAID { n.err(.OutOfRange, "$at/notes", "the notes are heard for ${sung.round()} seconds together, over $MAX_LAID") }
     let hits: Vec<bm.num.Coord> = []
     if m.hits {
         for id in s.beats.keys_view() { if bm.num.Coord.check((s.beats.lookup(id) ?? 0).to_f64()) is .Some(t) { if t > start { hits.push(t) } } }
@@ -170,9 +182,17 @@ priv fn compile_audio(
     let tracks: Vec<bm.model.AudioTrack> = []
     for i in 0..count { tracks.push(track(mut n, a.tracks[i], scope, names, "$at/tracks/$i")) }
 
+    let laid: f64 = 0.0
+    for t in tracks {
+        let left = bm.num.max(whole - t.start, 0.0) / fps
+        let own = if t.file.to_u64() < scope.sounds.len() { scope.sounds[t.file.to_u64()].wav.seconds() } else { 0.0 }
+        laid += bm.num.min(left, if t.length < bm.model.NO_END { t.length / fps } else if t.repeat { left } else { own })
+    }
+    if laid > MAX_LAID { n.err(.OutOfRange, "$at/tracks", "the tracks are heard for ${laid.round()} seconds together, over $MAX_LAID") }
+
     let wants = bm.voice.wants_of(s)
     let files: Map<str, u32> = Map.new()
-    for i in 0..s.lines.len() {
+    for i in 0..spans.len() {
         let here = "/lines/$i"
         let volume = n.volume(s.lines[i].volume, here, "volume")
         let .Some(bytes) = takes.files.get_view(wants[i].key) else { continue }
