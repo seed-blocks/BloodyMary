@@ -32,14 +32,19 @@ priv fn points(p: svg.PathBuf) -> f64 {
     sum
 }
 
-/// The length of a path, and the number of its subpaths.
-priv fn length(p: svg.PathBuf) -> (f64, f64) {
+/// The length of a path as `tf` draws it, and the number of its subpaths.
+priv fn length(p: svg.PathBuf, tf: svg.Transform = svg.tf_identity()) -> (f64, f64) {
     let b = svg.path_bbox(p)
     if !b.valid { return (0.0, 0.0) }
     let sum: f64 = 0.0
     let list = bm.outline.contours(p, bm.num.max(0.0001, bm.num.max(b.max_x - b.min_x, b.max_y - b.min_y) / 4000.0))
     // Lines cut the corners of curves, so a finer look at the path finds it a little longer.
-    for c in list { sum += c.length() * 1.05 }
+    for c in list {
+        for i in 1..c.points.len() {
+            let (x, y) = (c.points[i].x - c.points[i - 1].x, c.points[i].y - c.points[i - 1].y)
+            sum += bm.num.hypot(tf.a * x + tf.c * y, tf.b * x + tf.d * y) * 1.05
+        }
+    }
     (sum, list.len().to_f64())
 }
 
@@ -68,27 +73,43 @@ priv fn shape(parts: Vec<bm.model.ShapePart>, d: Does, whole: bool) -> f64 {
 }
 
 /// The parts of a slot on their way from one to another: every point of both, for two paints of the
-/// fill and two of the stroke.
-priv fn morph(list: Vec<Vec<bm.model.ShapePart>>) -> f64 {
-    let (all, most, far, dash) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
-    for parts in list {
-        let (sum, long, n) = (0.0f64, 0.0f64, 0.0f64)
-        for p in parts {
-            let (l, k) = length(p.path)
-            sum += points(p.path) + 4.0 * k + 8.0
-            long += l
-            n += k
+/// fill and two of the stroke. The outlines are cut into dashes at the size that they are drawn. They
+/// are up to `k` times as long as without stretching, which can also be as many times too much.
+priv fn morph(list: Vec<(svg.Transform, Vec<bm.model.ShapePart>)>, k: f64) -> f64 {
+    let most: f64 = 0.0
+    // The longest outline and the closest dashes that parts of each number have.
+    let far: Vec<f64> = []
+    let rate: Vec<f64> = []
+    for (tf, parts) in list {
+        let size = bm.draw.scale_of(tf) / k
+        let (sum, n) = (0.0f64, 0.0f64)
+        for i in 0..parts.len() {
+            let (l, c) = length(parts[i].path, tf)
+            if i == far.len() { far.push(0.0); rate.push(0.0) }
+            far[i] = bm.num.max(far[i], l)
+            sum += points(parts[i].path) + 4.0 * c + 8.0
+            n += c
             let pattern: f64 = 0.0
-            for x in p.dash { pattern += x }
-            if pattern > 0.0 { dash = bm.num.max(dash, p.dash.len().to_f64() / 2.0 / pattern) }
+            // No dash is drawn longer than `bm.num.Len` holds, however large its shape.
+            for x in parts[i].dash { pattern += bm.num.min(x * size, 100000.0) }
+            if pattern > 0.0 { rate[i] = bm.num.max(rate[i], bm.num.div_or(parts[i].dash.len().to_f64() / 2.0, pattern, 1.0e9)) }
         }
         most = bm.num.max(most, sum + 8.0 * n)
-        far = bm.num.max(far, long)
-        all += 1.0
     }
-    // An ease can carry a shape 0.4 past its end.
-    let marks = bm.num.min(dash * far * 3.0, (bm.outline.MAX_DASHES + 1.0) * all)
+    let marks: f64 = 0.0
+    // What stays, goes and comes are three lines. An ease can carry a shape 0.4 past its end.
+    for i in 0..far.len() { marks += bm.num.min(far[i] * rate[i], bm.outline.MAX_DASHES + 1.0) * 3.0 }
     10.0 + 10.0 * most + 8.0 * marks
+}
+
+/// How much longer than another a part can be drawn, when only one of them stretches with the bone.
+priv fn stretch(r: bm.model.Rig, slot: u64) -> f64 {
+    let (some, all) = (false, true)
+    for p in r.parts { if p.slot.to_u64() == slot { some = some || p.follow; all = all && p.follow } }
+    if all || !some { return 1.0 }
+    let b = r.bones[r.slots[slot].bone.to_u64()]
+    let long = bm.num.div_or(b.max_length, b.length, 1.0)
+    bm.num.max(1.0, bm.num.max(long, if b.min_length < b.length { bm.num.div_or(b.length, b.min_length, 1000000.0) } else { 1.0 }))
 }
 
 priv fn text(x: bm.model.Text, d: Does) -> f64 {
@@ -165,9 +186,13 @@ priv fn slots(r: bm.model.Rig, d: Vec<Does>, whole: bool) -> Vec<f64> {
     if !whole { return out }
     for i in 0..out.len() {
         if !d[i].morphs { continue }
-        let list: Vec<Vec<bm.model.ShapePart>> = []
-        for p in r.parts { if p.slot.to_u64() == i { if p.attachment is .Shape { parts, .. } { list.push(parts.clone()) } } }
-        out[i] = bm.num.max(out[i], morph(list))
+        let list: Vec<(svg.Transform, Vec<bm.model.ShapePart>)> = []
+        let k = stretch(r, i)
+        for p in r.parts {
+            if p.slot.to_u64() != i { continue }
+            if p.attachment is .Shape { tf, parts } { list.push((svg.Transform { a: tf.a * k, c: tf.c * k, ..tf }, parts.clone())) }
+        }
+        out[i] = bm.num.max(out[i], morph(list, stretch(r, i)))
     }
     out
 }
@@ -326,45 +351,59 @@ priv fn effect(m: bm.model.Model, e: bm.model.Effect, whole: bool) -> f64 {
     cap(sum)
 }
 
-/// Whether two effects can be in the picture at one tick.
-priv fn together(a: bm.model.Effect, b: bm.model.Effect) -> bool { a.start < bm.fx.ends(b) && b.start < bm.fx.ends(a) }
+/// The tick from which nothing of an effect is left. Liquids without drops last as long as they say.
+priv fn over(e: bm.model.Effect) -> f64 { bm.num.max(bm.fx.ends(e), e.start + e.duration) }
+
+/// What the effects of a layer, or of all, cost at tick `t`.
+priv fn running(m: bm.model.Model, costs: Vec<f64>, t: f64, layer: Option<u32>) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..costs.len() {
+        let e = m.effects[i]
+        if e.start <= t && t < over(e) && (layer is .None || layer == .Some(e.layer)) { sum += costs[i] }
+    }
+    sum
+}
 
 // ---- the frame ----
 
-priv fn sum_up(m: bm.model.Model, whole: bool) -> (Vec<f64>, Vec<f64>, Vec<f64>, f64) {
-    let w = survey(m, whole)
-    let cast = actors(m, w)
-    let effects = [effect(m, e, whole) for e in m.effects]
-    // Those that run together with each, which is most when the last of them starts.
-    let crowd = 0.0
-    for i in 0..m.effects.len() {
-        let sum: f64 = 0.0
-        for k in 0..m.effects.len() { if together(m.effects[i], m.effects[k]) && m.effects[k].start <= m.effects[i].start { sum += effects[k] } }
-        crowd = bm.num.max(crowd, sum)
+/// The most that any frame of the scene costs. Actors count all the time, and effects while they run.
+pub fn frame(m: bm.model.Model) -> Cost {
+    let (cast, cast0) = (actors(m, survey(m, true)), actors(m, survey(m, false)))
+    let (effects, effects0) = ([effect(m, e, true) for e in m.effects], [effect(m, e, false) for e in m.effects])
+    let (at, most): (str, f64) = ("", 0.0)
+    let always0 = 20.0 + m.layers.len().to_f64() * (VISIT + m.effects.len().to_f64())
+    let always = always0
+    for i in 0..cast.len() {
+        if m.actors[i].attach is .Some(j) && j.under >= 0 { continue }
+        always += cast[i]
+        always0 += cast0[i]
+        if cast[i] - cast0[i] > most { most = cast[i] - cast0[i]; at = "/actors/$i" }
     }
-    let total = cap(20.0 + crowd + m.layers.len().to_f64() * (VISIT + m.effects.len().to_f64()))
-    for i in 0..cast.len() { if !(m.actors[i].attach is .Some(j) && j.under >= 0) { total += cast[i] } }
+    for i in 0..effects.len() { if effects[i] - effects0[i] > most { most = effects[i] - effects0[i]; at = "/effects/$i" } }
+    // Every layer that is a matte is drawn once more for each that it cuts.
     let mattes: Vec<f64> = Vec.filled(m.layers.len(), 0.0)
     for i in 0..m.layers.len() {
-        if !whole { break }
         let .Some(by) = m.layers[i].matte else { continue }
+        mattes[i] = VISIT
         for k in 0..cast.len() { if m.actors[k].layer == by.by { mattes[i] += cast[k] } }
-        for k in 0..effects.len() { if m.effects[k].layer == by.by { mattes[i] += effects[k] } }
-        mattes[i] = cap(mattes[i] + VISIT)
-        total += mattes[i]
+        always += mattes[i]
     }
-    (cast, effects, mattes, cap(total))
-}
-
-/// The most that any frame of the scene costs.
-pub fn frame(m: bm.model.Model) -> Cost {
-    let (cast, effects, mattes, steps) = sum_up(m, true)
-    let (cast0, effects0, _, steps0) = sum_up(m, false)
-    let (at, most): (str, f64) = ("", 0.0)
-    for i in 0..cast.len() { if cast[i] - cast0[i] > most { most = cast[i] - cast0[i]; at = "/actors/$i" } }
-    for i in 0..effects.len() { if effects[i] - effects0[i] > most { most = effects[i] - effects0[i]; at = "/effects/$i" } }
-    for i in 0..mattes.len() { if mattes[i] > most { most = mattes[i]; at = "/layers/$i/matte" } }
-    Cost { steps, extra: steps - steps0, at }
+    // Most run together when one of them starts.
+    let times: Vec<f64> = [0.0]
+    for e in m.effects { let t: f64 = e.start; if !times.contains(t) { times.push(t) } }
+    let (steps, extra) = (0.0f64, 0.0f64)
+    for t in times {
+        let now = always + running(m, effects, t, .None)
+        for i in 0..mattes.len() {
+            let .Some(by) = m.layers[i].matte else { continue }
+            let own = running(m, effects, t, .Some(by.by))
+            now += own
+            if mattes[i] + own > most { most = mattes[i] + own; at = "/layers/$i/matte" }
+        }
+        steps = bm.num.max(steps, now)
+        extra = bm.num.max(extra, now - always0 - running(m, effects0, t, .None))
+    }
+    Cost { steps: cap(steps), extra: cap(extra), at }
 }
 
 /// What it costs to know where all copies of an actor are, at one tick.

@@ -198,6 +198,18 @@ priv fn action_ids(mut n: Notes, s: bm.spec.Scene) {
     }
 }
 
+/// The blows and falls that an actor takes, in its own time.
+priv fn blows(mut out: Vec<(u64, f64, f64)>, actor: u64, list: Vec<bm.spec.Action>, moments: Vec<bm.act.Moment>) {
+    for x in moments {
+        match list[x.action] {
+            // Whoever is hit begins to give way as the blow lands. The contact of a `hit` is the worst of it, later.
+            .Hit { force, .. } => if x.phase == "start" { out.push((actor, x.at, force)) },
+            .Slam { .. } | .Fall { .. } => if x.phase == "contact" { out.push((actor, x.at, 1.2)) },
+            _ => {}
+        }
+    }
+}
+
 /// Writes the keys of every actor's actions.
 priv fn act(
     mut n: Notes, s: bm.spec.Scene, scope: Scope, mut actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>, mut planned: f64,
@@ -221,6 +233,7 @@ priv fn act(
     if n.errors > 0 { return [] }
     let stops: Vec<(u64, f64, i64, Vec<str>)> = []
     let marks: Vec<(u64, str, f64)> = []
+    let hurt: Vec<(u64, f64, f64)> = []
     // Whom a gesture points at may still be acting out a move of its own. So those who point act once for nothing,
     // to say where they go, after all others.
     let placed: Vec<bm.act.Root> = [bm.act.Root.of(a, a.channels, rigs[a.rig.to_u64()]) for a in actors]
@@ -242,8 +255,9 @@ priv fn act(
             let w = bm.beast.write(mut n, s, actors, i, rigs, scope.actors.index, s.actors[i].settle, mut planned, "/actors/$i/actions")
             lay(mut actors[i].channels, w.channels)
             actors[i].freezes = w.freezes
-            for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
             placed[i] = bm.act.Root.of(actors[i], actors[i].channels, rigs[actors[i].rig.to_u64()])
+            for x in w.moments { if bm.act.id_of(s.actors[i].actions[x.action]) is .Some(id) { marks.push((i, "$id.${x.phase}", x.at)) } }
+            blows(mut hurt, i, s.actors[i].actions, w.moments)
             continue
         }
         let w = bm.act.write(mut n, s, actors[i], rigs[actors[i].rig.to_u64()], s.actors[i].actions, s.actors[i].settle, mut planned, placed, scope.actors.index, i.to_u32() * 977 + 11, "/actors/$i/actions")
@@ -256,15 +270,17 @@ priv fn act(
         actors[i].freezes = w.freezes
         actors[i].sneaks = w.sneaks
         placed[i] = bm.act.Root.of(actors[i], actors[i].channels, rigs[actors[i].rig.to_u64()])
-        for x in w.moments { marks.push((i, "${bm.act.id_of(s.actors[i].actions[x.action]) ?? ""}.${x.phase}", x.at)) }
+        for x in w.moments { if bm.act.id_of(s.actors[i].actions[x.action]) is .Some(id) { marks.push((i, "$id.${x.phase}", x.at)) } }
+        blows(mut hurt, i, s.actors[i].actions, w.moments)
         for x in w.stops { stops.push((i, x.at, x.ticks, x.others.clone())) }
-        for x in s.actors[i].actions {
-            if x is .Hit { start: .Some(t), force, .. } && bm.num.Coord.check(t.to_f64()) is .Some(at) { actors[i].struck.push((at, bm.num.Gain.check(force) ?? 1.0)) }
-        }
     }
     if n.errors > 0 { return [] }
     hold(mut actors, scope, stops)
     let out: Vec<bm.model.Moment> = []
+    // When the ticks of all freezes are known, and by the clock on the screen.
+    for (i, at, force) in hurt {
+        if bm.num.Coord.check(actors[i].tick_of(at)) is .Some(t) { actors[i].struck.push((t, bm.num.Gain.check(force) ?? 1.0)) }
+    }
     for x in marks {
         let tick = actors[x.0].tick_of(x.2)
         // A freeze ends when its actor goes on.
@@ -321,7 +337,7 @@ pub fn rehearse(s: bm.spec.Scene) -> bm.beats.Moments {
 
 /// A key without what only shows.
 priv fn bare(k: bm.spec.Key) -> bm.spec.Key {
-    bm.spec.Key { slots: Map.new(), skins: .None, expression: .None, tint: .None, ..k.clone() }
+    bm.spec.Key { slots: Map.new(), skins: .None, expression: .None, tint: .None, face: .None, hands: .None, gaze: .None, alive: .None, ..k.clone() }
 }
 
 /// Where a mood bends the back on purpose, so that nobody calls it a fault.

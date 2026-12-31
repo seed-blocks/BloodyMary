@@ -20,9 +20,16 @@ pub fn sample_of(tick: f64, fps: f64) -> u64 { bm.num.clamp((tick * bm.synth.SR 
 /// A file at 48 kHz. `right` is empty for one channel.
 priv struct Source { left: Vec<f32>, right: Vec<f32> }
 
-priv fn source(f: bm.model.AudioFile) -> Source {
-    Source { left: bm.wav.resample(f.wav.left, f.wav.rate, bm.synth.RATE), right: bm.wav.resample(f.wav.right, f.wav.rate, bm.synth.RATE) }
+/// The part of a file that a track is heard with: at most as long as the mix, however long the file is.
+priv fn source(f: bm.model.AudioFile, l: Lie) -> Source {
+    let n = if l.count == 0 { 0 } else { std.num.min(l.size - l.skip, l.count) }
+    Source {
+        left: bm.wav.resample_part(f.wav.left, f.wav.rate, bm.synth.RATE, l.skip, n),
+        right: bm.wav.resample_part(f.wav.right, f.wav.rate, bm.synth.RATE, l.skip, n),
+    }
 }
+
+priv fn size_of(f: bm.model.AudioFile) -> u64 { bm.wav.resampled(f.wav.left.len(), f.wav.rate, bm.synth.RATE) }
 
 /// Where a track lies: its first sample, how many there are, and the first one it takes from its file.
 @derive(Copy)
@@ -38,15 +45,17 @@ priv fn lie(t: bm.model.AudioTrack, size: u64, total: u64, fps: f64) -> Lie {
 }
 
 /// Lays a track on the mix, sample by sample. `room` lowers it for others, one value for each `STEP` samples.
-priv fn lay(mut out: bm.wav.Stereo, t: bm.model.AudioTrack, s: Source, total: u64, fps: f64, level: f64, room: Vec<f32>) {
-    let l = lie(t, s.left.len(), total, fps)
+priv fn lay(mut out: bm.wav.Stereo, t: bm.model.AudioTrack, f: bm.model.AudioFile, total: u64, fps: f64, level: f64, room: Vec<f32>) {
+    let l = lie(t, size_of(f), total, fps)
     if l.count == 0 { return }
+    let s = source(f, l)
     let (rise, fall) = (sample_of(t.fade_in, fps).to_f64(), sample_of(t.fade_out, fps).to_f64())
     // The end that the scene asks for, which can be past the last sample of the mix.
     let whole = if t.length >= bm.model.NO_END { if t.repeat { total - l.first } else { l.size - l.skip } } else { sample_of(t.start + t.length, fps) - l.first }
     if !t.repeat { whole = std.num.min(whole, l.size - l.skip) }
     let ticks = fps / bm.synth.SR
-    let at = l.skip
+    // Where the track is in what was taken of its file.
+    let at: u64 = 0
     let (gl, gr) = (0.0f64, 0.0f64)
     let mono = s.right.is_empty()
     for i in 0..l.count {
@@ -70,7 +79,7 @@ priv fn lay(mut out: bm.wav.Stereo, t: bm.model.AudioTrack, s: Source, total: u6
         out.l[l.first + i] += (x * gl).to_f32()
         out.r[l.first + i] += (y * gr).to_f32()
         at += 1
-        if at == l.size { at = l.skip }
+        if at == s.left.len() { at = 0 }
     }
 }
 
@@ -194,16 +203,17 @@ priv fn lay_all(m: bm.model.Model, a: bm.model.Audio, mut out: bm.wav.Stereo) ->
     let asked: Vec<i32> = []
     for t in a.tracks { if t.duck is .Some(d) { asked.push(d.under) } }
     if a.music is .Some(q) && q.duck is .Some(d) { asked.push(d.under) }
-    let sources: Map<u32, Source> = Map.new()
-    let levels: Map<u32, f64> = Map.new()
+    // Every voice speaks as loudly as the others.
+    let levels: Vec<f64> = []
     for t in a.tracks {
-        if !sources.contains(t.file) { sources.insert(t.file, source(a.files[t.file.to_u64()])) }
-        // Every voice speaks as loudly as the others.
-        if t.spoken && !levels.contains(t.file) && sources.get_view(t.file) is .Some(s) {
-            let one = bm.wav.Stereo { l: s.left.clone(), r: if s.right.is_empty() { s.left.clone() } else { s.right.clone() } }
-            let gain = if bm.loudness.lufs(one, 0, one.len()) is .Some(l) { bm.num.clamp(std.f64.pow(10.0, (-19.0 - l) / 20.0), 0.05, 12.0) } else { 1.0 }
-            levels.insert(t.file, gain)
+        let f = a.files[t.file.to_u64()]
+        let level: f64 = 1.0
+        if t.spoken {
+            let s = source(f, lie(t, size_of(f), total, fps))
+            let one = bm.wav.Stereo { l: s.left.clone(), r: if s.right.is_empty() { s.left } else { s.right } }
+            if bm.loudness.lufs(one, 0, one.len()) is .Some(x) { level = bm.num.clamp(std.f64.pow(10.0, (-19.0 - x) / 20.0), 0.05, 12.0) }
         }
+        levels.push(level)
     }
     let heard: Map<i32, Vec<f32>> = Map.new()
     for k in asked {
@@ -212,12 +222,13 @@ priv fn lay_all(m: bm.model.Model, a: bm.model.Audio, mut out: bm.wav.Stereo) ->
         for i in 0..a.tracks.len() {
             let t = a.tracks[i]
             if !(if k < 0 { t.spoken } else { i == k.to_u64() }) { continue }
-            if sources.get_view(t.file) is .Some(s) { lay(mut alone, t, s, total, fps, levels.lookup(t.file) ?? 1.0, []) }
+            lay(mut alone, t, a.files[t.file.to_u64()], total, fps, levels[i], [])
         }
         heard.insert(k, presence(alone))
     }
-    for t in a.tracks {
-        if sources.get_view(t.file) is .Some(s) { lay(mut out, t, s, total, fps, levels.lookup(t.file) ?? 1.0, room_for(t.duck, heard)) }
+    for i in 0..a.tracks.len() {
+        let t = a.tracks[i]
+        lay(mut out, t, a.files[t.file.to_u64()], total, fps, levels[i], room_for(t.duck, heard))
     }
     heard
 }
@@ -237,10 +248,18 @@ pub fn render(p: bm.eval.Prepared) -> Option<Mixed> {
         for c in bm.cues.find(p) { cues.push(bm.cues.Cue { volume: c.volume * a.auto_volume, ..c }) }
         cues.sort_by { x, y => if x.tick < y.tick { .Less } else if x.tick > y.tick { .Greater } else { .Equal } }
     }
+    let made: f64 = 0.0
     for c in cues {
         let at = sample_of(c.tick, fps)
         if at >= total { continue }
-        let s = bm.foley.make(c.order)
+        // Only what can be heard is made: an effect can last far past the end of the scene.
+        let left = (total - at).to_f64() / bm.synth.SR + 1.0
+        let order = c.order
+        let long = bm.num.min(order.length ?? bm.foley.natural(order.kind), left)
+        if order.length is .Some(x) && x > left { order.length = .Some(left) }
+        made += long
+        if made > bm.check.MAX_MADE { break }
+        let s = bm.foley.make(order)
         bm.synth.add(mut out, s, at, c.volume, c.pan)
         bm.synth.add(mut send, s, at, c.volume * bm.foley.place(c.order.kind).1, c.pan)
     }
@@ -268,6 +287,8 @@ pub fn score(mut out: bm.wav.Stereo, mut send: bm.wav.Stereo, q: bm.model.Music,
         let n = notes[i]
         let at = bm.synth.samples(n.at)
         if at < first || at >= end { continue }
+        // A note that goes on past the end is made up to there, with room for the way it dies away.
+        n.long = bm.num.min(n.long, (end - at).to_f64() / bm.synth.SR + 2.0)
         let s = bm.music.sound(n, q.seed + i.to_u32())
         bm.synth.add(mut dry, s, at - first, 1.0, n.pan)
         bm.synth.add(mut wet, s, at - first, bm.music.hall(n.instrument), n.pan)
