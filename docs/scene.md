@@ -467,6 +467,7 @@ All steps are done or none. The file is written only when the result passes the 
 | `key_order`, `duplicate_key` | keys not sorted by `t`; one property keyed twice at a tick |
 | `bad_asset`, `unsupported_font` | a file that cannot be read; a font without TrueType outlines |
 | `empty_scene` | a warning: there is nothing to see |
+| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks; the hint names the actor or effect that takes most |
 
 Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict`, 2 wrong usage, 3 reading or writing, 4 encoder, 5 an export that would lose something. With `--json`, an error is one JSON object.
 

@@ -1,0 +1,211 @@
+/// About how long a frame takes to paint, from the area of all that it lays down. An estimate for a
+/// warning, never a reason to refuse a scene.
+namespace bm.heavy
+
+/// A frame that takes longer than this, in nanoseconds, is worth a warning.
+const SLOW: f64 = 2.0e9
+/// Ticks that are looked at, and the drawing steps after which no other is.
+const LOOKS: u64 = 16
+const MAX_STEPS: f64 = 4000000.0
+
+// Nanoseconds for each pixel, as measured with one thread at 3840 by 2160.
+const PLAIN: f64 = 0.5
+const GRADIENT: f64 = 3.0
+const BLENDED: f64 = 9.0
+const PICTURE: f64 = 14.0
+const MESH: f64 = 21.0
+const DAB: f64 = 4.0
+const GROUP: f64 = 3.5
+
+/// The time of some drawing, how much of it goes into filters, and the pixels that it touches.
+@derive(Copy)
+priv struct Paint { time: f64, filters: f64, box: bm.camera.Box }
+
+priv fn filter(f: bm.model.Filter) -> f64 {
+    match f.look {
+        .Blur { .. } => 110.0,
+        .Glow { .. } | .Shadow { .. } => 30.0,
+        .Outline { .. } => 22.0,
+        .Tint { .. } => 5.0,
+    }
+}
+
+priv fn area(b: bm.camera.Box) -> f64 { if b.valid { (b.x1 - b.x0) * (b.y1 - b.y0) } else { 0.0 } }
+
+/// The part of `b`, with `r` more on each side, that is on the canvas.
+priv fn seen(b: bm.camera.Box, r: f64, w: f64, h: f64) -> bm.camera.Box {
+    if !b.valid { return b }
+    let (x0, y0) = (bm.num.clamp(b.x0 - r, 0.0, w), bm.num.clamp(b.y0 - r, 0.0, h))
+    let (x1, y1) = (bm.num.clamp(b.x1 + r, 0.0, w), bm.num.clamp(b.y1 + r, 0.0, h))
+    if !(x1 > x0) || !(y1 > y0) { return bm.camera.Box.empty() }
+    bm.camera.Box { valid: true, x0, y0, x1, y1 }
+}
+
+priv fn placed(x0: f64, y0: f64, x1: f64, y1: f64, tf: svg.Transform) -> bm.camera.Box {
+    let out = bm.camera.Box.empty()
+    for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] {
+        let q = tf.apply(x, y)
+        out = out.add(q.x, q.y, 0.0)
+    }
+    out
+}
+
+priv fn around(p: svg.PathBuf, tf: svg.Transform, r: f64) -> bm.camera.Box {
+    let b = svg.path_bbox(p)
+    if !b.valid { return bm.camera.Box.empty() }
+    placed(b.min_x - r, b.min_y - r, b.max_x + r, b.max_y + r, tf)
+}
+
+priv fn rate(p: bm.draw.Paint, blend: bm.spec.Blend) -> f64 {
+    if !(blend is .Normal) { return BLENDED }
+    if p is .Solid { .. } { PLAIN } else { GRADIENT }
+}
+
+/// What painting a list takes. Groups cost the area of what is in them.
+priv fn weigh(m: bm.model.Model, list: Vec<bm.draw.Item>) -> Paint {
+    let (w, h) = (m.width.to_f64(), m.height.to_f64())
+    let (time, filters) = (0.0f64, 0.0f64)
+    let boxes: Vec<bm.camera.Box> = [bm.camera.Box.empty()]
+    // Where each open group began, and whether it is a matte with two sides.
+    let opened: Vec<(u64, bool)> = []
+    for i in 0..list.len() {
+        let box = bm.camera.Box.empty()
+        match list[i] {
+            .Fill { path, tf, paint, blend, .. } => {
+                box = seen(around(path, tf, 0.0), 0.0, w, h)
+                time += area(box) * rate(paint, blend)
+            }
+            .Stroke { path, tf, style, paint, blend } => {
+                box = seen(around(path, tf, style.width / 2.0), 0.0, w, h)
+                time += area(box) * rate(paint, blend)
+            }
+            .Image { w: iw, h: ih, tf, .. } => {
+                box = seen(placed(0.0, 0.0, iw.to_f64(), ih.to_f64(), tf), 0.0, w, h)
+                time += area(box) * PICTURE
+            }
+            .Mesh { points, .. } => {
+                for q in points { box = box.add(q.x, q.y, 0.0) }
+                box = seen(box, 0.0, w, h)
+                time += area(box) * MESH
+            }
+            .Dabs { dabs, tf, .. } => {
+                for d in dabs {
+                    let r = d.r
+                    let one = seen(placed(d.x - r, d.y - r, d.x + r, d.y + r, tf), 0.0, w, h)
+                    time += area(one) * DAB
+                    box = box.join(one)
+                }
+            }
+            .Push { .. } => { opened.push((i, false)); boxes.push(box); continue }
+            .Mask { .. } => { opened.push((i, true)); boxes.push(box); continue }
+            .Masked => { boxes.push(box); continue }
+            .Pop => {
+                let (from, matte) = (try opened.pop()).ok() ?? (i, false)
+                box = (try boxes.pop()).ok() ?? box
+                if matte { let _ = (try boxes.pop()).ok(); time += area(box) * GROUP }
+                if list[from] is .Push { group } {
+                    for f in group.filters {
+                        box = seen(box, bm.filter.margin(f), w, h)
+                        time += area(box) * filter(f)
+                        filters += area(box) * filter(f)
+                    }
+                    time += area(box) * (group.clips.len().to_f64() * GROUP + (if group.blend is .Normal { GROUP } else { BLENDED }))
+                } else { time += area(box) * GROUP }
+            }
+        }
+        let top = boxes.len() - 1
+        boxes[top] = boxes[top].join(box)
+    }
+    Paint { time, filters, box: boxes[0] }
+}
+
+/// The ticks to look at: the starts and middles of effects between others that halve what is left.
+priv fn ticks(m: bm.model.Model) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let last = m.duration.to_f64() - 1.0
+    for k in 0..LOOKS {
+        let (at, half, n) = (0.0f64, 0.5f64, k + 1)
+        while n > 0 { if n % 2 == 1 { at += half }; half /= 2.0; n /= 2 }
+        let t = (at * last).round()
+        if !out.contains(t) { out.push(t) }
+        if k < m.effects.len() {
+            let e = m.effects[k]
+            let middle = bm.num.clamp((e.start + e.duration / 2.0).round(), 0.0, bm.num.max(0.0, last))
+            if !out.contains(middle) { out.push(middle) }
+        }
+    }
+    out
+}
+
+/// What actors cost when only those of `on` are drawn.
+priv fn alone(p: bm.eval.Prepared, mut f: bm.eval.Frame, on: Vec<bool>) -> Paint {
+    f.only = on.clone()
+    let list: Vec<bm.draw.Item> = []
+    bm.draw.cast(p, f, mut list)
+    f.only = []
+    weigh(p.model, list)
+}
+
+/// The actor or effect that costs most at a tick: its pointer and its id.
+priv fn dearest(p: bm.eval.Prepared, mut f: bm.eval.Frame) -> (str, str) {
+    let m = p.model
+    let n = m.actors.len()
+    let (at, id, most): (str, str, f64) = ("", "", 0.0)
+    let costs: Vec<Paint> = []
+    // Everything that hangs on an actor, below its slots, is drawn with it.
+    let tops: Vec<u64> = [i for i in 0..n]
+    for o in m.order {
+        let i = o.to_u64()
+        if m.actors[i].attach is .Some(j) && j.under >= 0 { tops[i] = tops[j.actor.to_u64()] }
+    }
+    for i in 0..n {
+        let c = if tops[i] == i { alone(p, mut f, [t == i for t in tops]) } else { Paint { time: 0.0, filters: 0.0, box: bm.camera.Box.empty() } }
+        costs.push(c)
+        if c.time - c.filters > most { most = c.time - c.filters; at = "/actors/$i"; id = m.actors[i].id.clone() }
+    }
+    for i in 0..m.effects.len() {
+        let e = m.effects[i]
+        let cost: f64 = 0.0
+        if e.filter is .Some(look) {
+            if f.tick < e.start + e.delay || f.tick >= e.start + e.duration { continue }
+            let box = if e.target.actor >= 0 { costs[tops[e.target.actor.to_u64()]].box } else {
+                bm.camera.Box { valid: true, x0: 0.0, y0: 0.0, x1: m.width.to_f64(), y1: m.height.to_f64() }
+            }
+            cost = area(box) * filter(look)
+        } else if e.echo is .Some(k) {
+            if e.target.actor >= 0 && f.tick >= e.start && f.tick < e.start + e.duration {
+                cost = k.copies.to_f64() * costs[tops[e.target.actor.to_u64()]].time
+            }
+        } else {
+            let list: Vec<bm.draw.Item> = []
+            bm.fx.draw(p, f.tick, i, bm.eval.layer_transform(p, f, e.layer), mut list)
+            cost = weigh(m, list).time
+        }
+        if cost > most { most = cost; at = "/effects/$i"; id = e.id.clone() }
+    }
+    (at, id)
+}
+
+/// A warning when some frame of a scene takes long to paint, which names what takes most of it.
+pub fn note(p: bm.eval.Prepared) -> Option<bm.check.Note> {
+    let m = p.model
+    let f = bm.eval.Frame.new()
+    let list: Vec<bm.draw.Item> = []
+    let (worst, tick, steps) = (0.0f64, 0.0f64, 0.0f64)
+    for t in ticks(m) {
+        bm.eval.frame(p, t, mut f)
+        bm.draw.list(p, f, mut list)
+        let time = weigh(m, list).time
+        if time > worst { worst = time; tick = t }
+        for i in list { steps += 1.0 + (match i { .Fill { path, .. } | .Stroke { path, .. } => path.cmds.len().to_f64(), _ => 0.0 }) }
+        if steps > MAX_STEPS { break }
+    }
+    if worst <= SLOW { return .None }
+    bm.eval.frame(p, tick, mut f)
+    let (at, id) = dearest(p, mut f)
+    .Some(bm.check.Note {
+        level: .Warning, code: .Heavy, path: at,
+        message: "tick ${tick.to_u64()} takes about ${(worst / 1.0e9).round().to_u64()} seconds to draw at ${m.width} by ${m.height}, for all the area that it paints",
+        hint: "\"$id\" takes most of it: use fewer or smaller copies, plain colours instead of blends and filters, or a smaller canvas",
+    })
+}
