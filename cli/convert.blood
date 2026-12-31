@@ -1,0 +1,68 @@
+/// `bm import` and `bm export`: scenes from and to the files of other programs.
+namespace bmcli.convert
+
+priv fn stem(path: str) -> str {
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let bits = name.split(".")
+    if bits.len() < 2 { return name }
+    bits.truncate(bits.len() - 1)
+    std.text.join(bits, ".")
+}
+
+/// Prints the notes of a conversion, as lines or as one JSON object.
+priv fn tell(notes: Vec<bm.check.Note>, json: bool) needs { std.sys.Stdio } fails { bmcli.Failure } {
+    if json {
+        bmcli.command.say(std.json.encode(bmcli.command.Report { ok: true, notes: notes.clone() }))?
+        return
+    }
+    for n in notes { bmcli.command.say(bmcli.command.line(n))? }
+}
+
+pub fn read(a: bmcli.Import) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let bytes = bmcli.command.read(a.file)?
+    let low = std.text.ascii_lower_str(a.file)
+    let parts = a.file.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let pivot = low.ends_with(".piv") || low.ends_with(".stk")
+    let sticks = low.ends_with(".nodes") || low.ends_with(".nodemc") || low.ends_with(".stknds") || low.ends_with(".zip")
+    if !pivot && !sticks {
+        fail bmcli.failure(bmcli.USAGE, "usage", "the file must be .piv, .stk, .nodes, .nodemc, .stknds or .zip")
+    }
+    let got = (if pivot { bm.pivot.decode(bytes, name)? } else { bm.sticknodes.decode(bytes, name)? }) catch {
+        bm.codec.CodecError { code, offset } =>
+            fail bmcli.failure(bmcli.INVALID, "bad_file", "${a.file} cannot be read: $code at byte $offset")
+    }
+    let scene = got.scene.clone()
+    if !scene.assets.is_empty() {
+        let folder = std.path.parent(a.out) ?? "."
+        let beside = "${stem(a.out)}_assets"
+        let dir = a.assets ?? std.path.join(if folder.is_empty() { "." } else { folder }, beside)
+        std.sys.Fs.make_dir_all(dir) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not make $dir: $e") }
+        for i in 0..scene.assets.len() {
+            let file = std.path.join(dir, scene.assets[i].path)
+            bmcli.command.write(file, got.assets.files.lookup(scene.assets[i].id) ?? [])?
+            // Paths in a scene count from the scene file.
+            scene.assets[i].path = std.path.relative(if folder.is_empty() { "." } else { folder }, file)
+        }
+    }
+    bmcli.command.write(a.out, "${bm.spec.write(scene)}\n")?
+    tell(got.notes, a.json)?
+}
+
+pub fn write(a: bmcli.Export) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let low = std.text.ascii_lower_str(a.out)
+    let known = low.ends_with(".piv") || low.ends_with(".stk") || low.ends_with(".nodes") || low.ends_with(".stknds")
+    if !known { fail bmcli.failure(bmcli.USAGE, "usage", "the output must end in .piv, .stk, .nodes or .stknds") }
+    let p = bmcli.command.load(a.scene)?
+    let out = if low.ends_with(".piv") { bm.lower.piv(p) } else if low.ends_with(".stk") { bm.lower.stk(p) }
+        else if low.ends_with(".nodes") { bm.lower_nodes.nodes(p) } else { bm.lower_nodes.stknds(p) }
+    if !out.losses.is_empty() && !a.allow_lossy {
+        fail bmcli.Failure {
+            exit: bmcli.LOSSY, error: "lossy", notes: out.losses.clone(),
+            message: "${a.out} cannot hold all of the scene, so it was not written; --allow-lossy writes it anyway",
+        }
+    }
+    bmcli.command.write(a.out, out.bytes)?
+    tell(out.losses, a.json)?
+}
