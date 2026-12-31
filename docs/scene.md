@@ -10,7 +10,7 @@ bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
-bm pose scene.json --frames 0:240      # the same for each of these ticks, in one answer
+bm pose scene.json --frames 0:132      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
