@@ -5,12 +5,13 @@ namespace bm.liquid
 @derive(Copy)
 pub struct Drop { x: f64, y: f64, r: f64 }
 
-/// A straight piece of the edge of a body.
+/// A straight piece of the edge of a body, and the outline of it that it belongs to.
 @derive(Copy)
-pub struct Edge { a: bm.num.Vec2, b: bm.num.Vec2 }
+pub struct Edge { a: bm.num.Vec2, b: bm.num.Vec2, part: u32 = 0 }
 
-/// Lines with `radius` around them. With `filled` they are outlines, and what they go round is liquid too.
-pub struct Body { edges: Vec<Edge>, radius: f64, filled: bool }
+/// Lines with `radius` around them. `parts` holds the fill rule of each outline, and what any of them
+/// fills is liquid too. Lines alone have none.
+pub struct Body { edges: Vec<Edge>, radius: f64, parts: Vec<svg.FillRule> }
 
 /// Where the grid lies: `nx` by `ny` places, `cell` apart.
 priv struct Grid { x: f64, y: f64, cell: f64, nx: u64, ny: u64, f: Vec<f64> }
@@ -54,6 +55,8 @@ priv fn Grid.drop(mut g: Grid, d: Drop, smoothing: f64) {
     }
 }
 
+priv fn fills(rule: svg.FillRule, wind: i64) -> bool { if rule is .EvenOdd { wind % 2 != 0 } else { wind != 0 } }
+
 priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
     let far = b.radius + reach
     let near: Vec<f64> = Vec.filled(g.f.len(), 1.0e18)
@@ -73,23 +76,32 @@ priv fn Grid.body(mut g: Grid, b: Body, reach: f64) {
             }
         }
     }
-    let crossings: Vec<(f64, i64)> = []
+    let crossings: Vec<(f64, i64, u32)> = []
+    let winds: Vec<i64> = Vec.filled(b.parts.len(), 0)
     for j in 0..g.ny {
         crossings.clear()
         let y = g.y + j.to_f64() * g.cell
-        if b.filled {
+        if !b.parts.is_empty() {
             for e in b.edges {
                 if (e.a.y <= y) == (e.b.y <= y) { continue }
-                crossings.push((e.a.x + (e.b.x - e.a.x) * (y - e.a.y) / (e.b.y - e.a.y), if e.b.y > e.a.y { 1i64 } else { -1i64 }))
+                crossings.push((e.a.x + (e.b.x - e.a.x) * (y - e.a.y) / (e.b.y - e.a.y), if e.b.y > e.a.y { 1i64 } else { -1i64 }, e.part))
             }
             crossings.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { p.1.cmp(q.1) } }
         }
-        let (next, wind): (u64, i64) = (0, 0)
+        // How many of the parts have this place inside.
+        let (next, inside): (u64, u64) = (0, 0)
+        for k in 0..winds.len() { winds[k] = 0 }
         for i in 0..g.nx {
             let x = g.x + i.to_f64() * g.cell
-            while next < crossings.len() && crossings[next].0 <= x { wind += crossings[next].1; next += 1 }
+            while next < crossings.len() && crossings[next].0 <= x {
+                let k = crossings[next].2.to_u64()
+                if fills(b.parts[k], winds[k]) { inside -= 1 }
+                winds[k] += crossings[next].1
+                if fills(b.parts[k], winds[k]) { inside += 1 }
+                next += 1
+            }
             let q = near[j * g.nx + i]
-            if wind != 0 { g.f[j * g.nx + i] += pull(-(q.sqrt()) - b.radius, reach) } else if q < far * far {
+            if inside > 0 { g.f[j * g.nx + i] += pull(-(q.sqrt()) - b.radius, reach) } else if q < far * far {
                 g.f[j * g.nx + i] += pull(q.sqrt() - b.radius, reach)
             }
         }
