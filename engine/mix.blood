@@ -224,6 +224,14 @@ priv fn lay_all(m: bm.model.Model, a: bm.model.Audio, mut out: bm.wav.Stereo) ->
 
 /// The whole mix of a scene, exactly as long as its frames, or `.None` when it says nothing about sound.
 pub fn render(p: bm.eval.Prepared) -> Option<Mixed> {
+    let .Some((out, cues)) = gather(p) else { return .None }
+    let .Some(a) = p.model.audio else { return .None }
+    let loudness = bm.loudness.master(mut out, LOUDNESS, a.volume, CEILING, 10.0)
+    .Some(Mixed { sound: out, loudness, cues })
+}
+
+/// The mix before the last stage sets its loudness, and the sounds in it.
+pub fn gather(p: bm.eval.Prepared) -> Option<(bm.wav.Stereo, Vec<bm.cues.Cue>)> {
     let m = p.model
     let .Some(a) = m.audio else { return .None }
     let fps = m.fps.to_f64()
@@ -252,8 +260,44 @@ pub fn render(p: bm.eval.Prepared) -> Option<Mixed> {
         out.l[i] = l.run(out.l[i].to_f64(), .High).to_f32()
         out.r[i] = r.run(out.r[i].to_f64(), .High).to_f32()
     }
-    let loudness = bm.loudness.master(mut out, LOUDNESS, a.volume, CEILING, 10.0)
-    .Some(Mixed { sound: out, loudness, cues })
+    .Some((out, cues))
+}
+
+/// What is spoken, alone, as it lies in `gather`.
+pub fn voices(m: bm.model.Model) -> bm.wav.Stereo {
+    let fps = m.fps.to_f64()
+    let total = sample_of(m.duration.to_f64(), fps)
+    let out = bm.wav.Stereo.new(total)
+    let .Some(a) = m.audio else { return out }
+    for t in a.tracks {
+        if !t.spoken { continue }
+        let s = source(a.files[t.file.to_u64()])
+        let one = bm.wav.Stereo { l: s.left.clone(), r: if s.right.is_empty() { s.left.clone() } else { s.right.clone() } }
+        let gain = if bm.loudness.lufs(one, 0, one.len()) is .Some(l) { bm.num.clamp(std.f64.pow(10.0, (-19.0 - l) / 20.0), 0.05, 12.0) } else { 1.0 }
+        lay(mut out, t, s, total, fps, gain, [])
+    }
+    out
+}
+
+/// Where in the mix a track begins, ends, and starts over.
+pub fn seams(m: bm.model.Model, track: u64) -> (u64, u64, Vec<u64>) {
+    let .Some(a) = m.audio else { return (0, 0, []) }
+    let t = a.tracks[track]
+    let fps = m.fps.to_f64()
+    let total = sample_of(m.duration.to_f64(), fps)
+    let w = a.files[t.file.to_u64()].wav
+    let size = (w.left.len().to_f64() * bm.synth.SR / w.rate.to_f64()).round().to_u64()
+    let l = lie(t, size, total, fps)
+    let rounds: Vec<u64> = []
+    let each = l.size - l.skip
+    if t.repeat && each > 0 {
+        let at = l.first + each
+        while at < l.first + l.count && rounds.len() < 1000 {
+            rounds.push(at)
+            at += each
+        }
+    }
+    (l.first, l.first + l.count, rounds)
 }
 
 /// Plays the music on a stage of its own, so that it can fade and make room as one.
