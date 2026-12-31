@@ -68,6 +68,11 @@ priv struct Kind {
     tips: Vec<u16>
 }
 
+/// The reader makes another actor when any of this changes. `turn` counts those changes, and `above` is the
+/// count of the holder, whose own changes pass down to all that hangs from it.
+@derive(Copy, std.Eq)
+priv struct Hung { figure: u16, holder: u32, joint: u16, above: u64, turn: u64 }
+
 priv struct Work {
     doc: bm.pivot.Document
     losses: Losses
@@ -80,8 +85,8 @@ priv struct Work {
     posed: u64
     /// By figure, the tints it needs once one of its keys has one. `.None` when one has.
     waiting: Map<u64, Option<u64>>
-    /// The figures of the last key, and what each hangs from.
-    hung: Vec<(u32, u16, i32, i32)>
+    /// By figure id, what it last hung from.
+    hung: Map<u64, Hung>
     limits: Limits
     /// By rig, the bones that can start away from their parent's tip.
     apart: Vec<Vec<bool>>
@@ -680,7 +685,7 @@ priv fn Work.backdrop(mut w: Work, m: bm.model.Model) {
 priv fn Work.new(m: bm.model.Model, limits: Limits) -> Work {
     Work {
         doc: bm.pivot.Document.new(m.width, m.height), losses: Losses { notes: [], seen: Set.new() }, kinds: [],
-        known: Map.new(), drawn: Map.new(), objects: 0, posed: 0, waiting: Map.new(), hung: [], limits, apart: [gaps(m, r) for r in 0..m.rigs.len()],
+        known: Map.new(), drawn: Map.new(), objects: 0, posed: 0, waiting: Map.new(), hung: Map.new(), limits, apart: [gaps(m, r) for r in 0..m.rigs.len()],
     }
 }
 
@@ -747,17 +752,29 @@ pub fn piv_within(p: bm.eval.Prepared, limits: Limits) -> bm.codec.Lowered {
     bm.codec.Lowered { bytes: bm.pivot.pack(body), losses: w.losses.notes }
 }
 
-/// Adds what a key becomes when it is read. The reader starts another actor when a figure hangs from
-/// something else, and up to three keys nearby are then read once more.
+/// Adds what a key becomes when it is read. Where a figure comes to hang from something else, the
+/// reader makes another actor, and up to three keys nearby are read once more for that figure.
 priv fn Work.weigh(mut w: Work, k: bm.pivot.Keyframe) {
-    let hung: Vec<(u32, u16, i32, i32)> = []
-    for o in k.objects {
-        let (slot, joint): (i32, i32) = match o.join { .Some(j) => (j.slot.to_i32(), j.joint.to_i32()), .None => (-1, -1) }
-        hung.push((o.id, o.figure, slot, joint))
-    }
-    let times: u64 = if hung == w.hung { 1 } else { 4 }
-    w.hung = move hung
-    for o in k.objects {
+    let up: Vec<i32> = []
+    for o in k.objects { up.push(match o.join { .Some(j) => j.slot.to_i32(), .None => -1 }) }
+    // Holders come first, so that their changes are known to what hangs from them.
+    for slot in bm.check.parents_first(up).ok() ?? [] {
+        let o = k.objects[slot.to_u64()]
+        let now = Hung { figure: o.figure, holder: 0, joint: 0, above: 0, turn: 0 }
+        if o.join is .Some(j) {
+            now.holder = k.objects[j.slot.to_u64()].id
+            now.joint = j.joint
+            if w.hung.lookup(now.holder.to_u64()) is .Some(h) { now.above = h.turn }
+        }
+        let times: u64 = 1
+        if w.hung.lookup(o.id.to_u64()) is .Some(h) {
+            now.turn = h.turn
+            if now != h {
+                now.turn += 1
+                times = 4
+            }
+        }
+        w.hung.insert(o.id.to_u64(), now)
         let f = w.doc.figures[o.figure.to_u64() - 1]
         w.posed += o.angles.len() * times
         if f.images.is_empty() || f.polygons.is_empty() { continue }
