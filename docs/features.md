@@ -75,15 +75,16 @@ One line for each feature: what it is for, how it is written, and the file in `r
 |---|---|---|
 | a person: `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`, `robot` | `"cast": "teacher"` | studio |
 | the same person every time, with hair, clothes, build and extras | `"cast": {"as": "woman", "seed": 3, "hair": "bun", "wear": "coat", "build": "tall", "extra": ["glasses", "scarf"], "palette": {"top": "#2a9d8f"}}` | studio |
-| hair: `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`; `antenna` of a robot | `"cast": {"as": "boy", "hair": "curly"}` | studio |
-| clothes: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`; `plates` of a robot | `"cast": {"as": "man", "wear": "suit"}` | studio |
+| hair: `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`, `plait`; `antenna` of a robot | `"cast": {"as": "boy", "hair": "curly"}` | studio |
+| clothes: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`, `overcoat`, `apron`, `pyjamas`; `plates` of a robot | `"cast": {"as": "man", "wear": "suit"}` | studio |
 | build: `slim`, `broad`, `round`, `tall`, `small`, `old` | `"cast": {"as": "man", "build": "broad"}` | studio |
-| extras: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap` | `"cast": {"as": "man", "extra": "beard"}` | studio |
+| age: `child`, `teen`, `adult`, `old` | `"cast": {"as": "man", "age": "old"}` | studio |
+| extras: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap`, `beanie`, `nightcap`, `big_beard`, `peg_leg`, `backpack` | `"cast": {"as": "man", "extra": "beard"}` | studio |
 | an animal: `dog`, `cat`, `horse`, `fox`, `wolf`, `bird`, `spider` | `"cast": "fox"` | animals |
 | a breed: `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`, `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`, `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto` | `"cast": "corgi"` | animals |
 | height in pixels, and the way it looks: `left`, `right` | `"cast": "man", "size": 420, "facing": "left"` | studio |
 | built from the `front`, or in profile from the `side` | `"cast": "woman", "view": "front"` | studio |
-| a thing in the hand: `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern` | `"cast": "girl", "holds": "balloon"` | studio |
+| a thing in the hand: `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern`, `scissors`, `comb` | `"cast": "girl", "holds": "balloon"` | studio |
 | a thing by itself: any of those, `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair`, `table` | `"prop": {"as": "chair", "color": "#c2410c"}, "size": 240` | studio |
 | a thing that flies and bounces | `"prop": "ball", "flights": [{"start": 5, "to": {"x": 900}, "height": 120, "duration": 30, "spin": 2, "bounces": 2}]` | studio |
 | already in full swing when the film starts | `"cast": "horse", "ahead": 24, "actions": [{"type": "move", "to": 1400, "style": "gallop"}]` | studio |
@@ -97,6 +98,10 @@ One line for each feature: what it is for, how it is written, and the file in `r
 | go somewhere, with planted feet: `walk`, `run`, `sneak`, `march`, `sprint` | `{"type": "move", "to": 700, "style": "run"}` | actions |
 | go backwards, uphill, faster, larger | `{"type": "move", "to": 150, "face": "right", "speed": 1.2, "energy": 1.4, "lean": 5, "path": [{"x": 0, "y": 620}, {"x": 400, "y": 580}]}` | actions |
 | a fast rush | `{"type": "dash", "to": 700}` | actions |
+| a hand that goes to a thing: a handle, a lamp, hair; `busy` works there, `take` brings it along | `{"type": "reach", "at": {"x": 420, "y": 400}, "busy": true}` | characters |
+| hand over what is held | `{"type": "reach", "give": "bob"}` | characters |
+| `read` what is in the hand; `stare` at us after a surprise | `{"type": "read"}, {"type": "stare"}` | characters |
+| `hang` from an edge, `climb` onto it | `{"type": "hang", "at": {"x": 500, "y": 300}, "slip": true}, {"type": "climb"}` | characters |
 | a jump: `tuck`, `arch`, `reach`, `flip` | `{"type": "jump", "to_x": 600, "height": 160, "air": "flip"}` | actions |
 | come down hard, crouch, get up | `{"type": "land", "stop": 2}, {"type": "crouch"}, {"type": "get_up"}` | actions |
 | fall, thrown back through the air | `{"type": "fall", "thrown": 200}` | actions |
@@ -290,6 +295,7 @@ One line for each feature: what it is for, how it is written, and the file in `r
 
 | Feature | Write | More |
 |---|---|---|
+| how a voice speaks (`omni` and `craft` only), and another try of a line | `"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "omni", "direction": "Warm and unhurried."}, "lines": [{"id": "hello", "start": 12, "text": "Hello.", "take": 2}]` | sound |
 | spoken lines by Vois Studio, and captions | `"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale"}, "captions": true, "lines": [{"id": "hello", "start": 12, "text": "Hello.", "actor": "ana"}, {"id": "wait", "gap": 8, "text": "Wait."}]` | sound |
 
 ## Rigs and files
@@ -328,6 +334,7 @@ One line for each feature: what it is for, how it is written, and the file in `r
 | `bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail ana/hand_l` | an arc and its spacing | notes |
 | `bm pose scene.json --frame 40` | where everything is; `--frames A:B`, `--actor ID`, `--trail ACTOR/BONE`, `--json` | notes |
 | `bm voice scene.json` | recordings by Vois Studio; `--list`, `--dry-run`, `--again ID,ID`, `--settled`, `--json` | sound |
+| `bm key prop.png -o prop_clear.png` | takes the flat colour behind a picture away, without a rim | sprites |
 | `bm rig figure.png --joints joints.json -o figure.json` | a rig from one picture; `--json` | rigs |
 | `bm patch scene.json changes.json` | a JSON Patch, written only when it passes; `--dry-run`, `--json` | basics |
 | `bm bundle scene.json -o whole.json` | one file with everything in it; `--json` | rigs |

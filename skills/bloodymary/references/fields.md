@@ -4,7 +4,7 @@ Written by `tools/docs.py` from the schema and from what `bm check` answers; do 
 
 Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.
 
-Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
+Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.reach` `Action.stare` `Action.hang` `Action.climb` `Action.read` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
 
 ## Pack
 
@@ -465,6 +465,7 @@ A chain of bones, from parent to child, that follows through behind the pose.
 - **bend** number `= 0.5`, 0 to 1: How firmly each link keeps its keyed angle with the one before it.
 - **drag** number `= 0.06`, 0 to 1 [share]: The share of its speed that the chain loses in a tick.
 - **gravity** number `= 0.25`, -100 to 100 [px/tick²]: Pixels per square tick, down the canvas.
+- **air** number `= 0.72`, 0 to 1: The share of its anchor's speed that the air round the chain has. At 1 a plait hangs however fast somebody runs, and at 0 it drags behind whoever walks.
 - **wind** number `= 1.0`, 0 to 4: The share of the scene's wind that the chain feels.
 - **ground** number, -1e6 to 1e6: A canvas y that the chain cannot pass.
 
@@ -494,8 +495,8 @@ A chain of bones, from parent to child, that follows through behind the pose.
 - **repeat** Repeat: Copies of the actor on the canvas, with what is tucked `under` its slots.
 - **look** flat soft3d ink night paper print none or Look [word or object]: the drawn look
 - **cast** robot woman man girl boy teen teacher scientist grandma grandpa fighter swordsman hero boss dog cat horse fox wolf bird spider puppy beagle golden husky corgi terrier dalmatian shepherd spaniel ginger tabby tuxedo siamese blackcat bay chestnut blackhorse grey palomino pinto or Cast [word or object]: who it is
-- **prop** goal ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what thing it is
-- **holds** goal ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what it has in the front hand
+- **prop** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what thing it is
+- **holds** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what it has in the front hand
 - **flights** [Flight]: With prop: how the thing is thrown or kicked
 - **size** number, 1 to 100000 [px]: The height in pixels
 - **facing** left right [word]: which way it looks at the start
@@ -602,6 +603,9 @@ Bones and IK chains by what they do, so that an action works on any rig that fac
 - **ears** [text] [names]: the bones of the ears
 - **weapon** text: A bone that is held in the front hand.
 - **front** true/false `= false`: The figure is drawn from the front: its arms open to both sides, and a lean hardly shows.
+- **stoop** number, 0 to 1: How bent the figure stands, 0 to 1: the back rounds, the head comes forward and the knees give. All that it does starts from there.
+- **weight** number `= 1.0`, 0 to 1 [share]: How much its own weight shows, 0 to 1: how the trunk, the head and the arms follow a start, a stop and a reach, and how it shifts from leg to leg. At 0 it is stiff, like a machine or a puppet.
+- **pace** number, 0.2 to 3: How fast it goes by itself, as a share of the usual pace, 0.2 to 3.
 - **sole** number, 0 to 100000: From the ankle down to the ground. Without it, the height of the ankle at rest.
 
 ## Face
@@ -865,6 +869,43 @@ Through the air to `to`. `height` is how far above the ground it ends, and 0 lan
 
 `id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
 - **at**! Aim [share]: An actor's head, or `x, y` on the canvas.
+
+## Action.reach
+
+A hand goes to a place and stays there for as long as the action lasts: a handle, a lamp, somebody's hair. The body does what that takes: it leans, bends its knees or steps nearer. `busy` keeps the hand at work there, and `take` brings a thing along. Its `contact` is the tick at which the hand arrives.
+
+`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
+- **hand** f b [f, b]: The front or the back one of a pair.
+- **at** Aim [share]: With `give` it is the hand of that actor.
+- **busy** true/false `= false` [yes/no]: the hand works there for as long as the action lasts
+- **take** true/false `= false` [yes/no]: the hand brings the thing along
+- **give** text: The actor who gets what this hand holds: both reach out, and the thing changes hands at the `contact`.
+
+## Action.stare
+
+Stops and looks at us, for as long as it lasts: the look of somebody who is found out, or who has understood.
+
+`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
+
+## Action.hang
+
+Leaps to an edge, catches it with both hands and hangs there. `at` is the edge itself. `slip` lets one hand slide off and catch it again. Its `contact` is the catch, and it hangs until `climb` or another action.
+
+`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times), and:
+- **at**! Aim [share]: An actor's head, or `x, y` on the canvas.
+- **slip** true/false `= false` [yes/no]: one hand slides off and catches the edge again
+
+## Action.climb
+
+Pulls itself up over the edge that it hangs on, and stands on top. Its `contact` is the first foot on top.
+
+`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
+
+## Action.read
+
+Holds what is in the front hand before the chest with both hands, and reads it.
+
+`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times).
 
 ## Action.shrug
 
@@ -1698,6 +1739,7 @@ Who speaks the `lines`. `bm voice` makes the recordings; nothing else ever calls
 - **voice**! text [text]: An id from `bm voice --list`.
 - **engine** text [text]: `fast`, `expressive`, `multilingual`, `omni`, `sonic` or `craft`.
 - **language** text [text]: By name, as in `English`.
+- **direction** text [deg]: How the lines are to be said, in plain words: pace, emotion, tone. Only `omni` and `craft` follow it.
 
 ## Line
 
@@ -1709,13 +1751,15 @@ Something that is spoken. Its id is also a beat, and so is its id with `.end`.
 - **gap** integer `= 6` [ticks]: Ticks of silence after the line before, for a line without `start`.
 - **actor** text [name]: Whose mouth moves.
 - **voice** text [text]: Another voice than the scene's.
+- **direction** text [deg]: Another direction than the voice's. An empty one is none.
+- **take** integer `= 1`: Another number is another recording of the same words, and the ones before it are kept.
 - **volume** number `= 1.0`, 0 to 16 [times]: loudness; 1 is as recorded
 
 ## Take
 
 The recording of a line inside the scene itself.
 
-- **key**! text: Made from the text, voice, engine and language, so that a line that is changed does not take it.
+- **key**! text: Made from the text, voice, engine, language, direction and take, so that a line that is changed does not take it.
 - **seconds**! number [s]: length of the recording
 - **data** text `= ""`: A WAV file in base64. Without it only the length of the line is known.
 
@@ -1744,10 +1788,11 @@ Somebody drawn from a kind and a seed. What is left out is drawn by lot; the sam
 
 - **as**! robot woman man girl boy teen teacher scientist grandma grandpa fighter swordsman hero boss dog cat horse fox wolf bird spider puppy beagle golden husky corgi terrier dalmatian shepherd spaniel ginger tabby tuxedo siamese blackcat bay chestnut blackhorse grey palomino pinto [word]: the kind
 - **seed** tick, 0 to 9007199254740991 [number]: another number gives another chance
-- **hair** antenna ponytail bob long bun curly spiky short swept buzz bald pigtails wisps topknot [word]: hair
-- **wear** plates jacket cardigan tee hoodie suit dress gi coat lab vest [word]: clothes
+- **hair** antenna plait ponytail bob long bun curly spiky short swept buzz bald pigtails wisps topknot [word]: hair
+- **wear** plates overcoat apron pyjamas jacket cardigan tee hoodie suit dress gi coat lab vest [word]: clothes
+- **age** child teen adult old [word]: sets the proportions, the face and the back; without it, by the kind
 - **build** slim broad round tall small old [word]: body
-- **extra** glasses beard moustache headband earrings scarf cap or [glasses beard moustache headband earrings scarf cap] [words]: one or more
+- **extra** glasses beard moustache headband earrings scarf cap beanie nightcap big_beard peg_leg backpack or [glasses beard moustache headband earrings scarf cap beanie nightcap big_beard peg_leg backpack] [words]: one or more
 - **palette** {name: text} [colours]: Colours such as skin, hair, top, trim, shirt, pants, shoe, accent, iris
 
 ## Spot
@@ -1761,7 +1806,7 @@ A place on the canvas. Without y it is the ground.
 
 A thing, as an actor of its own or in a hand
 
-- **as**! goal ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern [word]: which thing
+- **as**! goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern [word]: which thing
 - **color** text [colour]: `#rrggbb`, `#rrggbbaa`, or `$name` of the palette
 
 ## Flight

@@ -159,14 +159,15 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 ```
 
 - **`look`** on the scene, a layer or an actor: `flat`, `soft3d` (rounded, with rim light and a shadow on the ground), `ink` (outlines, one hard shade), `night`, `paper` (cut sheets), `print` (dots) or `none`. As an object it takes `style` and amounts that multiply what the style has, 0 to 4: `volume`, `rim`, `shadow`, `line`, `grain`, `haze`, `vignette`; and the colours `air`, `ground` and `grade`. The scene's `light` says where the light is; a `yaw` past 90 puts it behind the figures. Figures are rigs with `roles`; liquids take the light too, without a shadow; texts and layers of the `screen` stay as they are.
-- **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.
+- **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "age", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.
   - People, and a machine: `robot`, `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`.
-  - `hair`: `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`. `wear`: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`. `build`: `slim`, `broad`, `round`, `tall`, `small`, `old`. `extra`: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap`.
+  - `age`: `child`, `teen`, `adult` or `old`. It sets the proportions, the face, how bent somebody stands and how fast they go, for any kind: `{"as": "man", "age": "old", "build": "round"}`. Without it, the kind says it.
+  - `hair`: `plait`, `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`. `wear`: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`, `overcoat`, `apron`, `pyjamas`. `build`: `slim`, `broad`, `round`, `tall`, `small`, `old`. `extra`: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap`, `beanie`, `nightcap`, `big_beard`, `backpack`, `peg_leg`. Key the `length` of the bones `beard_1` to `beard_3` down to trim a `big_beard`.
   - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
 - **`view`** `front` or `side`. Somebody who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at us; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
 - **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
 - **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the film, and so are the names of moments and lines.
-- **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower` or `lantern` in the front hand.
+- **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern`, `letter`, `scissors` or `comb` in the front hand. It is seen while its holder is.
 - **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
 - **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
 - **`place`**: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio` or `temple`, or `{"name", "time", "seed", "color", "ground"}`. `time` is `day`, `sunset`, `night` or `dawn`. It brings its light. Actors without a `layer` stand in it, on the layer `stage`.
@@ -258,6 +259,24 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - A pose with `@` is for a figure that is seen in it for a second or more, blended in over 8 to 12 ticks with `inout`. To stand: `stand`, `contrapposto` (at ease), `hero` (strong), `ready` (about to act), `lean_wall`, `relax`. To sit or lie: `sit_chair` (needs a chair of its height), `sit_floor`, `lie`, `slump` (given up). To speak without words: `think`, `cross_arms` (no), `hands_on_hips` (well?), `shrug`, `present`, `point`, `wave`, `salute`, `bow`, `facepalm`, `phone`. Large feelings: `triumph`, `star`, `dance`, `cower`, `pray`, `kneel`, `kneel_both`. In the middle of an action, for a still or a freeze: `run`, `walk`, `jump`, `land`, `lunge`, `crouch`, `sneak`, `fall`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `stretch`.
 - For something that should be seen as a movement take the action of that name, not the pose.
 - `hands`: `grip` for a thing that is held, `fist` for anger, `open` for explaining, `flat` for stop or a table, `point` with `point`, `thumb_up`, `peace`, `three`, `four` as signs (hold 1 s, near the face), `claw` for monsters, `relaxed` for the rest.
+
+- **Age and build make the person.** `"age": "old"` on any kind, `"build": "round"`, `"wear": "overcoat"`, `"extra": ["beanie", "peg_leg"]`, `"hair": "plait"`, `"big_beard"`: ask for them before you draw anything by hand. A part drawn by hand breaks in motion.
+
+### Hands on things
+
+| Action | Use |
+|---|---|
+| `reach` | `at` a place, with `busy` for work there (cutting, painting) or `take` for a thing; `"give": "boy"` hands over what is held |
+| `read stare` | reads what is in the hand; stops and looks at us |
+| `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
+
+### The decisive moment
+
+- Show the act itself: the hand on the handle (`reach`), the cut, the catch (`hang`). Never put smoke, a dissolve or a cut in its place.
+- Time what follows by the act: `"start": "open.contact+8"`.
+- After a surprise hold everybody still for a second (`stare`, or a face alone). The laugh is there, not in the next gag.
+- Three beats read better than one long one: see it, do it, feel it. Give each its own face key.
+- Things hidden by the dark must be `visible: false`, or a dark layer shows them faintly and gives the joke away.
 
 ## Colours of `lib:humanoid`
 
@@ -364,7 +383,7 @@ Contents: [Decide](#decide) · [Actions](#actions)
 ### What actions do not do
 
 - **`push`, `pull` and `carry` move only the figure's body.** Move the thing by keys of its own over the same ticks, and hold the hands to it by `contacts` with a `target` on it, 0.3 of the figure's `size` above the ground or higher.
-- **There is no action for hanging, swinging or climbing.** Pin the hand by `contacts` to the rope's bone, key the actor's `x`, `y` and `rotation` as a pendulum, and leave the legs to a pose such as `@fall`.
+- **`hang` and `climb` are for an edge that stands still.** Nothing swings on a rope by itself: pin the hand by `contacts` to the rope's bone, key the actor's `x`, `y` and `rotation` as a pendulum, and leave the legs to a pose such as `@fall`.
 - **From walking by actions to flying by keys: take two actors.** Later `x` and `y` keys also bend the way before them, back to the key before, and the feet stay planted below. Give a second actor the same `cast` with the same `seed`, let it wait at the take-off with `"visible": false`, and at that tick switch the `visible` of both. Hung-on things do not vanish with their actor: switch theirs too.
   With one actor it goes nearly as well when the walk is short: `x` keys with `"ease": "inout"` at the first tick and at the **last tick of the `move`**, a `y` key with `hold` at the first, and `ik` of both feet with `mix` 1 there and 0 four ticks later. The feet then miss by a few pixels.
 - **A key for an arm holds through one action.** The next action takes the arm back: write the key again at its first tick.
@@ -397,8 +416,12 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `start` counts in ticks. Without it, an action begins when the one before it in the list ends. List actions by `start`.
 - `move` goes to `to` in x, from where the actor is or from `from`. `style` is `walk`, `run`, `sneak`, `march` or `sprint`, and `speed` 1 is the natural pace of that style. `duration` sets the time instead. `lean` adds degrees, and `energy` 0 to 2 the size of the swing.
 - Feet are planted on the canvas, so they do not slide. A move that follows another the same way takes over its pace. The figure turns to the way it goes; `"face": "right"` makes it walk backwards to the left.
+- The body has weight: the trunk, the head and hanging arms follow a start, a stop and an arm that is held out, and swing out after it. Who waits shifts from leg to leg. `"weight": 0` in the `roles` of a rig turns that off, for a machine or a puppet. `stoop`, 0 to 1, rounds the back in all that it does, and `pace` 0.2 to 3 multiplies its natural speed.
 - `"path": [{"x": 0, "y": 300}, {"x": 400, "y": 260}]` gives the height of the ground.
 - `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there. `"thrown": 260` on a `fall` carries the figure that many pixels back through the air first.
+- `hang {at, slip}` leaps to an edge, catches it with both hands and hangs there; `at` is the corner of the edge, and `slip` lets one hand slide off and catch again. `climb` then pulls up over it. Their `contact` is the catch, and the first foot on top. Start `hang` at `"run.settle"` of the run before it to leap at full speed.
+- `reach {at, hand, busy, take, give}` brings a hand to a place and keeps it there: a handle, a lamp, somebody's hair. The body leans, steps or bends its knees as far as that needs. `busy` keeps the hand at work there. `take` with `"at": {"actor": "bottle"}` picks up that thing, which then hangs in the hand as the actor `bottle_held`. `"give": "boy"` hands over what the actor `holds`, and the boy reaches for it by himself; both need a `cast`. The hand arrives at `contact`. A place farther off than an arm, a lean and a step is not reached.
+- `read` holds the thing in the front hand up with both hands and follows the lines. `stare` stops and looks at us: use it for the moment after a surprise.
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
 - All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. A dash, a jump or a slam needs about two seconds, and one more third of a second from the knee; less than that can jolt, most of all at 12 or 15 frames a second. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
 - A blow, a block or a draw during a `move` uses the upper body, and the legs go on. A jump, a kick or a fall ends the move.
@@ -864,7 +887,13 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 Every line is a **beat**: `hello` is its first tick and `hello.end` the tick after its last, so keys, sounds, shots and other lines can follow the voice. A line without `start` follows the line before it after `gap` ticks. Vois Studio gives no times for single words, so make one line for each thing that something else waits for.
 
-Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine and language, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it makes a line that is there never again. Keep `lock.json` with the scene. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
+Recordings lie in `.bm/voice` beside the scene, named by a hash of the text, voice, engine, language, direction and take, with their lengths in `lock.json`. Nothing but `bm voice` ever calls the service, and it makes a line that is there never again. Keep `lock.json` with the scene. Until then `check`, `pose` and `render` guess a line's length from its letters and warn with `no_voice`. Run them again after `bm voice`, because the ticks move.
+
+**Direction.** The engines `omni` and `craft` follow a written `direction` of up to 500 characters: `"voice": {"voice": "ID", "engine": "omni", "direction": "Warm and unhurried, like a friend at a kitchen table."}`. A line can have a `direction` of its own, and `""` takes the voice's away. Say how it sounds (pace, emotion, tone, loudness), not what happens in the scene. The other engines ignore it, and `bm check` warns with `dropped`. `bm voice --list` shows the engines of each voice in brackets.
+
+A direction is a wish, not a setting. In our one trial the line became slower, but the pause that was asked for did not come: for a pause that must be there, write two lines with a `gap`.
+
+**Takes.** `"take": 2` on a line makes another recording of the same words and keeps the first: go back to `1`, and nothing is made. `lock.json` has the seconds and the loudness of every take, so they can be compared, and a changed `direction` keeps the old recording too. `--again hello` is different: it asks once more for a line whose recording is lost.
 
 With a Vois subscription a line that failed is simply asked for again by the next `bm voice`. Where each recording costs a credit, `bm voice` never asks for a line twice by itself, not even after a crash, a timeout or when a recording was deleted: it stops, and `--again hello` is your word to have that line made, and perhaps charged for, once more. While Vois has a charge that is not settled it asks for nothing; `--settled` goes on when `vois-cli status` is too old to say that it is. This guard counts for one scene folder: a copy without `.bm/voice` knows nothing of what was paid for.
 
@@ -1038,7 +1067,7 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 
 ## A rig from a picture
 
-`bm rig PICTURE --joints FILE -o SCENE` makes a rig of one painted or photographed figure, seen whole on a transparent background. The picture is not cut: it is one weighted `mesh` with `"skin": "volume"` and a [piece](#pieces-of-a-mesh) for each limb. You say where the joints are, in pixels of the picture:
+`bm rig PICTURE --joints FILE -o SCENE` makes a rig of one painted or photographed figure, seen whole on a transparent background or one flat colour. The picture is not cut: it is one weighted `mesh` with `"skin": "volume"` and a [piece](#pieces-of-a-mesh) for each limb. You say where the joints are, in pixels of the picture:
 
 <!-- shown: the joints file of `bm rig` -->
 ```json
@@ -1061,6 +1090,12 @@ With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which c
 - `pictures` are up to 32 pictures of the same size, 268 million pixels with the first one, in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
 - For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
 
+- `layers` are pictures of the same size that each hold one group whole, with what the rest of the figure hides of it: `"layers": {"arm_l": "arm_l.png"}`. The picture of the command then shows the figure without them. An arm can so cross the chest, and a leg pass the other.
+- `whole` is the picture that the layers were made from. Every layer is put back on it in size and place, by the part that both show, and is written beside the scene.
+- `more` are bones that hang on a person's, such as a ponytail, written like `bones`; `groups` give them slots, and `springs` are as in a rig. `order` names all slots from back to front, with `body` for the picture of the command.
+- An elbow, knee, wrist or ankle that lies more than a fifth of the limb's width off its middle is moved there, with a warning.
+- A picture on one flat colour loses it, without a rim. `bm key prop.png -o prop_clear.png` does that alone. `examples/mary/` was made with all of this.
+
 What the picture needs: arms and legs held away from the body, with some clear pixels between; and all of the trunk to be seen, because a picture has nothing behind the arm that lies on it. A joint outside of the figure is an error that names the nearest pixel, and limbs that touch are taken apart there, with a warning that names the place. Draw the picture up to four times as large as it is shown; a larger one only costs time. `examples/painted.json` was made this way: `bm render examples/painted/picture.json` drew the picture, and `examples/painted/joints.json` has its joints.
 
 ## Hair, cloth and ropes
@@ -1073,6 +1108,7 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 
 - `stiffness` pulls back to the keyed pose. Keep the default 0.3 for hair, use 0.15 to 0.2 for a scarf and 0 for a rope. At 1 the chain is rigid. At 0.1 and below, a short chain hangs almost straight down whatever its pose.
 - `bend` (0.5) keeps each link at its keyed angle to the one before. `drag` (0.06) is the share of its speed that the chain loses in a tick.
+- `air` (0.72) is the share of the body's speed that the air round the chain has, up to the pace of a walk. So a plait hangs on somebody who walks and streams behind somebody who runs. 0 drags it behind any movement.
 - `gravity` (0.25) is in canvas pixels per square tick and does not grow with the actor. `ground` is a canvas `y` that the bones cannot pass; leave room for the width of the art.
 - A chain starts at rest. Only long ones do not: 64 links keyed sideways at a stiffness of 0.1 or less still move after tick 0.
 - A cut carries the chain along instead of whipping it: a `hold` key or a first key that moves the actor, a flip, a hidden actor, or a move too far for one tick.

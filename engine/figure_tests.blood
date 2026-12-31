@@ -3,7 +3,7 @@ namespace bm.figure_tests
 
 /// A person of round limbs, 300 by 520, with arms held away from the body. `near` moves the left hand.
 const JOINTS: str = r#"{"height":480,"points":600,"joints":{"hip":[150,270],"neck":[150,120],"crown":[150,24],
-  "shoulder_l":[112,140],"elbow_l":[72,205],"wrist_l":[42,270],"shoulder_r":[188,140],"elbow_r":[228,205],"wrist_r":[258,270],
+  "shoulder_l":[112,140],"elbow_l":[72,205],"wrist_l":[42,270],"shoulder_r":[188,140],"elbow_r":[228,205],"wrist_r":[243,270],
   "thigh_l":[130,285],"knee_l":[120,385],"ankle_l":[112,485],"toe_l":[140,497],"thigh_r":[172,285],"knee_r":[182,385],"ankle_r":[188,485],"toe_r":[216,497]}}"#
 
 fn person(hand: bm.num.Vec2, blue: u8) -> bm.figure.Picture {
@@ -248,4 +248,119 @@ test "a group without bones is refused, and does not get the whole figure once m
     let j = std.json.decode<bm.figure.Joints>(r#"{"id":"arm","joints":{"a":[150,260],"b":[150,60]},"bones":[{"id":"trunk","from":"a","to":"b"}],"groups":[{"slot":"extra","bones":[]}]}"#)?
     let made = bm.figure.make(j, [person(apart(), 0)], [])
     assert made.scene.is_none() && made.notes.any({ x => x.path == "/groups/0/bones" })
+}
+
+/// The lines of a figure as a picture of 300 by 520.
+fn drawn(lines: Vec<(f64, f64, f64, f64, f64)>) -> bm.figure.Picture {
+    let pixels: Vec<u8> = Vec.filled(300 * 520 * 4, 0)
+    for y in 0..520u64 {
+        for x in 0..300u64 {
+            for (ax, ay, bx, by, r) in lines {
+                let (px, py) = (x.to_f64() + 0.5 - ax, y.to_f64() + 0.5 - ay)
+                let u = bm.num.unit((px * (bx - ax) + py * (by - ay)) / ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)))
+                if bm.num.hypot(px - (bx - ax) * u, py - (by - ay) * u) <= r { pixels[(y * 300 + x) * 4 + 3] = 255 }
+            }
+        }
+    }
+    bm.figure.Picture { file: "p.png", width: 300, height: 520, pixels }
+}
+
+test "an elbow at the side of its arm is moved to the middle, and a note says so" {
+    let j = std.json.decode<bm.figure.Joints>(JOINTS.replace("\"elbow_l\":[72,205]", "\"elbow_l\":[80,211]"))?
+    let made = bm.figure.make(j, [person(apart(), 0)], [])
+    let .Some(s) = made.scene else { assert false; return }
+    assert made.notes.any({ x => x.path == "/joints" && x.message.contains("forearm_l") && x.level is .Warning })
+    let good = bm.figure.make(std.json.decode<bm.figure.Joints>(JOINTS)?, [person(apart(), 0)], [])
+    let .Some(g) = good.scene else { assert false; return }
+    assert !good.notes.any({ x => x.message.contains("forearm_l") })
+    let arm = length_of(s, "upper_arm_l") - length_of(g, "upper_arm_l")
+    assert bm.num.abs(arm) < 4.0
+}
+
+fn length_of(s: bm.spec.Scene, bone: str) -> f64 {
+    for b in s.rigs[0].bones { if b.id == bone { return b.length } }
+    0.0
+}
+
+test "an arm across the trunk is whole when it has a picture of its own, and so is the trunk" {
+    let trunk = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 50.0)])
+    let arm = drawn([(150.0, 160.0, 150.0, 340.0, 18.0)])
+    let text = r#"{"id":"m","height":400,"points":800,"joints":{"a":[150,400],"b":[150,160],"c":[150,40],"e":[150,250],"h":[150,340]},
+      "bones":[{"id":"trunk","from":"a","to":"b"},{"id":"head","parent":"trunk","from":"b","to":"c"},
+        {"id":"upper","parent":"trunk","from":"b","to":"e"},{"id":"lower","parent":"upper","from":"e","to":"h"}],
+      "ik":[{"id":"hand","tip":"lower"}],"groups":[{"slot":"arm","bones":["upper","lower"]}],"layers":{"arm":"arm.png"}}"#
+    let j = std.json.decode<bm.figure.Joints>(text)?
+    let made = bm.figure.make(j, [trunk], [], [("arm", arm)])
+    let .Some(scene) = made.scene else { assert false; return }
+    assert made.notes.is_empty()
+    assert [x.id.clone() for x in scene.assets] == ["m", "m_arm"]
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("m", png(drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 50.0)])))
+    files.insert("m_arm", png(drawn([(150.0, 160.0, 150.0, 340.0, 18.0)])))
+    let q = ready(scene, files)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(q, 0.0, mut f)
+    // No bone of the arm holds the trunk, and none of the trunk the arm.
+    for i in 0..2u64 {
+        let .Mesh { mesh, .. } = q.model.rigs[0].parts[i].attachment else { assert false; return }
+        for w in q.model.rigs[0].meshes[mesh.to_u64()].influences {
+            let limb = q.model.rigs[0].bone_names[w.bone.to_u64()] == "upper" || q.model.rigs[0].bone_names[w.bone.to_u64()] == "lower"
+            assert limb == (i == 1)
+        }
+    }
+    // A joint beside the arm is told the nearest pixel of the arm, and not one of the trunk.
+    let beside = bm.figure.make(std.json.decode<bm.figure.Joints>(text.replace("\"h\":[150,340]", "\"h\":[150,470]"))?, [drawn([(150.0, 60.0, 150.0, 110.0, 30.0)])], [], [("arm", drawn([(150.0, 160.0, 150.0, 340.0, 18.0)]))])
+    assert beside.notes.any({ x => x.path == "/joints/h" && x.hint.contains("35") && !x.hint.contains(" 13") })
+    // A layer that no group has is an error that names the groups.
+    let bad = std.json.decode<bm.figure.Joints>(text.replace("\"layers\":{\"arm\"", "\"layers\":{\"leg\""))?
+    let refused = bm.figure.make(bad, [drawn([(150.0, 60.0, 150.0, 400.0, 50.0)])], [], [("leg", drawn([(150.0, 160.0, 150.0, 340.0, 18.0)]))])
+    assert refused.scene.is_none() && refused.notes.any({ x => x.path == "/layers/leg" && x.hint.contains("arm") })
+}
+
+test "an elbow over the trunk stays where it is, because the width there is not the arm's" {
+    let trunk = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 50.0)])
+    let text = r#"{"id":"m","height":400,"points":800,"joints":{"a":[150,400],"b":[150,160],"e":[180,250],"h":[180,340]},
+      "bones":[{"id":"trunk","from":"a","to":"b"},{"id":"upper","parent":"trunk","from":"b","to":"e"},{"id":"lower","parent":"upper","from":"e","to":"h"}],
+      "ik":[{"id":"hand","tip":"lower"}]}"#
+    let made = bm.figure.make(std.json.decode<bm.figure.Joints>(text)?, [trunk], [])
+    assert made.scene.is_some() && !made.notes.any({ x => x.path == "/joints" })
+}
+
+test "a tail that hangs on a person gets its own slot, spring and place in the order" {
+    let extra = r#"],"tip":[20,60]},"more":[{"id":"tail","parent":"head","from":"crown","to":"tip"}],"groups":[{"slot":"tail","bones":["tail"],"behind":true}],
+      "springs":[{"id":"tail","bones":["tail"]}],"order":["tail","arm_r","leg_r","leg_l","body","arm_l"]}"#
+    let text = "${JOINTS[0..JOINTS.len() - 3]}$extra"
+    let p = drawn([(150.0, 50.0, 150.0, 260.0, 42.0), (150.0, 40.0, 30.0, 60.0, 12.0), (112.0, 142.0, 72.0, 205.0, 15.0), (72.0, 205.0, 36.0, 296.0, 13.0),
+        (188.0, 142.0, 228.0, 205.0, 15.0), (228.0, 205.0, 264.0, 296.0, 13.0), (130.0, 285.0, 112.0, 490.0, 17.0), (112.0, 490.0, 140.0, 494.0, 9.0),
+        (172.0, 285.0, 188.0, 490.0, 17.0), (188.0, 490.0, 216.0, 494.0, 9.0)])
+    let made = bm.figure.make(std.json.decode<bm.figure.Joints>(text)?, [p], [])
+    let .Some(s) = made.scene else { assert false; return }
+    assert [x.id.clone() for x in s.rigs[0].slots] == ["tail", "arm_r", "leg_r", "leg_l", "body", "arm_l"]
+    assert s.rigs[0].springs.len() == 1 && s.rigs[0].bones.any({ b => b.id == "tail" && b.parent == Option<str>.Some("head") })
+}
+
+test "a layer that came back larger and out of place is put back on the whole figure" {
+    let trunk = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 40.0)])
+    let whole = drawn([(150.0, 60.0, 150.0, 110.0, 30.0), (150.0, 160.0, 150.0, 400.0, 40.0), (150.0, 170.0, 225.0, 230.0, 16.0), (225.0, 230.0, 250.0, 320.0, 12.0)])
+    // The same arm, a twentieth larger, and moved by 9 to the left and 12 down.
+    let arm = drawn([(148.5, 190.5, 227.25, 253.5, 16.8), (227.25, 253.5, 253.5, 348.0, 12.6)])
+    let text = r#"{"id":"m","height":400,"points":800,"whole":"w.png","joints":{"a":[150,400],"b":[150,170],"e":[225,230],"h":[250,320]},
+      "bones":[{"id":"trunk","from":"a","to":"b"},{"id":"upper","parent":"trunk","from":"b","to":"e"},{"id":"lower","parent":"upper","from":"e","to":"h"}],
+      "ik":[{"id":"hand","tip":"lower"}],"groups":[{"slot":"arm","bones":["upper","lower"]}],"layers":{"arm":"arm.png"}}"#
+    let j = std.json.decode<bm.figure.Joints>(text)?
+    let (pictures, layers): (Vec<bm.figure.Picture>, Vec<(str, bm.figure.Picture)>) = ([trunk], [("arm", arm)])
+    let f = bm.figure.fitted(j, whole, mut pictures, [], mut layers)
+    assert f.notes.len() == 1 && f.notes[0].path == "/layers/arm" && f.notes[0].level is .Warning
+    let wrong: u64 = 0
+    for y in 230..330u64 { for x in 200..300u64 { if (layers[0].1.pixels[(y * 300 + x) * 4 + 3] > 127) != (drawn_at(x, y)) { wrong += 1 } } }
+    assert wrong < 260
+}
+
+fn drawn_at(x: u64, y: u64) -> bool {
+    let p = bm.num.vec2(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let ends: Vec<(f64, f64, f64, f64, f64)> = [(150.0, 170.0, 225.0, 230.0, 16.0), (225.0, 230.0, 250.0, 320.0, 12.0)]
+    ends.any({ l =>
+        let u = bm.num.unit(((p.x - l.0) * (l.2 - l.0) + (p.y - l.1) * (l.3 - l.1)) / ((l.2 - l.0) * (l.2 - l.0) + (l.3 - l.1) * (l.3 - l.1)))
+        p.dist(bm.num.vec2(l.0 + (l.2 - l.0) * u, l.1 + (l.3 - l.1) * u)) <= l.4
+    })
 }

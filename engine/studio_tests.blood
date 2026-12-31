@@ -386,3 +386,46 @@ test "a moment is worked out from the place that the scene gives, not from a mad
     assert named.effects[0].start == plain.effects[0].start
     for x in named.moments { if x.name == "go.end" { assert x.tick.to_f64() == 0.0 + named.effects[0].start } }
 }
+
+test "the cloth of a trunk hangs on the hips below and on the chest above" {
+    // Held by the chest alone it was a board that did not bend when the back did.
+    for rig in [bm.preset.humanoid_rig(), bm.preset.person_rig(bm.preset.Person { id: "x", kind: "man" }), bm.preset.person_rig(bm.preset.Person { id: "x", kind: "woman", wear: "overcoat" })] {
+        let seen = false
+        for p in rig.skins[0].parts {
+            if p.slot != "torso" { continue }
+            let .Mesh { vertices, weights, .. } = p.shape else { assert false; return }
+            let (low, high) = (0u64, 0u64)
+            for i in 0..vertices.len() { if vertices[i][1] > vertices[low][1] { low = i }; if vertices[i][1] < vertices[high][1] { high = i } }
+            assert !weights[low].any({ w => w.bone == "chest" && w.weight > 0.1 })
+            assert weights[high].any({ w => w.bone == "chest" && w.weight > 0.9 })
+            seen = true
+        }
+        assert seen
+    }
+}
+
+test "people of every age compile, from the side and from the front" {
+    for age in bm.preset.AGES { for view in ["side", "front"] {
+        assert compiled(scene("\"actors\":[{\"id\":\"a\",\"view\":\"$view\",\"cast\":{\"as\":\"woman\",\"age\":\"$age\",\"hair\":\"plait\",\"wear\":\"overcoat\",\"extra\":[\"beanie\",\"peg_leg\",\"big_beard\",\"backpack\",\"nightcap\"]}}]"))?.model.is_some()
+    } }
+}
+
+test "what a hand takes comes along from the contact on" {
+    let text = scene("\"actors\":[{\"id\":\"b\",\"prop\":\"bottle\",\"size\":60,\"keys\":[{\"t\":0,\"x\":500}]},{\"id\":\"a\",\"cast\":\"grandma\",\"size\":400,\"keys\":[{\"t\":0,\"x\":400}],\"actions\":[{\"type\":\"reach\",\"id\":\"get\",\"at\":{\"actor\":\"b\"},\"take\":true}]}]")
+    assert told(text)?.is_empty()
+    let all = expand(text)?.encode()
+    assert all.contains("b_held") && all.contains("get.contact")
+}
+
+test "a gift needs somebody to get it and something to give" {
+    assert told(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"holds\":\"flower\",\"actions\":[{\"type\":\"reach\",\"give\":\"zed\"}]}]"))? == ["unknown_ref /actors/0/actions/0/give"]
+    assert told(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"actions\":[{\"type\":\"reach\",\"give\":\"b\"}]},{\"id\":\"b\",\"cast\":\"boy\"}]"))? == ["out_of_range /actors/0/actions/0/give"]
+}
+
+test "a hand that reaches is on the place, high or low, near or a step away" {
+    for (x, y) in [(150.0f64, 90.0f64), (165.0, 60.0), (150.0, 140.0)] {
+        let .Some(m) = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"view\":\"side\",\"size\":120,\"keys\":[{\"t\":0,\"x\":110,\"y\":150}],\"actions\":[{\"type\":\"reach\",\"at\":{\"x\":$x,\"y\":$y},\"duration\":90}]}]"))?.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        assert tip(p, "hand_l", 45.0).dist(bm.num.vec2(x, y)) < 8.0
+    }
+}

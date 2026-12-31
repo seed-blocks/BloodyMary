@@ -33,6 +33,24 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - For something that should be seen as a movement take the action of that name, not the pose.
 - `hands`: `grip` for a thing that is held, `fist` for anger, `open` for explaining, `flat` for stop or a table, `point` with `point`, `thumb_up`, `peace`, `three`, `four` as signs (hold 1 s, near the face), `claw` for monsters, `relaxed` for the rest.
 
+- **Age and build make the person.** `"age": "old"` on any kind, `"build": "round"`, `"wear": "overcoat"`, `"extra": ["beanie", "peg_leg"]`, `"hair": "plait"`, `"big_beard"`: ask for them before you draw anything by hand. A part drawn by hand breaks in motion.
+
+### Hands on things
+
+| Action | Use |
+|---|---|
+| `reach` | `at` a place, with `busy` for work there (cutting, painting) or `take` for a thing; `"give": "boy"` hands over what is held |
+| `read stare` | reads what is in the hand; stops and looks at us |
+| `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
+
+### The decisive moment
+
+- Show the act itself: the hand on the handle (`reach`), the cut, the catch (`hang`). Never put smoke, a dissolve or a cut in its place.
+- Time what follows by the act: `"start": "open.contact+8"`.
+- After a surprise hold everybody still for a second (`stare`, or a face alone). The laugh is there, not in the next gag.
+- Three beats read better than one long one: see it, do it, feel it. Give each its own face key.
+- Things hidden by the dark must be `visible: false`, or a dark layer shows them faintly and gives the joke away.
+
 ## Colours of `lib:humanoid`
 
 `skin skinshade skinline lid blush blushline`, `hair hairlight hairdark brow`, `iris irisdark`, jacket `top sleeve shade trim`, `shirt`, `scarf scarfshade`, `pants pantshade`, `shoe shoetoe shoeline sole`, `mouth tongue lip ink white whiteshade`. Change a colour together with its shades, or the shading looks dirty. The skin `short` is short hair.

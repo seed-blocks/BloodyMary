@@ -1,17 +1,52 @@
-/// `bm rig`: a rig from a picture of a whole figure and the places of its joints.
+/// `bm rig`: a rig from a picture of a whole figure and the places of its joints. `bm key`: a picture without
+/// the flat colour behind it.
 namespace bmcli.rig
 
 /// The answer of `--json`.
 @derive(std.Json)
 pub struct Report { ok: bool, points: u64, triangles: u64, notes: Vec<bm.check.Note> }
 
-/// One picture from a file. `out` is the folder that the scene is written to, which its paths count from.
-priv fn picture(path: str, out: str) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
+priv fn decoded(path: str) -> image.Image needs { std.sys.Fs } fails { bmcli.Failure } {
     let bytes = bmcli.command.read(path)?
-    let img = image.decode(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
+    image.decode(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
         e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
     }
-    bm.figure.Picture { file: std.path.relative(out, path), width: img.w, height: img.h, pixels: img.pixels.clone() }
+}
+
+/// Takes the flat colour behind a picture away, and gives the PNG and what was done. `None` when it is clear already.
+priv fn keyed(path: str, mut img: image.Image) -> Option<(Vec<u8>, str)> fails { bmcli.Failure } {
+    let k = match bm.key.clear(img.w.to_u64(), img.h.to_u64(), img.pixels) {
+        .Ok(k) => k
+        .Err(.Clear) => return .None
+        .Err(.Uneven) => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path has no transparent background, and what lies along its edge is not one flat colour; ask for a transparent picture, or for one flat strong colour that the figure does not have")
+        .Err(.Empty) => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path shows nothing but its background")
+    }
+    img.pixels = k.pixels.clone()
+    let png = image.png_encode(img) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not write $path as a PNG: $e") }
+    let from = if k.strong { "everywhere" } else { "from its edge inward; gaps that the figure closes in stay, so ask for a strong colour next time" }
+    .Some((png, "took the background rgb(${k.ground.0}, ${k.ground.1}, ${k.ground.2}) off $path $from; ${(k.share * 100.0).round()}% of it is left"))
+}
+
+pub fn key(a: bmcli.Key) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
+    let img = decoded(a.picture)?
+    let .Some((png, said)) = keyed(a.picture, mut img)? else {
+        fail bmcli.failure(bmcli.INVALID, "bad_asset", "${a.picture} has a transparent background already")
+    }
+    bmcli.command.write(a.out, png)?
+    bmcli.command.say(said)?
+}
+
+/// One picture from a file. `out` is the folder that the scene is written to, which its paths count from. One on a
+/// flat colour loses it, and is written beside the scene as `name`.
+priv fn picture(path: str, out: str, name: str, mut made: Vec<(str, Vec<u8>)>, mut said: Vec<str>) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
+    let img = decoded(path)?
+    let file = std.path.relative(out, path)
+    if keyed(path, mut img)? is .Some((png, what)) {
+        file = "${name.replace("/", "_")}_clear.png"
+        made.push((std.path.join(out, file), png.clone()))
+        said.push(what.clone())
+    }
+    bm.figure.Picture { file, width: img.w, height: img.h, pixels: img.pixels.clone() }
 }
 
 /// Adds up the sizes of the pictures, which takes only the start of each file.
@@ -25,6 +60,14 @@ priv fn room(paths: Vec<str>) needs { std.sys.Fs } fails { bmcli.Failure } {
         sum += h.w.to_u64() * h.h.to_u64()
     }
     if sum > bm.check.ALL_PIXELS { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the ${paths.len()} pictures have $sum pixels together, and a figure can have ${bm.check.ALL_PIXELS}; make them smaller") }
+}
+
+/// Keeps a picture that was put back on the whole figure, to be written beside the scene. Gives its name.
+priv fn kept(out: str, name: str, p: bm.figure.Picture, mut pngs: Vec<(str, Vec<u8>)>) -> str fails { bmcli.Failure } {
+    let file = "${name.replace("/", "_")}_fit.png"
+    let png = image.png_encode(image.Image { w: p.width, h: p.height, pixels: p.pixels.clone() }) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not write $file: $e") }
+    pngs.push((std.path.join(out, file), png))
+    file
 }
 
 pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
@@ -46,10 +89,41 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
             extra.push((b.clone(), name.clone()))
         }
     }
-    room(paths)?
-    let pictures: Vec<bm.figure.Picture> = []
-    for path in paths { pictures.push(picture(path, out)?) }
-    let made = bm.figure.make(j, pictures, extra)
+    let own: Vec<str> = []
+    for slot in j.layers.keys_view() {
+        own.push(slot.clone())
+        paths.push(std.path.join(std.path.parent(a.joints) ?? "", j.layers.lookup(slot) ?? ""))
+    }
+    let all = paths.clone()
+    if j.whole is .Some(file) { all.push(std.path.join(std.path.parent(a.joints) ?? "", file)) }
+    room(all)?
+    let (pictures, layers): (Vec<bm.figure.Picture>, Vec<(str, bm.figure.Picture)>) = ([], [])
+    let (pngs, said): (Vec<(str, Vec<u8>)>, Vec<str>) = ([], [])
+    for i in 0..paths.len() {
+        if i <= extra.len() {
+            let name = if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }
+            pictures.push(picture(paths[i], out, name, mut pngs, mut said)?)
+        } else {
+            let slot = own[i - 1 - extra.len()].clone()
+            let p = picture(paths[i], out, bm.figure.layer_asset(j, slot), mut pngs, mut said)?
+            layers.push((slot, p))
+        }
+    }
+    let told: Vec<bm.check.Note> = []
+    if j.whole is .Some(file) {
+        // Its joints are in the whole figure, and every other picture is put back on that.
+        let img = decoded(std.path.join(std.path.parent(a.joints) ?? "", file))?
+        let _ = keyed(file, mut img)?
+        let f = bm.figure.fitted(j, bm.figure.Picture { file: file.clone(), width: img.w, height: img.h, pixels: img.pixels.clone() }, mut pictures, extra, mut layers)
+        told = f.notes.clone()
+        if told.any({ x => x.level is .Error }) { fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: told.clone() } }
+        pngs.clear()
+        for i in 0..pictures.len() { pictures[i].file = kept(out, if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }, pictures[i], mut pngs)? }
+        for i in 0..layers.len() { layers[i].1.file = kept(out, bm.figure.layer_asset(j, layers[i].0), layers[i].1, mut pngs)? }
+    }
+    let made = bm.figure.make(j, pictures, extra, layers)
+    for x in made.notes { told.push(x.clone()) }
+    made.notes = told
     let .Some(scene) = made.scene else {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: made.notes.clone() }
     }
@@ -62,8 +136,13 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     if c.model is .None {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "the rig of ${a.picture} does not pass the check", notes: c.notes.clone() }
     }
-    bmcli.command.write(a.out, "${bm.spec.write(scene)}\n")?
+    let text = "${bm.spec.write(scene)}\n"
+    bmcli.publish.all({ mut b =>
+        for (path, png) in pngs { b.put(path, png)? }
+        b.put(a.out, text)?
+    })?
     if a.json { return bmcli.command.say(std.json.encode(Report { ok: true, points: made.points, triangles: made.triangles, notes: made.notes.clone() }))? }
+    for s in said { bmcli.command.say(s)? }
     for n in made.notes { bmcli.command.say(bmcli.command.line(n))? }
     bmcli.command.say("wrote ${a.out}: rig \"${j.id}\" with ${scene.rigs[0].bones.len()} bones, ${made.points} points and ${made.triangles} triangles")?
 }
