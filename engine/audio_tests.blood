@@ -181,6 +181,28 @@ test "words that fly in pop one by one" {
     assert [t for t in 0..30u64 if bm.cues.text_sound(x, t.to_f64(), 24.0).is_some()] == [5, 8, 11]
 }
 
+fn blows_of(actions: Vec<bm.spec.Action>) -> Vec<f64> {
+    let s = bm.preset.humanoid()
+    s.duration = 160
+    s.actors[0].actions = actions.clone()
+    s.audio = .Some(bm.spec.Audio { auto: true })
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { return [] }
+    [x.tick for x in bm.cues.find(bm.eval.prepare(move m)) if x.why is .Impact]
+}
+
+test "a blow without a start, and one after a freeze, are heard when they land" {
+    let first = bm.spec.Action.Crouch { start: .Some(10), duration: .Some(30) }
+    let chained = blows_of([first, .Hit { duration: .Some(20) }])
+    assert chained.len() == 1 && chained[0] == 40.0
+    let still = blows_of([.Hit { start: .Some(60), duration: .Some(20) }])
+    let late = blows_of([.Freeze { start: 20, duration: 12 }, .Hit { start: .Some(60), duration: .Some(20) }])
+    assert still == [60.0] && late == [72.0]
+    // What someone does to the ground is heard as the weight meets it, not as the action begins.
+    let slam = blows_of([.Slam { start: .Some(30) }])
+    assert slam.len() == 1 && slam[0] > 34.0
+}
+
 test "notes say what is wrong with sound" {
     let cases: Vec<(str, bm.check.Code, str)> = [
         ("{\"tracks\":[{\"id\":\"a\",\"asset\":\"g\"}]}", .UnknownRef, "/audio/tracks/0/asset"),
