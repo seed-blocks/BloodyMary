@@ -4,6 +4,7 @@ A scene is one JSON file. `bm` checks it, tells you where everything is, and ren
 
 ```sh
 bm new humanoid -o scene.json          # a character with a face, hands and springs; --look mint, noir or rose for others
+bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
 bm critique scene.json                 # what is wrong with the motion, and which key to change
@@ -11,11 +12,21 @@ bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
 bm render scene.json -o out.mp4
 ```
 
-Work in that order: **check, pose, critique, sheet, render**. `bm schema` prints the full JSON Schema.
+Work in that order: **check, pose, critique, sheet, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
+
+## As tools of an agent
+
+`bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
+
+```json
+{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}
+```
+
+The tools are `schema`, `new`, `patch`, `check`, `critique`, `pose`, `sheet`, `render`, `import`, `export`, `lib_search` and `lib_show`. `sheet` answers with the picture itself: evenly spaced frames, or one still with `frame`, `onion` and `trail`. Paths count from the root, and nothing outside of it is read or written, not even a picture or a pack that a scene names. The library is `.bm/lib` in the root, then the one beside the scene; `$BM_LIB` and `~/.bm/lib` count only when they lie inside the root.
 
 ## The smallest scene
 
@@ -46,7 +57,83 @@ Units are pixels, degrees and ticks (one tick is one frame). x points right, y p
 }
 ```
 
+Most scenes do not need to write a rig at all: see [Use things again](#use-things-again).
+
 A `background` paint on the canvas is optional. Without one, WebM, PNG, APNG and GIF are transparent.
+
+## Use things again
+
+Do not copy a rig into each scene. Name it:
+
+```json
+{
+  "use": ["lib:humanoid"],
+  "canvas": {"width": 640, "height": 360}, "duration": 72,
+  "layers": [{"id": "main"}],
+  "rigs": [
+    {"id": "ana", "extends": "humanoid", "palette": {"top": "#2a9d8f", "hair": "#1c1418"}},
+    {"id": "kid", "extends": "humanoid", "scale": 0.6, "bones": {"head": {"scale": 1.45}}}
+  ],
+  "actors": [
+    {"id": "ana", "rig": "ana", "layer": "main", "play": [{"clip": "walk"}], "keys": [{"t": 0, "x": 120, "y": 330}]},
+    {"id": "kid", "rig": "kid", "layer": "main", "play": [{"clip": "walk"}], "keys": [{"t": 0, "x": 60, "y": 335}]}
+  ]
+}
+```
+
+`examples/cast.json` is a scene like this one. It is 1 KB, and 88 KB when written out in full.
+
+### `use`
+
+Each entry is `"lib:ID"` (the newest version), `"lib:ID@2"` (always that one), `"./pack.json"`, or an object:
+
+```json
+{"from": "./pack.json", "rigs": ["cat"], "as": "my_", "override": true}
+```
+
+- A **pack** is a JSON file with any of `rigs, assets, folders, layers, paths, beats, motions`, and an `about` line. It can `use` other packs. A scene works as a pack too: the rest of it is left out.
+- `rigs`, `assets` and the other lists take only what they name, with what that stands on. `as` goes before every name of the pack.
+- Two items with one name are a `duplicate_id`, and the note names both files. With `override`, what is named already wins over this pack.
+- Paths count from the file that names them. A scene can name its own assets anywhere, and packs below its folder. A pack can name only what is below its own folder, and an item of the library only what is in the library. Links are followed first, so a link cannot lead out. A file given to `bm lib add` is held to its folder like a pack, also when it is a scene.
+- Layers of a pack lie behind those of the scene.
+- A note about something in a pack has a `file`, and its `path` points into that file.
+
+### Variants
+
+`"extends": "ID"` starts from another rig, of this file or of a pack. What the variant says replaces the same thing in the base:
+
+- `palette`, `poses` and `roles`: name by name.
+- `bones`, `slots`, `skins`, `expressions`, `ik`, `springs`, `clips`, `locks` and `connectors`: a **list** adds members, or replaces those of the same id (in a skin, part by part). An **object** changes fields: `"bones": {"head": {"length": 70}}`.
+
+Any rig can have a `scale`, and so can a bone: it then resizes with its art and all that hangs on it. A clip and a pose resize with the rig. When a variant changes a `length`, the art stretches to it (`drawn` keeps the length that it was made for). Longer legs need a higher `hip`.
+
+### Motions
+
+A **motion** is a clip for every rig that has `roles`. It names bones and ik chains by role, and counts from how the rig rests, with lengths in legs:
+
+```json
+{"motions": [{"id": "dip", "duration": 12, "keys": [
+  {"t": 0, "bones": {"hip": {"y": 0}}},
+  {"t": 6, "bones": {"hip": {"y": 0.2}, "spine": {"angle": 12}}, "ik": {"hand_f": {"x": 0.3, "y": -0.4}}}
+]}]}
+```
+
+Actors play it as `{"clip": "dip"}`. The roles are `hip, spine, chest, neck, head, weapon`, and for ik `hand_f, hand_b, foot_f, foot_b`. Chains that a key leaves out stay as they are, so pin the feet with `{"x": 0, "y": 0}`. A rig's own clip of the same name wins.
+
+### The library
+
+```sh
+bm lib list rig                  # one line for each: size, bones, clips, expressions
+bm lib search "walk robot"
+bm lib show humanoid             # bones, slots, colours and clips, without the art
+bm lib add hero.json             # keeps each rig, motion, path and asset as its own item
+bm lib add city.json --name city/street --about "A street at night"   # the file as one item
+bm lib rm hero@1 && bm lib gc
+```
+
+`lib:ID` is looked for in `--lib DIR`, `$BM_LIB`, `.bm/lib` beside the scene, `~/.bm/lib`, and then among the built-in `humanoid` and `stick`. `add` writes to the first of these that is set, or to `.bm/lib` beside the file; `--global` writes to `~/.bm/lib`. `rm` and `gc` do the same from the current folder. `gc` removes nothing when it meets something among the items that it cannot read. Adding a changed item makes the next version, and a number is never used again, also after `rm`, so write `@2` where a scene must never change.
+
+`bm bundle scene.json -o whole.json` writes one file with everything in it, to keep or send.
 
 ## Rigs
 
@@ -62,6 +149,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **`poses`** are named sets of bone values. **`clips`** are reusable animations.
 - **`face`** and **`hands`** say which slots are the eyes, brows, mouth and hands, so that keys can move them by feeling and by name.
 - **`roles`** say which bones and IK chains are the hips, trunk, head, hands and feet, so that `actions` can move the rig.
+- **`scale`**, on a rig or a bone, resizes it with its art and all that hangs on it.
 - **`palette`** names colours. Parts write `"$skin"`, and each actor can change it.
 
 ### What a slot can show
@@ -203,7 +291,7 @@ Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the
 
 ## Feet that do not slide
 
-Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 6 pixels a tick. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
+Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 8.054 pixels a tick, and its `run` 25.53. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
 ### Contacts
 
@@ -268,12 +356,25 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 | `outline` | `color`, `width` 3, `opacity` 1, `mode` `outside`, `inside` or `center`, `rounded` true, `only` false (leave out the art), `softness` 0 pixels |
 | `tint` | `color`, `mix` 0.5, `blend` `normal`, `multiply`, `screen`, `overlay`, `add` or `color` (keeps the brightness of the art) |
 
+## Changing a scene
+
+`bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
+
+```json
+[
+  {"op": "replace", "path": "/actors/0/keys/1/bones/lower/angle", "value": -120},
+  {"op": "add", "path": "/actors/0/keys/-", "value": {"t": 30, "x": 160}}
+]
+```
+
+All steps are done or none. The file is written only when the result passes the check; otherwise the notes come back, with exit code 1, and the file stays as it was. `--dry-run` never writes.
+
 ## Notes from `bm check`
 
 | Code | Meaning |
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
-| `duplicate_id`, `cycle` | a name used twice; something that hangs on itself, or holds what moves with it |
+| `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, or holds what moves with it |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
 | `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
@@ -322,11 +423,22 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault under `critique --strict
 
 The name chooses the format: `.mp4`, `.webm` (keeps transparency), `.gif` (up to 50 frames a second), `.apng`, `.png`, `.jpg`, `.svg`. `%04d` in the name of a still writes a numbered sequence. `--size` stretches to fit. MP4 and WebM need `ffmpeg` on the `PATH`; nothing else does. Output has no sound.
 
+Two marks help you judge motion from one still (`.png` or `.jpg`):
+
+```sh
+bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail hero/hand_r --frames 10:80
+```
+
+- `--onion N[:STEP]` lays N earlier poses (blue) and N later ones (orange), STEP ticks apart, behind the actors that move. N is at most 24.
+- `--trail ACTOR/BONE` draws the path of the bone's tip as the still's camera sees it. There is a dot for each tick, so wide gaps are fast and dense dots are slow. Every tenth tick has a larger dot, and the still's own tick a white one. `--frames` limits the path.
+
 The same scene always gives the same pixels on the same kind of processor.
 
 ## Other programs' files
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
+
+It also reads StykAnimate's `.stkz`, `.styk` and `.stykmov`, as far as their layout is known: figures, their poses and keys, joins, images and the camera. Everything else is a note, among it text, clip frames, layers with their own timeline, rigs and styles. An image has no known place on its bone and holds the bone by its bottom corners. No file made by StykAnimate itself has been tried yet.
 
 A Stick Nodes project holds shapes, brush strokes and images as pictures in front of or behind the lines of their actor. A `.nodes` figure has no pictures.
 

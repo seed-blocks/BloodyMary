@@ -467,20 +467,28 @@ priv fn tucked(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64) -> bool {
 /// The drawing steps of a frame. `out` is cleared first.
 pub fn list(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
     let seen: Vec<Drawn> = []
-    walk(p, frame, mut out, mut seen)
+    walk(p, frame, true, mut out, mut seen)
+}
+
+/// The actors alone, with the filters they wear: no background, no particles and no layer filters.
+pub fn cast(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>) {
+    let seen: Vec<Drawn> = []
+    walk(p, frame, false, mut out, mut seen)
 }
 
 /// What a frame shows, from back to front, as the walk that draws it meets it.
 pub fn order(p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<Drawn> {
     let (out, seen): (Vec<Item>, Vec<Drawn>) = ([], [])
-    walk(p, frame, mut out, mut seen)
+    walk(p, frame, true, mut out, mut seen)
     seen
 }
 
-priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
+priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, whole: bool, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
     out.clear()
     let m = p.model
-    if m.background is .Some(b) {
+    // How many effects are looked at.
+    let effects = if whole { m.effects.len() } else { 0 }
+    if whole && m.background is .Some(b) {
         let path = svg.path_buf_new(5)
         svg.build_rect_path(mut path, 0.0, 0.0, m.width.to_f64(), m.height.to_f64(), 0.0, 0.0)
         out.push(.Fill { path, tf: svg.tf_identity(), rule: .NonZero, paint: paint_of(b, [], PLAIN), blend: .Normal })
@@ -502,19 +510,20 @@ priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut 
         group.opacity = share
         group.blend = l.blend
         for e in m.effects {
+            if !whole { break }
             if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
             if e.filter is .Some(f) { add_filter(mut group, e, f, frame.tick, scale_of(here)) }
         }
         let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
         if grouped { out.push(.Push(move group)) }
-        for e in 0..m.effects.len() {
+        for e in 0..effects {
             if m.effects[e].layer.to_u64() == k && m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
         }
         for r in roots {
             if m.actors[r.to_u64()].layer.to_u64() != k { continue }
             let root = bm.eval.root_layer(m, r)
             let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
-            for e in 0..m.effects.len() {
+            for e in 0..effects {
                 // Below the first of the family that this layer draws.
                 if echoed[e] { continue }
                 let .Some(a) = echoing(p, frame, e) else { continue }
@@ -524,7 +533,7 @@ priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, mut out: Vec<Item>, mut 
             }
             draw_actor(p, frame, r.to_u64(), [k], screen, mut out, mut seen)
         }
-        for e in 0..m.effects.len() {
+        for e in 0..effects {
             if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
         }
         if grouped { out.push(.Pop) }

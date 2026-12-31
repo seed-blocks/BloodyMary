@@ -1,0 +1,179 @@
+/// What `bm render` can lay over a still for a reader who judges motion by eye: ghosts of the poses
+/// around it, and the path of a joint with a dot for each tick.
+namespace bmcli.marks
+
+pub const MAX_GHOSTS: u64 = 24
+
+/// `0xRRGGBB`. Blue and orange also differ for readers who confuse red and green.
+priv const EARLIER: u32 = 0x2f7fff
+priv const LATER: u32 = 0xff7a1a
+
+/// One dot of a trail. A trail has a gap where its actor cannot be seen.
+@derive(Copy)
+priv struct Dot { tick: u64, layer: u32, x: f64, y: f64, shown: bool }
+
+pub struct Marks { ghosts: u64, step: u64, trail: Vec<Dot> }
+
+pub fn Marks.new(
+    p: bm.eval.Prepared, onion: Option<str>, trail: Option<str>, from: u64, to: u64,
+) -> Marks fails { bmcli.Failure } {
+    let m = Marks { ghosts: 0, step: 1, trail: [] }
+    if onion is .Some(text) {
+        let (n, step) = bmcli.command.pair(if text.contains(":") { text.clone() } else { "$text:1" }, ":", "--onion")?
+        if n < 1 || n > MAX_GHOSTS || step < 1 || step > 1000000 {
+            fail bmcli.failure(bmcli.USAGE, "usage", "--onion takes 1 to $MAX_GHOSTS poses, 1 to 1000000 ticks apart")
+        }
+        m.ghosts = n
+        m.step = step
+    }
+    if trail is .Some(name) {
+        let (actor, bone) = bmcli.pose.joint(p, name)?
+        let rig = p.model.rigs[p.model.actors[actor].rig.to_u64()]
+        let layer = bm.eval.root_layer(p.model, actor.to_u32())
+        let f = bm.eval.Frame.new()
+        for t in from..std.num.min(to, p.model.duration.to_u64()) {
+            bm.eval.frame(p, t.to_f64(), mut f)
+            let q = bm.eval.corner(rig, f.actors[actor], bone.to_i32())
+            m.trail.push(Dot { tick: t, layer, x: q.x, y: q.y, shown: f.actors[actor].visible })
+        }
+    }
+    m
+}
+
+/// Lays straight colour `rgb` with strength `a`, 0 to 255, over a straight pixel.
+priv fn over(mut px: Vec<u8>, i: u64, rgb: (u32, u32, u32), a: u32) {
+    if a == 0 { return }
+    let below = px[i + 3].to_u32() * (255 - a)
+    let sum = a * 255 + below
+    for (k, c) in [(0u64, rgb.0), (1u64, rgb.1), (2u64, rgb.2)] {
+        px[i + k] = ((c * a * 255 + px[i + k].to_u32() * below + sum / 2) / sum).to_u8()
+    }
+    px[i + 3] = ((sum + 127) / 255).to_u8()
+}
+
+/// Draws the actors of `f` that `moving` marks, and nothing else, as the camera of `seen` sees them.
+priv fn alone(
+    p: bm.eval.Prepared, mut f: bm.eval.Frame, seen: bm.eval.Frame, moving: Vec<bool>, mut r: bm.raster.Renderer,
+    mut out: Vec<u8>,
+) {
+    f.view = seen.view
+    f.calm = seen.calm
+    for i in 0..moving.len() { if !moving[i] { f.actors[i].visible = false } }
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.cast(p, f, mut items)
+    r.render(p, items, mut out)
+}
+
+/// True when an actor is not where it was, or has another pose. Scenery stays put.
+priv fn moved(rig: bm.model.Rig, a: bm.eval.Actor, b: bm.eval.Actor) -> bool {
+    if !a.visible || !b.visible { return a.visible != b.visible }
+    for k in -1i64..a.bones.len().to_i64() {
+        let (p, q) = (bm.eval.corner(rig, a, k.to_i32()), bm.eval.corner(rig, b, k.to_i32()))
+        if p.dist(q) > 0.5 { return true }
+    }
+    false
+}
+
+/// A pixel of a ghost: its colour, with enough of its own light and dark left to read the pose.
+priv fn stained(px: Vec<u8>, i: u64, ink: u32) -> (u32, u32, u32) {
+    let light = (px[i].to_u32() * 54 + px[i + 1].to_u32() * 183 + px[i + 2].to_u32() * 19) >> 8
+    (((ink >> 16) * 3 + light) / 4, ((ink >> 8 & 255) * 3 + light) / 4, ((ink & 255) * 3 + light) / 4)
+}
+
+/// The actors that ghosts must not cover: those that move, and those drawn in front of all that move.
+priv fn in_front(p: bm.eval.Prepared, seen: bm.eval.Frame, moving: Vec<bool>) -> Vec<bool> {
+    let out = moving.clone()
+    let top: Option<u64> = .None
+    for i in 0..moving.len() {
+        if moving[i] { if top is .Some(k) { if above(p, seen, i, k) { top = .Some(i) } } else { top = .Some(i) } }
+    }
+    let .Some(k) = top else { return out }
+    for i in 0..out.len() { if above(p, seen, i, k) { out[i] = true } }
+    out
+}
+
+/// True when actor `a` is drawn later than actor `b`.
+priv fn above(p: bm.eval.Prepared, seen: bm.eval.Frame, a: u64, b: u64) -> bool {
+    let (la, lb) = (p.model.actors[a].layer, p.model.actors[b].layer)
+    if la != lb { return la > lb }
+    let (za, zb) = (seen.actors[a].z, seen.actors[b].z)
+    if za != zb { za > zb } else { a > b }
+}
+
+/// Draws the marks over the still of `tick` in `px`, which is `w` pixels wide.
+pub fn Marks.lay(m: Marks, p: bm.eval.Prepared, tick: u64, w: u32, mut r: bm.raster.Renderer, mut px: Vec<u8>) {
+    if m.ghosts == 0 && m.trail.is_empty() { return }
+    let seen = bm.eval.Frame.new()
+    bm.eval.frame(p, tick.to_f64(), mut seen)
+    if m.ghosts > 0 {
+        // The farthest first, so that the nearest pose lies on top.
+        let poses: Vec<(bm.eval.Frame, bool, f64)> = []
+        let moving: Vec<bool> = Vec.filled(p.model.actors.len(), false)
+        for back in 0..m.ghosts {
+            let k = m.ghosts - back
+            for later in [false, true] {
+                let t = if later { tick + k * m.step } else if k * m.step <= tick { tick - k * m.step } else { continue }
+                if t >= p.model.duration.to_u64() { continue }
+                let f = bm.eval.Frame.new()
+                bm.eval.frame(p, t.to_f64(), mut f)
+                for i in 0..moving.len() {
+                    if moved(p.model.rigs[p.model.actors[i].rig.to_u64()], f.actors[i], seen.actors[i]) { moving[i] = true }
+                }
+                poses.push((move f, later, 0.6 - 0.4 * (k - 1).to_f64() / m.ghosts.to_f64()))
+            }
+        }
+        let (now, ghost): (Vec<u8>, Vec<u8>) = ([], [])
+        let still = bm.eval.Frame.new()
+        bm.eval.frame(p, tick.to_f64(), mut still)
+        alone(p, mut still, seen, in_front(p, seen, moving), mut r, mut now)
+        for (pose, later, share) in move poses {
+            let f = pose
+            alone(p, mut f, seen, moving, mut r, mut ghost)
+            let i: u64 = 0
+            while i < px.len() {
+                // The pose of the still and what stands before it stay in front of the ghosts.
+                let a = ghost[i + 3].to_f64() * share * (1.0 - now[i + 3].to_f64() / 255.0)
+                over(mut px, i, stained(ghost, i, if later { LATER } else { EARLIER }), a.round().to_u32())
+                i += 4
+            }
+        }
+    }
+    if m.trail.is_empty() { return }
+    let items = m.path(p, tick, seen, p.model.width.to_f64() / w.to_f64())
+    let drawn: Vec<u8> = []
+    r.render(p, items, mut drawn)
+    let i: u64 = 0
+    while i < px.len() {
+        over(mut px, i, (drawn[i].to_u32(), drawn[i + 1].to_u32(), drawn[i + 2].to_u32()), drawn[i + 3].to_u32())
+        i += 4
+    }
+}
+
+/// The trail's drawing steps. `unit` is one pixel of the output, in canvas pixels.
+priv fn Marks.path(m: Marks, p: bm.eval.Prepared, tick: u64, seen: bm.eval.Frame, unit: f64) -> Vec<bm.draw.Item> {
+    let out: Vec<bm.draw.Item> = []
+    let spots: Vec<Dot> = []
+    for d in m.trail {
+        let q = bm.eval.layer_transform(p, seen, d.layer).apply(d.x, d.y)
+        spots.push(Dot { x: q.x, y: q.y, ..d })
+    }
+    let line = svg.path_buf_new(spots.len())
+    for i in 0..spots.len() {
+        if !spots[i].shown { continue }
+        if i > 0 && spots[i - 1].shown { line.line_to(spots[i].x, spots[i].y) } else { line.move_to(spots[i].x, spots[i].y) }
+    }
+    let style = svg.StrokeStyle { width: unit * 1.25, cap: .Round, join: .Round, miter_limit: 4.0 }
+    out.push(.Stroke { path: line, tf: svg.tf_identity(), style, paint: .Solid(0x202020a0), blend: .Normal })
+    for d in spots {
+        if !d.shown { continue }
+        // Every tenth tick is larger, so that a reader can count.
+        let r: f64 = if d.tick == tick { 5.0 } else if d.tick % 10 == 0 { 3.5 } else { 2.0 }
+        let ink = if d.tick == tick { 0xffffffff } else { (if d.tick < tick { EARLIER } else { LATER }) << 8 | 255 }
+        for (size, rgba) in [(r + 1.0, 0x202020ffu32), (r, ink)] {
+            let dot = svg.path_buf_new(6)
+            svg.build_ellipse_path(mut dot, d.x, d.y, size * unit, size * unit)
+            out.push(.Fill { path: dot, tf: svg.tf_identity(), rule: .NonZero, paint: .Solid(rgba), blend: .Normal })
+        }
+    }
+    out
+}

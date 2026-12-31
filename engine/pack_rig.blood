@@ -1,0 +1,412 @@
+/// Rig variants, which `extends` another rig, and motions, which any rig with roles can perform.
+namespace bm.pack
+
+/// Lists of a rig by the field that tells their members apart, and how one is called.
+const PARTED: [(str, str, str); 9] = [
+    ("bones", "id", "bone"), ("slots", "id", "slot"), ("skins", "id", "skin"), ("expressions", "id", "expression"),
+    ("ik", "id", "ik chain"), ("springs", "id", "spring"), ("clips", "id", "clip"), ("locks", "bone", "lock"),
+    ("connectors", "bone", "connector"),
+]
+/// Objects of a rig whose members are changed one by one.
+const OPEN: [str; 3] = ["palette", "poses", "roles"]
+/// One variant can stand on another, so many times.
+const MAX_STEPS: u64 = 32
+
+/// The rigs of one file, with those that extend another written out in full.
+priv fn variants(
+    items: Vec<std.json.Value>, sources: Vec<Source>, k: u64, used: Shelf, mut left: u64, mut n: bm.check.Notes,
+) -> Vec<Item> {
+    let raw: Vec<Item> = [plain(RIGS, items[i], k, "/rigs/$i") for i in 0..items.len()]
+    let index: Map<str, u64> = Map.new()
+    for i in 0..raw.len() { if !index.contains(raw[i].id) { index.insert(raw[i].id.clone(), i) } }
+    let out: Vec<Item> = raw.clone()
+    let done: Vec<bool> = [x.body.get_view("extends").is_none() for x in raw]
+    for i in 0..raw.len() {
+        // From this rig down to one that is whole, or that comes from a pack.
+        let climb: Vec<u64> = []
+        let at = i
+        while !done[at] {
+            climb.push(at)
+            let from = parent_of(raw[at])
+            let next = index.lookup(from)
+            if next is .Some(j) && j != at {
+                if climb.contains(j) || climb.len() > MAX_STEPS {
+                    let code: bm.check.Code = if climb.contains(j) { .Cycle } else { .OutOfRange }
+                    say(mut n, sources[k].name, code, "${raw[i].at}/extends",
+                        if code is .Cycle { "rig \"${raw[i].id}\" extends itself" } else { "over $MAX_STEPS rigs extend one another" })
+                    for c in climb { done[c] = true }
+                    climb.clear()
+                    break
+                }
+                at = j
+            } else { break }
+        }
+        climb.reverse()
+        for c in climb {
+            done[c] = true
+            let from = parent_of(raw[c])
+            let base: Option<Item> = if index.lookup(from) is .Some(j) && j != c { .Some(out[j].clone()) }
+                else if used.index.lookup(key(RIGS, from)) is .Some(j) { .Some(used.items[j].clone()) } else { .None }
+            let here = "${raw[c].at}/extends"
+            let .Some(whole) = base else {
+                if index.lookup(from) is .Some(_) {
+                    say(mut n, sources[k].name, .Cycle, here, "rig \"$from\" extends itself", "to change a rig of a pack under its own name, \"use\" the pack with \"override\": true")
+                    continue
+                }
+                let known = ids(used, RIGS)
+                for x in raw { if x.id != raw[c].id { let _ = known.intern(x.id) } }
+                say(mut n, sources[k].name, .UnknownRef, here, if from.is_empty() { "\"extends\" is not the id of a rig" } else { "there is no rig \"$from\" to extend" },
+                    if from.starts_with("lib:") { "write \"use\": [\"$from\"], and extend the rig that it holds" } else { known.near(from) })
+                continue
+            }
+            if !pay(mut left, weight(whole.body), sources[k].name, here, mut n) { continue }
+            out[c] = patched(whole, raw[c], sources[k].name, mut n)
+        }
+    }
+    out
+}
+
+priv fn parent_of(x: Item) -> str {
+    if x.body.get_view("extends") is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// An object that is being changed.
+pub struct Draft { keys: Vec<str>, values: Vec<std.json.Value> }
+
+pub fn Draft.of(v: std.json.Value) -> Draft {
+    let .Object { keys, values } = v else { return Draft { keys: [], values: [] } }
+    Draft { keys: [keys[i].clone() for i in 0..keys.len()], values: [values[i].clone() for i in 0..values.len()] }
+}
+
+pub fn Draft.set(mut d: Draft, name: str, move to: std.json.Value) {
+    for i in 0..d.keys.len() { if d.keys[i] == name { d.values[i] = move to; return } }
+    d.keys.push(name.clone())
+    d.values.push(move to)
+}
+
+pub fn Draft.value(move d: Draft) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for x in move d.values { out.push(move x) }
+    let names = std.buf.new<str>()
+    for x in move d.keys { names.push(move x) }
+    .Object { keys: names, values: move out }
+}
+
+priv fn listed(move list: Vec<std.json.Value>) -> std.json.Value {
+    let out = std.buf.new<std.json.Value>()
+    for x in move list { out.push(move x) }
+    .List(move out)
+}
+
+priv fn members(v: Option<view std.json.Value>) -> Vec<std.json.Value> {
+    if v is .Some(.List { items }) { return [items[i].clone() for i in 0..items.len()] }
+    []
+}
+
+priv fn text_of(v: std.json.Value, name: str) -> str {
+    if v.get_view(name) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn number(v: std.json.Value, name: str, otherwise: f64) -> f64 {
+    if v.get_view(name) is .Some(x) { x.as_f64() ?? otherwise } else { otherwise }
+}
+
+/// Says that all below `under` was written at `at`.
+priv fn from_here(mut x: Item, under: str, source: u64, at: str) {
+    x.marks.retain { m => m.under != under && !m.under.starts_with("$under/") }
+    x.marks.push(Mark { under: under.clone(), source, at: at.clone() })
+}
+
+/// `base` with the changes that `patch` makes to it.
+priv fn patched(base: Item, patch: Item, file: str, mut n: bm.check.Notes) -> Item {
+    let out = Item {
+        kind: RIGS, id: patch.id.clone(), body: .Null, source: patch.source, at: patch.at.clone(), prefix: "", yields: false,
+        marks: base.marks.clone(),
+    }
+    // What the patch does not name is still where the base was written.
+    if !base.marks.any({ m => m.under.is_empty() }) { out.marks.push(Mark { under: "", source: base.source, at: base.at.clone() }) }
+    let d = Draft.of(base.body)
+    let .Object { keys, values } = patch.body else { return patch.clone() }
+    for i in 0..keys.len() {
+        let name = keys[i]
+        if name == "extends" { continue }
+        let at = "${patch.at}/${bm.check.esc(name)}"
+        let parted: Option<u64> = .None
+        for k in 0..PARTED.len() { if PARTED[k].0 == name { parted = .Some(k) } }
+        if parted is .Some(k) {
+            let list = members(base.body.get_view(name))
+            match values[i] {
+                .List { .. } => replace_members(k, mut list, members(.Some(values[i])), at, mut out),
+                .Object { .. } => change_members(k, mut list, Draft.of(values[i]), at, file, mut out, mut n),
+                _ => {
+                    // The decoder refuses it, and has to say where it is.
+                    d.set(name, values[i].clone())
+                    from_here(mut out, "/$name", patch.source, at)
+                    continue
+                }
+            }
+            d.set(name, listed(move list))
+            continue
+        }
+        if among(OPEN, name) && values[i] is .Object { keys: ids, values: changes } {
+            let inner = Draft { keys: [], values: [] }
+            if base.body.get_view(name) is .Some(v) { inner = Draft.of(v) }
+            for k in 0..ids.len() {
+                inner.set(ids[k], changes[k].clone())
+                from_here(mut out, "/$name/${bm.check.esc(ids[k])}", patch.source, "$at/${bm.check.esc(ids[k])}")
+            }
+            d.set(name, inner.value())
+            continue
+        }
+        d.set(name, values[i].clone())
+        from_here(mut out, "/${bm.check.esc(name)}", patch.source, at)
+    }
+    out.body = d.value()
+    out
+}
+
+/// A list in a patch: each member takes the place of the one with its name, or comes after all.
+priv fn replace_members(k: u64, mut list: Vec<std.json.Value>, items: Vec<std.json.Value>, at: str, mut out: Item) {
+    let (name, by, _) = PARTED[k]
+    let source = out.source
+    for i in 0..items.len() {
+        let id = text_of(items[i], by)
+        let to: Option<u64> = .None
+        for j in 0..list.len() { if text_of(list[j], by) == id { to = .Some(j); break } }
+        if to is .Some(j) && !id.is_empty() {
+            if name == "skins" { list[j] = dressed(list[j], members(items[i].get_view("parts")), "/skins/$j", "$at/$i/parts", mut out); continue }
+            list[j] = items[i].clone()
+            from_here(mut out, "/$name/$j", source, "$at/$i")
+        } else {
+            from_here(mut out, "/$name/${list.len()}", source, "$at/$i")
+            list.push(items[i].clone())
+        }
+    }
+}
+
+/// An object in a patch: it changes fields of the members that it names.
+priv fn change_members(
+    k: u64, mut list: Vec<std.json.Value>, patch: Draft, at: str, file: str, mut out: Item,
+    mut n: bm.check.Notes,
+) {
+    let (name, by, one) = PARTED[k]
+    let source = out.source
+    let (names, changes) = (patch.keys.clone(), patch.values.clone())
+    for i in 0..names.len() {
+        let here = "$at/${bm.check.esc(names[i])}"
+        let to: Option<u64> = .None
+        for j in 0..list.len() { if text_of(list[j], by) == names[i] { to = .Some(j); break } }
+        let .Some(j) = to else {
+            let known = bm.check.Names.new()
+            for x in list { let _ = known.intern(text_of(x, by)) }
+            say(mut n, file, .UnknownRef, here, "there is no $one \"${names[i]}\" to change", "${known.near(names[i])}; to add one, write \"$name\" as a list")
+            continue
+        }
+        let .Object { keys, values } = changes[i] else {
+            say(mut n, file, .OutOfRange, here, "write the fields to change, as in {\"length\": 70}")
+            continue
+        }
+        let d = Draft.of(list[j])
+        for f in 0..keys.len() {
+            if name == "skins" && keys[f] == "parts" {
+                d = Draft.of(dressed(d.value(), members(.Some(values[f])), "/skins/$j", "$here/parts", mut out))
+                continue
+            }
+            // Art keeps the shape that it was drawn in, and stretches to the new length.
+            if name == "bones" && keys[f] == "length" && list[j].get_view("drawn").is_none() {
+                let old = number(list[j], "length", 0.0)
+                if old > 0.0 { d.set("drawn", std.json.Value.from_f64(old)) }
+            }
+            d.set(keys[f], values[f].clone())
+            from_here(mut out, "/$name/$j/${bm.check.esc(keys[f])}", source, "$here/${bm.check.esc(keys[f])}")
+        }
+        list[j] = d.value()
+    }
+}
+
+/// A skin with parts put in the place of those for the same slot and name, or added.
+priv fn dressed(skin: std.json.Value, parts: Vec<std.json.Value>, under: str, at: str, mut out: Item) -> std.json.Value {
+    let list = members(skin.get_view("parts"))
+    let index: Map<str, u64> = Map.new()
+    for i in 0..list.len() { index.insert("${text_of(list[i], "slot")}/${text_of(list[i], "name")}", i) }
+    let source = out.source
+    for i in 0..parts.len() {
+        let j = index.lookup("${text_of(parts[i], "slot")}/${text_of(parts[i], "name")}") ?? list.len()
+        from_here(mut out, "$under/parts/$j", source, "$at/$i")
+        if j < list.len() { list[j] = parts[i].clone() } else { list.push(parts[i].clone()) }
+    }
+    with(skin, "parts", listed(move list))
+}
+
+// ---- motions ----
+
+const BONE_ROLES: [str; 6] = ["hip", "spine", "chest", "neck", "head", "weapon"]
+const LIMB_ROLES: [str; 4] = ["hand_f", "hand_b", "foot_f", "foot_b"]
+
+/// Where a bone rests in the actor's plane: its tip, its own heading and that of its tip in radians,
+/// and its size with all that it hangs on.
+@derive(Copy)
+priv struct Spot { x: f64, y: f64, angle: f64, end: f64, size: f64, above: f64 }
+
+priv struct Skeleton { bones: Vec<std.json.Value>, index: Map<str, u64> }
+
+priv fn Skeleton.of(rig: std.json.Value) -> Skeleton {
+    let s = Skeleton { bones: members(rig.get_view("bones")), index: Map.new() }
+    for i in 0..s.bones.len() { s.index.insert(text_of(s.bones[i], "id"), i) }
+    s
+}
+
+/// The bones from the root to `id`. A loop is cut, and has its note later.
+priv fn Skeleton.line(s: Skeleton, id: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = s.index.lookup(id)
+    while at is .Some(i) {
+        if out.len() > s.bones.len() { return [] }
+        out.push(i)
+        at = s.index.lookup(text_of(s.bones[i], "parent"))
+    }
+    out.reverse()
+    out
+}
+
+priv fn Skeleton.spot(s: Skeleton, id: str) -> Spot {
+    let p = Spot { x: 0.0, y: 0.0, angle: 0.0, end: 0.0, size: 1.0, above: 1.0 }
+    for i in s.line(id) {
+        let b = s.bones[i]
+        let (x, y) = (number(b, "x", 0.0) * p.size, number(b, "y", 0.0) * p.size)
+        let (c, d) = (std.f64.cos(p.end), std.f64.sin(p.end))
+        let (sx, sy) = (p.x + c * x - d * y, p.y + d * x + c * y)
+        let free = if b.get_view("inherit_angle") is .Some(v) { v.as_bool() == .Some(false) } else { false }
+        let angle = (if free { 0.0 } else { p.end }) + bm.num.rad(number(b, "angle", 0.0))
+        let bend = bm.num.rad(number(b, "bend", 0.0))
+        let size = p.size * number(b, "scale", 1.0)
+        let tip = bm.pose.arc(number(b, "length", 0.0) * size, bend)
+        let (e, f) = (std.f64.cos(angle), std.f64.sin(angle))
+        p = Spot { x: sx + e * tip.x - f * tip.y, y: sy + f * tip.x + e * tip.y, angle, end: angle + bend, size, above: p.size }
+    }
+    p
+}
+
+/// A motion, with what a copy of it costs, and how many bones and limbs its keys name.
+priv struct Motion { item: Item, cost: u64, names: u64 }
+
+pub fn Motion.of(move item: Item) -> Motion {
+    let names: u64 = 0
+    for k in members(item.body.get_view("keys")) {
+        for list in ["bones", "ik"] { if k.get_view(list) is .Some(v) { names += v.len() } }
+    }
+    Motion { cost: weight(item.body), names, item }
+}
+
+/// What a motion needs to know of a rig.
+priv struct Stage { who: std.json.Value, chains: Vec<std.json.Value>, bones: Skeleton, leg: f64 }
+
+/// Adds motions to a rig as clips, when it has roles, and marks them in `fit`. A clip of the rig with
+/// the name of a motion stays.
+priv fn perform(
+    mut rig: Item, motions: Vec<Motion>, mut fit: Vec<bool>, sources: Vec<Source>, mut left: u64, mut n: bm.check.Notes,
+) {
+    let .Some(roles) = rig.body.get_view("roles") else { return }
+    if motions.is_empty() { return }
+    let who: std.json.Value = roles.to_owned()
+    let clips = members(rig.body.get_view("clips"))
+    let had: Set<str> = Set.new()
+    for c in clips { let _ = had.insert(text_of(c, "id")) }
+    let s = Skeleton.of(rig.body)
+    let chains = members(rig.body.get_view("ik"))
+    let leg: f64 = 0.0
+    for c in chains {
+        if text_of(c, "id") != text_of(who, "foot_f") { continue }
+        let line = s.line(text_of(c, "tip"))
+        let count = std.num.min(std.num.max(number(c, "length", 2.0), 0.0).to_u64(), line.len())
+        for i in line[line.len() - count..] { leg += number(s.bones[i], "length", 0.0) * s.spot(text_of(s.bones[i], "id")).size }
+    }
+    // Each name of a role becomes a name of the rig, and is kept with the place that it came from.
+    let longest: u64 = 0
+    for r in BONE_ROLES { longest = std.num.max(longest, text_of(who, r).len()) }
+    for r in LIMB_ROLES { longest = std.num.max(longest, text_of(who, r).len()) }
+    let stage = Stage { who, chains, bones: s, leg }
+    let before = clips.len()
+    for k in 0..motions.len() {
+        let m = motions[k]
+        if had.contains(m.item.id) { continue }
+        if !pay(mut left, m.cost + m.names * (3 * longest + 128), sources[m.item.source].name, m.item.at, mut n) { break }
+        clips.push(clip_of(m.item, stage, "/clips/${clips.len()}", sources[m.item.source].name, mut rig, mut n))
+        fit[k] = true
+    }
+    if clips.len() > before { rig.body = with(rig.body, "clips", listed(move clips)) }
+}
+
+/// A motion as a clip of the rig on `stage`, which will be at `under`.
+priv fn clip_of(motion: Item, stage: Stage, under: str, file: str, mut rig: Item, mut n: bm.check.Notes) -> std.json.Value {
+    rig.marks.push(Mark { under: under.clone(), source: motion.source, at: motion.at.clone() })
+    let keys: Vec<std.json.Value> = []
+    let given = members(motion.body.get_view("keys"))
+    for i in 0..given.len() {
+        let .Object { keys: names, values } = given[i] else { keys.push(given[i].clone()); continue }
+        let d = Draft { keys: [], values: [] }
+        for f in 0..names.len() {
+            let limbs = names[f] == "ik"
+            if values[f] is .Object { keys: parts, values: moves } && (limbs || names[f] == "bones") {
+                let inner = Draft { keys: [], values: [] }
+                for k in 0..parts.len() {
+                    let at = "${motion.at}/keys/$i/${names[f]}/${bm.check.esc(parts[k])}"
+                    let known = if limbs { among(LIMB_ROLES, parts[k]) } else { among(BONE_ROLES, parts[k]) }
+                    if !known {
+                        let near = bm.check.Names.new()
+                        if limbs { for x in LIMB_ROLES { let _ = near.intern(x) } } else { for x in BONE_ROLES { let _ = near.intern(x) } }
+                        // Each rig that performs it would say the same.
+                        if !n.items.any({ x => x.path == at && x.file == file }) {
+                            say(mut n, file, .UnknownRef, at, "a motion moves roles, and \"${parts[k]}\" is not one", near.near(parts[k]))
+                        }
+                        continue
+                    }
+                    let id = text_of(stage.who, parts[k])
+                    // A rig without a neck leaves the neck out.
+                    if id.is_empty() { continue }
+                    inner.set(id, if limbs { reach(moves[k], id, stage) } else { lean(moves[k], id, stage) })
+                    if id != parts[k] {
+                        rig.marks.push(Mark { under: "$under/keys/$i/${names[f]}/${bm.check.esc(id)}", source: motion.source, at })
+                    }
+                }
+                d.set(names[f], inner.value())
+            } else { d.set(names[f], values[f].clone()) }
+        }
+        keys.push(d.value())
+    }
+    with(motion.body, "keys", listed(move keys))
+}
+
+/// The pose of one bone: what a motion says is added to how the bone rests, with lengths in legs.
+priv fn lean(v: std.json.Value, id: str, stage: Stage) -> std.json.Value {
+    let .Some(i) = stage.bones.index.lookup(id) else { return v.clone() }
+    let .Object { keys, values } = v else { return v.clone() }
+    let p = stage.bones.spot(id)
+    let out = std.buf.new<std.json.Value>()
+    for k in 0..keys.len() {
+        let unit = if keys[k] == "length" { stage.leg / bm.num.max(p.size, 0.000001) }
+            else if keys[k] == "x" || keys[k] == "y" || keys[k] == "z" { stage.leg / bm.num.max(p.above, 0.000001) } else { 1.0 }
+        out.push(if values[k].as_f64() is .Some(x) { std.json.Value.from_f64(number(stage.bones.bones[i], keys[k], 0.0) + x * unit) } else { values[k].clone() })
+    }
+    .Object { keys: keys.clone(), values: move out }
+}
+
+/// The target of one limb, which counts from where its end rests, in legs.
+priv fn reach(v: std.json.Value, id: str, stage: Stage) -> std.json.Value {
+    let .Object { keys, values } = v else { return v.clone() }
+    let tip = ""
+    let foot = ""
+    for c in stage.chains { if text_of(c, "id") == id { tip = text_of(c, "tip"); foot = text_of(c, "foot") } }
+    let rest = stage.bones.spot(tip)
+    let turn = bm.num.deg(stage.bones.spot(foot).angle)
+    let d = Draft { keys: [], values: [] }
+    for k in 0..keys.len() {
+        let at: Option<f64> = values[k].as_f64()
+        let to: Option<f64> = if at is .Some(x) {
+            match keys[k] { "x" => .Some(rest.x + x * stage.leg), "y" => .Some(rest.y + x * stage.leg), "rotation" => .Some(turn + x), _ => .None }
+        } else { .None }
+        d.set(keys[k], if to is .Some(x) { std.json.Value.from_f64(x) } else { values[k].clone() })
+    }
+    if v.get_view("x").is_some() || v.get_view("y").is_some() { d.set("space", .Str("actor")) }
+    d.value()
+}

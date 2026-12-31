@@ -1,0 +1,183 @@
+namespace bmcli.mcp_tests
+
+fn call(id: u64, tool: str, arguments: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$arguments}}\n"
+}
+
+/// The answer to request `id`: whether it is an error, its text, and its picture.
+fn answer(lines: Vec<str>, id: u64) -> (bool, str, str) {
+    for l in lines {
+        let v = std.json.Value.parse(l) ?? .Null
+        let .Some(n) = v.get_view("id") else { continue }
+        if n.as_u64() != .Some(id) { continue }
+        let .Some(r) = v.get_view("result") else { return (true, l.clone(), "") }
+        let failed = if r.get_view("isError") is .Some(e) { e.as_bool() ?? false } else { false }
+        let (text, picture) = ("", "")
+        if r.get_view("content") is .Some(.List { items }) {
+            for i in 0..items.len() {
+                if items[i].get_view("text") is .Some(t) { text = t.as_str() ?? "" }
+                if items[i].get_view("data") is .Some(t) { picture = t.as_str() ?? "" }
+            }
+        }
+        return (failed, text, picture)
+    }
+    (true, "no answer to $id", "")
+}
+
+test "a session: start, list, write, change, look, and stay in the folder" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/work/sub")?
+        std.sys.Fs.write("/secret.json", std.bytes.of_str(bm.spec.write(bm.preset.stick())))?
+        std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
+        std.sys.Stdio.Capture.feed_text(call(3, "schema", "{\"part\":\"Bone\"}"))
+        std.sys.Stdio.Capture.feed_text(call(4, "new", "{\"kind\":\"stick\",\"out\":\"sub/a.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(5, "patch", r#"{"scene":"sub/a.json","patch":[{"op":"replace","path":"/duration","value":12}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(6, "patch", r#"{"scene":"sub/a.json","patch":[{"op":"replace","path":"/duration","value":9},{"op":"replace","path":"/actors/0/rig","value":"x"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(7, "check", "{\"scene\":\"sub/a.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(8, "critique", "{\"scene\":\"sub/a.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(9, "pose", "{\"scene\":\"sub/a.json\",\"frame\":3}"))
+        std.sys.Stdio.Capture.feed_text(call(10, "sheet", r#"{"scene":"sub/a.json","cols":3,"rows":1,"size":"40x30"}"#))
+        std.sys.Stdio.Capture.feed_text(call(11, "render", r#"{"scene":"sub/a.json","out":"a.png","size":"40x30"}"#))
+        std.sys.Stdio.Capture.feed_text(call(12, "export", r#"{"scene":"sub/a.json","out":"a.piv","allow_lossy":true}"#))
+        std.sys.Stdio.Capture.feed_text(call(13, "import", r#"{"file":"a.piv","out":"b.json"}"#))
+        std.sys.Stdio.Capture.feed_text(call(14, "check", "{\"scene\":\"../secret.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(15, "new", "{\"kind\":\"stick\",\"out\":\"/work2/a.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(16, "check", "{\"scene\":\"none.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(17, "check", "{\"scen\":\"a\"}"))
+        // ffmpeg opens its file itself, so this must stop before it starts.
+        std.sys.Stdio.Capture.feed_text(call(18, "render", r#"{"scene":"sub/a.json","out":"../x.mp4"}"#))
+        std.sys.Stdio.Capture.feed_text(call(19, "import", r#"{"file":"a.piv","out":"c.json","assets":"../pictures"}"#))
+        bmcli.mcp.serve(bmcli.Mcp { root: .Some("/work") })?
+
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        for l in lines { assert std.json.Value.parse(l)?.is_object() }
+        let listed = lines.find_index { l => l.contains("\"tools\":[") } ?? 99
+        for name in ["schema", "check", "critique", "pose", "sheet", "render", "new", "import", "export", "patch"] {
+            assert lines[listed].contains("\"name\":\"$name\"")
+        }
+        for id in 3..14u64 {
+            let (failed, text, _) = answer(lines, id)
+            assert (id, failed, if failed == (id == 6) { "" } else { text }) == (id, id == 6, "")
+        }
+        assert answer(lines, 3).1.starts_with("{\"title\":\"Bone\"")
+        // The refused change left the file with what the one before it wrote.
+        assert answer(lines, 6).1.contains("/actors/0/rig") && !answer(lines, 6).1.contains("/work")
+        assert bm.spec.parse(std.sys.Fs.read_text("/work/sub/a.json")?)?.duration == 12
+        assert answer(lines, 9).1.contains("\"tick\":3")
+        let png = std.enc.base64_decode_vec(std.bytes.of_str(answer(lines, 10).2), .Standard)?
+        assert image.inspect(png, image.Caps {})?.w == 3 * 42 + 2 && answer(lines, 10).1.contains("0 4 8")
+        assert std.sys.Fs.exists("/work/a.png")? && std.sys.Fs.exists("/work/b.json")?
+        for id in [14u64, 15, 18, 19] {
+            let (failed, text, _) = answer(lines, id)
+            assert failed && text.contains("outside_root")
+        }
+        assert !std.sys.Fs.exists("/work2")?
+        assert answer(lines, 16).0 && answer(lines, 17).0
+    }
+}
+
+test "a picture outside the folder is as good as missing" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/work")?
+        let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [9, 9, 9, 255] })?
+        let scene = r#"{"canvas":{"width":9,"height":9},"duration":1,"layers":[{"id":"l"}],"rigs":[],"actors":[],"assets":[{"id":"p","type":"image","path":"PATH"}]}"#
+        std.sys.Fs.write("/p.png", png)?
+        std.sys.Fs.write("/work/p.png", png)?
+        std.sys.Fs.write("/work/out.json", std.bytes.of_str(scene.replace("PATH", "../p.png")))?
+        std.sys.Fs.write("/work/in.json", std.bytes.of_str(scene.replace("PATH", "p.png")))?
+        std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text(call(2, "check", "{\"scene\":\"out.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(3, "check", "{\"scene\":\"in.json\"}"))
+        bmcli.mcp.serve(bmcli.Mcp { root: .Some("/work") })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert answer(lines, 2).1.contains("bad_asset") && !answer(lines, 3).1.contains("bad_asset")
+    }
+}
+
+test "scenes with packs, beats and library items work, and nothing of a library outside is read" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("BM_LIB", "/other")])?
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        let hero = "{\"about\":\"a tall hero\",\"rigs\":${std.json.encode(bm.preset.stick().rigs).replace("\"stick\"", "\"hero\"")}}"
+        for d in ["/work/.bm/lib/items/hero", "/home/.bm/lib/items/private", "/other/items/private2", "/work/sub"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("/work/.bm/lib/items/hero/@1.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/home/.bm/lib/items/private/@1.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/other/items/private2/@1.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/outside.json", std.bytes.of_str(hero))?
+        std.sys.Fs.write("/work/sub/s.json", std.bytes.of_str(r#"{"use":["lib:hero"],"canvas":{"width":90,"height":90},"duration":20,"beats":{"hit":8},"layers":[{"id":"l"}],"actors":[{"id":"a","rig":"hero","layer":"l","keys":[{"t":"hit+2","x":40}]}]}"#))?
+        std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text(call(2, "check", "{\"scene\":\"sub/s.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(3, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"replace","path":"/beats/hit","value":5},{"op":"add","path":"/rigs","value":[{"id":"boss","extends":"hero","scale":2}]},{"op":"replace","path":"/actors/0/rig","value":"boss"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(4, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"add","path":"/use/-","value":"lib:nobody"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(5, "pose", "{\"scene\":\"sub/s.json\",\"frame\":7}"))
+        std.sys.Stdio.Capture.feed_text(call(6, "sheet", r#"{"scene":"sub/s.json","cols":1,"rows":1}"#))
+        std.sys.Stdio.Capture.feed_text(call(7, "critique", "{\"scene\":\"sub/s.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(8, "lib_search", "{\"text\":\"tall\"}"))
+        std.sys.Stdio.Capture.feed_text(call(9, "lib_show", "{\"id\":\"hero\"}"))
+        std.sys.Stdio.Capture.feed_text(call(10, "lib_search", "{\"text\":\"private\"}"))
+        std.sys.Stdio.Capture.feed_text(call(11, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"add","path":"/use/-","value":"lib:private"}]}"#))
+        std.sys.Stdio.Capture.feed_text(call(12, "patch", r#"{"scene":"sub/s.json","patch":[{"op":"add","path":"/use/-","value":"../../outside.json"}]}"#))
+        bmcli.mcp.serve(bmcli.Mcp { root: .Some("/work") })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        for id in 2..11u64 {
+            let (failed, text, _) = answer(lines, id)
+            assert (id, failed, if failed == (id == 4) { "" } else { text }) == (id, id == 4, "")
+        }
+        assert answer(lines, 2).1.contains("\"ok\":true")
+        assert answer(lines, 8).1.contains("lib:hero@1") && answer(lines, 9).1.contains("\"bones\"")
+        assert answer(lines, 10).1.starts_with("nothing matches")
+        for id in [4u64, 11, 12] {
+            let (failed, text, _) = answer(lines, id)
+            assert failed && text.contains("/use/1")
+        }
+        // The scene still names what it uses, and holds the change to the beat.
+        let after = std.json.Value.parse(std.sys.Fs.read_text("/work/sub/s.json")?)?
+        assert after.get("use")?.len() == 1 && after.get("beats")?.get("hit")?.as_u64() == .Some(5)
+    }
+}
+
+test "the root is not cut out of what is no path" {
+    for root in ["/", "/w"] {
+        provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+            std.sys.Fs.make_dir_all("/w")?
+            let bad = bm.preset.stick()
+            bad.actors[0].rig = "/w/x"
+            std.sys.Fs.write("/w/s.json", std.bytes.of_str(bm.spec.write(bad)))?
+            let scene = if root == "/" { "w/s.json" } else { "s.json" }
+            std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+            std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+            std.sys.Stdio.Capture.feed_text(call(2, "schema", "{\"part\":\"Bone\"}"))
+            std.sys.Stdio.Capture.feed_text(call(3, "check", "{\"scene\":\"$scene\"}"))
+            std.sys.Stdio.Capture.feed_text(call(4, "pose", "{\"scene\":\"$scene\",\"frame\":0}"))
+            std.sys.Stdio.Capture.feed_text(call(5, "check", "{\"scene\":\"w/none.json\"}"))
+            bmcli.mcp.serve(bmcli.Mcp { root: .Some(root.clone()) })?
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert answer(lines, 2).1.contains("#/$$defs/Range")
+            assert answer(lines, 3).1.contains("\"/actors/0/rig\"") && answer(lines, 3).1.contains("/w/x")
+            // Paths still come back without the folder.
+            assert answer(lines, 4).1.contains("\"$scene has 1 error\"")
+            assert answer(lines, 5).0 && !answer(lines, 5).1.contains("/w/none.json")
+        }
+    }
+}
+
+test "a library that the root keeps out is named, so that nobody looks for a typing mistake" {
+    let env = std.sys.EnvMap.from([("HOME", "/home"), ("BM_LIB", "/none")])?
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        for d in ["/work", "/home/.bm/lib/items/hero"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.Fs.write("/home/.bm/lib/items/hero/@1.json", std.bytes.of_str("{\"rigs\":${std.json.encode(bm.preset.stick().rigs)}}"))?
+        std.sys.Fs.write("/work/s.json", std.bytes.of_str(r#"{"use":["lib:hero"],"canvas":{"width":9,"height":9},"duration":2}"#))?
+        std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text(call(2, "check", "{\"scene\":\"s.json\"}"))
+        std.sys.Stdio.Capture.feed_text(call(3, "lib_show", "{\"id\":\"hero\"}"))
+        std.sys.Stdio.Capture.feed_text(call(4, "lib_search", "{\"text\":\"hero\"}"))
+        bmcli.mcp.serve(bmcli.Mcp { root: .Some("/work") })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        for id in 2..5u64 { assert (id, answer(lines, id).1.contains("/home/.bm/lib is outside the server's folder")) == (id, true) }
+        // Where there is no library, nothing is kept out.
+        assert !answer(lines, 2).1.contains("/none")
+    }
+}

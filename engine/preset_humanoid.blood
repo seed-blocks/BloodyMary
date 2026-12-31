@@ -422,35 +422,77 @@ priv fn foot(t: i64, id: str, x: f64, y: f64, rotation: f64) -> bm.spec.Key {
 }
 
 /// Ground speed of the `walk` clip in pixels per tick. An actor that moves so keeps its feet still.
-pub const WALK_SPEED: f64 = 6.0
+pub const WALK_SPEED: f64 = 8.054
+/// The same for the `run` clip.
+pub const RUN_SPEED: f64 = 25.53
 
-/// One step cycle in 24 ticks. Each foot is on the ground for 12 of them.
-priv fn walk() -> bm.spec.Clip {
-    let steps: Vec<(i64, f64, f64, f64)> = [
-        // The foot in actor space from its landing on: it stands still in the world, then swings.
-        (0, 36.0, -10.0, 0.0), (12, -36.0, -10.0, 0.0), (15, -37.0, -26.0, 38.0), (19, 8.0, -28.0, 10.0), (22, 39.0, -17.0, -16.0),
-        (24, 36.0, -10.0, 0.0),
-    ]
+/// One moment of a cycle: hip, spine, chest and neck, then the near foot and the near arm.
+@derive(Copy)
+priv struct Moment {
+    hip: f64
+    spine: f64
+    chest: f64
+    neck: f64
+    x: f64
+    y: f64
+    pitch: f64
+    upper: f64
+    fore: f64
+}
+
+/// A cycle of eight moments, `step` ticks apart, from the landing of the near foot. The far limbs
+/// are half a cycle behind.
+priv fn cycle(id: str, step: i64, m: [Moment; 8]) -> bm.spec.Clip {
     let keys: Vec<bm.spec.Key> = []
-    for (t, x, y, a) in steps { keys.push(foot(t, "l", x, y, a)) }
-    // The other foot is half a cycle later, so its swing starts the clip.
-    for (t, x, y, a) in [
-        (0i64, -36.0f64, -10.0f64, 0.0f64), (3, -37.0, -26.0, 38.0), (7, 8.0, -28.0, 10.0), (10, 39.0, -17.0, -16.0),
-        (12, 36.0, -10.0, 0.0), (24, -36.0, -10.0, 0.0),
-    ] { keys.push(foot(t, "r", x, y, a)) }
-    let swings: Vec<(i64, f64, f64, f64, f64, f64, f64)> = [
-        // Hip height, spine, then upper arm and forearm of each side.
-        (0, -134.0, -86.0, 208.0, -18.0, 152.0, -42.0), (6, -140.0, -87.0, 180.0, -28.0, 180.0, -28.0),
-        (12, -134.0, -86.0, 152.0, -42.0, 208.0, -18.0), (18, -140.0, -87.0, 180.0, -28.0, 180.0, -28.0),
-        (24, -134.0, -86.0, 208.0, -18.0, 152.0, -42.0),
-    ]
-    for (t, y, spine, ul, fl, ur, fr) in swings {
-        let bones = turns([("spine", spine), ("upper_arm_l", ul), ("forearm_l", fl), ("upper_arm_r", ur), ("forearm_r", fr)])
-        bones.insert("hip", bm.spec.BonePose { y: .Some(y) })
-        keys.push(bm.spec.Key { t, ease: .InOut, bones })
+    for i in 0..=8u64 {
+        let t = i.to_i64() * step
+        let near = m[i % 8]
+        let far = m[(i + 4) % 8]
+        let k = foot(t, "l", near.x, near.y, near.pitch)
+        let other = foot(t, "r", far.x, far.y, far.pitch)
+        if other.ik.lookup("foot_r") is .Some(p) { k.ik.insert("foot_r", p) }
+        keys.push(k)
+        let bones = turns([
+            ("spine", near.spine), ("chest", near.chest), ("neck", near.neck), ("upper_arm_l", near.upper), ("forearm_l", near.fore),
+            ("upper_arm_r", far.upper), ("forearm_r", far.fore),
+        ])
+        bones.insert("hip", bm.spec.BonePose { y: .Some(near.hip) })
+        // The feet go evenly, so they stay put under a body that does. The rest flows.
+        keys.push(bm.spec.Key { t, ease: .Auto, bones })
     }
-    keys.sort_by { a, b => a.t.cmp(b.t) }
-    bm.spec.Clip { id: "walk", duration: 24, keys }
+    bm.spec.Clip { id: id.clone(), duration: 8 * step, keys }
+}
+
+priv fn moment(hip: f64, body: (f64, f64, f64), foot: (f64, f64, f64), arm: (f64, f64)) -> Moment {
+    Moment { hip, spine: body.0, chest: body.1, neck: body.2, x: foot.0, y: foot.1, pitch: foot.2, upper: arm.0, fore: arm.1 }
+}
+
+/// Landing, down, passing and up, for each foot. A foot is on the ground for five of the eight moments.
+priv fn walk() -> bm.spec.Clip {
+    cycle("walk", 3, [
+        moment(-136.3, (-88.0, -2.0, 1.0), (46.7, -12.5, -18.0), (204.0, -10.0)),
+        moment(-135.2, (-86.0, -1.0, -1.0), (26.4, -10.0, 0.0), (197.0, -12.0)),
+        moment(-143.8, (-88.0, -2.0, 0.0), (2.2, -10.0, 0.0), (188.0, -16.0)),
+        moment(-141.8, (-89.0, -3.0, 2.0), (-20.9, -11.8, 6.0), (174.0, -22.0)),
+        moment(-136.3, (-88.0, -2.0, 1.0), (-41.3, -15.4, 20.0), (160.0, -30.0)),
+        moment(-135.2, (-86.0, -1.0, -1.0), (-59.3, -27.6, 46.0), (160.0, -27.0)),
+        moment(-143.8, (-88.0, -2.0, 0.0), (-8.8, -28.7, 22.0), (174.0, -20.0)),
+        moment(-141.8, (-89.0, -3.0, 2.0), (40.6, -21.0, -8.0), (194.0, -13.0)),
+    ])
+}
+
+/// Landing, mid-stance, drive and flight. Both feet are off the ground for three eighths of the time.
+priv fn run() -> bm.spec.Clip {
+    cycle("run", 2, [
+        moment(-133.0, (-73.0, 3.0, -12.0), (48.3, -10.5, -6.0), (225.0, -75.0)),
+        moment(-128.6, (-71.0, 4.0, -14.0), (-2.7, -10.0, 0.0), (210.0, -85.0)),
+        moment(-136.3, (-74.0, 2.0, -12.0), (-49.4, -17.9, 32.0), (175.0, -95.0)),
+        moment(-145.1, (-76.0, 2.0, -10.0), (-84.6, -43.0, 72.0), (150.0, -100.0)),
+        moment(-133.0, (-73.0, 3.0, -12.0), (-58.2, -73.7, 95.0), (138.0, -105.0)),
+        moment(-128.6, (-71.0, 4.0, -14.0), (0.0, -68.8, 62.0), (152.0, -100.0)),
+        moment(-136.3, (-74.0, 2.0, -12.0), (53.8, -58.3, 18.0), (180.0, -90.0)),
+        moment(-145.1, (-76.0, 2.0, -10.0), (71.4, -30.4, -6.0), (212.0, -80.0)),
+    ])
 }
 
 priv fn idle() -> bm.spec.Clip {
@@ -563,7 +605,7 @@ pub fn humanoid_rig(look: str = "ember") -> bm.spec.Rig {
     bm.spec.Rig {
         id: "humanoid", bones, slots,
         skins: [bm.spec.Skin { id: "default", parts }, bm.spec.Skin { id: "short", parts: short }],
-        expressions: expressions(), ik, clips: [walk(), idle()],
+        expressions: expressions(), ik, clips: [walk(), run(), idle()],
         springs: [
             bm.spec.Spring { id: "hair", bones: ["lock_1", "lock_2", "lock_3"], stiffness: 0.4, gravity: 0.4 },
             bm.spec.Spring { id: "scarf", bones: ["tail_1", "tail_2", "tail_3"], stiffness: 0.2, wind: 1.4 },

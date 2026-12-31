@@ -20,7 +20,7 @@ fn rig(clips: str) -> str {
         slots.push("{\"id\":\"$b\",\"bone\":\"$b\",\"attachment\":\"a\"}")
         parts.push("{\"slot\":\"$b\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"#123456\"}}")
     }
-    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\",\"slots\":{\"b2\":\"\"}}],\"clips\":[$clips]}"
+    "{\"id\":\"r\",\"bones\":[${std.text.join(bones, ",")}],\"ik\":[${std.text.join(ik, ",")}],\"slots\":[${std.text.join(slots, ",")}],\"skins\":[{\"id\":\"default\",\"parts\":[${std.text.join(parts, ",")}]}],\"expressions\":[{\"id\":\"calm\"},{\"id\":\"wow\",\"slots\":{\"b2\":\"\"}},{\"id\":\"grr\",\"slots\":{\"b2\":\"\"}}],\"clips\":[$clips]}"
 }
 
 fn foot(t: u64, k: str, x: f64, y: f64) -> str {
@@ -292,4 +292,30 @@ test "four legs under a level back are found, with ik or without" {
         let m = bm.critique.watch(p, 0, 10).metrics
         assert m.len() == 1 && m[0].legs == 4 && m[0].leg_length == 60.0
     }
+}
+
+test "a foot stands on the last thing that a contact gave it" {
+    // It rides the cart for 10 ticks. Then a contact holds it to the canvas while the first still runs.
+    let stay = "{\"ik\":\"k0\",\"start\":10,\"duration\":50,\"fade_out\":0},{\"ik\":\"k1\",\"start\":0,\"duration\":60,\"fade_out\":0}"
+    std.test.assert_eq("handed over", codes(riding(0, "${pin("k0", -15)},$stay")?), "")
+}
+
+test "findings about different things stay apart" {
+    let actors: Vec<str> = []
+    for (id, x, look) in [("a", 200u64, "wow"), ("b", 400, "grr"), ("c", 500, "grr")] {
+        actors.push("{\"id\":\"$id\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"go\"}],\"keys\":[{\"t\":0,\"x\":$x,\"y\":300,\"expression\":\"calm\"},{\"t\":10,\"expression\":\"$look\"},{\"t\":11,\"expression\":\"calm\"}]}")
+    }
+    let p = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":40,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(IDLE)}],\"actors\":[${std.text.join(actors, ",")}]}")?
+    let r = bm.critique.watch(p, 0, 40)
+    assert r.findings.len() == 2
+    assert r.findings[0].message.contains("`wow`") && !r.findings[0].message.contains("the same for")
+    assert r.findings[1].message.contains("`grr`") && r.findings[1].message.contains("c at 10:11")
+}
+
+test "jumps with different causes stay apart" {
+    // Both roots jump as far, one by its `x` key and one by its `y` key.
+    let p = compiled("{\"canvas\":{\"width\":640,\"height\":360},\"duration\":40,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(IDLE)}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"go\"}],\"keys\":[{\"t\":0,\"x\":200,\"y\":300},{\"t\":20,\"x\":200},{\"t\":21,\"x\":300}]},{\"id\":\"b\",\"rig\":\"r\",\"layer\":\"l\",\"play\":[{\"clip\":\"go\"}],\"keys\":[{\"t\":0,\"x\":400,\"y\":200},{\"t\":20,\"y\":200},{\"t\":21,\"y\":300}]}]}")?
+    let r = bm.critique.watch(p, 0, 40)
+    assert r.findings.len() == 2
+    for f in r.findings { assert f.hint.contains(if f.actor == "a" { "`x`" } else { "`y`" }) }
 }

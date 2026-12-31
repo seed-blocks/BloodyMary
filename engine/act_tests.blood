@@ -107,8 +107,12 @@ fn follow(p: bm.eval.Prepared, kind: u64, ticks: u64, floor: f64) -> Trip {
     let out = Trip { slide: 0.0, apart: 0, ends: 0.0, sunk: 0.0 }
     let since: Vec<Option<(u64, f64)>> = Vec.filled(4, .None)
     let last: Vec<f64> = Vec.filled(4, 0.0)
+    let side_was = 0.0
     for t in 0..=ticks {
         let a = shown(p, t.to_f64())
+        // A figure that turns round swaps heel and ball.
+        if a.world.a * side_was < 0.0 { for i in 0..4u64 { since[i] = .None } }
+        side_was = a.world.a
         let high = 1.0e9
         for side in 0..2u64 {
             let s = sole(a, l, side)
@@ -215,7 +219,9 @@ test "sampled: one action flows into the next, wherever it is cut" {
         // Pixels on legs of 134. Breaking off a blow in full swing is rougher.
         let most: f64 = if whole { 27.5 } else { 44.0 }
         let cut = if whole { long[i] } else { 1 + t.pick(bm.num.max(1.0, long[i].to_f64()).to_u64()) }
-        let next = b.replace("{\"type\"", "{\"start\":$cut,\"type\"")
+        // One that has to start while the figure lies is warned about, and is rough.
+        if a.contains("\"fall\"") && !whole && cut > 12 { return true }
+        let next = if whole { b.clone() } else { b.replace("{\"type\"", "{\"start\":$cut,\"type\"") }
         let .Some(p) = (play(0, "$a,$next", START, 4000, 24) catch { e => fail_with(e) }) else { return false }
         let .Some(q) = (play(0, a, START, 4000, 24) catch { e => fail_with(e) }) else { return false }
         let now = bm.num.max(1.0, cut.to_f64())
@@ -345,4 +351,415 @@ test "after its last action a figure breathes where it is, unless it may not set
         moved.push(tip(a, hand).dist(tip(b, hand)))
     }
     assert moved[0] == 0.0 && moved[1] > 0.5
+}
+
+test "a from and a first x key put the actor where a trip begins" {
+    let .Some(p) = play(0, "{\"type\":\"move\",\"start\":10,\"from\":200,\"to\":400}", "{\"t\":0,\"x\":0,\"y\":300}", 90, 24)? else { assert false; return }
+    assert shown(p, 9.0).world.e == 0.0 && shown(p, 10.0).world.e == 200.0 && shown(p, 89.0).world.e == 400.0
+    let .Some(q) = play(0, "{\"type\":\"move\",\"start\":10,\"to\":400}", "{\"t\":0,\"y\":300},{\"t\":10,\"x\":250}", 90, 24)? else { assert false; return }
+    assert shown(q, 10.0).world.e == 250.0 && shown(q, 89.0).world.e == 400.0
+}
+
+test "a trip ends where it should, however short its time" {
+    for ticks in [1i64, 3, 6] {
+        let .Some(p) = play(0, "{\"type\":\"move\",\"to\":200,\"duration\":$ticks}", START, 60, 24)? else { assert false; return }
+        assert shown(p, ticks.to_f64()).world.e == 200.0 && shown(p, 50.0).world.e == 200.0
+    }
+}
+
+test "a hand that the actor's own key sends somewhere gets there during a walk" {
+    let keys = "{\"t\":0,\"x\":100,\"y\":300},{\"t\":10,\"ik\":{\"hand_l\":{\"x\":190,\"y\":110}}},{\"t\":14,\"ik\":{\"hand_l\":{\"x\":190,\"y\":110}}}"
+    let .Some(p) = play(0, "$MOVE,{\"type\":\"move\",\"start\":90,\"to\":600}", keys, 160, 24)? else { assert false; return }
+    let hand = bone(p, "forearm_l")
+    assert tip(shown(p, 14.0), hand).dist(bm.num.vec2(190.0, 110.0)) < 0.01
+    // The next trip has the hand back.
+    assert tip(shown(p, 120.0), hand).dist(bm.num.vec2(190.0, 110.0)) > 100.0
+}
+
+test "a freeze holds springs and puts off contacts" {
+    let rig = figure(0)
+    let tail = limb("tail", "chest", 40.0, 180.0)
+    rig.bones.push(tail)
+    rig.bones.push(limb("tail_end", "tail", 40.0, 0.0))
+    rig.springs = [bm.spec.Spring { id: "s", bones: ["tail", "tail_end"], stiffness: 0.05 }]
+    let s = stage(rig, "{\"type\":\"move\",\"to\":600,\"style\":\"run\"},{\"type\":\"freeze\",\"start\":10,\"duration\":10}", START, 90, 24)?
+    s.actors[0].contacts = [bm.spec.Contact { ik: "hand_l", start: 15, duration: 6, target: .Some(bm.spec.Target { x: 300.0, y: 150.0 }), fade_in: 0.0, fade_out: 0.0 }]
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert errors(c) == ""
+    let .Some(m) = c.model else { assert false; return }
+    let p = bm.eval.prepare(m.clone())
+    let (end, hand) = (bone(p, "tail_end"), bone(p, "forearm_l"))
+    let still = tip(shown(p, 10.0), end)
+    for t in 11..=20u64 { assert tip(shown(p, t.to_f64()), end).dist(still) < 0.000001 }
+    assert tip(shown(p, 22.0), end).dist(still) > 1.0
+    // The contact starts at 15 on the actor's clock, which is 25 in the scene.
+    
+    assert shown(p, 16.0).iks[0].pull() == 0.0 && shown(p, 24.0).iks[0].pull() == 0.0
+    assert shown(p, 25.0).iks[0].pull() == 1.0 && shown(p, 30.0).iks[0].pull() == 1.0 && shown(p, 31.0).iks[0].pull() == 0.0
+    assert hand > 0
+}
+
+test "a trip that another takes over never comes back, and planning has a limit" {
+    let .Some(p) = play(0, "{\"type\":\"move\",\"to\":900},{\"type\":\"move\",\"start\":40,\"to\":600,\"style\":\"run\"}", START, 300, 24)? else { assert false; return }
+    for t in 70..300u64 { assert shown(p, t.to_f64()).world.e == 600.0 }
+    // Also when it cuts off another one.
+    let .Some(q) = play(0, "{\"type\":\"move\",\"to\":900,\"style\":\"run\"},{\"type\":\"move\",\"start\":12,\"to\":600,\"duration\":4}", START, 90, 24)? else { assert false; return }
+    assert shown(q, 16.0).world.e == 600.0 && shown(q, 80.0).world.e == 600.0
+    let many: Vec<str> = []
+    for i in 0..100u64 { many.push("{\"type\":\"move\",\"start\":0,\"to\":${100 + i * 100},\"duration\":19000}") }
+    let c = bm.check.compile(stage(figure(0), std.text.join(many, ","), START, 1, 24)?, bm.check.Assets.none())
+    assert errors(c).starts_with("out_of_range /actors/0/actions/")
+}
+
+test "a trip of a pixel goes that pixel in its time and keeps the feet down" {
+    let .Some(p) = play(0, "{\"type\":\"move\",\"to\":101,\"duration\":30},{\"type\":\"move\",\"to\":400}", START, 120, 24)? else { assert false; return }
+    let l = legs(p, 0)
+    let foot = tip(shown(p, 0.0), l.shin[0])
+    for t in 1..30u64 { assert tip(shown(p, t.to_f64()), l.shin[0]).dist(foot) < 0.01 }
+    let half = shown(p, 15.0).world.e
+    assert half > 100.2 && half < 100.8 && bm.num.abs(shown(p, 30.0).world.e - 101.0) < 0.05
+    assert shown(p, 119.0).world.e == 400.0
+}
+
+test "an own flip key says which way a trip faces" {
+    let .Some(p) = play(0, MOVE, "{\"t\":0,\"x\":100,\"y\":300,\"flip_x\":true}", 90, 24)? else { assert false; return }
+    let l = legs(p, 0)
+    for t in 0..90u64 {
+        let a = shown(p, t.to_f64())
+        assert a.world.a < 0.0
+        // It walks backwards, on its soles.
+        for side in 0..2u64 { let s = sole(a, l, side); assert s[0].y < 300.6 && s[1].y < 300.6 }
+    }
+    assert shown(p, 89.0).world.e == 400.0
+}
+
+test "a blow during a move leaves the root and the legs to the move" {
+    let trip = "{\"type\":\"move\",\"to\":700,\"duration\":100}"
+    let .Some(p) = play(0, trip, START, 140, 24)? else { assert false; return }
+    let .Some(q) = play(0, "$trip,{\"type\":\"punch\",\"start\":30}", START, 140, 24)? else { assert false; return }
+    let l = legs(p, 0)
+    for t in 0..140u64 {
+        let (a, b) = (shown(p, t.to_f64()), shown(q, t.to_f64()))
+        assert bm.num.abs(a.world.e - b.world.e) < 0.000001 && tip(a, l.shin[0]).dist(tip(b, l.shin[0])) < 0.000001
+    }
+    assert tip(shown(p, 38.0), bone(p, "hand_l")).dist(tip(shown(q, 38.0), bone(q, "hand_l"))) > 20.0
+}
+
+test "an own key made during an action still holds when the figure settles" {
+    let s = stage(figure(0), "{\"type\":\"punch\",\"duration\":30}", "$START,{\"t\":20,\"bones\":{\"chest\":{\"angle\":45}}}", 120, 24)?
+    s.actors[0].settle = true
+    let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+    let p = bm.eval.prepare(m.clone())
+    let (chest, spine, hand) = (bone(p, "chest"), bone(p, "spine"), bone(p, "hand_r"))
+    for t in [20.0f64, 31.0, 60.0, 110.0] {
+        let a = shown(p, t)
+        assert bm.num.abs(bm.num.deg(bm.num.wrap_pi(a.bones[chest].m.heading() - a.bones[spine].m.heading())) - 45.0) < 0.0001
+    }
+    // The rest of it breathes.
+    assert tip(shown(p, 60.0), hand).dist(tip(shown(p, 80.0), hand)) > 0.2
+}
+
+test "a hand target after the last action pulls, with and without settling" {
+    let keys = "$START,{\"t\":40,\"ik\":{\"hand_l\":{\"x\":140,\"y\":120}}}"
+    for settle in [false, true] {
+        let s = stage(figure(0), "{\"type\":\"punch\",\"duration\":30}", keys, 120, 24)?
+        s.actors[0].settle = settle
+        let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+        let p = bm.eval.prepare(m.clone())
+        for t in [40.0f64, 90.0] { assert tip(shown(p, t), bone(p, "forearm_l")).dist(bm.num.vec2(140.0, 120.0)) < 0.01 }
+    }
+}
+
+test "every action counts against a budget, for each actor and for the scene" {
+    let many: Vec<str> = []
+    for _ in 0..60u64 { many.push("{\"type\":\"punch\",\"start\":0,\"duration\":19000}") }
+    let c = bm.check.compile(stage(figure(0), std.text.join(many, ","), START, 1, 24)?, bm.check.Assets.none())
+    assert errors(c).starts_with("out_of_range /actors/0/actions/")
+    // Each of these actors is within its own.
+    let crowd = stage(figure(0), "{\"type\":\"move\",\"to\":9000,\"duration\":19000}", START, 1, 24)?
+    for i in 0..20u64 {
+        let a = crowd.actors[0].clone()
+        a.id = "a$i"
+        crowd.actors.push(a)
+    }
+    let d = errors(bm.check.compile(crowd, bm.check.Assets.none()))
+    assert d.starts_with("out_of_range /actors/") && d.contains("scene")
+}
+
+test "a freeze between two trips does not change how they join" {
+    let (walk, run) = (MOVE, "{\"type\":\"move\",\"to\":1200,\"style\":\"run\"}")
+    let .Some(p) = play(0, "$walk,$run", START, 300, 24)? else { assert false; return }
+    let .Some(q) = play(0, "$walk,{\"type\":\"freeze\",\"start\":20,\"duration\":5},$run", START, 300, 24)? else { assert false; return }
+    let foot = bone(p, "shin_l")
+    for t in 0..150u64 {
+        let late = if t <= 20 { t } else if t < 25 { 20 } else { t - 5 }
+        assert tip(shown(q, t.to_f64()), foot).dist(tip(shown(p, late.to_f64()), foot)) < 0.000001
+    }
+}
+
+/// A random run of actions: trips, and blows laid over them or put after them.
+struct Schedule { base: Vec<str>, over: Vec<str>, last: i64, trips: Vec<(i64, i64)> }
+
+const LIGHT: [str; 7] = [
+    "\"type\":\"punch\"", "\"type\":\"punch\",\"hand\":\"b\"", "\"type\":\"slash\"", "\"type\":\"thrust\"", "\"type\":\"block\"", "\"type\":\"draw\"",
+    "\"type\":\"hit\"",
+]
+const WHOLE: [str; 9] = [
+    "\"type\":\"crouch\"", "\"type\":\"kick\"", "\"type\":\"jump\"", "\"type\":\"slam\"", "\"type\":\"slash\",\"direction\":\"up\"", "\"type\":\"land\"",
+    "\"type\":\"fall\"", "\"type\":\"get_up\"", "\"type\":\"thrust\"",
+]
+
+fn schedule(mut t: std.Tape) -> Schedule {
+    let out = Schedule { base: [], over: [], last: 0, trips: [] }
+    let x: i64 = 100
+    for _ in 0..t.pick(4) + 1 {
+        let start = out.last
+        if t.pick(3) > 0 {
+            let far = 150 + t.pick(500).to_i64()
+            x = if t.pick(4) == 0 { x - far } else { x + far }
+            let style = ["walk", "run", "march", "sneak"][t.pick(4)]
+            let time = far / [6i64, 20, 6, 3][["walk", "run", "march", "sneak"].find_index { s => s == style } ?? 0] + 14
+            out.base.push("{\"type\":\"move\",\"start\":$start,\"to\":$x,\"style\":\"$style\",\"duration\":$time}")
+            out.trips.push((start, start + time))
+            out.last = start + time
+            // Sometimes the next one cuts it off.
+            if t.pick(4) == 0 { out.last = start + time / 2 }
+            else if t.pick(2) == 0 { out.over.push("{\"start\":${start + t.pick((time / 2).to_u64()).to_i64()},${LIGHT[t.pick(7)]}}") }
+            // A freeze in the middle of a blow is a jolt, which `stop` is for.
+            else if t.pick(4) == 0 { out.base.push("{\"type\":\"freeze\",\"start\":${out.last},\"duration\":${t.pick(9) + 1}}") }
+        } else {
+            let what = WHOLE[t.pick(9)]
+            out.base.push("{\"start\":$start,$what}")
+            out.last = start + 64
+        }
+    }
+    out
+}
+
+fn start_of(a: str) -> i64 {
+    let i = a.find("\"start\":") ?? 0
+    let n: i64 = 0
+    let k = i + 8
+    while k < a.len() && a.byte(k) >= '0' && a.byte(k) <= '9' { n = n * 10 + (a.byte(k) - '0').to_i64(); k += 1 }
+    n
+}
+
+/// The same actions with the ids m0, m1 and so on.
+fn named(all: str) -> str {
+    let parts = all.split("},{")
+    std.text.join([if parts[i].starts_with("{") { "{\"id\":\"m$i\",${parts[i][1..]}" } else { "\"id\":\"m$i\",${parts[i]}" } for i in 0..parts.len()], "},{")
+}
+
+/// The start that the action with this id states.
+fn stated(all: str, id: str) -> i64 {
+    for p in all.split("},{") { if p.contains("\"id\":\"$id\"") { return start_of(p) } }
+    -1
+}
+
+fn merged(s: Schedule) -> str {
+    let all = s.base.clone()
+    for o in s.over { all.push(o.clone()) }
+    all.sort_by { a, b => start_of(a).cmp(start_of(b)) }
+    std.text.join(all, ",")
+}
+
+fn staged(actions: str, keys: str, duration: i64, settle: bool) -> Option<bm.eval.Prepared> {
+    let s = stage(figure(0), actions, keys, duration, 24) catch { e => { let _ = dbg("$e"); return .None } }
+    s.actors[0].settle = settle
+    s.canvas.width = 5000
+    s.canvas.height = 700
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    if errors(c) != "" { let _ = dbg(errors(c)) }
+    let .Some(m) = c.model else { return .None }
+    .Some(bm.eval.prepare(m.clone()))
+}
+
+@timeout(ms: 280000)
+test "sampled: actions together keep the feet down, the joints whole and the root on its way" {
+    verify.property(seed: 44, trials: 250) { mut t =>
+        let s = schedule(mut t)
+        let end = s.last + 70
+        let settle = t.pick(2) == 0
+        let all = named(merged(s))
+        let .Some(p) = staged(all, START.replace("300", "500"), end, settle) else { return false }
+        // Every action begins when the scene says so.
+        for m in p.model.moments {
+            if !m.name.ends_with(".start") { continue }
+            let said = stated(all, m.name[0..m.name.len() - 6].clone())
+            if m.tick != p.model.actors[0].tick_of(said.to_f64()).to_i64() { let _ = dbg("${m.name} is ${m.tick}, not $said $all"); return false }
+        }
+        // No property has more keys than the ticks that were counted, and no more than the scene may have.
+        for x in p.model.actors[0].channels {
+            if x.keys.len().to_f64() > p.model.acted + 2.0 || p.model.acted > bm.act.MAX_SCENE { let _ = dbg("${p.model.acted} counted, ${x.keys.len()} keys $all"); return false }
+        }
+        let r = follow(p, 0, end.to_u64(), 500.0)
+        // The starter's own rest pose stands 2 px deep.
+        let ok = r.slide < 0.5 && r.sunk < 2.0
+        if !ok { let _ = dbg("slide ${r.slide} sunk ${r.sunk} $all") }
+        for f in bm.critique.watch(p, 0, end.to_u64()).findings {
+            if f.level is .Fault { ok = false; let _ = dbg("${f.code.text()} ${f.from}: ${f.message} $all") }
+        }
+        // An own key after the last action has begun, which can wait for a get-up, holds to the end.
+        let from = s.last + 35 + t.pick(25).to_i64()
+        let keys = "${START.replace("300", "500")},{\"t\":$from,\"bones\":{\"chest\":{\"angle\":21}}}"
+        let .Some(own) = staged(all, keys, end, settle) else { return false }
+        let (chest, spine) = (bone(own, "chest"), bone(own, "spine"))
+        for k in own.model.actors[0].tick_of(from.to_f64()).to_u64()..end.to_u64() {
+            let b = shown(own, k.to_f64()).bones
+            if bm.num.abs(bm.num.deg(bm.num.wrap_pi(b[chest].m.heading() - b[spine].m.heading())) - 21.0) > 0.0001 {
+                let _ = dbg("own key lost at $k $all")
+                return false
+            }
+        }
+        // Only the upper body acts over a trip, so the root goes as if it did not.
+        let .Some(q) = staged(std.text.join(s.base, ","), START.replace("300", "500"), end, settle) else { return false }
+        for k in 0..end.to_u64() {
+            if bm.num.abs(shown(p, k.to_f64()).world.e - shown(q, k.to_f64()).world.e) > 0.000001 { let _ = dbg("root off at $k $all"); return false }
+        }
+        ok
+    }
+}
+
+/// Two figures, the second to the right of the first and facing it.
+fn pair(first: str, second: str, duration: i64) -> bm.spec.Scene fails { std.json.Bad } {
+    let s = stage(figure(0), first, "{\"t\":0,\"x\":300,\"y\":500}", duration, 24)?
+    s.canvas.width = 1200
+    s.canvas.height = 700
+    let foe = stage(figure(0), second, "{\"t\":0,\"x\":440,\"y\":500,\"flip_x\":true}", duration, 24)?.actors[0].clone()
+    foe.id = "foe"
+    s.actors.push(foe)
+    s
+}
+
+test "a blow that stops holds both figures as it lands, without a jolt" {
+    for blow in ["slash", "slash\",\"direction\":\"up", "slash\",\"direction\":\"across", "thrust", "punch", "kick", "slam", "land"] {
+        let s = pair("{\"type\":\"$blow\",\"start\":10,\"stop\":6,\"stops\":[\"foe\"]}", "{\"type\":\"move\",\"to\":900,\"start\":4}", 110)?
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        assert errors(c) == ""
+        let .Some(m) = c.model else { assert false; return }
+        let p = bm.eval.prepare(m.clone())
+        assert m.actors[0].freezes.len() == 1 && m.actors[1].freezes.len() == 1
+        let at: f64 = m.actors[0].freezes[0].start
+        // Neither has been late before, so their clocks agree.
+        assert m.actors[1].freezes[0].start == at && at > 10.0
+        for i in 0..2u64 {
+            let (a, b): (Vec<bm.eval.Actor>, Vec<bm.eval.Actor>) = ([], [])
+            bm.eval.actors(p, at, mut a)
+            bm.eval.actors(p, at + 6.0, mut b)
+            for k in 0..a[i].bones.len() { assert tip(a[i], k).dist(tip(b[i], k)) < 0.000001 }
+        }
+        for f in bm.critique.watch(p, 0, 110).findings { if f.level is .Fault { let _ = dbg("$blow ${f.actor} ${f.from} ${f.message}"); assert false } }
+    }
+}
+
+test "stops and freezes on both sides come in the order of the screen" {
+    // The first blow makes the foe late, so its own blow lands late by as much.
+    let s = pair("{\"type\":\"punch\",\"stop\":5,\"stops\":[\"foe\"]}", "{\"type\":\"kick\",\"start\":20,\"stop\":3,\"stops\":[\"a\"]}", 90)?
+    let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+    let hero = m.actors[0]
+    let foe = m.actors[1]
+    let kick: f64 = foe.freezes[1].start
+    assert foe.tick_of(kick) == kick + 5.0 && hero.tick_of(0.0 + hero.freezes[1].start) == kick + 5.0
+}
+
+test "a freeze in the middle of a blow warns, one as it lands does not" {
+    let blow = "{\"type\":\"slash\",\"start\":10}"
+    for (start, many) in [(24i64, 1u64), (28, 0), (60, 0)] {
+        let c = bm.check.compile(stage(figure(0), "$blow,{\"type\":\"freeze\",\"start\":$start,\"duration\":5}", START, 90, 24)?, bm.check.Assets.none())
+        let found: u64 = 0
+        for n in c.notes { if n.path == "/actors/0/actions/1/start" && n.level is .Warning && n.hint.contains("\"stop\"") { found += 1 } }
+        if found != many { let _ = dbg("$start: $found") }
+        assert found == many
+    }
+}
+
+test "an own mix stays what it says, also where a hand is given back" {
+    for (settle, at) in [(false, 40i64), (true, 40), (true, 12)] {
+        let s = stage(figure(0), "{\"type\":\"punch\",\"duration\":30}", "$START,{\"t\":$at,\"ik\":{\"hand_l\":{\"x\":140,\"y\":120,\"mix\":0.25}}}", 90, 24)?
+        s.actors[0].settle = settle
+        let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+        let p = bm.eval.prepare(m.clone())
+        for t in [at.to_f64(), 80.0] { assert shown(p, t).iks[0].pull() == 0.25 }
+    }
+}
+
+test "a stated start is kept after a fall, with a get-up if there is time for one" {
+    // Down at 24 and up again by 60, in the time that is there.
+    for (start, up) in [(60i64, true), (50, true), (30, false)] {
+        let text = "{\"type\":\"fall\",\"duration\":24},{\"type\":\"punch\",\"id\":\"hit\",\"start\":$start},{\"type\":\"block\",\"id\":\"guard\",\"start\":${start + 5}}"
+        let s = stage(figure(0), text, START, 160, 24)?
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        assert errors(c) == ""
+        let .Some(m) = c.model else { assert false; return }
+        for x in m.moments {
+            if x.name == "hit.start" { assert x.tick == start }
+            if x.name == "guard.start" { assert x.tick == start + 5 }
+        }
+        let warned = false
+        for n in c.notes { if n.path == "/actors/0/actions/1/start" && n.message.contains("up at tick 4") { warned = true } }
+        assert warned != up
+        let p = bm.eval.prepare(m.clone())
+        // The hips stand at the start of the blow, or are still on their way.
+        assert (shown(p, start.to_f64()).bones[bone(p, "hip")].tip.y < -115.0) == up
+    }
+}
+
+test "moves of a pixel count against the budget too" {
+    let many: Vec<str> = []
+    for _ in 0..60u64 { many.push("{\"type\":\"move\",\"start\":0,\"to\":101,\"duration\":19000}") }
+    let c = bm.check.compile(stage(figure(0), std.text.join(many, ","), START, 1, 24)?, bm.check.Assets.none())
+    assert errors(c).starts_with("out_of_range /actors/0/actions/")
+}
+
+test "a crowd that settles for the rest of a long scene repeats one breath" {
+    let crowd = stage(figure(0), "{\"type\":\"punch\"}", START, 20000, 24)?
+    crowd.actors[0].settle = true
+    for i in 0..8u64 {
+        let a = crowd.actors[0].clone()
+        a.id = "a$i"
+        // One of them moves its chest by its own key later on.
+        if i == 3 { a.keys.push(bm.spec.Key { t: 900, bones: { let b: Map<str, bm.spec.BonePose> = Map.new(); b.insert("chest", bm.spec.BonePose { angle: .Some(30.0) }); b } }) }
+        crowd.actors.push(a)
+    }
+    let c = bm.check.compile(crowd, bm.check.Assets.none())
+    let .Some(m) = c.model else { assert false; return }
+    let keys: u64 = 0
+    for a in m.actors { for x in a.channels { keys += x.keys.len() } }
+    assert keys < 9 * 38 * 400
+    let p = bm.eval.prepare(m.clone())
+    let (hand, chest, spine) = (bone(p, "hand_l"), bone(p, "chest"), bone(p, "spine"))
+    let all: Vec<bm.eval.Actor> = []
+    let was: Vec<bm.num.Vec2> = []
+    for t in 0..700u64 {
+        // Across the seams of the loop, far into the scene.
+        bm.eval.actors(p, 12000.0 + t.to_f64(), mut all)
+        let now = tip(all[0], hand)
+        if !was.is_empty() { assert now.dist(was[was.len() - 1]) < 1.0 }
+        was.push(now)
+        let b = all[4].bones
+        assert bm.num.abs(bm.num.deg(bm.num.wrap_pi(b[chest].m.heading() - b[spine].m.heading())) - 30.0) < 0.0001
+    }
+    assert was[0].dist(was[40]) > 0.3
+}
+
+/// Schedules that the random test has found at fault, by the seed it had then.
+const FOUND: [str; 6] = [
+    // Seed 46.
+    "{\"type\":\"move\",\"start\":0,\"to\":-108,\"style\":\"run\",\"duration\":24},{\"type\":\"move\",\"start\":12,\"to\":153,\"style\":\"run\",\"duration\":27}",
+    "{\"type\":\"move\",\"start\":0,\"to\":300,\"style\":\"walk\",\"duration\":47},{\"type\":\"move\",\"start\":23,\"to\":516,\"style\":\"run\",\"duration\":24}",
+    "{\"type\":\"kick\",\"start\":0},{\"type\":\"move\",\"start\":64,\"to\":-322,\"style\":\"sneak\",\"duration\":154},{\"type\":\"punch\",\"start\":77},{\"type\":\"move\",\"start\":218,\"to\":165,\"style\":\"run\",\"duration\":38},{\"type\":\"move\",\"start\":237,\"to\":-308,\"style\":\"walk\",\"duration\":92}",
+    "{\"type\":\"move\",\"start\":0,\"to\":455,\"style\":\"run\",\"duration\":31},{\"type\":\"move\",\"start\":15,\"to\":-71,\"style\":\"run\",\"duration\":40},{\"type\":\"move\",\"start\":35,\"to\":182,\"style\":\"run\",\"duration\":26}",
+    // Seed 45.
+    "{\"type\":\"move\",\"start\":0,\"to\":453,\"style\":\"run\",\"duration\":31},{\"type\":\"move\",\"start\":15,\"to\":-115,\"style\":\"walk\",\"duration\":108},{\"type\":\"move\",\"start\":123,\"to\":52,\"style\":\"sneak\",\"duration\":69}",
+    "{\"type\":\"move\",\"start\":0,\"to\":558,\"style\":\"run\",\"duration\":36},{\"type\":\"fall\",\"start\":18}",
+]
+
+test "schedules that were once at fault are not any more" {
+    let bad: u64 = 0
+    for text in FOUND {
+        let .Some(p) = staged(text, START.replace("300", "500"), 360, true) else { assert false; return }
+        if follow(p, 0, 360, 500.0).slide >= 0.5 { bad += 1; let _ = dbg("slides $text") }
+        for f in bm.critique.watch(p, 0, 360).findings { if f.level is .Fault { bad += 1; let _ = dbg("${f.code.text()} ${f.from} ${f.message} $text") } }
+    }
+    assert bad == 0
 }

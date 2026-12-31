@@ -520,7 +520,7 @@ priv fn evaluate(
         bm.face.follow(p, a, rig, t, tick, world, frames, mut s.bones)
         bm.pose.forward(rig, data.held, s.bones, world, mut frames)
     }
-    if !w.bare && !p.holds.is_empty() && !a.contacts.is_empty() { pin(p, index, tick, world, basis, done, mut s.iks) }
+    if !w.bare && !p.holds.is_empty() && !a.contacts.is_empty() { pin(p, index, t, world, basis, done, mut s.iks) }
     let back = world.invert()
     for k in data.iks {
         let i = k.to_u64()
@@ -618,7 +618,7 @@ priv fn hold(p: Prepared, rig: bm.model.Rig, a: Actor, c: bm.model.Contact, done
     Hold { x: at.x, y: at.y, turn }
 }
 
-/// Moves the targets of the chains that are in contact at `t` to the places they hold.
+/// Moves the targets of the chains that are in contact at `t`, in the actor's own time, to the places they hold.
 priv fn pin(
     p: Prepared, index: u64, t: f64, world: svg.Transform, basis: svg.Transform, done: Vec<Actor>, mut iks: Vec<Ik>,
 ) {
@@ -691,7 +691,7 @@ priv fn walk(mut p: Prepared) {
         w.chains.push([bm.spring.Chain.new() for _ in springs])
         w.tracks.push([bm.spring.Track.new(s.chain.len()) for s in springs])
         holds.push([Option<Hold>.None for _ in a.contacts])
-        for c in a.contacts { starts.push(((0.0 + c.start).to_u64(), i)) }
+        for c in a.contacts { starts.push((a.tick_of(0.0 + c.start).to_u64(), i)) }
         if !springs.is_empty() {
             any = true
             mark(p.model, i, mut sprung)
@@ -716,7 +716,7 @@ priv fn walk(mut p: Prepared) {
             if !now[i] { continue }
             for c in 0..p.model.actors[i].contacts.len() {
                 let contact = p.model.actors[i].contacts[c]
-                if contact.start != t.to_f64() { continue }
+                if p.model.actors[i].tick_of(0.0 + contact.start) != t.to_f64() { continue }
                 // The pose without this contact, but with those before it.
                 let a = evaluate(p, i, t.to_f64(), done, mut scratch, mut look)
                 let held = hold(p, p.model.rigs[p.model.actors[i].rig.to_u64()], a, contact, done)
@@ -782,6 +782,14 @@ priv fn swing(
             }
         }
         let s = rig.springs[i]
+        let own = p.model.actors[index]
+        if w.on && t > 0.0 && w.chains[index][i].begun && own.time(t) == own.time(t - 1.0) {
+            // A frozen actor's springs stop with it.
+            w.chains[index][i].turns(mut turns)
+            w.tracks[index][i].add(turns, false)
+            bm.spring.apply(rig, held, s, turns, world, basis, mut values, mut frames)
+            continue
+        }
         if w.on {
             // The keyed pose of the chain from where its root is now.
             for b in s.chain {
