@@ -97,7 +97,7 @@ function choose() {
     list.forEach((act, i) => { if (Math.abs(i - at) > 1) act.strip.drop(); });
   }
   const at = list.indexOf(active), next = list[at + 1];
-  if (touched || at || tall.matches) active.strip.load("a").catch(() => {});
+  if (touched || at) active.strip.load("a").catch(() => {});
   if (touched || at) {
     active.strip.load("b").catch(() => {});
     next?.strip.load("a").catch(() => {});

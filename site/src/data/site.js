@@ -1,7 +1,9 @@
 // The facts of the page. No price, no date and no promise stands in the markup.
 export const URL = "https://bloodymary.dev";
 export const title = "BloodyMary: an animation engine for AI agents, written in Blood";
-export const what = "BloodyMary is an animation engine for AI agents, written in Blood. One JSON file goes in, and a film comes out.";
+export const what = "BloodyMary is an animation engine for AI agents, written in Blood, because somebody wanted to make a video. One JSON file goes in, and a film comes out.";
+export const lead = "An animation engine written in Blood, because somebody wanted to make a video. One JSON file goes in, and a film comes out.";
+export const caution = "Caution: pre-release. It was born yesterday.";
 export const blood = "https://github.com/anomalyco/blood";
 export const owner = { name: "Seed Blocks", legal: "Seed Blocks Pty Ltd", url: "https://seedblocks.com", email: "hello@seedblocks.com" };
 export const voices = { name: "Vois Studio", url: "https://vois.so" };

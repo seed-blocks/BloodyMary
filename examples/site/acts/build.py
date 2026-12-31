@@ -50,7 +50,7 @@ def main(wanted):
             cam = {"cam": [stage.cam(i * stage.step) for i in range(len(files))]} if hasattr(stage, "cam") else {}
             if hasattr(stage, "words"):
                 cam["words"] = [stage.words(i * stage.step) for i in range(len(files))]
-            pack(files, TO / f"{name}-{shape}", **cam)
+            pack(files, TO / f"{name}-{shape}", quality=46 if tall else 60, **cam)  # a phone draws two or three of its pixels for one of these
             still(files[0], TO / f"{name}-{shape}-first.webp")
             still(files[stage.best // stage.step], TO / f"{name}-{shape}.webp")
             if idle:
