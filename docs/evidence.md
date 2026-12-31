@@ -87,10 +87,12 @@ First places, counted over judges and requests:
 - **Nobody listened.** Voices, music and mix were judged from pictures of the sound and from transcripts.
 - The starter characters of `bm` can be recognised by who knows them, so a judge may have grouped films by look.
 - **Two builds of `bm`.** Runs that began before 20:15 used the build of `f797837`. At 20:15 a newer build appeared in `~/.local/bin`, which came first in the agents' shells, so most `bm` runs used that one. No run of (c) called `bm`.
+- **Starter scenes help (a).** The skill brings starters for talking, type, charts, animals and fights, so only the lower third had none that fits closely. Part of the time saved is that.
+- **Other folders.** The runs of (b) for promo, explainer, chart and fight listed or searched `/tmp/bmeval`, the folder above their guide, which held test files. The log shows no other run whose commands left its own folder and its own copy of the skill.
 - **Load.** The Mac was busy with other work and the cells did not run at the same moment: the skill cells of the first round ran after most others. Minutes are rough; tokens are not affected.
 - **Thrown away:** the first two skill cells (explainer and promo), stopped because the test program had not shown the skill to the agent, and the first seconds of round two, restarted because a line of the skill gave away the promo request.
 - After the last run the skill got more changes, which no run has tested: figures from a picture, "never cut away from the action", and the advice on when not to use `bm`.
 
 ## Does the skill trigger?
 
-`evals/triggers.json` has 20 requests, 10 that should and 10 that should not lead to the skill, with rival video and design skills installed. The description got 20 of 20 right, each asked once, and was not changed.
+`evals/triggers.json` has 20 requests, 10 that should and 10 that should not lead to the skill, with nine patterns of rival video and design skills in view. The description got 20 of 20 right, each asked once, and was not changed. This was measured with omp, not Claude Code, and with omp's setting `skillful: true`. With the owner's present setting, `skillful: false`, omp does not list the skill to the agent at all, so there it triggers never.
