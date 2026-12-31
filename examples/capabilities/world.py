@@ -26,7 +26,7 @@ def places():
     for name, layers in PLACES.items():
         s = Scene(90, layers=None, place={"name": name, "time": "sunset" if name == "temple" else "day", "seed": 4}, look="paper")
         s.data["canvas"]["background"] = {"type": "linear", "x1": 0, "y1": 0, "x2": 0, "y2": 640, "stops": [{"at": 0, "color": "#e2bf98"}, {"at": 1, "color": "#fbecd8"}]}
-        s.actor("girl", None, [k(0, 380, face={"joy": .4})], cast=GIRL, size=470, holds="balloon", view="side", ahead=20, actions=[{"type": "move", "to": 1500, "speed": .62}])
+        s.actor("girl", None, [k(0, 320, face={"joy": .4})], cast=GIRL, size=470, holds="balloon", view="side", ahead=20, actions=[{"type": "move", "to": 1500, "speed": .62}])
         for layer in layers.split():
             s.effect(f"brown_{layer}", {"type": "filter", "filter": {"type": "tint", "color": "#cfa57c", "mix": .85, "blend": "color"}}, {"x": 0, "y": 0}, f"place_{layer}")
         s.save(f"places_{name}")
