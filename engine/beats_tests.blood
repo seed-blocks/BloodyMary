@@ -1,0 +1,74 @@
+namespace bm.beats_tests
+
+/// A scene in which everything that has a tick takes it from one beat. `$$` stands for the beat.
+fn scene(beats: str, at: str) -> str {
+    let palette = "\"palette\":{\"start\":\"#ff0000\",\"t\":\"#00ff00\"}"
+    let clip = "\"clips\":[{\"id\":\"c\",\"duration\":4,\"keys\":[{\"t\":0,\"bones\":{\"b\":{\"angle\":0}}},{\"t\":3,\"bones\":{\"b\":{\"angle\":90}}}]}]"
+    let rig = "{\"id\":\"r\",$palette,\"bones\":[{\"id\":\"b\",\"length\":20}],\"slots\":[{\"id\":\"end\",\"bone\":\"b\",\"attachment\":\"line\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"end\",\"name\":\"line\",\"shape\":{\"type\":\"capsule\",\"width\":6,\"color\":\"$$start\"}}]}],\"expressions\":[{\"id\":\"e\",\"slots\":{\"end\":\"line\"}}],$clip}"
+    let actor = "{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":10,\"y\":40},{\"t\":$at,\"x\":60,\"y\":30}],\"play\":[{\"clip\":\"c\",\"start\":$at,\"mode\":\"once\"}]}"
+    let camera = "{\"follow\":[{\"targets\":[{\"actor\":\"a\"}],\"start\":$at,\"duration\":9}],\"motion\":[{\"type\":\"impact\",\"start\":$at}]}"
+    let effect = "{\"id\":\"x\",\"start\":$at,\"duration\":9,\"layer\":\"l\",\"target\":{\"x\":50,\"y\":40},\"kind\":{\"type\":\"explosion\",\"size\":0.3}}"
+    "{\"canvas\":{\"width\":96,\"height\":72},\"duration\":40,\"beats\":$beats,\"layers\":[{\"id\":\"l\"}],\"rigs\":[$rig],\"actors\":[$actor],\"camera\":$camera,\"effects\":[$effect]}"
+}
+
+fn shot(text: str, t: f64) -> Vec<u8> fails { bm.beats.Malformed, svg.Error } {
+    let got = bm.beats.read(text)?
+    let .Some(s) = move got.scene else { assert false; return [] }
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return [] }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 96, 72)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+fn problems(text: str) -> Vec<bm.check.Note> fails { bm.beats.Malformed } { bm.beats.read(text)?.notes }
+
+test "moving a beat moves every key, play, effect, follow and shake that stands on it" {
+    for at in [9i64, 14] {
+        // One beat through another, so that both move.
+        let named = scene("{\"hit\":\"land+2\",\"land\":${at - 2}}", "\"hit\"")
+        for t in [at - 3, at, at + 2, at + 7] {
+            assert shot(named, t.to_f64())? == shot(scene("{}", "$at"), t.to_f64())?
+        }
+    }
+    assert shot(scene("{\"hit\":9}", "\"hit\""), 11.0)? != shot(scene("{\"hit\":14}", "\"hit\""), 11.0)?
+}
+
+test "offsets and differences count from the beats" {
+    let got = bm.beats.read("{\"canvas\":{\"width\":9,\"height\":9},\"beats\":{\"impact\":96,\"burst\":\"impact + 30\"},\"duration\":\"burst+1\",\"camera\":{\"motion\":[{\"type\":\"pulse\",\"start\":\"impact-6\",\"duration\":\"burst-impact\"}]}}")?
+    let .Some(s) = got.scene else { assert false; return }
+    assert s.duration == 127
+    let .Some(c) = s.camera else { assert false; return }
+    assert c.motion[0].start == 90 && c.motion[0].duration == .Some(30)
+}
+
+test "a wrong beat is found by its place, with the nearest name" {
+    let n = problems(scene("{\"impact\":9}", "\"impcat+2\""))?
+    assert n.len() == 5
+    assert n[0].code == .UnknownRef && n[0].path == "/actors/0/keys/1/t" && n[0].hint == "did you mean \"impact\"?"
+    let bad = problems(scene("{\"impact\":9}", "\"impact*2\""))?
+    assert bad.len() == 5 && bad[1].code == .OutOfRange && bad[1].path == "/actors/0/play/0/start"
+}
+
+test "beats in a loop are named, and one that only leans on it is not" {
+    let n = problems(scene("{\"a\":\"b+1\",\"b\":\"c\",\"c\":\"a-1\",\"d\":\"a\",\"e\":4,\"f\":\"nope\"}", "\"e\""))?
+    let loops: Vec<str> = [x.path.clone() for x in n if x.code == .Cycle]
+    assert loops == ["/beats/a", "/beats/b", "/beats/c"]
+    assert n.len() == 4 && n[0].path == "/beats/f" && n[0].code == .UnknownRef
+}
+
+test "a scene that is wrong for another reason still says so" {
+    let plain: Result<bm.beats.Read, bm.beats.Malformed> = try bm.beats.read("{\n\"canvas\":7}")
+    let .Err(e) = plain else { assert false; return }
+    assert e.message.contains("2:10")
+    let beaten: Result<bm.beats.Read, bm.beats.Malformed> =
+        try bm.beats.read("{\"canvas\":{\"width\":9,\"height\":9},\"beats\":{\"a\":3},\"duration\":\"a\",\"actors\":[{\"id\":\"x\",\"rig\":5}]}")
+    let .Err(f) = beaten else { assert false; return }
+    assert f.message.contains("rig")
+}
