@@ -18,7 +18,9 @@ def tick_of(scene_file, moment):
     with open(scene_file) as f:
         scene = json.load(f)
     # A lone click at the moment: the list that comes with the sound names its tick.
-    scene["audio"] = {"auto": False, "sounds": [{"start": moment, "type": "click"}]}
+    # The tracks stay, because mouths may follow them.
+    tracks = (scene.get("audio") or {}).get("tracks", [])
+    scene["audio"] = {"auto": False, "tracks": tracks, "sounds": [{"start": moment, "type": "click"}]}
     folder = os.path.dirname(os.path.abspath(scene_file))
     with tempfile.NamedTemporaryFile("w", suffix=".json", prefix=".moment_", dir=folder, delete=False) as f:
         json.dump(scene, f)
