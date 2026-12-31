@@ -267,6 +267,8 @@ priv struct Run {
     amount: f64
     /// Nobody asked for it: the actor breathes until the next action.
     rest: bool = false
+    /// Its place in the list of the actor's actions, or -1.
+    action: i64 = -1
 }
 
 /// The way from the last action into this one: an offset that fades, with its speed.
@@ -291,7 +293,12 @@ pub fn Ease.at(e: Ease, t: f64) -> f64 {
 @derive(Copy)
 priv struct Shown { x: f64, y: f64, pose: [f64; 15], front: Foot, back: Foot }
 
+/// A stop that waits for its blow to land with the limb that strikes.
+priv struct Due { action: i64, limb: u64, stop: Stop }
+
 priv struct Stage {
+    due: Vec<Due> = []
+    landed: Vec<Stop> = []
     body: Body
     fps: f64
     scale: f64
@@ -1124,9 +1131,30 @@ priv fn Stage.foot(s: Stage, r: Run, front: bool, t: f64, shown: Shown) -> Foot 
     s.step(r, front, t, shown)
 }
 
+/// The limb that a blow lands with.
+priv fn striker(a: bm.spec.Action) -> u64 {
+    match a {
+        .Slash { hand, .. } | .Thrust { hand, .. } | .Punch { hand, .. } => if hand is .F { ARM_F } else { ARM_B },
+        .Kick { foot, .. } => if foot is .F { LEG_F } else { LEG_B },
+        .Land { .. } => LEG_F,
+        _ => ARM_F,
+    }
+}
+
+/// Lets the blows that land at `t` stop their actors. One whose limb another action has by then does not land.
+priv fn Stage.strike(mut s: Stage, t: f64) {
+    if s.due.is_empty() { return }
+    for d in move std.mem.take(mut s.due) {
+        if d.stop.at > t { s.due.push(d); continue }
+        let i = s.holder[d.limb]
+        if d.stop.at == t && i >= 0 && s.runs[i.to_u64()].action == d.action { s.landed.push(d.stop) }
+    }
+}
+
 /// Works out tick `t` and writes its keys.
 priv fn Stage.tick(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f64) {
     s.hand_over(a, rig, t)
+    s.strike(t)
     s.mirror(t)
     let out = s.now
     let wishes: Vec<Option<Shown>> = Vec.filled(s.runs.len(), .None)
@@ -1334,7 +1362,9 @@ pub fn write(
         if n.errors > before { return out }
         moments(list[i], i, s.runs, t, ends, mut out.moments)
         if s.runs.is_empty() { continue }
-        let run = s.runs[s.runs.len() - 1]
+        let latest = s.runs.len() - 1
+        if s.runs[latest].start == t { s.runs[latest].action = i.to_i64() }
+        let run = s.runs[latest]
         if list[i] is .Fall { .. } && follow is .Some(b) && !(b is .GetUp { .. } | .Fall { .. }) {
             // Whoever acts next gets up first, in the time there is and at most twice as fast as by themselves.
             let stated: Option<f64> = if Common.of(b).start is .Some(v) { .Some(v.to_f64()) } else { .None }
@@ -1350,7 +1380,7 @@ pub fn write(
         if run.start == t && run.kind is .Played && run.script.contact >= 0.0 {
             let lands = t + (run.script.contact * run.pace).round()
             let (ticks, others) = stops(list[i])
-            if ticks > 0 { out.stops.push(Stop { at: lands, ticks, others }) }
+            if ticks > 0 { s.due.push(Due { action: i.to_i64(), limb: striker(list[i]), stop: Stop { at: lands, ticks, others } }) }
             // To stop in full swing is a jolt, whatever does it.
             for k in 0..list.len() {
                 if list[k] is .Freeze { start: cold, .. } && cold.to_f64() > t + run.script.wind * run.pace && cold.to_f64() < lands - 1.0 && blow(list[i]) {
@@ -1371,6 +1401,7 @@ pub fn write(
     if settle && still < last { out.breath = .Some(bm.model.Span { start: calm + breath, end: calm + 2.0 * breath }) }
     for r in s.runs { if r.rest && r.end == UNTIL_NEXT { s.planned += bm.num.min(t, r.end) - r.start } }
     planned += s.planned
+    out.stops = move std.mem.take(mut s.landed)
     // An own hand target that comes later pulls as if nobody had acted.
     for (i, k) in [(MIX_F, 0u64), (MIX_B, 1)] {
         let g = s.grips[k].group
