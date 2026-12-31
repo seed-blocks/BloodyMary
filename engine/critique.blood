@@ -124,6 +124,17 @@ priv fn can_stand(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, first: u32, above: O
     climbed < 0.25 * height
 }
 
+/// The legs that the rig itself names, however short they are.
+priv fn named_legs(rig: bm.model.Rig) -> Vec<Leg> {
+    let .Some(r) = rig.roles else { return [] }
+    let out: Vec<Leg> = []
+    for i in [r.foot_f, r.foot_b] {
+        let k = rig.iks[i.to_u64()]
+        out.push(Leg { chain: k.chain.clone(), foot: k.foot, ik: i.to_i32(), length: chain_length(rig, k.chain) })
+    }
+    out
+}
+
 /// Legs that IK drives: chains that hang down and end near the lowest point.
 priv fn driven_legs(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, top: f64, height: f64, many: bool) -> Vec<Leg> {
     let out: Vec<Leg> = []
@@ -219,8 +230,8 @@ priv fn body(rig: bm.model.Rig, f: Vec<bm.pose.Frame>) -> Body {
         }
     }
     let height = low - top
-    let legs: Vec<Leg> = []
-    if height > 1.0 {
+    let legs = named_legs(rig)
+    if height > 1.0 && legs.is_empty() {
         for many in [true, false] {
             legs = legs_of(rig, f, top, height, many)
             if legs.len() >= 4 { break }
@@ -924,7 +935,7 @@ priv fn manner(p: bm.eval.Prepared, index: u64, k: Track, mut g: Gait, fps: f64,
         }
         sort(mut best)
         let least = if best.len() >= 2 { best[best.len() / 2] } else { 0.0 }
-        if least > 12.0 {
+        if least > 12.0 && !p.model.actors[index].sneaking((g.a + (from + to) / 2).to_f64()) {
             out.add(p, index, "", "", Mark {
                 code: .BentKnees, fault: false, a: g.a + from, b: g.a + to, value: least, limit: 12.0, gap,
             }, "in this walk the knee of the standing leg never bends less than ${say(least)} degrees",
@@ -970,7 +981,7 @@ priv fn manner(p: bm.eval.Prepared, index: u64, k: Track, mut g: Gait, fps: f64,
         let c = count[i + half] - count[i - half]
         if c < 1.8 * half.to_f64() { continue }
         let lean = (sum[i + half] - sum[i - half]) / c
-        if bm.num.abs(lean) <= limit { continue }
+        if bm.num.abs(lean) <= limit || p.model.actors[index].sneaking((g.a + i).to_f64()) { continue }
         out.add(p, index, "", "", Mark {
             code: .Slouch, fault: false, a: g.a + i - half, b: g.a + i + half, value: bm.num.abs(lean), limit, gap: 2,
         }, "the line from hip to head leans ${say(bm.num.abs(lean))} degrees while the actor walks or stands",
@@ -1022,8 +1033,9 @@ priv fn asked_by(c: bm.model.Channel, i: u64) -> bool {
 }
 
 /// Whether the scene asks for a jump of `bone` at `t`; if not, what most likely makes it.
-priv fn explain(p: bm.eval.Prepared, index: u64, bone: i32, t: f64) -> Option<str> {
+priv fn explain(p: bm.eval.Prepared, index: u64, bone: i32, tick: f64) -> Option<str> {
     let a = p.model.actors[index]
+    let t = a.time(tick)
     let rig = p.model.rigs[a.rig.to_u64()]
     let why = "the angles and targets change too much in one tick: spread the change over 3 ticks or more, or give the key before it the ease `hold` if the jump is meant"
     let most: f64 = 0.0
