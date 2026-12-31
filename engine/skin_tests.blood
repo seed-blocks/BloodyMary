@@ -26,7 +26,7 @@ fn points(p: bm.eval.Prepared, t: f64) -> Vec<bm.num.Vec2> {
     let f = bm.eval.Frame.new()
     bm.eval.frame(p, t, mut f)
     let out: Vec<bm.num.Vec2> = []
-    if p.model.rigs[0].parts[0].attachment is .Mesh { mesh } { bm.eval.mesh_points(p.model.rigs[0], p.rigs[0], f.actors[0], 0, mesh, mut out) }
+    if p.model.rigs[0].parts[0].attachment is .Mesh { mesh, .. } { bm.eval.mesh_points(p.model.rigs[0], p.rigs[0], f.actors[0], mesh.to_u64(), mut out) }
     out
 }
 
@@ -180,4 +180,65 @@ test "a piece can show another picture, with bones or of all that is left" {
 test "a piece that cannot be is found where it is written" {
     let c = bm.check.compile(bm.spec.parse(figure(",{\"id\":\"arm\",\"bone\":\"arm\",\"shape\":{\"type\":\"piece\",\"of\":\"SLOT\",\"bones\":[\"arm\"]}}"))?, bm.check.Assets.none())
     assert c.notes.any({ x => x.path == "/rigs/0/slots/1/shape/of" && x.code == .UnknownRef })
+}
+
+test "a rest angle outside its limit, or a full turn on, is no turn of the skin" {
+    for (angle, turned) in [(360i64, 0.0f64), (-720, 0.0), (390, 30.0), (90, 30.0)] {
+        let s = bm.spec.parse("{\"canvas\":{\"width\":9,\"height\":9},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"length\":60},{\"id\":\"b\",\"parent\":\"a\",\"length\":60,\"angle\":$angle,\"limit\":{\"min\":-30,\"max\":30}}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"shape\":{\"type\":\"mesh\",\"skin\":\"volume\",\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"vertices\":[[60,-12],[60,12],[20,0]],\"triangles\":[[0,1,2]],\"weights\":[[{\"bone\":\"a\",\"weight\":0.5},{\"bone\":\"b\",\"weight\":0.5}],[{\"bone\":\"a\",\"weight\":0.5},{\"bone\":\"b\",\"weight\":0.5}],[{\"bone\":\"a\",\"weight\":1}]]}}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\"}]}")?
+        let .Some(m) = move bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
+        // At rest every vertex is where it was drawn, whichever way the rest angle was written.
+        let q = points(bm.eval.prepare(move m), 0.0)
+        assert (turned, q[0].dist(bm.num.vec2(60.0, -12.0)) < 0.000001) == (turned, true)
+        assert q[1].dist(bm.num.vec2(60.0, 12.0)) < 0.000001
+    }
+}
+
+/// A square of `side` by `side` points over two bones, and slots with pieces of it.
+fn sheet(side: u64, pieces: Vec<bm.spec.Attachment>) -> bm.spec.Scene {
+    let (verts, uvs): (Vec<Vec<f64>>, Vec<Vec<f64>>) = ([], [])
+    let weights: Vec<Vec<bm.spec.Weight>> = []
+    let triangles: Vec<Vec<i64>> = []
+    for i in 0..side * side {
+        let (x, y) = (i % side, i / side)
+        verts.push([x.to_f64(), y.to_f64()])
+        uvs.push([x.to_f64() / side.to_f64(), y.to_f64() / side.to_f64()])
+        weights.push([bm.spec.Weight { bone: if x * 2 < side { "a" } else { "b" }, weight: 1.0 }])
+        if x + 1 < side && y + 1 < side {
+            let k = i.to_i64()
+            triangles.push([k, k + 1, k + side.to_i64()])
+            triangles.push([k + 1, k + side.to_i64() + 1, k + side.to_i64()])
+        }
+    }
+    let slots = [bm.spec.Slot { id: "body", bone: "a", shape: .Some(bm.spec.Attachment.Mesh { asset: .Some("a"), vertices: verts, uvs, triangles, weights }) }].to_vec()
+    for i in 0..pieces.len() { slots.push(bm.spec.Slot { id: "p$i", bone: "a", shape: .Some(pieces[i].clone()) }) }
+    bm.spec.Scene {
+        canvas: bm.spec.Canvas { width: 9, height: 9 }, duration: 2, layers: [bm.spec.Layer { id: "l" }],
+        assets: [bm.spec.Asset { id: "a", kind: .Image, path: "a.png" }, bm.spec.Asset { id: "b", kind: .Image, path: "b.png" }],
+        rigs: [bm.spec.Rig { id: "r", bones: [bm.spec.Bone { id: "a", length: 9.0 }, bm.spec.Bone { id: "b", length: 9.0 }], slots }],
+        actors: [bm.spec.Actor { id: "x", rig: "r", layer: "l" }],
+    }
+}
+
+fn pictures() -> bm.check.Assets {
+    let files: Map<str, Vec<u8>> = Map.new()
+    files.insert("a", slope(0))
+    files.insert("b", slope(200))
+    bm.check.Assets { files }
+}
+
+test "pieces that differ only in their picture share one mesh" {
+    let list: Vec<bm.spec.Attachment> = []
+    for i in 0..60u64 { list.push(bm.spec.Attachment.Piece { of: "body", asset: .Some(if i % 2 == 0 { "a" } else { "b" }), bones: if i < 30 { [] } else { ["b"] } }) }
+    let .Some(m) = move bm.check.compile(sheet(20, list), pictures()).model else { assert false; return }
+    let all: u64 = 0
+    for x in m.rigs[0].meshes { all += x.triangles.len() }
+    // The two halves, one of them in 31 slots and the other in 30. What lies between belongs to the first.
+    assert m.rigs[0].parts.len() == 61 && all == 2 * 19 * 19
+}
+
+test "different pieces of one mesh are refused before they take too much room" {
+    let list: Vec<bm.spec.Attachment> = []
+    for i in 0..900u64 { list.push(bm.spec.Attachment.Piece { of: "body", bones: ["a", "b"], above: i.to_f64() / 1000.0 }) }
+    let c = bm.check.compile(sheet(60, list), pictures())
+    assert c.model.is_none() && c.notes[0].code == .OutOfRange && c.notes[0].message.contains("triangles together")
 }

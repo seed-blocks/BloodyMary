@@ -33,3 +33,26 @@ test "a rig finds its pictures from where the scene is, and says what is wrong w
         if f is .Some(x) { assert x.exit == bmcli.INVALID && x.notes.len() == 1 && x.notes[0].path == "/joints/c" } else { assert false }
     }
 }
+
+/// The start of a PNG that says it is `side` pixels square, which is all that is needed to know its size.
+fn header(side: u32) -> Vec<u8> {
+    let bytes = (try image.png_encode(image.Image { w: 60, h: 100, pixels: Vec.filled(60 * 100 * 4, 0) })).ok()
+    let out: Vec<u8> = if bytes is .Some(b) { b.clone() } else { [] }
+    for (at, v) in [(16u64, side), (20, side)] { for k in 0..4u64 { out[at + k] = ((v >> (24 - 8 * k).to_u32()) & 255).to_u8() } }
+    let sum = std.hash.crc32(out[12..29])
+    for k in 0..4u64 { out[29 + k] = ((sum >> (24 - 8 * k).to_u32()) & 255).to_u8() }
+    out
+}
+
+test "pictures that are too large together are refused before one of them is unpacked" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.write("/w/bar.png", bar())?
+        std.sys.Fs.write("/w/big.png", header(8192))?
+        let list = std.text.join(["\"n$i\":\"big.png\"" for i in 0..5u64], ",")
+        std.sys.Fs.write("/w/bar.json", std.bytes.of_str("{\"joints\":{\"a\":[30,85],\"b\":[30,50]},\"pictures\":{\"low\":{$list}},\"bones\":[{\"id\":\"low\",\"from\":\"a\",\"to\":\"b\"}]}"))?
+        let a = bmcli.Rig { picture: "/w/bar.png", joints: "/w/bar.json", out: "/w/s.json", json: true }
+        let f = try { bmcli.rig.rig(a)?; Option<bmcli.Failure>.None } catch { x => Option<bmcli.Failure>.Some(x) }
+        if f is .Some(x) { assert x.message.contains("pixels together") } else { assert false }
+    }
+}

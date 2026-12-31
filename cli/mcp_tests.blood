@@ -269,3 +269,27 @@ test "a full critique hands its pictures over and writes nothing" {
         assert std.sys.Fs.list("/work")?.len() == 1
     }
 }
+
+test "a long range of poses comes in parts that say where to go on" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/work")?
+        let s = bm.preset.stick()
+        s.duration = 3000
+        std.sys.Fs.write("/work/a.json", std.bytes.of_str(bm.spec.write(s)))?
+        std.sys.Stdio.Capture.feed_text(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#)
+        std.sys.Stdio.Capture.feed_text("\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n")
+        std.sys.Stdio.Capture.feed_text(call(2, "pose", "{\"scene\":\"a.json\",\"frames\":\"10:3000\"}"))
+        std.sys.Stdio.Capture.feed_text(call(3, "pose", "{\"scene\":\"a.json\",\"frames\":\"0:2\"}"))
+        bmcli.mcp.serve(bmcli.Mcp { root: .Some("/work") })?
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        let text = answer(lines, 2).1
+        assert text.len() < 1100000
+        let v = std.json.Value.parse(text)?
+        let count: u64 = 0
+        if v.get_view("frames") is .Some(.List { items }) { count = items.len() }
+        let next: Option<u64> = if v.get_view("next") is .Some(x) { x.as_u64() } else { .None }
+        assert count > 100 && next == .Some(10 + count)
+        // A range that fits is whole.
+        assert std.json.Value.parse(answer(lines, 3).1)?.get_view("next") == .Some(.Null)
+    }
+}
