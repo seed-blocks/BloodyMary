@@ -130,22 +130,27 @@ priv fn step(mut p: Phase, e: Event) {
 /// Removes a `.part` file. There is none when the encoder never started.
 priv fn discard(part: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(part) }
 
-/// A name beside `path` that no file has yet, so that nobody else's `.part` file is touched.
-priv fn spare_name(path: str) -> str needs { std.sys.Fs } {
-    let n: u64 = 0
-    let name = "$path.part"
-    while (std.sys.Fs.exists(name) ?? false) && n < 10000 {
-        n += 1
-        name = "$path.$n.part"
+/// Makes an empty file beside `path` under a name that nobody has, and answers the name. The
+/// system refuses to make a file that exists, so two exports can never share one.
+priv fn reserve(path: str) -> str needs { std.sys.Fs } fails { EncodeError } {
+    for n in 0..1000u64 {
+        let name = if n == 0 { "$path.part" } else { "$path.$n.part" }
+        match (try std.sys.Fs.open(name, .ReadWriteCreateNew)) {
+            .Ok(fd) => {
+                std.sys.Fs.close(move fd) catch { e => fail EncodeError { message: "could not write $name: $e", missing: false } }
+                return name
+            }
+            .Err(e) => if !(e.kind is .Exists) { fail EncodeError { message: "could not write $name: $e", missing: false } },
+        }
     }
-    name
+    fail EncodeError { message: "$path has 1000 .part files beside it already", missing: false }
 }
 
 /// Encodes `count` frames, each filled in by `draw`, and then gives the file its name.
 /// On any failure `path` is not touched and no `.part` file is left behind.
 pub fn export(job: Job, count: u64, draw: (u64, mut Vec<u8>) -> ()) needs { Encoder, std.sys.Fs } fails { EncodeError } {
     let path = job.path.clone()
-    let part = spare_name(path)
+    let part = reserve(path)?
     let phase: Phase = .Idle
     let work = Job { path: part.clone(), ..job.clone() }
     try {
