@@ -473,8 +473,9 @@ priv fn Stage.charge(mut s: Stage, ticks: f64, mut n: bm.check.Notes, at: str) -
     false
 }
 
-/// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into.
-priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
+/// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into
+/// if that one need not begin after `wait`.
+priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, wait: f64, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
     let c = Common.of(a)
     let trip = s.trip_now(t)
     let (claims, light) = wants(a)
@@ -564,6 +565,10 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         if !s.charge(bm.num.max(ticks, (c.duration ?? 0).to_f64()), mut n, at) { return t }
         run.trip = plan(set, to, c.duration, gait(style), speed, lean, energy, path, flows, from)
         run.end = (t + run.trip.length()).ceil()
+        if flows && wait > run.end {
+            run.trip = plan(set, to, c.duration, gait(style), speed, lean, energy, path, false, from)
+            run.end = (t + run.trip.length()).ceil()
+        }
         // The trip that it takes over does not come back when this one ends.
         for r in mut s.runs { if r.kind is .Trip { r.end = bm.num.min(r.end, t - 0.5) } }
         s.upstage(t)
@@ -1140,12 +1145,17 @@ pub fn write(
             s.place(a, rig, t)
             s.ready = t
         }
-        let next: u64 = i + 1
+        // A freeze stops the clock and is no action of its own, so a trip runs on through it.
+        let (next, wait): (u64, f64) = (i + 1, 0.0)
+        while next < list.len() && list[next] is .Freeze { start: at_freeze, .. } {
+            wait = bm.num.max(wait, at_freeze.to_f64())
+            next += 1
+        }
         let follow = if next < list.len() { Option.Some(list[next].clone()) } else { Option<bm.spec.Action>.None }
         s.rest(a, rig, t, false)
         s.prune(t)
         let before = n.errors
-        ends = s.begin(list[i], follow, t, mut n, "$at/$i")
+        ends = s.begin(list[i], follow, wait, t, mut n, "$at/$i")
         if n.errors > before { return out }
         if list[i] is .Move { style, .. } && style is .Sneak { out.sneaks.push(bm.model.Span { start: t, end: ends }) }
     }
