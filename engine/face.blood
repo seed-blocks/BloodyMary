@@ -264,8 +264,13 @@ priv fn joined(own: [f64; 8], moods: [f64; 8]) -> [f64; 8] {
 
 // ---- the body ----
 
-priv fn lean(mut bones: Vec<bm.pose.Bone>, bone: i32, degrees: f64) {
-    if bone >= 0 { bones[bone.to_u64()].angle += bm.num.rad(degrees) }
+/// Bends a joint further, as far as it goes. Past its limit it would be nearer to the other one, and flip over.
+priv fn lean(mut bones: Vec<bm.pose.Bone>, rig: bm.model.Rig, bone: i32, degrees: f64) {
+    if bone < 0 { return }
+    let r = rig.bones[bone.to_u64()]
+    let b = bone.to_u64()
+    let to = bm.num.rad(degrees)
+    bones[b].angle = if r.max_angle - r.min_angle < bm.num.TAU { bm.num.clamp(bm.pose.clamp_angle(r, bones[b].angle) + to, r.min_angle, r.max_angle) } else { bones[b].angle + to }
 }
 
 /// Lays the posture of the moods, and the breath of someone alive, over the pose.
@@ -299,15 +304,15 @@ pub fn bear(rig: bm.model.Rig, m: Mind, t: f64, fps: f64, mut bones: Vec<bm.pose
         sum[1] -= 0.7 * breath
         sum[2] += 0.5 * breath + 0.8 * std.f64.sin(0.83 * s) * std.f64.sin(0.37 * s + 1.0)
     }
-    lean(mut bones, r.spine.to_i32(), sum[0])
-    lean(mut bones, r.chest.to_i32(), sum[1])
-    lean(mut bones, r.neck, if r.neck >= 0 { 0.4 * sum[2] } else { 0.0 })
-    lean(mut bones, r.head.to_i32(), if r.neck >= 0 { 0.6 * sum[2] } else { sum[2] })
+    lean(mut bones, rig, r.spine.to_i32(), sum[0])
+    lean(mut bones, rig, r.chest.to_i32(), sum[1])
+    lean(mut bones, rig, r.neck, if r.neck >= 0 { 0.4 * sum[2] } else { 0.0 })
+    lean(mut bones, rig, r.head.to_i32(), if r.neck >= 0 { 0.6 * sum[2] } else { sum[2] })
     for (ik, side) in [(r.hand_f, 1.0f64), (r.hand_b, 0.8)] {
         let c = rig.iks[ik.to_u64()].chain
         // The arms hang down, so they do not lean with the trunk.
-        lean(mut bones, c[0].to_i32(), -(sum[0] + sum[1]) - side * sum[3])
-        if c.len() > 1 { lean(mut bones, c[c.len() - 1].to_i32(), -side * sum[4]) }
+        lean(mut bones, rig, c[0].to_i32(), -(sum[0] + sum[1]) - side * sum[3])
+        if c.len() > 1 { lean(mut bones, rig, c[c.len() - 1].to_i32(), -side * sum[4]) }
     }
 }
 
@@ -344,21 +349,41 @@ priv fn turned(l: Look, eye: bm.num.Vec2, back: svg.Transform, yaw: f64) -> (f64
     (side - yaw, bm.num.clamp(0.6 * nod, -0.52, 0.5))
 }
 
-/// Turns chest, neck and head toward what the actor looks at. The eyes left first.
-pub fn follow(
+/// How far a gaze turns the head, tips it, and takes the chest along, in radians.
+@derive(Copy)
+pub struct Turn { yaw: f64 = 0.0, nod: f64 = 0.0, bow: f64 = 0.0 }
+
+pub fn Turn.toward(a: Turn, b: Turn, w: f64) -> Turn {
+    Turn { yaw: bm.num.lerp(a.yaw, b.yaw, w), nod: bm.num.lerp(a.nod, b.nod, w), bow: bm.num.lerp(a.bow, b.bow, w) }
+}
+
+/// A turn as it is kept for every tick.
+@derive(Copy)
+pub struct Kept { yaw: f32, nod: f32, bow: f32 }
+
+/// The turns at the ticks from `from` on. The head is straight before them.
+pub struct Turns { from: u64, list: Vec<Kept> }
+
+/// Ticks at 24 a second until head and chest have followed a gaze.
+pub const TURNING: f64 = 20.0
+
+/// The turn of a head that is where its gaze wants it, however fast that takes it there. The eyes left first.
+pub fn aim(
     p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, t: f64, now: f64, world: svg.Transform, frames: Vec<bm.pose.Frame>,
-    mut bones: Vec<bm.pose.Bone>,
-) {
-    let .Some(f) = rig.face else { return }
-    let .Some(r) = rig.roles else { return }
+    bones: Vec<bm.pose.Bone>,
+) -> Turn {
+    let .Some(f) = rig.face else { return Turn {} }
     let turns = looks(a, rig, t)
-    if turns.is_empty() { return }
-    let .Some(back) = world.invert() else { return }
+    if turns.is_empty() { return Turn {} }
+    let .Some(back) = world.invert() else { return Turn {} }
     let k = p.model.fps.to_f64() / 24.0
     let eye = centre(rig, f, frames, world)
     let own = bones[f.bone.to_u64()].yaw
     let (yaw, nod, bow) = (0.0f64, 0.0f64, 0.0f64)
-    for from in turns {
+    // Whatever came before a look that has been followed all the way counts no more.
+    let first = turns.len() - 1
+    while first > 0 && turns[first] > 0.0 && (t - turns[first]) / k < TURNING { first -= 1 }
+    for from in turns[first..turns.len()] {
         let l = goal(p, a, rig, from, now)
         let (y, n) = turned(l, eye, back, own)
         // Someone who looks from the first tick on has looked there all along.
@@ -368,7 +393,61 @@ pub fn follow(
         nod = bm.num.lerp(nod, n * l.head, head)
         bow = bm.num.lerp(bow, n * l.head, bm.num.smooth((e - 5.0) / 13.0))
     }
+    Turn { yaw, nod, bow }
+}
+
+/// The most that a neck turns and tips in a tick, and by how much that can change from tick to tick, in
+/// degrees at 24 ticks a second. A look from one side to the other just keeps within it.
+const YAW: (f64, f64) = (18.0, 8.0)
+const NOD: (f64, f64) = (9.0, 4.5)
+
+priv fn Turn.kept(a: Turn) -> Kept { Kept { yaw: a.yaw.to_f32(), nod: a.nod.to_f32(), bow: a.bow.to_f32() } }
+
+priv fn Turns.at(a: Turns, tick: u64) -> Turn {
+    let k = a.list[tick - a.from]
+    Turn { yaw: k.yaw.to_f64(), nod: k.nod.to_f64(), bow: k.bow.to_f64() }
+}
+
+/// One tick toward `want` from `at`, which went `v` in the last one. It brakes in time to stop there.
+priv fn swivel(at: f64, v: f64, want: f64, most: (f64, f64), k: f64) -> f64 {
+    let (fast, change) = (bm.num.rad(most.0) / k, bm.num.rad(most.1) / (k * k))
+    let left = want - at
+    let top = bm.num.min(fast, bm.num.sqrt0(2.0 * change * bm.num.abs(left)))
+    bm.num.clamp(bm.num.clamp(left, -top, top), v - change, v + change)
+}
+
+/// The turns that a neck makes of the ones that a gaze wants, tick by tick. `held` ticks are frozen, and at
+/// `fresh` ones the actor comes into sight and has looked there all along. Unless the first tick is the one that the
+/// scene `begins` with, the head was straight before it.
+pub fn swivels(want: Vec<Turn>, held: Vec<bool>, fresh: Vec<bool>, begins: bool, fps: f64) -> Vec<Kept> {
+    let k = fps / 24.0
+    let out: Vec<Kept> = Vec.with_capacity(want.len())
+    let (at, v) = (Turn {}, Turn {})
+    for i in 0..want.len() {
+        if (i == 0 && begins) || fresh[i] { at = want[i]; v = Turn {}; out.push(at.kept()); continue }
+        if held[i] { out.push(at.kept()); continue }
+        v = Turn {
+            yaw: swivel(at.yaw, v.yaw, want[i].yaw, YAW, k), nod: swivel(at.nod, v.nod, want[i].nod, NOD, k), bow: swivel(at.bow, v.bow, want[i].bow, NOD, k),
+        }
+        at = Turn { yaw: at.yaw + v.yaw, nod: at.nod + v.nod, bow: at.bow + v.bow }
+        out.push(at.kept())
+    }
+    out
+}
+
+/// Turns chest, neck and head by what the neck has made of the gaze at a tick of the scene.
+pub fn follow(turns: Turns, rig: bm.model.Rig, now: f64, mut bones: Vec<bm.pose.Bone>) {
+    let .Some(f) = rig.face else { return }
+    if turns.list.is_empty() || now <= turns.from.to_f64() - 1.0 { return }
+    let at = bm.num.min(now, (turns.from + turns.list.len() - 1).to_f64())
+    let a = if at < turns.from.to_f64() { Turn {} } else { turns.at(at.floor().to_u64()) }
+    let Turn { yaw, nod, bow } = a.toward(turns.at(at.ceil().to_u64()), at - at.floor())
     bones[f.bone.to_u64()].yaw += yaw
+    if rig.beast is .Some(b) {
+        if b.head >= 0 { bones[b.head.to_u64()].angle += 0.7 * nod }
+        return
+    }
+    let .Some(r) = rig.roles else { return }
     let share: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
     if r.neck >= 0 { bones[r.neck.to_u64()].angle += share * nod }
     bones[r.head.to_u64()].angle += (1.0 - share) * nod

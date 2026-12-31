@@ -3,11 +3,14 @@
 A scene is one JSON file. `bm` checks it, tells you where everything is, and renders it. You never need a window.
 
 ```sh
-bm new humanoid -o scene.json          # a character with a face, hands and springs; --look mint, noir or rose for others
-bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: animals that act by `actions`
+bm new explainer -o scene.json         # or fight, story, promo, talk: a short scene of that kind, to change
+bm new teacher -o scene.json           # or anybody that `cast` knows: woman, robot, puppy, tabby, horse and so on
+bm new humanoid -o scene.json          # a character with its whole rig written out; also stick, bird, spider
+bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of a whole figure
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
 bm pose scene.json --frame 12          # where bones, slots and IK ended up, in canvas pixels
+bm pose scene.json --frames 0:240      # the same for each of these ticks, in one answer
 bm critique scene.json                 # what is wrong with the motion, and which key to change
 bm critique scene.json --full --strips look   # also every frame and the mix, and pictures of the moments to look at
 bm render scene.json -o sheet.png --sheet 6x4   # 24 moments in one picture
@@ -17,6 +20,8 @@ bm render scene.json -o out.mp4
 Work in that order: **check, pose, critique, critique --full, look at the strips, render**. `bm schema --part Bone` prints the schema of one thing with all that it needs, `bm schema --list` names the parts, and `bm schema` alone prints everything, which is long.
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
+
+`bm pose --frames A:B` prints `{"fps", "width", "height", "from", "to", "trail", "frames": [...], "next"}`, where each of `frames` is what `--frame` prints for that tick. The scene is read and prepared once, so a program that draws the figure itself asks once and not for each tick. `--actor ID` leaves out all other actors, which makes the answer of a full scene much shorter. As a tool of an agent, one answer holds about a megabyte: `next` is then the tick to ask on from, and null when the range is whole.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
@@ -29,6 +34,57 @@ Units are pixels, degrees and ticks (one tick is one frame). x points right, y p
 ```
 
 The tools are `schema`, `new`, `patch`, `check`, `critique`, `pose`, `sheet`, `render`, `import`, `export`, `lib_search` and `lib_show`. `sheet` answers with the picture itself: evenly spaced frames, or one still with `frame`, `onion` and `trail`. Paths count from the root, and nothing outside of it is read or written, not even a picture or a pack that a scene names. The library is `.bm/lib` in the root, then the one beside the scene; `$BM_LIB` and `~/.bm/lib` count only when they lie inside the root.
+
+## The short way: look, cast, place, shots
+
+One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
+
+```json
+{
+  "canvas": {"width": 1280, "height": 720}, "duration": 260,
+  "place": {"name": "temple", "time": "sunset"}, "look": "ink",
+  "actors": [
+    {"id": "kai", "cast": "fighter", "size": 330, "keys": [{"t": 0, "x": 330}]},
+    {"id": "ren", "cast": {"as": "swordsman", "hair": "long"}, "holds": "sword", "facing": "left", "size": 350, "keys": [{"t": 0, "x": 930}]}
+  ],
+  "shots": [{"type": "wide"}, {"type": "eyes", "on": ["ren", "kai"], "start": 12, "duration": 14}],
+  "fight": {"between": ["kai", "ren"], "start": 28, "blows": [
+    {"by": "ren", "blow": "slash", "then": "dodge"}, {"by": "kai", "blow": "kick"},
+    {"by": "ren", "blow": "slash", "then": "shatter"}, {"by": "kai", "blow": "punch", "then": "down"}]}
+}
+```
+
+- **`look`** on the scene, a layer or an actor: `flat`, `soft3d` (rounded, with rim light and a shadow on the ground), `ink` (outlines, one hard shade), `night`, `paper` (cut sheets), `print` (dots) or `none`. As an object it takes `style` and amounts that multiply what the style has, 0 to 4: `volume`, `rim`, `shadow`, `line`, `grain`, `haze`, `vignette`; and the colours `air`, `ground` and `grade`. The scene's `light` says where the light is; a `yaw` past 90 puts it behind the figures. Figures are rigs with `roles`; liquids take the light too, without a shadow; texts and layers of the `screen` stay as they are.
+- **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.
+  - People, and a machine: `robot`, `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`.
+  - `hair`: `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`. `wear`: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`. `build`: `slim`, `broad`, `round`, `tall`, `small`, `old`. `extra`: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap`.
+  - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
+- **`view`** `front` or `side`. Somebody who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at us; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
+- **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
+- **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys and actions count from its own beginning; the names of moments and lines still mean what they say.
+- **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower` or `lantern` in the front hand.
+- **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
+- **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
+- **`place`**: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio` or `temple`, or `{"name", "time", "seed", "color", "ground"}`. `time` is `day`, `sunset`, `night` or `dawn`. It brings its light. Actors without a `layer` stand in it, on the layer `stage`.
+- **`shots`** are `{"type", "on", "start", "duration", "zoom", "strength"}`. `start` can be a moment such as `"finish.contact"`.
+
+| Shots | |
+|---|---|
+| `wide`, `medium`, `close`, `two` (`on` two actors), `follow` | the camera from `start` until the next one |
+| `push_in`, `pull_out`, `over_shoulder` (`over`), `whip` | a move of the camera |
+| `flight` (`on` a thing) | the camera goes along with it |
+| `eyes` | the eyes of one or two people across the frame |
+| `impact` | the stop, the frames of ink, lines, shake and pieces of a blow. `strength` 0.1 to 3, and `material`: `dust`, `steel`, `stone`, `wood`, `glass`, `leaves`, `sparks` |
+| `speed_lines`, `rush` (nothing behind but speed), `smear`, `debris` | one of these alone |
+| `slow` | plays the action `of` this id `by` times as slowly |
+
+- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and films it, unless `"camera": false`. Both keep a low guard between the blows, which `"guard": true` gives any figure. The blows are actions named `blow_1`, `blow_2` and so on.
+- **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`, or in one of the library; `style` is `title`, `plain`, `party` or `shout`.
+- **`chart`**: bars that grow: `{"title", "values", "labels", "base", "prefix", "start", "each", "x", "y", "width", "height"}`. With a `base`, a counter shows the sum and each bar names its gain; `unit` says what plain numbers in `labels` count (`Year`). `start` can be a list with one tick for each of the first bars, and they are the actors `bar_0`, `bar_1` to point at.
+
+- **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. They have the Latin letters.
+
+`examples/studio` has eight films made this way, each in fewer than 60 lines.
 
 ## The smallest scene
 
@@ -165,7 +221,8 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `shape` | SVG paths with fills, gradients and strokes |
 | `sprite` | an image or a `region` of one, with a pivot |
 | `span` | an image with two of its pixels pinned to the bone's ends |
-| `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
+| `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose. `"skin": "volume"` keeps a bent elbow or knee as wide as it is at rest; without it, a joint past 90 degrees gets thin |
+| `piece` | the triangles of a mesh that some bones hold, in a slot of their own: see [below](#pieces-of-a-mesh) |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
@@ -174,6 +231,50 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `point` | an invisible, named place to hang things on |
 
 `examples/motion_graphics.json` shows everything from here to the liquids, one after the other.
+
+### Pieces of a mesh
+
+A figure that is one weighted `mesh` cannot have its arm in front of its own trunk and behind a prop, because a slot has one place in the order. A `piece` gives the triangles that some bones hold a slot of their own:
+
+```json
+"slots": [
+  {"id": "body", "bone": "hip", "shape": {"type": "mesh", "skin": "volume", "asset": "ana", "vertices": [], "uvs": [], "triangles": [], "weights": []}},
+  {"id": "box", "bone": "hand_l", "shape": {"type": "sprite", "asset": "box"}},
+  {"id": "arm", "bone": "upper_arm_l", "shape": {"type": "piece", "of": "body", "bones": ["upper_arm_l", "forearm_l", "hand_l"]}}
+]
+```
+
+- `of` is the slot whose default mesh it is taken from, and that slot no longer draws it. Both draw a band around the joint, the same picture in the same place, so no line shows at the shoulder. A piece can be taken from a piece: a hand from an arm. Pieces that differ only in `asset` share their triangles; all different pieces of a rig can have 4 million together.
+- Later `bones` of the list lie over earlier ones, so a bent forearm covers its sleeve. `above` (0.55) is how much of every corner the bones must hold.
+- `asset` shows the triangles in another picture of the same figure, such as a hand that makes a fist. Without `bones` a piece is all that is left of the mesh, in that picture: a coat for a skin.
+
+With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which count from rest. A joint without a `limit` changes sides when it is half a turn from rest, and the skin jumps there. Give a joint that goes that far, such as a shoulder, a `limit` less than a full turn wide: the jump then lies outside of it.
+
+### A rig from a picture
+
+`bm rig PICTURE --joints FILE -o SCENE` makes a rig of one painted or photographed figure, seen whole on a transparent background. The picture is not cut: it is one weighted `mesh` with `"skin": "volume"` and a [piece](#pieces-of-a-mesh) for each limb. You say where the joints are, in pixels of the picture:
+
+```json
+{
+  "id": "ana", "height": 300,
+  "joints": {
+    "hip": [320, 690], "neck": [320, 300], "crown": [326, 52],
+    "shoulder_l": [222, 352], "elbow_l": [120, 496], "wrist_l": [64, 656],
+    "shoulder_r": [408, 346], "elbow_r": [509, 488], "wrist_r": [570, 642],
+    "thigh_l": [270, 715], "knee_l": [259, 915], "ankle_l": [250, 1130], "toe_l": [320, 1175],
+    "thigh_r": [372, 715], "knee_r": [385, 905], "ankle_r": [392, 1112], "toe_r": [462, 1152]
+  },
+  "pictures": {"hand_l": {"fist": "ana_fist.png"}}
+}
+```
+
+- `_l` is the near side and `_r` the far one. `thigh` is the joint at the hip. `chest`, `head` (where the skull sits on the neck) and `fingers_l`, `fingers_r` (the tips) are found from the others when you leave them out.
+- The bones, chains and `roles` are named as in `bm new humanoid`, so **`actions` work at once**. The far limbs lie behind the trunk and the near ones before it; change the order of the slots for another view. The scene that is written is also a pack: `{"use": ["./ana_scene.json"]}`.
+- `height` is the size in the scene. `"faces": "left"` turns a figure that looks left, because rigs face right. `points` (100 to 20000, 1500 when left out) is about how many points the mesh gets: more bend more finely and draw more slowly.
+- `pictures` are up to 32 pictures of the same size, 268 million pixels with the first one, in which the figure stands the same and only one bone and what hangs on it look different. Each becomes an attachment of a slot with the name of the bone, here `"slots": {"hand_l": {"attachment": "fist"}}`. The first picture is `relaxed` for hands and `rest` for others. When both hands have pictures, the names that `hands` knows change them, also in actions.
+- For another creature, write `bones` in place of a person's joints: `"bones": [{"id": "tail", "parent": "trunk", "from": "a", "to": "b"}]`, where `from` and `to` name `joints`. `ik` and `roles` are as in a rig, and `"groups": [{"slot": "front", "bones": ["tail"], "behind": false}]` gives bones a slot of their own.
+
+What the picture needs: arms and legs held away from the body, with some clear pixels between; and all of the trunk to be seen, because a picture has nothing behind the arm that lies on it. A joint outside of the figure is an error that names the nearest pixel, and limbs that touch are taken apart there, with a warning that names the place. Draw the picture up to four times as large as it is shown; a larger one only costs time. `examples/painted.json` was made this way: `bm render examples/painted/picture.json` drew the picture, and `examples/painted/joints.json` has its joints.
 
 ### Lines that draw themselves
 
@@ -210,7 +311,7 @@ A `solid` stands around the start of its bone and turns with the bone's `yaw`, `
 
 - **`form`** is `box` (`width, height, depth`), `prism` (a path `d` or a `text` with its font, and a `depth`), `cylinder` (`radius, height`), `sphere` (`radius`), `lathe` (a `profile` of `[distance from the axis, y]`) or `mesh` (`vertices` and `faces`, whose corners run clockwise as seen from outside). Round forms stand upright on the y axis and take `sides`.
 - `fill` paints every face; `front`, `side` and `back` can differ. `picture` lays an image over the front of a box or prism, for phones and cards. `edge` draws the edges.
-- One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up.
+- One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up. Without a `color` it is white, or has the colour of the `look`.
 - `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
 
 ### Many copies of one thing
@@ -293,9 +394,9 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `move` goes to `to` in x, from where the actor is or from `from`. `style` is `walk`, `run`, `sneak`, `march` or `sprint`, and `speed` 1 is the natural pace of that style. `duration` sets the time instead. `lean` adds degrees, and `energy` 0 to 2 the size of the swing.
 - Feet are planted on the canvas, so they do not slide. A move that follows another the same way takes over its pace. The figure turns to the way it goes; `"face": "right"` makes it walk backwards to the left.
 - `"path": [{"x": 0, "y": 300}, {"x": 400, "y": 260}]` gives the height of the ground.
-- `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there.
+- `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there. `"thrown": 260` on a `fall` carries the figure that many pixels back through the air first.
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
-- All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
+- All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. A dash, a jump or a slam needs about two seconds, and one more third of a second from the knee; less than that can jolt, most of all at 12 or 15 frames a second. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
 - A blow, a block or a draw during a `move` uses the upper body, and the legs go on. A jump, a kick or a fall ends the move.
 - An action with an `id` names its **moments**, and any tick in the scene can stand on them: `"start": "cut.contact"` for an effect or a shake, `"duration": "cut.end-cut.start"`. The table below lists them. They count the ticks that freezes add. Actions can stand on each other in chains of any length, and only one that waits for itself is refused. Animals have only `start` and `end`.
 - `stop` on `slash`, `thrust`, `punch`, `kick`, `slam` and `land` holds the actor for that many ticks as the blow lands, and `stops` names other actors to hold with it. A blow that another action cuts off before it lands stops nobody. Use it for hit-stop, not a `freeze`: one that starts in full swing jolts the limb, and gives a warning.
@@ -330,7 +431,7 @@ Every action also has `start`. Gestures have `start`, `settle` and `end`, and ta
 
 ### Animals
 
-Animals take the same `actions` by roles of their own. `bm new dog`, `cat`, `horse`, `wolf`, `bird` and `spider` have them. The rig faces right at rest and stands on its origin, and `l` is the near side.
+Animals take the same `actions` by roles of their own. Every animal of `cast` has them. The rig faces right at rest and stands on its origin, and `l` is the near side.
 
 ```json
 "roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],
@@ -381,7 +482,7 @@ A stated `start` always holds: whatever still runs then, even a flight or a leap
 ```
 
 - **`face`** mixes `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk` and `focus`, each 0 to 1, and `closed` shuts the eyes. The parts move and the mouth changes its curve; the eyes start, then the brows, then the mouth. One that is not stated keeps its value, so write `"joy": 0` to end it.
-- **`gaze`** is `{"actor"}`, `{"x", "y"}` or `{"camera": true}`. The eyes leap first, then the head turns, then the chest. `"head": 0` moves the eyes alone, and `{}` ends it. The head can look back over its shoulder.
+- **`gaze`** is `{"actor"}`, `{"x", "y"}` or `{"camera": true}`. The eyes leap first, then the head turns, then the chest. `"head": 0` moves the eyes alone, and `{}` ends it, which also saves work in a long scene. The head can look back over its shoulder.
 - A face blinks, darts its eyes and breathes by itself. `"alive": false` stops that, and no `freeze` holds a blink.
 - **`mood`** is `proud`, `tired`, `sad`, `happy`, `angry`, `scared`, `sneaky` or `drunk`. It changes posture and face from its key on, over time when a later key has another amount, and the pace and swing of every `move` that starts under it.
 - **`hands`** sets the front (`f`) and back (`b`) hand to `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace` or `claw`; the starter also has `three` and `four`.
@@ -525,7 +626,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 
 ## Sound
 
-`audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with no sample over -1 dBFS. `examples/sound.json` shows all of it.
+`audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with true peaks of -2 dBTP, so that the encoded sound of a video stays under -1 dBTP. `audio.volume` turns the finished mix down, peaks and all; over 1 it presses the mix harder against that ceiling, which then goes down to -3. `examples/sound.json` shows all of it.
 
 ```json
 "assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
@@ -602,7 +703,7 @@ All steps are done or none. The file is written only when the result passes the 
 | Code | Meaning |
 |---|---|
 | `unknown_ref` | a name that nothing has; the hint gives the nearest one. For `actions`, a rig without `roles` |
-| `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, or holds what moves with it |
+| `duplicate_id`, `cycle` | a name used twice; something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off |
 | `out_of_range` | a number outside its limits, or fields that do not fit together |
 | `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has |
 | `bad_path`, `bad_color`, `bad_weights`, `bad_limit` | path data with its byte offset; a colour; mesh weights that do not add to 1; a minimum above its maximum |
@@ -618,26 +719,26 @@ Exit codes: 0 done, 1 invalid scene or file, or a fault or low coverage under `c
 
 ## Notes from `bm critique`
 
-`bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
+`bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style; a `note` says what was seen and is probably meant, such as a held title card, a sign that blinks again and again, or a foot that shifts between two poses. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
 
 | Code | Meaning | What to do |
 |---|---|---|
 | `foot_slide` | a foot moves along the ground, or along the support its contact names | move the actor at the clip's speed, or pin the foot with `contacts` |
-| `pop` | a part jumps for one tick, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
+| `pop` | a part, or a thing without a skeleton, jumps, turns or changes its size in one tick, or the body sinks and is back within a quarter of a second, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
 | `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
 | `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
-| `slouch` | the line from hip to head leans over 20 degrees in a walk or a stand | bring the spine angles closer to upright |
-| `bent_knees`, `stiff_legs` | the standing knee never gets nearly straight; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
+| `slouch` | the line from hip to head leans over 20 degrees in a walk, nearly all the time that the figure stands, or by 22 to 48 degrees for 1.6 s while it stands; a deeper lean counts as a bow | bring the spine angles closer to upright |
+| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 12 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings |
 | `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
-| `frozen` | a large figure does not move for 24 ticks | loop a clip that breathes, or add a blink |
+| `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on, or in the middle of a turn | loop a clip that breathes, or add a blink; give the thing its next key |
 | `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
-| `off_screen`, `tiny` | the camera misses the figure, its head or its feet; it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
-| `unread` | an attachment, expression or skin shows for under 3 ticks | hold it for 3 ticks |
+| `off_screen`, `tiny` | the camera misses the figure, its head or its feet, or a thing rests partly outside, or a close shot ends at the neck (a shot from the waist up is fine); it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
+| `unread` | an attachment, expression or skin shows for under 3 ticks, or an eighth of a second below 24 fps | hold it longer |
 | `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
 | `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
 
-`--strict` exits with 1 when there is a fault or low coverage, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. A walk on the spot over a moving background counts as `foot_slide`.
+`--strict` exits with 1 when there is a fault or low coverage, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. Only what `--actor` and `--frames` ask for takes a place among them. A walk on the spot over a moving background counts as `foot_slide`.
 
 `--json` adds `metrics` for each character. Lengths are in leg lengths, so rigs compare, and a number that the scene does not show is null.
 
@@ -663,48 +764,30 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks | remove the key that the hint names, or hold it for 4 ticks |
+| `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks; the camera cuts away and back | remove the key that the hint names, or hold it for 4 ticks |
 | `blank`, `still` | only the background shows; not one pixel changes for 2 s | bring something in, keep something alive, or cut the time |
 | `threads` | drops of a liquid that lie apart hang together for a moment | lower `smoothing` or raise `threshold` |
-| `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something | move it, or raise its layer or `z` |
+| `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something, or on another text | move it, or raise its layer or `z` |
 | `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
-| `text_brief` | shorter than 0.25 s and a second for each 25 characters | hold it, or use fewer words |
+| `caption_lost` | a spoken line has no text, or its text leaves over half a second before the voice, though other lines have one | show the text as long as the line, or set `captions: true` |
+| `text_brief` | shorter than 0.25 s and a second for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
 | `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
-| `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside | export the file again; add a short fade |
+| `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
 | `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |
-| `masked` | words less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
-| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall or mouth | move it by the ticks in the hint, or bind it to a beat |
-| `unheard` | a blow, an explosion or most footfalls without any sound | set `auto`, or add a sound there |
+| `masked` | words, in a line or in any track that sounds like a voice, less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
+| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall, bounce or landing; a mouth that starts before or after its voice | move it by the ticks in the hint, or bind it to a beat |
+| `unheard` | a blow, an explosion, a bounce or most footfalls without any sound; a mouth that moves while nobody speaks | set `auto`, or add a sound there |
 
 `--strips DIR` writes up to 6 pictures of 12 consecutive frames, cut around the worst findings and the fastest moments. The report names each one with its ticks. **Look at them**: they show what a still for every second misses. The MCP tool `critique` takes `"full": true` and answers with the same JSON and the pictures themselves. For programs, `bm.critique.watch`, `bm.look` and `bm.listen` are the same judges as functions.
 
 **It measures defects, not taste.** It does not know whether a pose is strong, a joke lands or the music fits. No fault means that nothing broke, not that it is good.
 
-How often it is right was measured with faults planted in scenes that were not used to set the limits, twenty for each strength:
+It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song; a mouth that is not a slot called `mouth` or the one of `speech`; two texts that share an actor and lie on each other; threads that are drawn as shapes, not by a `liquid`, and short thin ones between drops, while a splash that parts can be told as `threads` without need; a blade or a hand that strikes something by keys, without a sound; a thing that changes only by `trim` for a tick, which is told as `flicker`; a slump under 1.6 s; two lips or sounds out of step by less than about 200 ms.
 
-| Check | weak | clear | gross | false alarms |
-|---|---|---|---|---|
-| `flicker` | 16/20 | 20/20 | 20/20 | 0/20 |
-| `flash` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `blank` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `still` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `threads` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_cut` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_covered` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_small` | 12/20 | 20/20 | 20/20 | 0/20 |
-| `text_contrast` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_brief` | 5/20 | 20/20 | 20/20 | 0/20 |
-| `merged` | 2/20 | 20/20 | 20/20 | 0/20 |
-| `clipped` | 20/20 | 20/20 | 20/20 | 0/80 |
-| `dropout` | 0/20 | 20/20 | 20/20 | 0/80 |
-| `click` | 20/20 | 20/20 | 20/20 | 0/80 |
-| `loudness` | 0/20 | 20/20 | 20/20 | 0/80 |
-| `silence` | 0/20 | 20/20 | 20/20 | 0/80 |
-| `masked` | 20/20 | 20/20 | 20/20 | 0/80 |
-| `off_sync` | 5/20 | 20/20 | 20/20 | 0/80 |
-| `unheard` | 20/20 | 20/20 | 20/20 | 0/80 |
+**How much it catches.** Another agent planted faults in scenes that the author of these checks never saw, and the build of 31 December 2026 (`2e7d95b`) was graded on them once. It caught 26 of 57 clear faults and 12 of 30 borderline ones, and said nothing about 27 of 30 clean scenes. So "0 faults" means that none of the faults it knows was found, not that the film is good.
 
-These scenes come from the authors of the checks and are simple, so expect less in a crowded film. The rest is not caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
+- **Mostly caught:** sliding feet, bent knees, slouching, flicker, flashes, blank frames, small, faint and brief texts, lost captions, clicks, gaps, clipping, a voice under music, mouths out of step.
+- **Mostly missed:** sounds that come early, late or not at all, liquid drops that hang on threads, jumps of single parts, text partly covered, a figure that floats above the ground, a prop that leaves the hand, juddering motion, a jerking camera, jumps in loudness, a voice that is cut off, a caption with other words than the voice.
 
 ## Rendering
 

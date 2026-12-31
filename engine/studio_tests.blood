@@ -1,0 +1,313 @@
+/// The recipes give scenes that pass the check, and a look only touches what asks for one.
+namespace bm.studio_tests
+
+priv fn compiled(text: str) -> bm.check.Compiled fails { std.json.Bad, bm.beats.Malformed } {
+    let e = bm.studio.expand(std.json.Value.parse(text)?)
+    if e.notes.errors > 0 { return bm.check.Compiled { model: .None, notes: e.notes.items } }
+    let got = bm.beats.read_value(e.value)?
+    let .Some(s) = got.scene else { return bm.check.Compiled { model: .None, notes: got.notes } }
+    let own = s.clone()
+    let (trail, more) = bm.studio.arrange(mut own, e)
+    let c = bm.check.compile(own, bm.check.Assets.none())
+    for n in mut c.notes { n.path = trail.back(n.path) }
+    for n in more { c.notes.push(n.clone()) }
+    c
+}
+
+priv fn scene(more: str) -> str { "{\"canvas\":{\"width\":320,\"height\":180},\"duration\":300,$more}" }
+
+test "everybody that can be cast passes the check" {
+    for k in bm.preset.kinds() {
+        let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"$k\"}]"))?
+        assert c.model.is_some()
+    }
+}
+
+test "every head of hair and every dress passes the check" {
+    for h in bm.preset.HAIR { assert compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":{\"as\":\"man\",\"hair\":\"$h\"}}]"))?.model.is_some() }
+    for w in bm.preset.WEAR { assert compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":{\"as\":\"woman\",\"wear\":\"$w\"}}]"))?.model.is_some() }
+}
+
+test "every place passes the check at every hour" {
+    for p in bm.studio.PLACES { for t in bm.studio.TIMES { assert compiled(scene("\"place\":{\"name\":\"$p\",\"time\":\"$t\"},\"look\":\"soft3d\""))?.model.is_some() } }
+}
+
+test "every shot passes the check" {
+    for k in bm.studio.SHOTS {
+        let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"actions\":[{\"type\":\"punch\",\"id\":\"go\"}]},{\"id\":\"b\",\"cast\":\"woman\"}],\"shots\":[{\"type\":\"$k\",\"on\":\"a\",\"with\":\"b\",\"start\":20,\"of\":\"go\"}]"))?
+        assert c.model.is_some()
+    }
+}
+
+test "a fight lands its blows on the ticks of its shots" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"fighter\"},{\"id\":\"b\",\"cast\":\"swordsman\",\"holds\":\"sword\",\"facing\":\"left\"}],\"fight\":{\"between\":[\"a\",\"b\"],\"blows\":[{\"by\":\"b\",\"blow\":\"slash\",\"then\":\"shatter\"},{\"by\":\"a\"}]}"))?
+    let .Some(m) = c.model else { assert false; return }
+    let hits = [x.start for x in m.camera.motions if x.kind is .Impact]
+    assert hits.len() == 3
+}
+
+test "a mistyped name gets the near one" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"beagel\"}]"))?
+    assert c.model.is_none()
+    assert c.notes[0].path == "/actors/0/cast"
+    assert c.notes[0].hint.contains("beagle")
+}
+
+test "the same seed is the same person, and another seed is another" {
+    let one: fn(u32) -> str = { s => std.json.encode(bm.preset.person_rig(bm.preset.Person { id: "x", kind: "woman", seed: s })) }
+    assert one(3) == one(3)
+    assert one(3) != one(4)
+}
+
+test "a look darkens the side away from the light and keeps the outline" {
+    let px: Vec<u8> = Vec.filled(60 * 60 * 4, 0)
+    for y in 10..50u64 { for x in 10..50u64 { for c in 0..4u64 { px[(y * 60 + x) * 4 + c] = if c == 3 { 255 } else { 180 } } } }
+    let l = bm.light.Lit { shade: 0.8, x: -0.6, y: 0.0, z: 0.8 }
+    bm.light.form(mut px, 60, bm.filter.Region { x0: 0, y0: 0, x1: 60, y1: 60 }, l, 200.0, bm.light.Joint {})
+    assert px[(30 * 60 + 48) * 4] < px[(30 * 60 + 30) * 4]
+    assert px[(30 * 60 + 48) * 4 + 3] == 255
+    assert px[(30 * 60 + 55) * 4 + 3] == 0
+}
+
+/// Where the tip of a bone of the first actor is at a tick.
+priv fn tip(p: bm.eval.Prepared, bone: str, t: f64) -> bm.num.Vec2 {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let rig = p.model.rigs[p.model.actors[0].rig.to_u64()]
+    let i = rig.bone_names.find_index { x => x == bone } ?? 0
+    let q = f.actors[0].bones[i].tip
+    let at = f.actors[0].world.apply(q.x, q.y)
+    bm.num.vec2(at.x, at.y)
+}
+
+priv fn faces_us(m: bm.model.Model) -> bool { if m.rigs[0].roles is .Some(r) { r.front } else { false } }
+
+test "somebody who talks to us opens both arms, and one who walks is in profile" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"woman\",\"actions\":[{\"type\":\"shrug\"}]}]"))?
+    let .Some(m) = c.model else { assert false; return }
+    assert faces_us(m)
+    let p = bm.eval.prepare(move m)
+    let (l, r, middle) = (tip(p, "hand_l", 18.0), tip(p, "hand_r", 18.0), tip(p, "chest", 18.0).x)
+    assert l.x > middle && r.x < middle
+    assert bm.num.abs((l.x - middle) - (middle - r.x)) < 0.4 * (l.x - r.x)
+    let .Some(w) = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"woman\",\"actions\":[{\"type\":\"move\",\"to\":200},{\"type\":\"wave\"}]}]"))?.model else { assert false; return }
+    assert !faces_us(w)
+}
+
+test "a clock that is ahead shows at once what comes later without it, and names the same moments on the screen" {
+    let run: fn(str) -> str = { more => "\"actors\":[{\"id\":\"a\",\"cast\":\"horse\"$more,\"keys\":[{\"t\":0,\"x\":0,\"y\":150,\"scale\":0.4}],\"actions\":[{\"type\":\"move\",\"id\":\"go\",\"to\":900,\"style\":\"gallop\"}]}]" }
+    let .Some(m) = compiled(scene(run("")))?.model else { assert false; return }
+    let .Some(n) = compiled(scene(run(",\"ahead\":30")))?.model else { assert false; return }
+    let (p, q) = (bm.eval.prepare(move m), bm.eval.prepare(move n))
+    for t in [0.0f64, 7.0, 20.0] { assert tip(p, "croup", t + 30.0).dist(tip(q, "croup", t)) < 0.5 }
+}
+
+test "a fall that is thrown carries the body back" {
+    let .Some(m) = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"size\":100,\"keys\":[{\"t\":0,\"x\":200}],\"actions\":[{\"type\":\"fall\",\"start\":5,\"thrown\":80}]}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let (from, to) = (tip(p, "hip", 4.0), tip(p, "hip", 60.0))
+    assert from.x - to.x > 70.0
+    assert to.y > from.y + 20.0
+}
+
+test "what starts with the film has one key at its first tick" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}],\"shots\":[{\"type\":\"eyes\",\"on\":\"a\",\"start\":0},{\"type\":\"impact\",\"on\":\"a\",\"start\":0}]"))?
+    assert c.model.is_some()
+}
+
+test "every thing and every starter passes the check" {
+    for k in bm.studio.PROPS { assert compiled(scene("\"actors\":[{\"id\":\"a\",\"prop\":\"$k\"}]"))?.model.is_some() }
+    // Their words need the fonts, which the library brings, so only those without words are built here.
+    for k in ["fight", "teacher", "robot", "puppy", "horse", "tabby"] {
+        let .Some(text) = bm.studio.starter(k) else { assert false; return }
+        assert std.text.join(told(text)?, "; ") == ""
+        assert compiled(text)?.model.is_some()
+    }
+}
+
+test "the fonts of the library are fonts" {
+    for n in bm.fonts.NAMES {
+        let .Some(text) = bm.fonts.file(n) else { assert false; return }
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)?
+        assert bytes.len() > 10000 && bytes[0] == 0 && bytes[1] == 1
+    }
+}
+
+test "a gaze goes on to the end of the film on a clock that is ahead" {
+    let .Some(m) = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"view\":\"side\",\"ahead\":60,\"keys\":[{\"t\":0},{\"t\":330,\"gaze\":{\"camera\":true}}],\"actions\":[{\"type\":\"idle\"}]}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    assert p.turns[0].list.len() > 20
+}
+
+test "a ball that is kicked goes where it was sent and comes to rest on the ground" {
+    let .Some(m) = compiled(scene("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"flights\":[{\"start\":\"go.contact\",\"by\":\"a\",\"to\":{\"x\":250},\"height\":50,\"duration\":20}]},{\"id\":\"a\",\"cast\":\"boy\",\"size\":100,\"keys\":[{\"t\":0,\"x\":60}],\"actions\":[{\"type\":\"kick\",\"id\":\"go\",\"low\":true}]}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let (a, b) = (tip(p, "b", 0.0), tip(p, "b", 200.0))
+    assert a.x > 60.0 && a.x < 110.0
+    assert b.x >= 250.0 && bm.num.abs(a.y - b.y) < 0.5
+    let high = a.y
+    for t in 0..60u64 { high = bm.num.min(high, tip(p, "b", t.to_f64()).y) }
+    assert bm.num.abs(a.y - high - 50.0) < 2.0
+}
+
+test "the schema lists the short fields, and an actor needs no rig" {
+    let v = bm.spec.schema()
+    let top = bm.studio.field(v, "properties")
+    for k in ["place", "shots", "fight", "words", "chart", "look"] { assert !bm.studio.field(top, k).is_null() }
+    let actor = bm.studio.field(bm.studio.field(top, "actors"), "items")
+    let own = bm.studio.field(actor, "properties")
+    for k in ["cast", "size", "facing", "holds", "view", "ahead", "prop", "look", "flights"] { assert !bm.studio.field(own, k).is_null() }
+    assert bm.studio.list_of(actor, "required").len() == 1
+}
+
+/// The code and the place of every note on a scene.
+priv fn told(text: str) -> Vec<str> fails { std.json.Bad, bm.beats.Malformed } { ["${x.code.text()} ${x.path}" for x in compiled(text)?.notes] }
+
+test "a short field that cannot be read is named where it is written" {
+    let one: fn(str) -> str = { a => scene("\"actors\":[{\"id\":\"a\",$a}]") }
+    for (text, note) in [
+        (one("\"cast\":\"man\",\"facing\":\"lef\""), "unknown_ref /actors/0/facing"), (one("\"cast\":{\"as\":\"man\",\"hare\":\"bun\"}"), "unknown_ref /actors/0/cast/hare"),
+        (one("\"cast\":{\"as\":\"man\",\"palette\":{\"top\":\"red\"}}"), "bad_color /actors/0/cast/palette/top"), (one("\"cast\":\"man\",\"rig\":\"r\""), "out_of_range /actors/0/cast"),
+        (one("\"prop\":\"ball\",\"flights\":[{\"start\":1,\"height\":1e20}]"), "out_of_range /actors/0/flights/0/height"), (one("\"prop\":\"ball\",\"flights\":[{\"bounces\":7}]"), "out_of_range /actors/0/flights/0/bounces"),
+        (scene("\"actors\":[],\"shots\":{\"type\":\"wide\"}"), "out_of_range /shots"), (scene("\"actors\":[],\"place\":{\"name\":\"meadow\",\"sead\":1}"), "unknown_ref /place/sead"),
+        (scene("\"actors\":[],\"look\":\"inc\""), "unknown_ref /look"), ("{\"canvas\":{\"width\":1e300,\"height\":180},\"duration\":300,\"place\":\"meadow\"}", "out_of_range /canvas/width"),
+    ] { assert std.text.join(told(text)?, "; ") == note }
+}
+
+test "speed lines for years are refused before a key of them is made" {
+    let actors = "\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}]"
+    assert told(scene("$actors,\"shots\":[{\"type\":\"speed_lines\",\"on\":\"a\",\"duration\":1000000000}]"))? == ["out_of_range /shots/0/duration"]
+    // Each is allowed by itself.
+    let one = "{\"type\":\"speed_lines\",\"on\":\"a\",\"duration\":1000000}"
+    assert told(scene("$actors,\"shots\":[$one,$one]"))? == ["out_of_range /shots/1"]
+}
+
+test "nobody takes more than was paid for" {
+    for k in bm.preset.kinds() { for seed in 0..6u32 {
+        let rig = if bm.preset.breed_rig(k, seed) is .Some(r) { r } else { bm.preset.person_rig(bm.preset.Person { id: "x", kind: k.clone(), seed, front: seed % 2 == 0, extra: bm.preset.EXTRAS.to_vec() }) }
+        assert "$k $seed ${std.json.encode(rig).len() < 240000}" == "$k $seed true"
+    } }
+}
+
+test "a ball that hops for hours is refused, and a long flight is as long as it was said to be" {
+    let hop = "{\"start\":0,\"to\":{\"x\":200},\"height\":100000,\"bounces\":6}"
+    let all: Vec<str> = [hop.clone() for _ in 0..100u64]
+    let slow = "{\"canvas\":{\"width\":320,\"height\":1,\"fps\":240},\"duration\":300,\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"flights\":[${std.text.join(all, ",")}]}]}"
+    let got = told(slow)?
+    assert got.len() == 1 && got[0].starts_with("out_of_range /actors/0/flights/")
+    let .Some(m) = compiled(scene("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0,\"x\":0}],\"flights\":[{\"start\":0,\"to\":{\"x\":100},\"duration\":1000,\"bounces\":0}]}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    assert bm.num.abs(tip(p, "b", 299.0).x - 29.9) < 1.0
+}
+
+test "a flight, and a shot over a shoulder, name somebody who is there" {
+    let kid = "{\"id\":\"kid\",\"cast\":\"boy\"}"
+    assert told(scene("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"flights\":[{\"by\":\"kid\"},{\"start\":40,\"by\":\"kit\"}]},$kid]"))? == ["unknown_ref /actors/0/flights/1/by"]
+    assert told(scene("\"actors\":[$kid],\"shots\":[{\"type\":\"over_shoulder\",\"on\":\"kid\",\"over\":\"kit\"}]"))? == ["unknown_ref /shots/0/over"]
+    assert told(scene("\"actors\":[$kid],\"shots\":[{\"type\":\"slow\",\"of\":\"cut\"}]"))? == ["unknown_ref /shots/0/of"]
+}
+
+test "a stage is there for whoever needs one, beside the layers of the scene" {
+    let own = "\"layers\":[{\"id\":\"overlay\"}]"
+    for more in ["\"actors\":[{\"id\":\"a\",\"cast\":\"woman\"}]", "\"actors\":[{\"id\":\"b\",\"prop\":\"ball\"}]", "\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"layer\":\"overlay\"}],\"shots\":[{\"type\":\"whip\",\"on\":\"a\"}]"] {
+        let .Some(m) = compiled(scene("$own,$more"))?.model else { assert more == "compiles"; return }
+        assert m.layers.len() == 2
+    }
+    let .Some(m) = compiled(scene("$own,\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"layer\":\"overlay\"}]"))?.model else { assert false; return }
+    assert m.layers.len() == 1
+}
+
+test "a note on what was written out names the line that it comes from" {
+    let man = "{\"id\":\"a\",\"cast\":\"man\"}"
+    for (text, note) in [
+        ("\"place\":\"meadow\",\"layers\":[{\"id\":\"l\",\"opacity\":2}]", "out_of_range /layers/0/opacity"),
+        ("\"actors\":[$man],\"shots\":[{\"type\":\"wide\"},{\"type\":\"speed_lines\",\"on\":\"a\"}],\"rigs\":[{\"id\":\"shot_speed_lines_1\",\"bones\":[{\"id\":\"b\"}]}]", "duplicate_id /shots/1"),
+        ("\"actors\":[$man],\"rigs\":[{\"id\":\"cast_a\",\"bones\":[{\"id\":\"b\"}]}]", "duplicate_id /actors/0/cast"),
+        ("\"actors\":[$man,{\"id\":\"words_0\",\"cast\":\"man\"}],\"assets\":[{\"id\":\"f\",\"type\":\"font\",\"path\":\"f.ttf\"}],\"words\":[{\"text\":\"Hi\"}]", "duplicate_id /words/0"),
+    ] { assert "${note}: ${told(scene(text))?.contains(note)}" == "$note: true" }
+}
+
+test "a flight leaves the keys of a thing alone, and those of a rig that is named like one" {
+    let flown = "{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0,\"x\":50},{\"t\":12,\"opacity\":0.5},{\"t\":30,\"visible\":false},{\"t\":80,\"x\":9}],\"flights\":[{\"start\":10,\"to\":{\"x\":200},\"duration\":20,\"bounces\":1}]}"
+    let rig = "{\"id\":\"prop_x\",\"bones\":[{\"id\":\"b\",\"length\":9}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":3,\"color\":\"#ffffff\"}}]}]}"
+    let own = "{\"id\":\"o\",\"rig\":\"prop_x\",\"size\":20,\"keys\":[{\"t\":0,\"x\":5},{\"t\":0,\"y\":7},{\"t\":40,\"x\":60}]}"
+    let .Some(m) = compiled(scene("\"rigs\":[$rig],\"actors\":[$flown,$own]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, 29.0, mut f)
+    assert f.actors[0].visible && bm.num.abs(f.actors[0].opacity - 0.5) < 0.001
+    assert bm.num.abs(f.actors[1].world.e - 44.875) < 0.01 && f.actors[1].world.f == 7.0
+    bm.eval.frame(p, 31.0, mut f)
+    assert !f.actors[0].visible
+    // It flies from where it lies then, not from where it goes later.
+    assert bm.num.abs(tip(p, "b", 10.0).x - 50.0) < 1.0 && bm.num.abs(tip(p, "b", 30.0).x - 200.0) < 1.0 && bm.num.abs(tip(p, "b", 80.0).x - 9.0) < 1.0
+}
+
+test "a key that is out of order is named as it was written, beside a flight" {
+    assert told(scene("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"keys\":[{\"t\":0},{\"t\":30,\"opacity\":1},{\"t\":20,\"opacity\":0}],\"flights\":[{\"start\":5}]}]"))? == ["key_order /actors/0/keys/2/t"]
+}
+
+test "moments are known when a flight that waits for one passes a key of the file" {
+    let ball = "{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0},{\"t\":25,\"opacity\":0.5}],\"flights\":[{\"start\":\"go.contact\",\"by\":\"a\",\"to\":{\"x\":250},\"duration\":40}]}"
+    let kid = "{\"id\":\"a\",\"cast\":\"boy\",\"size\":100,\"actions\":[{\"type\":\"kick\",\"id\":\"go\",\"low\":true}]}"
+    let .Some(m) = compiled(scene("\"actors\":[$ball,$kid],\"shots\":[{\"type\":\"eyes\",\"on\":\"a\"}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    assert tip(p, "b", 100.0).x >= 250.0
+}
+
+test "a fight goes round what the scene says of the fighters" {
+    let a = "{\"id\":\"a\",\"cast\":\"fighter\",\"guard\":false,\"keys\":[{\"t\":0,\"face\":{\"joy\":1}}],\"actions\":[{\"type\":\"wave\",\"start\":4,\"duration\":10},{\"type\":\"cheer\",\"id\":\"won\",\"start\":200}]}"
+    let text = scene("\"actors\":[$a,{\"id\":\"b\",\"cast\":\"fighter\",\"facing\":\"left\"}],\"fight\":{\"between\":[\"a\",\"b\"],\"start\":30,\"blows\":[{\"by\":\"a\"}]}")
+    let c = compiled(text)?
+    assert std.text.join(["${x.code.text()} ${x.path}" for x in c.notes], "; ") == "" && c.model.is_some()
+    let e = expand(text)?
+    let one = bm.studio.list_of(e, "actors")[0].clone()
+    assert bm.studio.field(one, "guard").as_bool() == .Some(false)
+    assert !bm.studio.list_of(one, "keys").any({ k => bm.studio.num_of(k, "t", 0.0) > 0.0 && !bm.studio.field(k, "face").is_null() })
+    let acts = bm.studio.list_of(one, "actions")
+    assert bm.studio.text_of(acts[acts.len() - 1], "id") == "won"
+}
+
+test "an action that cannot be is named by its own number, or by the blow that it belongs to" {
+    let two: fn(str, str) -> str = { acts, more => "\"actors\":[{\"id\":\"a\",\"cast\":\"fighter\",\"actions\":[$acts]},{\"id\":\"b\",\"cast\":\"fighter\",\"facing\":\"left\"}],\"fight\":{\"between\":[\"a\",\"b\"],\"start\":30,\"blows\":[$more]}" }
+    assert told(scene(two("{\"type\":\"wave\",\"start\":4,\"duration\":10,\"intensity\":99}", "{\"by\":\"a\"}")))?[0] == "out_of_range /actors/0/actions/0/intensity"
+    assert told(scene(two("{\"type\":\"wave\",\"id\":\"x\",\"start\":9,\"duration\":5}", "{\"by\":\"a\",\"then\":\"hit\"},{\"by\":\"a\",\"id\":\"x\"}")))?[0] == "duplicate_id /fight/blows/1"
+}
+
+priv fn expand(text: str) -> std.json.Value fails { std.json.Bad } { bm.studio.expand(std.json.Value.parse(text)?).value }
+
+test "a name with a quote in it is a name" {
+    let text = scene("\"layers\":[{\"id\":\"l'x\"}],\"actors\":[{\"id\":\"o'neil\",\"layer\":\"l'x\",\"cast\":\"swordsman\",\"holds\":\"sword\"},{\"id\":\"b\\\"b\",\"cast\":\"fighter\",\"facing\":\"left\"},{\"id\":\"p'p\",\"prop\":\"ball\"}],\"shots\":[{\"type\":\"impact\",\"on\":\"o'neil\"}],\"fight\":{\"between\":[\"o'neil\",\"b\\\"b\"],\"blows\":[{\"by\":\"o'neil\",\"then\":\"shatter\"},{\"by\":\"b\\\"b\"}]}")
+    assert std.text.join(told(text)?, "; ") == ""
+}
+
+test "a ball that is struck again in the air goes on from where it is" {
+    let ball: fn(str) -> str = { more => scene("\"beats\":{\"hit\":12},\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"size\":20,\"keys\":[{\"t\":0,\"x\":20}],\"flights\":[{\"start\":0,\"to\":{\"x\":220},\"height\":80,\"duration\":40}$more]}]") }
+    let .Some(m) = compiled(ball(""))?.model else { assert false; return }
+    let once = bm.eval.prepare(move m)
+    // Struck on a key of the flight, between two of them, and by the name of a moment.
+    for (start, t) in [("20", 20.0f64), ("13", 13.0), ("\"hit\"", 12.0)] {
+        let .Some(n) = compiled(ball(",{\"start\":$start,\"to\":{\"x\":60,\"y\":90},\"height\":30,\"duration\":20},{\"start\":${t + 10.0},\"to\":{\"x\":300}}"))?.model else { assert start == "compiles"; return }
+        let p = bm.eval.prepare(move n)
+        assert tip(p, "b", t).dist(tip(once, "b", t)) < 0.5
+        // Nowhere does it jump.
+        for k in 0..60u64 { assert tip(p, "b", k.to_f64()).dist(tip(p, "b", k.to_f64() + 1.0)) < 25.0 }
+        assert bm.num.abs(tip(p, "b", 200.0).x - 300.0) > 1.0 && tip(p, "b", 200.0).x > 250.0
+    }
+}
+
+test "a long name is not written out for every key" {
+    let long = "x"
+    for _ in 0..13 { long = "$long$long" }
+    let man = "{\"id\":\"a\",\"cast\":\"man\"}"
+    let sum = long[..180].clone()
+    for (text, note) in [
+        ("\"actors\":[$man],\"shots\":[{\"type\":\"speed_lines\",\"on\":\"a\",\"start\":\"$long\",\"duration\":3000}]", "out_of_range /shots/0/start"),
+        ("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"flights\":[{\"start\":\"$long\",\"duration\":3000}]}]", "out_of_range /actors/0/flights/0/start"),
+        ("\"actors\":[{\"id\":\"$long\",\"cast\":\"man\"}]", "out_of_range /actors/0/id"), ("\"actors\":[{\"id\":\"a\",\"cast\":{\"as\":\"man\",\"palette\":{\"$long\":\"#ffffff\"}}}]", "out_of_range /actors/0/cast/palette"),
+        // Short enough by itself, but not half a million times.
+        ("\"actors\":[$man],\"shots\":[{\"type\":\"speed_lines\",\"on\":\"a\",\"start\":\"$sum\",\"duration\":1000000}]", "out_of_range /shots/0"),
+        ("\"actors\":[{\"id\":\"b\",\"prop\":\"ball\",\"flights\":[{\"start\":\"$sum\",\"duration\":300000}]}]", "out_of_range /actors/0/flights/0"),
+    ] { assert std.text.join(told(scene(text))?, "; ") == note }
+    assert std.text.join(told(scene("\"beats\":{\"$sum\":0},\"actors\":[$man],\"shots\":[{\"type\":\"speed_lines\",\"on\":\"a\",\"start\":\"$sum\",\"duration\":60}]"))?, "; ") == ""
+}

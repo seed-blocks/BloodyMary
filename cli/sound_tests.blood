@@ -102,3 +102,32 @@ test "a bundle holds a sound that is no WAV as one, so that it needs nothing to 
         assert bm.loudness.peak(bm.mix.tracks(m)) > 0.4
     }
 }
+
+/// The true peak of a file by ffmpeg's own meter, in decibels under full scale.
+fn peak_of(ffmpeg: str, path: str) -> f64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(ffmpeg)
+    for a in ["-hide_banner", "-nostats", "-i", path.clone(), "-map", "0:a", "-af", "ebur128=peak=true", "-f", "null", "-"] { std.sys.arg(mut cmd, a) }
+    let said = std.text.from_utf8_slice(std.sys.run_bytes(cmd, 1048576)?.stderr) ?? ""
+    let out: f64 = 100.0
+    for l in said.lines() { if l.trim().starts_with("Peak:") { out = std.num.parse_f64(l.replace("Peak:", "").replace("dBFS", "").trim()) ?? 100.0 } }
+    out
+}
+
+test "a video peaks a decibel under full scale after its sound is encoded" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let ffmpeg = std.sys.which("ffmpeg", .BinaryOnly)
+        assert ffmpeg.is_some() || std.sys.which("ffprobe", .BinaryOnly) is .None
+        let dir = std.r#test.TempDir.with_prefix("bm-peak")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let scene = dir.join("s.json")?
+        // Far too loud, so that all of it leans on the ceiling.
+        std.sys.Fs.write(scene, std.bytes.of_str("{\"canvas\":{\"width\":32,\"height\":32,\"fps\":25},\"duration\":200,\"audio\":{\"volume\":3,\"music\":{\"mood\":\"dark\"},\"sounds\":[{\"start\":10,\"type\":\"hit\"},{\"start\":40,\"type\":\"sword\"},{\"start\":70,\"type\":\"boom\"},{\"start\":100,\"type\":\"glitch\"},{\"start\":130,\"type\":\"click\"},{\"start\":150,\"type\":\"rain\"}]}}"))?
+        if ffmpeg is .Some(ffmpeg) {
+            for name in ["a.mp4", "a.webm"] {
+                bmcli.render.render(bmcli.Render { frames: .None, ..render(scene, dir.join(name)?) })?
+                let top = peak_of(ffmpeg, dir.join(name)?)?
+                assert top <= -1.0 && top > -4.0
+            }
+        }
+    }
+}

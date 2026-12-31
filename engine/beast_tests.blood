@@ -618,7 +618,7 @@ fn start_holds(mut t: std.Tape) -> bool {
 @timeout(ms: 120000)
 test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 1" {
     let (n, bad) = (0u64, false)
-    verify.property(seed: 45, trials: 150) { mut t =>
+    verify.property(seed: 73, trials: 150) { mut t =>
         n += 1
         // A failed trial is made smaller whichever part it is from.
         if !bad && n % 4 != 0 { return true }
@@ -631,7 +631,7 @@ test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird 
 @timeout(ms: 120000)
 test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 2" {
     let (n, bad) = (0u64, false)
-    verify.property(seed: 45, trials: 150) { mut t =>
+    verify.property(seed: 73, trials: 150) { mut t =>
         n += 1
         // A failed trial is made smaller whichever part it is from.
         if !bad && n % 4 != 1 { return true }
@@ -644,7 +644,7 @@ test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird 
 @timeout(ms: 120000)
 test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 3" {
     let (n, bad) = (0u64, false)
-    verify.property(seed: 45, trials: 150) { mut t =>
+    verify.property(seed: 73, trials: 150) { mut t =>
         n += 1
         // A failed trial is made smaller whichever part it is from.
         if !bad && n % 4 != 2 { return true }
@@ -657,7 +657,7 @@ test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird 
 @timeout(ms: 120000)
 test "sampled: stated starts hold and nothing snaps, whatever an animal, a bird or a spider was doing, part 4" {
     let (n, bad) = (0u64, false)
-    verify.property(seed: 45, trials: 150) { mut t =>
+    verify.property(seed: 73, trials: 150) { mut t =>
         n += 1
         // A failed trial is made smaller whichever part it is from.
         if !bad && n % 4 != 3 { return true }
@@ -732,4 +732,108 @@ test "a bird that hovers turns its head to what it looks at" {
     let most = 0.0
     for t in 0..120u64 { most = bm.num.max(most, bm.num.deg(shown(q, t.to_f64()).bones[head].m.heading() - shown(p, t.to_f64()).bones[head].m.heading())) }
     assert most > 25.0
+}
+
+test "a trip that a stated start cuts short slows down as fast as it can push, and no faster" {
+    let runs = [
+        "{\"type\":\"bark\"},{\"type\":\"move\",\"to\":436,\"style\":\"gallop\"},{\"type\":\"move\",\"to\":750,\"style\":\"bound\"},{\"type\":\"shake\",\"start\":54}",
+        "{\"type\":\"move\",\"to\":568,\"style\":\"gallop\"},{\"type\":\"move\",\"start\":13,\"to\":780,\"style\":\"trot\"},{\"type\":\"bark\"},{\"type\":\"move\",\"start\":73,\"to\":890,\"style\":\"gallop\"}",
+        "{\"type\":\"move\",\"to\":32,\"style\":\"gallop\"},{\"type\":\"move\",\"start\":5,\"to\":31.6,\"style\":\"walk\"},{\"type\":\"move\",\"start\":6,\"to\":31.2,\"style\":\"walk\"}",
+    ]
+    for text in runs {
+        let .Some(p) = play(figure("horse"), text, START, 200, 24)? else { assert false; return }
+        assert faults(p) == ""
+    }
+    // The bound at the end has time to stop in, but none to be taken up.
+    let late = "{\"type\":\"move\",\"to\":-87,\"style\":\"trot\"},{\"type\":\"move\",\"start\":64,\"to\":391,\"style\":\"walk\"},{\"type\":\"move\",\"start\":95,\"to\":608,\"style\":\"trot\"},{\"type\":\"move\",\"to\":895,\"style\":\"bound\"},{\"type\":\"lie\"},{\"type\":\"move\",\"start\":163,\"to\":894.6,\"style\":\"walk\"}"
+    let .Some(p) = play(figure("dog"), late, START, 260, 30)? else { assert false; return }
+    assert faults(p) == ""
+}
+
+test "the croup comes up over some ticks when a foot that held it down lets go" {
+    let text = "{\"type\":\"move\",\"to\":299.6},{\"type\":\"scratch\",\"start\":5},{\"type\":\"lie\",\"start\":38}"
+    let .Some(p) = play(figure("dog"), text, START, 120, 24)? else { assert false; return }
+    assert faults(p) == ""
+}
+
+test "an animal slows down before a short slow move, and does not run past its end" {
+    for (kind, first, style) in [("horse", 666.0f64, "bound"), ("dog", 685.6, "bound"), ("cat", 900.0, "gallop")] {
+        let end = first + 45.0
+        let text = "{\"type\":\"move\",\"to\":$first,\"style\":\"$style\"},{\"type\":\"move\",\"to\":$end,\"style\":\"walk\"}"
+        let .Some(p) = play(figure(kind), text, START, 300, 24)? else { assert false; return }
+        assert faults(p) == ""
+        for t in 1..300u64 { assert shown(p, t.to_f64()).world.e <= end + 0.001 && shown(p, t.to_f64()).world.e >= shown(p, t.to_f64() - 1.0).world.e - 0.001 }
+        assert shown(p, 299.0).world.e == end
+    }
+}
+
+@timeout(ms: 60000)
+test "through a long leap the legs carry the trunk, and it never drops to the ground" {
+    for kind in ["dog", "cat", "horse", "wolf"] {
+        for (far, act) in [(5.0f64, "jump"), (11.0, "jump"), (-11.0, "jump"), (8.0, "pounce")] {
+            let rig = figure(kind)
+            let high = standing(rig.clone())
+            let to = 3000.0 + far * high
+            let text = "{\"type\":\"$act\",\"to_x\":$to,\"height\":${1.6 * high},\"start\":10}"
+            let .Some(p) = play(rig, text, "{\"t\":0,\"x\":3000,\"y\":400}", 160, 30)? else { assert false; return }
+            let croup = p.model.rigs[0].bone_names.find_index { n => n == "croup" } ?? 0
+            let withers = p.model.rigs[0].bone_names.find_index { n => n == "withers" } ?? 0
+            for t in 0..160u64 {
+                let a = shown(p, t.to_f64())
+                let (h, w) = (a.bones[croup].start, a.bones[withers].tip)
+                let ground = a.world.f
+                // The legs of the actor are as long as the trunk is high at rest.
+                if -h.y < 0.5 * high || -w.y < 0.45 * high { let _ = dbg("$kind $act $far at $t: croup ${-h.y / high}, withers ${-w.y / high}, root $ground") }
+                assert -h.y >= 0.5 * high && -w.y >= 0.45 * high
+            }
+            let bad = faults(p)
+            if bad != "" { let _ = dbg("$kind $act $far $bad") }
+            assert bad == ""
+            assert bm.num.abs(shown(p, 159.0).world.e - to) < 0.001
+        }
+    }
+}
+
+/// How high the croup of an animal is at rest.
+fn standing(move rig: bm.spec.Rig) -> f64 {
+    let top = 0.0
+    for b in rig.bones { if b.id == "croup" { top = -b.y } }
+    bm.num.max(1.0, top)
+}
+
+test "an action without any time leaves a flight as fast as it was" {
+    let bird = bm.preset.animal_rig("bird") ?? plain_rig()
+    let fly = "{\"type\":\"fly\",\"to\":-51,\"height\":0}"
+    let rest = "{\"type\":\"peck\",\"start\":40},{\"type\":\"fly\",\"start\":43,\"to\":199,\"height\":160},{\"type\":\"fly\",\"to\":541,\"height\":0}"
+    // The bird has no time to eat between its flight and the peck.
+    let .Some(p) = play(bird.clone(), "$fly,{\"type\":\"eat\"},$rest", START, 200, 24)? else { assert false; return }
+    let .Some(q) = play(bird, "$fly,$rest", START, 200, 24)? else { assert false; return }
+    assert faults(p) == ""
+    for t in 0..200u64 { assert shown(p, t.to_f64()).world.e == shown(q, t.to_f64()).world.e }
+    // All the time of the first move goes into coming down, and there is one tick for that.
+    let high = "{\"type\":\"fly\",\"to\":816.6,\"height\":160},{\"type\":\"move\",\"start\":65,\"to\":796.6},{\"type\":\"fly\",\"start\":66,\"to\":796.2,\"height\":0}"
+    let .Some(r) = play(bm.preset.animal_rig("bird") ?? plain_rig(), high, START, 200, 30)? else { assert false; return }
+    assert faults(r) == ""
+}
+
+test "the withers sink evenly as a forefoot that was far away lands" {
+    let text = "{\"type\":\"jump\"},{\"type\":\"scratch\"},{\"type\":\"move\",\"to\":300.4},{\"type\":\"move\",\"start\":22,\"to\":-190.6,\"style\":\"bound\"},{\"type\":\"move\",\"to\":-190.2}"
+    let .Some(p) = play(figure("dog"), text, START, 200, 60)? else { assert false; return }
+    assert faults(p) == ""
+}
+
+test "an animal's action that has no time at all is named" {
+    let s = stage(undrawn(figure("bird")), "{\"type\":\"fly\",\"to\":500,\"start\":0},{\"type\":\"eat\"},{\"type\":\"peck\",\"start\":12}", START, 120, 24)?
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert c.model.is_some()
+    assert c.notes.filter({ n => n.message.contains("left out") }).len() == 1
+    assert c.notes.any({ n => n.path == "/actors/0/actions/1" && n.message.contains("left out") && n.message.contains("tick 12") })
+}
+
+test "wings that have begun to open beat on when one tiny flight cuts off another" {
+    let text = "{\"type\":\"fly\",\"to\":299.6},{\"type\":\"fly\",\"start\":5,\"to\":299.2},{\"type\":\"fly\",\"start\":7,\"to\":298.8}"
+    for fps in [24i64, 30, 60] {
+        let .Some(p) = play(bm.preset.animal_rig("bird") ?? plain_rig(), text, START, 120, fps)? else { assert false; return }
+        assert faults(p) == ""
+    }
 }

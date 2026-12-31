@@ -97,13 +97,20 @@ priv fn Cast.body(c: Cast, hx: f64, hy: f64, spine: f64, chest: f64, head: f64) 
 /// The size of an arm's move at this intensity.
 priv fn Cast.size(c: Cast) -> f64 { 0.55 + 0.45 * c.k }
 
-priv fn Cast.near(c: Cast, p: Pose, up: f64, elbow: f64, wrist: f64) -> Pose {
+/// The lift and the elbow of an arm. One that would go back behind the body opens to its side in a figure seen from the front.
+priv fn Cast.open(c: Cast, up: f64, elbow: f64, wrist: f64) -> (f64, f64, f64) {
+    if c.b.roles.front && elbow < 0.0 && up < 0.0 { (-up, -elbow, -wrist) } else { (up, elbow, wrist) }
+}
+
+priv fn Cast.near(c: Cast, p: Pose, lift: f64, bend: f64, turn: f64) -> Pose {
     let k = c.size()
+    let (up, elbow, wrist) = c.open(lift, bend, turn)
     Pose { up_f: bm.num.lerp(c.n.up_f, up, k), elbow_f: bm.num.lerp(c.n.elbow_f, elbow, k), wrist_f: bm.num.lerp(c.n.wrist_f, wrist, k), ..p }
 }
 
-priv fn Cast.far(c: Cast, p: Pose, up: f64, elbow: f64, wrist: f64) -> Pose {
+priv fn Cast.far(c: Cast, p: Pose, lift: f64, bend: f64, turn: f64) -> Pose {
     let k = c.size()
+    let (up, elbow, wrist) = c.open(lift, bend, turn)
     Pose { up_b: bm.num.lerp(c.n.up_b, up, k), elbow_b: bm.num.lerp(c.n.elbow_b, elbow, k), wrist_b: bm.num.lerp(c.n.wrist_b, wrist, k), ..p }
 }
 
@@ -235,8 +242,10 @@ priv fn wave(c: Cast, hand: bm.spec.Limb) -> Show {
     s
 }
 
-priv fn point(c: Cast, hand: bm.spec.Limb) -> Show {
+priv fn point(c: Cast, asked: bm.spec.Limb) -> Show {
     let s = Show.new()
+    // From the front, the arm on the side of the mark points.
+    let hand: bm.spec.Limb = if !c.b.roles.front { asked } else if c.aim is .Some(g) { if (g.x - c.x) * c.face >= 0.0 { .F } else { .B } } else { asked }
     if hand is .F { s.arm_b = false } else { s.arm_f = false }
     s.script.straight = true
     let side = if hand is .F { HAND_F } else { HAND_B }
@@ -246,7 +255,7 @@ priv fn point(c: Cast, hand: bm.spec.Limb) -> Show {
         let y = (g.y - c.y) / c.scale - c.b.hip.y + 0.78 * c.b.leg
         (90.0 - bm.num.deg(std.f64.atan2(y, bm.num.abs(x))), x < 0.0)
     } else { (90.0, false) }
-    let turn: f64 = if behind { -1.0 } else { 1.0 }
+    let turn: f64 = if behind && !c.b.roles.front { -1.0 } else { 1.0 }
     let hold = c.hold(24.0, 30.0)
     let nod = bm.num.clamp((90.0 - up) * 0.2, -14.0, 14.0)
     s.hand(7.0, side, "point")
@@ -560,15 +569,18 @@ priv fn cheer(c: Cast) -> Show {
 priv fn present(c: Cast) -> Show {
     let s = Show.new()
     let hold = c.hold(30.0, 34.0)
-    s.hand(6.0, HAND_B, "open")
+    // From the front the arm that opens is the one on the side that the figure faces.
+    let (hand, other): (bm.spec.Limb, bm.spec.Limb) = if c.b.roles.front { (.F, .B) } else { (.B, .F) }
+    let part = if c.b.roles.front { HAND_F } else { HAND_B }
+    s.hand(6.0, part, "open")
     // The arm gathers at the chest and opens in a wide bow.
-    s.beat(7.0, c.far(c.near(c.body(0.03, -0.02, 4.0, 6.0, 4.0), 0.0, 20.0, 0.0), 34.0, 122.0, -20.0))
+    s.beat(7.0, c.arm(hand, c.arm(other, c.body(0.03, -0.02, 4.0, 6.0, 4.0), 0.0, 20.0, 0.0), 34.0, 122.0, -20.0))
     let open = c.body(-0.06, 0.0, -3.0, -8.0, 2.0)
-    s.beat(15.0, c.far(c.near(open, -16.0, 38.0, 0.0), 74.0, 16.0, -30.0))
-    s.beat(20.0, c.far(c.near(open, -14.0, 36.0, 0.0), 68.0, 26.0, -38.0))
-    s.beat(20.0 + hold, c.far(c.near(Pose { hx: open.hx + 0.015, ..open }, -13.0, 34.0, 0.0), 66.0, 28.0, -38.0))
+    s.beat(15.0, c.arm(hand, c.arm(other, open, -16.0, 38.0, 0.0), 74.0, 16.0, -30.0))
+    s.beat(20.0, c.arm(hand, c.arm(other, open, -14.0, 36.0, 0.0), 68.0, 26.0, -38.0))
+    s.beat(20.0 + hold, c.arm(hand, c.arm(other, Pose { hx: open.hx + 0.015, ..open }, -13.0, 34.0, 0.0), 66.0, 28.0, -38.0))
     s.beat(33.0 + hold, c.n)
-    s.hand(26.0 + hold, HAND_B, "")
+    s.hand(26.0 + hold, part, "")
     let unit = c.b.leg * c.scale
     s.cues.push((6.0, Cue.Look { x: c.x + c.face * 1.6 * unit, y: c.y - 1.5 * unit, head: 0.8 }))
     s.cues.push((18.0 + 0.5 * hold, Cue.LookOut))
@@ -1239,14 +1251,16 @@ priv fn Riders.way(r: Riders, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Ri
     for n in 0..line.len() {
         let a = actors[line[n]]
         let all = r.drafts[line[n]].clone() ?? a.channels.clone()
-        // Paths belong to the scene, which is not complete yet.
-        all.retain({ c => !(c.prop is .Path | .PathAt | .PathOrient) })
+        // Paths belong to the scene, which is not complete yet, and a gaze may be at somebody who is not here.
+        all.retain({ c => !(c.prop is .Path | .PathAt | .PathOrient | .Gaze) })
         let hang: Option<bm.model.Attach> = .None
         if a.attach is .Some(j) { hang = .Some(bm.model.Attach { actor: (n - 1).to_u32(), under: -1, ..j }) }
         cast.push(bm.model.Actor {
             id: "", rig: n.to_u32(), layer: 0, skins: a.skins, palette: a.palette.clone(), attach: hang, channels: all, plays: a.plays.clone(), contacts: [],
         })
-        looks.push(bm.model.Rig { springs: [], ..rigs[a.rig.to_u64()].clone() })
+        let look = bm.model.Rig { springs: [], ..rigs[a.rig.to_u64()].clone() }
+        for c in mut look.clips { c.channels.retain({ x => !(x.prop is .Gaze) }) }
+        looks.push(move look)
     }
     let p = bm.eval.prepare(bm.model.Model {
         width: 1, height: 1, fps: r.fps, duration: 1, background: .None, rigs: looks, layers: [], paths: [], actors: cast,

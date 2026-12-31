@@ -35,12 +35,14 @@ fn open(list: Vec<bm.draw.Item>) -> u64 {
     most
 }
 
-/// A random scene, in which an echo follows one actor and copies of it hold another.
+/// A random scene, in which an echo follows one actor and copies of it hold another, some of them lit.
 fn scene(mut t: std.Tape) -> str {
     let s = bm.motion_tests.scene(mut t)
-    let more = "{\"id\":\"tucked\",\"rig\":\"r\",\"layer\":\"n\",\"attach\":{\"actor\":\"a\",\"under\":\"x\"},\"repeat\":{\"count\":${1 + t.pick(3)},\"x\":9,\"delay\":${t.pick(2)}}}"
+    let style = ["none", "soft3d", "paper", "print"][t.pick(4)].clone()
+    let look = ",\"look\":{\"style\":\"$style\"}"
+    let more = "{\"id\":\"tucked\",\"rig\":\"r\",\"layer\":\"n\",\"attach\":{\"actor\":\"a\",\"under\":\"x\"},\"repeat\":{\"count\":${1 + t.pick(3)},\"x\":9,\"delay\":${t.pick(2)}}$look}"
     let echo = "{\"id\":\"trail\",\"start\":0,\"duration\":100,\"layer\":\"n\",\"target\":{\"actor\":\"a\"},\"kind\":{\"type\":\"echo\",\"copies\":${1 + t.pick(3)},\"every\":2}}"
-    s.replace("\"actors\":[", "\"actors\":[$more,").replace("\"effects\":[", "\"effects\":[$echo,")
+    s.replace("\"layers\":[", "\"look\":{\"style\":\"$style\"},\"layers\":[").replace("\"actors\":[{", "\"actors\":[$more,{\"look\":{\"style\":\"$style\"},").replace("\"effects\":[", "\"effects\":[$echo,")
 }
 
 test "sampled: no frame draws more or opens more canvases than was counted" {
@@ -54,6 +56,30 @@ test "sampled: no frame draws more or opens more canvases than was counted" {
         let list = bm.stage_tests.items(p, at)
         steps(list) <= bm.cost.frame(p.model).steps && open(list) <= bm.cost.sheets(p.model)
     }
+}
+
+test "a lit actor has a canvas for its limbs, and the finish of the picture one more" {
+    let counts: Vec<u64> = []
+    for look in ["none", "soft3d"] {
+        let list: Vec<str> = []
+        let layers: Vec<str> = []
+        // Each on a faded layer of its own, inside a clip of the one before.
+        for i in 0..6 {
+            let on = if i == 0 { "" } else { ",\"attach\":{\"actor\":\"a${i - 1}\",\"under\":\"s\"}" }
+            layers.push("{\"id\":\"l$i\",\"opacity\":0.5}")
+            list.push("{\"id\":\"a$i\",\"rig\":\"r\",\"layer\":\"l$i\"$on,\"look\":{\"style\":\"$look\"},\"keys\":[{\"t\":0,\"opacity\":0.5}]}")
+        }
+        let bar = "\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":9,\"color\":\"#ff0000\"}"
+        let cut = "\"bone\":\"b\",\"shape\":{\"type\":\"clip\",\"d\":\"M-9 -9H20V9H-9Z\",\"until\":\"s\"}"
+        let grain: i64 = if look == "none" { 0 } else { 1 }
+        let s = "{\"canvas\":{\"width\":40,\"height\":40},\"duration\":1,\"look\":{\"style\":\"none\",\"grain\":$grain},\"layers\":[${std.text.join(layers, ",")}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":9}],\"slots\":[{\"id\":\"x\",$bar},{\"id\":\"c\",$cut},{\"id\":\"s\",$bar}]}],\"actors\":[${std.text.join(list, ",")}]}"
+        let p = bm.stage_tests.ready(s)?
+        let most = open(bm.stage_tests.items(p, 0.0))
+        assert most <= bm.cost.sheets(p.model)
+        counts.push(most)
+    }
+    // One for each of the six, and one for the grain.
+    assert counts[1] == counts[0] + 7
 }
 
 test "sampled: a liquid never measures more distances than was counted" {

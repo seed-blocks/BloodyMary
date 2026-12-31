@@ -41,6 +41,47 @@ pub struct Scene {
     captions: Option<bool> = .None
     @std.Json(omit_empty)
     light: Option<Light> = .None
+    @std.Json(omit_empty)
+    look: Option<Styling> = .None
+}
+
+/// How a scene is lit and drawn. `none` leaves the art as it is.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum LookStyle { None, Flat, Soft3d, Ink, Night, Paper, Print }
+
+/// A look, on the scene, a layer or an actor; the nearest one counts. The amounts multiply what the style has:
+/// 0 leaves a thing out and 2 doubles it. What the style does not have, 1 brings in at a middling strength.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Styling {
+    style: LookStyle = .Soft3d
+    /// The rounded shading of figures.
+    volume: f64 = 1.0
+    /// The light along their edges.
+    @std.Json(omit_empty)
+    rim: Option<f64> = .None
+    /// Their shadow on the ground.
+    @std.Json(omit_empty)
+    shadow: Option<f64> = .None
+    /// Their outline.
+    @std.Json(omit_empty)
+    line: Option<f64> = .None
+    /// Of the whole picture, so only on the scene. `haze` fades the layers with a small `parallax`.
+    @std.Json(omit_empty)
+    grain: Option<f64> = .None
+    @std.Json(omit_empty)
+    haze: Option<f64> = .None
+    @std.Json(omit_empty)
+    vignette: Option<f64> = .None
+    /// The colour of the air, and of the light that the ground throws back.
+    @std.Json(omit_empty)
+    air: Option<str> = .None
+    @std.Json(omit_empty)
+    ground: Option<str> = .None
+    /// A colour that all figures are seen in, as at sunset or under a street lamp.
+    @std.Json(omit_empty)
+    grade: Option<str> = .None
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -110,6 +151,10 @@ pub struct Layer {
     depth: f64 = 1.0
     @std.Json(omit_empty)
     matte: Option<Matte> = .None
+    @std.Json(omit_empty)
+    look: Option<Styling> = .None
+    /// The share of a tick for which the camera's travel smears the layer, as in a film camera. Half is usual.
+    shutter: f64 = 0.0
 }
 
 /// A motion path: SVG path data in canvas coordinates.
@@ -488,6 +533,12 @@ pub struct Crop { x: i64, y: i64, width: i64, height: i64 }
 @std.Json(deny_unknown_fields)
 pub struct Weight { bone: str, weight: f64 }
 
+/// How a mesh follows several bones at once: by the mean of the places that they give it, or by the mean
+/// of their turns about the joint between them.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Skinning { Linear, Volume }
+
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
 pub enum Tip { Round, Chalk, Bristle, Sponge }
@@ -579,7 +630,9 @@ pub struct SolidEdge { color: str, width: f64 = 2.0 }
 pub struct Light {
     yaw: f64 = -30.0
     pitch: f64 = 35.0
-    color: str = "#ffffff"
+    /// White when left out, or the colour that a look has for its light.
+    @std.Json(omit_empty)
+    color: Option<str> = .None
     /// What a face that sees nothing of the light still has.
     ambient: f64 = 0.5
 }
@@ -734,7 +787,17 @@ pub enum Attachment {
     Mesh {
         asset: Option<str> = .None, fill: Option<Paint> = .None,
         vertices: Vec<Vec<f64>>, uvs: Vec<Vec<f64>> = [], triangles: Vec<Vec<i64>>,
-        weights: Vec<Vec<Weight>> = []
+        weights: Vec<Vec<Weight>> = [],
+        /// `volume` keeps bent joints as wide as they are at rest.
+        skin: Skinning = .Linear
+    }
+    /// The triangles of the mesh in slot `of` that `bones` hold, which that slot then no longer draws. Later
+    /// bones lie over earlier ones. `asset` shows them in another picture of the same figure, and without
+    /// `bones` it is all that is left of the mesh.
+    Piece {
+        of: str, bones: Vec<str> = [], asset: Option<str> = .None,
+        /// How much of each corner the bones must hold.
+        above: f64 = 0.55
     }
     Polygon { bones: Vec<str>, fill: Paint, rule: Rule = .Evenodd }
     Text {
@@ -1070,6 +1133,8 @@ pub struct Roles {
     /// A bone that is held in the front hand.
     @std.Json(omit_empty)
     weapon: Option<str> = .None
+    /// The figure is drawn from the front: its arms open to both sides, and a lean hardly shows.
+    front: bool = false
     /// From the ankle down to the ground. Without it, the height of the ankle at rest.
     @std.Json(omit_empty)
     sole: Option<f64> = .None
@@ -1179,7 +1244,9 @@ pub enum Action {
     Punch { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, stop: i64 = 0,
         stops: Vec<str> = [], hand: Limb = .F }
     Kick { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, stop: i64 = 0,
-        stops: Vec<str> = [], foot: Limb = .B }
+        stops: Vec<str> = [], foot: Limb = .B,
+        /// At something on the ground, such as a ball.
+        low: bool = false }
     Slam { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, stop: i64 = 0,
         stops: Vec<str> = [] }
     Hit {
@@ -1232,7 +1299,8 @@ pub enum Action {
     Drink { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
     /// Goes into a pose of the library, such as "hero", and stays there.
     Pose { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, name: str, mirror: bool = false }
-    Fall { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
+    /// `thrown` is how many pixels a blow carries it back through the air before it lies.
+    Fall { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0, thrown: f64 = 0.0 }
     GetUp { id: Option<str> = .None, start: Option<i64> = .None, duration: Option<i64> = .None, intensity: f64 = 1.0 }
     /// Stops the actor for `duration` ticks. Everything after it on this actor comes that much later.
     Freeze { id: Option<str> = .None, start: i64, duration: i64 }
@@ -1279,6 +1347,10 @@ pub struct Actor {
     id: str
     rig: str
     layer: str
+    /// Ticks that the clock of the actor is ahead: what it does began so long before the film.
+    ahead: i64 = 0
+    /// Between its actions it stands low and wide, ready to fight.
+    guard: bool = false
     @std.Json(omit_empty)
     skins: Vec<str> = []
     @std.Json(omit_empty)
@@ -1302,6 +1374,8 @@ pub struct Actor {
     /// Copies of the actor on the canvas, with what is tucked `under` its slots.
     @std.Json(omit_empty)
     repeat: Option<Repeat> = .None
+    @std.Json(omit_empty)
+    look: Option<Styling> = .None
 }
 
 /// Pins the end of an ik chain to a place for a while, whatever the keys say. With an actor in the
@@ -1434,6 +1508,14 @@ pub struct ShotTrack {
     y: f64 = 0.0
     /// Ticks that the camera trails behind. A shot starts without it.
     lag: f64 = 0.0
+    /// Ticks in which the camera comes from the shot's own `x, y` to what it tracks, and in which it goes back.
+    settle: f64 = 0.0
+    release: f64 = 0.0
+    /// Another actor to keep in the frame. The camera then looks at the middle between the two, and draws back
+    /// when the way between them is over `room` of the frame's width.
+    @std.Json(rename: "with", omit_empty)
+    other: Option<str> = .None
+    room: f64 = 0.62
 }
 
 /// A hard cut at `start`. The shot runs until the next one, or to the end of the scene.
@@ -1615,10 +1697,10 @@ pub enum ShadowMode { Outer, Inner }
 @std.Json(rename_all: "lowercase")
 pub enum OutlineMode { Outside, Inside, Center }
 
-/// `color` keeps the brightness of the art.
+/// `color` keeps the brightness of the art. `threshold` gives its light places the colour and its dark ones the opposite.
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
-pub enum TintBlend { Normal, Multiply, Screen, Overlay, Color, Add }
+pub enum TintBlend { Normal, Multiply, Screen, Overlay, Color, Add, Threshold }
 
 @derive(std.Json, std.JsonSchema)
 @std.Json(tag: "type", rename_all: "lowercase", deny_unknown_fields)
@@ -1755,7 +1837,7 @@ pub struct Effect {
 }
 
 /// The JSON Schema of scene files, with the beats, packs and variants that are gone from a `Scene`.
-pub fn schema() -> std.json.Value { bm.pack.describe(bm.beats.describe(std.JsonSchema.json_schema<Scene>())) }
+pub fn schema() -> std.json.Value { bm.studio.describe(bm.pack.describe(bm.beats.describe(std.JsonSchema.json_schema<Scene>()))) }
 
 /// Decodes a scene that is written out in full. `bm.beats.read` also takes beats, and `bm.pack.merge`
 /// takes scenes that use packs.

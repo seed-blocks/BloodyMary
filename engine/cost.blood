@@ -126,12 +126,12 @@ priv fn text(x: bm.model.Text, d: Does) -> f64 {
     sum
 }
 
-priv fn part(a: bm.model.Attachment, d: Does, whole: bool) -> f64 {
+priv fn part(meshes: Vec<bm.model.Mesh>, a: bm.model.Attachment, d: Does, whole: bool) -> f64 {
     let trims = d.trims && whole
     match a {
         .Shape { parts, .. } => shape(parts, d, whole),
         .Text { text: x } => text(x, Does { trims, morphs: false }),
-        .Mesh { mesh } => 5.0 + mesh.vertices.len().to_f64() + mesh.triangles.len().to_f64() * 3.0,
+        .Mesh { mesh, .. } => 5.0 + meshes[mesh.to_u64()].vertices.len().to_f64() + meshes[mesh.to_u64()].triangles.len().to_f64() * 3.0,
         .Brush { strokes } => {
             let sum: f64 = 2.0
             for s in strokes { sum += 1.0 + bm.brush.dabs(s).len().to_f64() }
@@ -181,7 +181,7 @@ priv fn slots(r: bm.model.Rig, d: Vec<Does>, whole: bool) -> Vec<f64> {
     let out: Vec<f64> = Vec.filled(r.slots.len(), 0.0)
     for p in r.parts {
         let i = p.slot.to_u64()
-        out[i] = bm.num.max(out[i], part(p.attachment, d[i], whole))
+        out[i] = bm.num.max(out[i], part(r.meshes, p.attachment, d[i], whole))
     }
     if !whole { return out }
     for i in 0..out.len() {
@@ -453,13 +453,15 @@ pub fn sheets(m: bm.model.Model) -> u64 {
     let cast = nested(m, rigs, echoed, mattes)
     let layers: Vec<u64> = Vec.filled(m.layers.len(), 0)
     for i in 0..cast.len() { layers[m.actors[i].layer.to_u64()] = std.num.max(layers[m.actors[i].layer.to_u64()], cast[i]) }
-    for e in m.effects { layers[e.layer.to_u64()] = std.num.max(layers[e.layer.to_u64()], if e.liquid.is_some() { 2u64 } else { 1 }) }
+    for e in m.effects { layers[e.layer.to_u64()] = std.num.max(layers[e.layer.to_u64()], (if e.liquid.is_some() { 2u64 } else { 1 }) + (if e.lit.is_some() { 1 } else { 0 })) }
     let most: u64 = 0
     for i in 0..layers.len() {
         let own = 1 + layers[i]
         if m.layers[i].matte is .Some(by) { own = 2 + std.num.max(own, 1 + layers[by.by.to_u64()]) }
         most = std.num.max(most, own)
     }
+    // What lies over the whole picture has all of it in a group.
+    if m.finish.any() { most += 1 }
     most
 }
 
@@ -472,8 +474,9 @@ priv fn nested(m: bm.model.Model, rigs: Vec<u64>, echoed: Vec<bool>, mattes: Vec
         i -= 1
         let k = m.order[i].to_u64()
         let a = m.actors[k]
-        // Its fade and filters, and those around and on each of its copies.
-        let own = 1 + (if a.repeat.is_empty() { 0u64 } else { 2 }) + std.num.max(rigs[a.rig.to_u64()], 1 + inner[k])
+        // Its fade and filters, those around and on each of its copies, and the limb that is lit apart.
+        let parted = if a.lit is .Some(l) && l.parted() { 1u64 } else { 0 }
+        let own = 1 + (if a.repeat.is_empty() { 0u64 } else { 2 }) + parted + std.num.max(rigs[a.rig.to_u64()], 1 + inner[k])
         if a.matte is .Some(by) { own = 2 + std.num.max(own, mattes[by.by.to_u64()]) }
         if echoed[k] { own += 1 }
         out[k] = own

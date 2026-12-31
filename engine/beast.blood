@@ -56,6 +56,7 @@ struct Body {
     down: (f64, f64)
 }
 
+fn below_face(rig: bm.model.Rig, bone: i32) -> bool { rig.face is .Some(f) && rig.bones[bone.to_u64()].parent == f.bone.to_i32() }
 fn cosd(a: f64) -> f64 { std.f64.cos(bm.num.rad(a)) }
 fn sind(a: f64) -> f64 { std.f64.sin(bm.num.rad(a)) }
 fn turn(a: f64, b: f64) -> f64 { bm.num.deg(bm.num.wrap_pi(bm.num.rad(b - a))) }
@@ -208,8 +209,15 @@ fn Body.trunk(b: Body, rig: bm.model.Rig, p: Pose, floor: bm.num.Vec2) -> Vec<bm
         v[m.head.to_u64()].angle += bm.num.rad(last + p.head - above)
         v[m.head.to_u64()].pitch += bm.num.rad(p.roll)
     }
-    if m.jaw >= 0 { v[m.jaw.to_u64()].angle += bm.num.rad(p.jaw) }
-    for i in m.ears { v[i.to_u64()].angle -= bm.num.rad(p.ear) }
+    if m.jaw >= 0 {
+        // A jaw below a face that can turn to the viewer drops about the line between the ears.
+        if below_face(rig, m.jaw) { v[m.jaw.to_u64()].pitch -= bm.num.rad(p.jaw) } else { v[m.jaw.to_u64()].angle += bm.num.rad(p.jaw) }
+    }
+    for i in m.ears {
+        // Ears on both sides of a face swing out alike.
+        let way: f64 = if below_face(rig, i.to_i32()) && b.rest[i.to_u64()].x > 0.0 { -1.0 } else { 1.0 }
+        v[i.to_u64()].angle -= way * bm.num.rad(p.ear)
+    }
     for i in 0..m.tail.len() {
         let more = if i == 0 { 0.75 * p.tail - 0.6 * bm.num.deg(theta) } else { 0.25 * p.tail / bm.num.max(1.0, (m.tail.len() - 1).to_f64()) + p.curl }
         v[m.tail[i].to_u64()].angle += bm.num.rad(more)
@@ -424,6 +432,8 @@ struct Stage {
     overs: Vec<Score>
     /// Per leg, how far its lowest bone is off the way it would take.
     held: Vec<f64>
+    /// How far the feet pulled the croup and the withers down on the last tick.
+    sunk: (f64, f64)
 }
 
 pub fn Stage.unit(s: Stage) -> f64 { s.body.leg * s.scale }
@@ -474,6 +484,10 @@ fn Stage.seat(s: Stage, rig: bm.model.Rig, mut at: Shown) -> Vec<bm.pose.Bone> {
         let (h, w) = (s.canvas(at, b.back), s.canvas(at, b.fore))
         floor = bm.num.vec2(b.ground + (s.ground(h.x) - s.ground(at.x)) / s.scale, b.ground + (s.ground(w.x) - s.ground(at.x)) / s.scale)
     }
+    // What a foot out of reach has pulled down comes up over some ticks once it lifts.
+    let ease = std.f64.pow(0.7, 24.0 / s.fps)
+    at.pose[CROUP] = bm.num.max(bm.num.min(0.2, at.pose[CROUP]), at.pose[CROUP] - ease * s.sunk.0)
+    if b.two { at.pose[WITHERS] = bm.num.max(bm.num.min(0.2, at.pose[WITHERS]), at.pose[WITHERS] - ease * s.sunk.1) }
     let v = b.trunk(rig, Pose.of(at.pose), floor)
     for _ in 0..3u64 {
         let f = frames(rig, v)
@@ -485,7 +499,7 @@ fn Stage.seat(s: Stage, rig: bm.model.Rig, mut at: Shown) -> Vec<bm.pose.Bone> {
             let dx = bm.num.abs(g.x - j.x)
             let high = bm.num.sqrt0(LONG * LONG * l.total * l.total - dx * dx)
             // A foot in the air may trail behind the leg's reach, and lets go as it rises.
-            let short = over(g.y - j.y - high - 5.0 * s.feet[i].lift / s.scale, 0.012 * b.leg)
+            let short = over(g.y - j.y - high - 2.5 * s.feet[i].lift / s.scale, 0.012 * b.leg)
             if l.hind { hind = bm.num.max(hind, short) } else { fore = bm.num.max(fore, short) }
         }
         if hind + fore < 0.0005 * b.leg { break }
@@ -530,7 +544,9 @@ fn Stage.write(mut s: Stage, t: f64, prop: bm.model.Prop, target: u32, v: f64, m
 
 /// Writes the keys of what is shown at `t`.
 fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
+    let (croup, withers) = (at.pose[CROUP], at.pose[WITHERS])
     let v = s.seat(rig, mut at)
+    s.sunk = (bm.num.max(0.0, croup - at.pose[CROUP]), bm.num.max(0.0, withers - at.pose[WITHERS]))
     let f = frames(rig, v)
     let m = s.body.parts
     let i: u64 = 0
@@ -543,7 +559,8 @@ fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
     let turned: Vec<u32> = [hip]
     for list in [m.spine.clone(), m.neck.clone(), m.tail.clone(), m.ears.clone()] { for b in list { turned.push(b) } }
     if m.head >= 0 { turned.push(m.head.to_u32()) }
-    if m.jaw >= 0 { turned.push(m.jaw.to_u32()) }
+    let hung = m.jaw >= 0 && below_face(rig, m.jaw)
+    if m.jaw >= 0 && !hung { turned.push(m.jaw.to_u32()) }
     let wings: Vec<u32> = []
     for w in m.wings {
         for b in w { turned.push(b) }
@@ -551,6 +568,7 @@ fn Stage.emit(mut s: Stage, rig: bm.model.Rig, mut at: Shown, t: f64) {
     }
     for b in turned { s.write(t, .BoneAngle, b, v[b.to_u64()].angle, mut i) }
     for b in wings { s.write(t, .BoneYaw, b, v[b.to_u64()].yaw, mut i) }
+    if hung { s.write(t, .BonePitch, m.jaw.to_u32(), v[m.jaw.to_u64()].pitch, mut i) }
     if m.head >= 0 { s.write(t, .BonePitch, m.head.to_u32(), v[m.head.to_u64()].pitch, mut i) }
     for k in 0..s.body.legs.len() {
         let foot = s.feet[k]
@@ -654,7 +672,7 @@ fn Stage.enter(mut s: Stage, run: Run, t: f64, again: bool) {
     let ahead = s.feet.clone()
     let first = s.follow(run, t)
     let ticks = bm.num.max(4.0, 0.3 * s.fps)
-    if s.posture is .Air && run is .Flight(_) {
+    if (s.posture is .Air || s.now.pose[SPREAD] > 0.01) && run is .Flight(_) {
         // Wings beat too fast to guess where they would go on to. Both flights beat on one clock, so what lies
         // between them is taken where they were last seen.
         let (a, b) = seen
@@ -745,14 +763,14 @@ pub fn write(
         body, fps: scene.canvas.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(), outs: [], now: first,
         past: first, feet: Vec.filled(legs, Foot { x: 0.0, y: 0.0 }), face: 1.0, floor: 0.0, path: [], posture: .Stand,
         eases: Vec.filled(FIELDS, bm.act.Ease {}), slide: [bm.act.Ease {}, bm.act.Ease {}], drops: Vec.filled(legs, [bm.act.Ease {}, bm.act.Ease {}, bm.act.Ease {}, bm.act.Ease {}, bm.act.Ease {}]),
-        last: [], left: Left { x: 0.0, y: 0.0, feet: [], speed: [] }, root: bm.num.vec2(0.0, 0.0), fall: Fall {}, broken: false, seed: 1.0 + 7.3 * index.to_f64(), since: 0.0, overs: [], held: Vec.filled(legs, 0.0),
+        last: [], left: Left { x: 0.0, y: 0.0, feet: [], speed: [] }, root: bm.num.vec2(0.0, 0.0), fall: Fall {}, broken: false, seed: 1.0 + 7.3 * index.to_f64(), since: 0.0, overs: [], sunk: (0.0, 0.0), held: Vec.filled(legs, 0.0),
     }
     for x in list {
         if x is .Freeze { start, duration } {
             out.freezes.push(bm.model.Freeze { start: bm.num.Coord.check(start.to_f64()) ?? 0.0, ticks: bm.num.Coord.check(duration.to_f64()) ?? 0.0 })
         }
     }
-    let last = bm.num.min(scene.duration.to_f64(), MAX_TICKS)
+    let last = bm.num.min(scene.duration.to_f64() + a.ahead, MAX_TICKS)
     // One that settles moves to the end of the scene. The others are counted action by action.
     // All work is counted before it is done. A tick of many legs counts for more than one.
     let spent = Spent { own: 0.0, others: planned }
@@ -806,7 +824,7 @@ pub fn write(
             // Feet that were on their way home may still be.
             s.leave(h, t, s.broken && t < since + 1.4 * s.fps)
         }
-        if before is .Some(b) && way is .Some((_, ticks)) {
+        if before is .Some(b) && way is .Some((_, ticks)) && bounds[i + 1] > t {
             let run = s.begin([b.lasts(ticks)], [0], t, NEVER, rig, actors, rigs, names, mut spent, mut n, "$at/$i")
             if n.errors > noted || !settle && !spent.on(heavy * run.length(t), mut n, "$at/$i") { return out }
             let whole = t + run.length(t)
@@ -841,11 +859,13 @@ pub fn write(
         }
         stop = bm.num.max(stop, t)
         let began = t
-        if way is .None && before is .Some(b) {
+        if way is .None && before is .Some(b) && t < stop {
             // There was no time for it, so the action begins with it.
             let ticks = (0.5 * s.whole(b)).ceil()
-            n.warn(.OutOfRange, "$at/$i/start", "this starts while the animal still ${if s.posture is .Air { "flies" } else { "sits or lies" }}, so it begins with ${ticks.to_i64()} hurried ticks",
-                "start it at ${(bm.num.max(ends, t) + ticks).to_i64()} or later, or leave \"start\" out")
+            if t + ticks < stop {
+                n.warn(.OutOfRange, "$at/$i/start", "this starts while the animal still ${if s.posture is .Air { "flies" } else { "sits or lies" }}, so it begins with ${ticks.to_i64()} hurried ticks",
+                    "start it at ${(bm.num.max(ends, t) + ticks).to_i64()} or later, or leave \"start\" out")
+            }
             let run = s.begin([b.lasts(ticks)], [0], t, stop, rig, actors, rigs, names, mut spent, mut n, "$at/$i")
             if n.errors > noted || !settle && !spent.on(heavy * ticks, mut n, "$at/$i") { return out }
             let end = bm.num.min(stop, t + run.length(t))
@@ -860,6 +880,8 @@ pub fn write(
         if t >= stop {
             // The next stated start leaves no time for it.
             for k in moves {
+                n.warn(.OutOfRange, "$at/$k", "there is no time for this action before the one that starts at tick ${stop.to_i64()}, so it is left out",
+                    "start that one later, or take this one out of the list")
                 out.moments.push(bm.act.Moment { action: k, phase: "start", at: began.round() })
                 out.moments.push(bm.act.Moment { action: k, phase: "end", at: t.round() })
             }

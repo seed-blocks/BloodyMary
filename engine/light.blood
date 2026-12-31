@@ -1,0 +1,525 @@
+/// Light on flat art. A look gives the drawn silhouettes a volume: the outline of a limb, blurred at a few
+/// widths, stands in for its height, and the slope of that height for the way it faces. One light then
+/// shades every part, lines its edges, and throws the shadow of the whole figure on the ground.
+namespace bm.light
+
+/// All that the pixels need to know of a look. Colours are `0xRRGGBBAA`, amounts 0 for none.
+/// `x, y, z` points at the light: y down, z toward the viewer.
+@derive(Copy, std.Eq)
+pub struct Lit {
+    x: f64 = -0.41
+    y: f64 = -0.57
+    z: f64 = 0.71
+    /// The colour of the light, of what it does not reach, and of what the ground throws back.
+    light: u32 = 0xfff6e0ff
+    dark: u32 = 0x6f5c8eff
+    ground: u32 = 0x000000ff
+    shade: f64 = 0.0
+    glow: f64 = 0.0
+    bounce: f64 = 0.0
+    /// 0 is soft. Above it the shade has one hard edge, as in a drawn film.
+    hard: f64 = 0.0
+    rim: f64 = 0.0
+    /// The shadow of one part on those below it.
+    under: f64 = 0.0
+    /// The shadow of the figure on the ground, and the dark right where it stands.
+    cast: f64 = 0.0
+    contact: f64 = 0.0
+    /// Outline, as a share of the figure's height.
+    line: f64 = 0.0
+    ink: u32 = 0x1a1420ff
+    /// Every part is a cut sheet that lies on the others.
+    sheet: f64 = 0.0
+    /// All art is seen in this light: a colour that is multiplied, by its alpha.
+    grade: u32 = 0
+}
+
+/// What lies over the whole picture.
+@derive(Copy, std.Eq)
+pub struct Finish {
+    grain: f64 = 0.0
+    vignette: f64 = 0.0
+    fibre: f64 = 0.0
+    dots: f64 = 0.0
+}
+
+/// Everything that a named look sets.
+@derive(Copy)
+pub struct Recipe { lit: Lit, finish: Finish = Finish {}, haze: f64 = 0.0, air: u32 = 0xffffffff }
+
+/// The looks by name, in the light of the scene.
+pub fn recipe(s: bm.spec.LookStyle) -> Recipe {
+    match s {
+        .None => Recipe { lit: Lit {} },
+        .Flat => Recipe { lit: Lit { contact: 0.3 } },
+        .Soft3d => Recipe {
+            lit: Lit { shade: 0.78, glow: 0.42, bounce: 0.2, rim: 0.4, under: 0.42, cast: 0.42, contact: 0.5, ground: 0xffe2b0ff },
+            finish: Finish { grain: 0.012, vignette: 0.12 }, haze: 0.22, air: 0xdcecf6ff,
+        },
+        .Ink => Recipe {
+            lit: Lit { shade: 0.62, hard: 1.0, rim: 0.0, under: 0.3, cast: 0.4, line: 0.0085, ink: 0x1b1526ff, dark: 0x54427eff },
+            finish: Finish { grain: 0.01, vignette: 0.26 }, haze: 0.0,
+        },
+        .Night => Recipe {
+            lit: Lit {
+                x: 0.45, y: -0.75, z: 0.3, shade: 0.85, glow: 0.2, rim: 1.0, under: 0.4, cast: 0.45, contact: 0.5, light: 0xbfd8ffff, dark: 0x1a2250ff,
+                grade: 0x5668a8c8,
+            },
+            finish: Finish { grain: 0.03, vignette: 0.5 }, haze: 0.3, air: 0x263a6eff,
+        },
+        .Paper => Recipe {
+            lit: Lit { sheet: 1.0, contact: 0.0, dark: 0x3a2a4aff }, finish: Finish { fibre: 1.0, vignette: 0.12 }, haze: 0.14, air: 0xfff4e2ff,
+        },
+        .Print => Recipe {
+            lit: Lit { shade: 0.5, hard: 0.5, under: 0.2, cast: 0.3, line: 0.0045, ink: 0x23304eff, dark: 0x4a5a9aff }, finish: Finish { dots: 1.0, grain: 0.02 },
+        },
+    }
+}
+
+/// The direction to a light that stands `yaw` to the right and `pitch` up, in radians.
+pub fn Lit.toward(l: Lit, yaw: f64, pitch: f64) -> Lit {
+    let c = std.f64.cos(pitch)
+    Lit { x: std.f64.sin(yaw) * c, y: -std.f64.sin(pitch), z: std.f64.cos(yaw) * c, ..l }
+}
+
+/// The same look for things that are not figures, such as hills and houses: lines and sheets, but no volume.
+pub fn Lit.still(l: Lit) -> Lit { Lit { shade: 0.0, glow: 0.0, bounce: 0.0, rim: 0.0, under: 0.0, cast: 0.0, contact: 0.0, grade: 0, line: l.line * 0.5, ..l } }
+
+/// The same look for a liquid, which stands on nothing: no shadow, and no light from the ground.
+pub fn Lit.wet(l: Lit) -> Lit { Lit { bounce: 0.0, under: 0.0, cast: 0.0, contact: 0.0, ..l } }
+
+/// Whether limbs are lit apart from the whole.
+pub fn Lit.parted(l: Lit) -> bool { l.shade > 0.0 || l.glow > 0.0 || l.under > 0.0 || l.sheet > 0.0 }
+
+/// Whether it changes anything.
+pub fn Lit.any(l: Lit) -> bool {
+    l.shade > 0.0 || l.glow > 0.0 || l.rim > 0.0 || l.under > 0.0 || l.cast > 0.0 || l.contact > 0.0 || l.line > 0.0 || l.sheet > 0.0 || l.bounce > 0.0 || (l.grade & 255) != 0
+}
+
+pub fn Finish.any(f: Finish) -> bool { f.grain > 0.0 || f.vignette > 0.0 || f.fibre > 0.0 || f.dots > 0.0 }
+
+// ---- limbs ----
+
+/// Which part of the body each bone belongs to: 0 for the trunk, and one more for each limb that grows out of it. What
+/// has no length, such as an eye, belongs to what it sits on.
+pub struct Limbs {
+    of: Vec<u32>
+    /// The bone that each limb starts with.
+    root: Vec<u32>
+    /// The head of a figure on two legs has an edge of its own all round.
+    free: Vec<bool>
+    /// The height of the skeleton at rest.
+    tall: f64
+    /// It has roles, so it is somebody and not something.
+    figure: bool
+}
+
+pub fn limbs(r: bm.model.Rig, rest: Vec<bm.pose.Frame>) -> Limbs {
+    let trunk = Vec.filled(r.bones.len(), false)
+    let head: i32 = -1
+    let ends: Vec<u32> = []
+    if r.roles is .Some(k) { head = k.head.to_i32(); ends = [k.hip, k.chest] }
+    if r.beast is .Some(b) {
+        head = b.head
+        ends = [b.hip, b.chest]
+        for n in b.neck { ends.push(n) }
+    }
+    for e in ends {
+        let i = e.to_i32()
+        while i >= 0 { trunk[i.to_u64()] = true; i = r.bones[i.to_u64()].parent }
+    }
+    let out = Limbs { of: [], root: [0], free: [true], tall: 1.0, figure: r.roles.is_some() || r.beast.is_some() }
+    let (top, low) = (0.0f64, 0.0f64)
+    for i in 0..r.bones.len() {
+        let b = r.bones[i]
+        for p in [rest[i].start, rest[i].tip] { top = bm.num.min(top, p.y); low = bm.num.max(low, p.y) }
+        let up = b.parent
+        if trunk[i] || (up < 0) { out.of.push(0); continue }
+        let above = out.of[up.to_u64()]
+        let grows = i.to_i32() == head || (above == 0 && b.length > 0.0)
+        // A tail, an ear or a lock of hair.
+        let hangs = above > 0 && head >= 0 && above == out.of[std.num.min(head.to_u64(), i - 1)] && b.length > 0.0 && i.to_i32() > head && r.beast.is_some()
+        if grows || hangs {
+            out.of.push(out.root.len().to_u32())
+            out.root.push(i.to_u32())
+            out.free.push(i.to_i32() == head && r.roles.is_some())
+        } else { out.of.push(above) }
+    }
+    out.tall = bm.num.max(1.0, low - top)
+    out
+}
+
+/// The joint of limb `n` on the screen, for a figure `size` pixels tall there.
+pub fn Limbs.joint(l: Limbs, n: u32, rig: bm.model.Rig, a: bm.eval.Actor, screen: svg.Transform, size: f64) -> Joint {
+    let k = n.to_u64()
+    if l.free[k] { return Joint {} }
+    let (from, _) = bm.draw.ends(rig, a, a.bones[l.root[k].to_u64()])
+    let q = screen.apply(from.x, from.y)
+    Joint { x: q.x, y: q.y, r: size * (if rig.beast.is_some() { 0.105 } else { 0.07 }) }
+}
+
+// ---- maps ----
+
+/// A map at a share of the size of the region it covers, `q` pixels a cell.
+priv struct Map2 { w: u64, h: u64, q: u64, v: Vec<f32> }
+
+priv fn Map2.at(m: Map2, x: f64, y: f64) -> f64 {
+    let (fx, fy) = (bm.num.clamp((x + 0.5) / m.q.to_f64() - 0.5, 0.0, (m.w - 1).to_f64()), bm.num.clamp((y + 0.5) / m.q.to_f64() - 0.5, 0.0, (m.h - 1).to_f64()))
+    let (ix, iy) = (fx.to_u64(), fy.to_u64())
+    let (u, v) = (fx - ix.to_f64(), fy - iy.to_f64())
+    let (jx, jy) = (std.num.min(ix + 1, m.w - 1), std.num.min(iy + 1, m.h - 1))
+    let a = m.v[iy * m.w + ix].to_f64() * (1.0 - u) + m.v[iy * m.w + jx].to_f64() * u
+    let b = m.v[jy * m.w + ix].to_f64() * (1.0 - u) + m.v[jy * m.w + jx].to_f64() * u
+    a * (1.0 - v) + b * v
+}
+
+/// The alpha of a region, averaged over cells of `q` by `q` pixels.
+priv fn shrunk(px: Vec<u8>, w: u64, r: bm.filter.Region, q: u64) -> Map2 {
+    let (rw, rh) = (r.x1 - r.x0, r.y1 - r.y0)
+    let (mw, mh) = ((rw + q - 1) / q, (rh + q - 1) / q)
+    let sum: Vec<u32> = Vec.filled(mw * mh, 0)
+    for y in 0..rh {
+        let row = (y / q) * mw
+        let from = ((r.y0 + y) * w + r.x0) * 4 + 3
+        for x in 0..rw { sum[row + x / q] += px[from + x * 4].to_u32() }
+    }
+    let full = 255.0f32 * (q * q).to_f32()
+    Map2 { w: mw, h: mh, q, v: [s.to_f32() / full for s in sum] }
+}
+
+/// Which way the surface leans, as the sideways parts of its normal. `widths` are pixels, each with its share.
+priv struct Slope { x: Map2, y: Map2 }
+
+priv fn slope(px: Vec<u8>, w: u64, r: bm.filter.Region, widths: [(f64, f64)]) -> Slope {
+    let least = widths[0].0
+    for (s, _) in widths { least = bm.num.min(least, s) }
+    let q = bm.num.clamp((least / 1.6).floor(), 1.0, 16.0).to_u64()
+    let widest = least
+    for (s, _) in widths { widest = bm.num.max(widest, s) }
+    let small = shrunk(px, w, r, q)
+    // Art that runs out of the picture goes on there, and does not end at its edge.
+    let far = (widest * 3.0 / q.to_f64()).ceil().to_u64()
+    let h = px.len() / (w * 4)
+    let (left, top): (u64, u64) = (if r.x0 == 0 { far } else { 0 }, if r.y0 == 0 { far } else { 0 })
+    let (right, low): (u64, u64) = (if r.x1 == w { far } else { 0 }, if r.y1 == h { far } else { 0 })
+    // A last cell that is not whole holds too little.
+    let cols = if right > 0 && small.w > 1 && (r.x1 - r.x0) % q != 0 { small.w - 1 } else { small.w }
+    let rows = if low > 0 && small.h > 1 && (r.y1 - r.y0) % q != 0 { small.h - 1 } else { small.h }
+    let a = if left + top + right + low == 0 { small.clone() } else {
+        let (wide, high) = (left + small.w + right, top + small.h + low)
+        let v: Vec<f32> = Vec.with_capacity(wide * high)
+        for y in 0..high {
+            let j = std.num.min(if y > top { y - top } else { 0 }, rows - 1)
+            for x in 0..wide { v.push(small.v[j * small.w + std.num.min(if x > left { x - left } else { 0 }, cols - 1)]) }
+        }
+        Map2 { w: wide, h: high, q, v }
+    }
+    let n = small.v.len()
+    let (gx, gy): (Vec<f32>, Vec<f32>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+    for (sigma, share) in widths {
+        let s = sigma / q.to_f64()
+        let map = a.v.clone()
+        bm.filter.blur_map(mut map, a.w, a.h, s)
+        // At a straight edge a blurred step rises by 0.4 / s a cell, which counts as facing fully sideways.
+        let k = (share * s * 2.5 / 2.0).to_f32()
+        for y in 0..small.h {
+            let m = y + top
+            let (up, down) = (if m > 0 { a.w } else { 0 }, if m + 1 < a.h { a.w } else { 0 })
+            for x in 0..small.w {
+                let (i, o) = (m * a.w + x + left, y * small.w + x)
+                let (before, after): (u64, u64) = (if x + left > 0 { 1 } else { 0 }, if x + left + 1 < a.w { 1 } else { 0 })
+                gx[o] += (map[i - before] - map[i + after]) * k
+                gy[o] += (map[i - up] - map[i + down]) * k
+            }
+        }
+    }
+    Slope { x: Map2 { w: small.w, h: small.h, q, v: gx }, y: Map2 { w: small.w, h: small.h, q, v: gy } }
+}
+
+priv fn part_of(c: u32, k: u64) -> f64 { (c >> (24 - 8 * k.to_u32()) & 255).to_f64() / 255.0 }
+
+priv fn ramp(a: f64, b: f64, x: f64) -> f64 { bm.num.smooth(bm.num.unit(bm.num.div_or(x - a, b - a, if x > a { 1.0 } else { 0.0 }))) }
+
+// ---- shading ----
+
+/// Lights the art of a region that faces as `s` says. `keep` is how much of the light a place takes.
+priv fn shade(mut px: Vec<u8>, w: u64, r: bm.filter.Region, s: Slope, l: Lit, share: f64, joint: Joint) {
+    let front = bm.num.max(0.3, bm.num.abs(l.z))
+    let dark: [f64; 3] = [part_of(l.dark, 0), part_of(l.dark, 1), part_of(l.dark, 2)]
+    let warm: [f64; 3] = [part_of(l.light, 0), part_of(l.light, 1), part_of(l.light, 2)]
+    let back: [f64; 3] = [part_of(l.ground, 0), part_of(l.ground, 1), part_of(l.ground, 2)]
+    for y in 0..r.y1 - r.y0 {
+        for x in 0..r.x1 - r.x0 {
+            let i = ((r.y0 + y) * w + r.x0 + x) * 4
+            let a = px[i + 3].to_f64()
+            if a == 0.0 { continue }
+            let (nx, ny) = (s.x.at(x.to_f64(), y.to_f64()), s.y.at(x.to_f64(), y.to_f64()))
+            let long = bm.num.min(1.0, bm.num.hypot(nx, ny))
+            let nz = bm.num.sqrt0(1.0 - long * long)
+            let lit = nx * l.x + ny * l.y + (nz - 1.0) * front * 0.55
+            let k = share * joint.open((r.x0 + x).to_f64(), (r.y0 + y).to_f64())
+            if k <= 0.0 { continue }
+            let deep = if l.hard > 0.0 { bm.num.lerp(bm.num.unit(-lit * 1.25), ramp(0.27, 0.33, -lit), l.hard) } else { bm.num.unit(-lit * 1.25) }
+            let d = bm.num.unit(deep * l.shade * k)
+            let g = bm.num.unit(bm.num.max(0.0, lit) * l.glow * k * (if l.hard > 0.5 { 0.0 } else { 1.0 }))
+            let b = bm.num.unit(bm.num.max(0.0, ny) * long * l.bounce * k)
+            for c in 0..3u64 {
+                let v = px[i + c].to_f64() / a
+                v = v * bm.num.lerp(1.0, dark[c], d)
+                // Light lifts a colour toward the light's own, more where it was dim.
+                v = v + (1.0 - v) * warm[c] * g * (0.35 + 0.65 * v)
+                v = v + (1.0 - v) * back[c] * b * 0.5
+                px[i + c] = (bm.num.unit(v) * a + 0.5).to_u8()
+            }
+        }
+    }
+}
+
+/// Where a limb grows out of the body: there it takes the light of the body, so that no seam shows. `r` 0 is none.
+@derive(Copy, std.Eq)
+pub struct Joint { x: f64 = 0.0, y: f64 = 0.0, r: f64 = 0.0 }
+
+priv fn Joint.open(j: Joint, x: f64, y: f64) -> f64 {
+    if j.r <= 0.0 { return 1.0 }
+    ramp(0.55, 1.5, bm.num.hypot(x - j.x, y - j.y) / j.r)
+}
+
+/// Lights one part of a figure `size` pixels tall by itself.
+pub fn form(mut px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64, joint: Joint) {
+    if l.sheet > 0.0 { edge(mut px, w, r, l, size) }
+    if !(l.shade > 0.0 || l.glow > 0.0 || l.bounce > 0.0) { return }
+    let s = slope(px, w, r, [(bm.num.max(0.8, size * 0.012), 0.42), (bm.num.max(1.0, size * 0.036), 0.62)])
+    shade(mut px, w, r, s, l, 0.72, joint)
+}
+
+/// The light edge of a cut sheet.
+priv fn edge(mut px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64) {
+    let s = slope(px, w, r, [(bm.num.max(0.6, size * 0.0035), 1.0)])
+    for y in 0..r.y1 - r.y0 {
+        for x in 0..r.x1 - r.x0 {
+            let i = ((r.y0 + y) * w + r.x0 + x) * 4
+            let a = px[i + 3].to_f64()
+            if a == 0.0 { continue }
+            let lit = s.x.at(x.to_f64(), y.to_f64()) * l.x + s.y.at(x.to_f64(), y.to_f64()) * l.y
+            for c in 0..3u64 {
+                let v = px[i + c].to_f64() / a
+                v = if lit > 0.0 { v + (1.0 - v) * bm.num.unit(lit) * 0.6 * l.sheet } else { v * (1.0 - bm.num.unit(-lit) * 0.24 * l.sheet) }
+                px[i + c] = (bm.num.unit(v) * a + 0.5).to_u8()
+            }
+        }
+    }
+}
+
+/// Darkens what is drawn already in `below` where the part `px` throws its shadow. Nothing falls beside the figure,
+/// except below cut sheets.
+pub fn rest_on(mut below: Vec<u8>, px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64, joint: Joint) {
+    let k = bm.num.max(l.under, l.sheet * 0.36)
+    if k <= 0.0 || r.is_empty() { return }
+    let soft = bm.num.max(0.8, size * (if l.sheet > 0.0 { 0.007 } else if l.hard > 0.5 { 0.004 } else { 0.02 }))
+    let far = size * (if l.sheet > 0.0 { 0.012 } else { 0.022 })
+    let m = shrunk(px, w, r, bm.num.clamp((soft / 1.5).floor(), 1.0, 12.0).to_u64())
+    bm.filter.blur_map(mut m.v, m.w, m.h, soft / m.q.to_f64())
+    let (dx, dy) = (l.x * far, l.y * far)
+    let dark: [f64; 3] = [part_of(l.dark, 0) * 0.8, part_of(l.dark, 1) * 0.8, part_of(l.dark, 2) * 0.8]
+    for y in 0..r.y1 - r.y0 {
+        for x in 0..r.x1 - r.x0 {
+            let i = ((r.y0 + y) * w + r.x0 + x) * 4
+            if below[i + 3] == 0 || px[i + 3] == 255 { continue }
+            let d = m.at(x.to_f64() + dx, y.to_f64() + dy) * k * joint.open((r.x0 + x).to_f64(), (r.y0 + y).to_f64())
+            if d <= 0.002 { continue }
+            for c in 0..3u64 { below[i + c] = (below[i + c].to_f64() * bm.num.lerp(1.0, dark[c], bm.num.unit(d)) + 0.5).to_u8() }
+        }
+    }
+}
+
+// ---- the figure ----
+
+/// Lights a whole figure `size` pixels tall that stands on the line `ground`, draws its outline and throws its shadow.
+pub fn body(mut px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64, ground: f64) {
+    if l.shade > 0.0 || l.glow > 0.0 || l.bounce > 0.0 {
+        // A hard edge follows the form closely; soft light goes round the whole figure.
+        let (near, far) = if l.hard > 0.0 { (0.02f64, 0.052f64) } else { (0.05f64, 0.13f64) }
+        let s = slope(px, w, r, [(bm.num.max(1.0, size * near), 0.5), (bm.num.max(1.5, size * far), 0.7)])
+        shade(mut px, w, r, s, l, 0.85, Joint {})
+    }
+    if (l.grade & 255) != 0 { graded(mut px, w, r, l.grade) }
+    if l.rim > 0.0 { rim(mut px, w, r, l, size) }
+    if l.line > 0.0 { bm.filter.apply(mut px, w, r, outlined(l, size)) }
+    if l.sheet > 0.0 { sheet_shadow(mut px, w, r, l, size) }
+    if l.cast > 0.0 || l.contact > 0.0 { thrown(mut px, w, r, l, size, ground) }
+}
+
+pub fn outlined(l: Lit, size: f64) -> bm.model.Filter {
+    let width = bm.num.Len.check(bm.num.clamp(size * l.line, 0.8, 24.0)) ?? 1.0
+    bm.model.Filter { look: .Outline { color: l.ink, width, opacity: bm.num.Unit(1.0), mode: .Outside, rounded: true, only: false, softness: 0.0 } }
+}
+
+priv fn graded(mut px: Vec<u8>, w: u64, r: bm.filter.Region, c: u32) {
+    let mix = (c & 255).to_f64() / 255.0
+    let k: [f64; 3] = [bm.num.lerp(1.0, part_of(c, 0), mix), bm.num.lerp(1.0, part_of(c, 1), mix), bm.num.lerp(1.0, part_of(c, 2), mix)]
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let i = (y * w + x) * 4
+            if px[i + 3] == 0 { continue }
+            for n in 0..3u64 { px[i + n] = (px[i + n].to_f64() * k[n] + 0.5).to_u8() }
+        }
+    }
+}
+
+/// A line of light along the edges that look toward it.
+priv fn rim(mut px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64) {
+    let s = slope(px, w, r, [(bm.num.max(0.7, size * 0.007), 1.0)])
+    let flat = bm.num.max(0.001, bm.num.hypot(l.x, l.y))
+    let (lx, ly) = (l.x / flat, l.y / flat)
+    let warm: [f64; 3] = [part_of(l.light, 0), part_of(l.light, 1), part_of(l.light, 2)]
+    for y in 0..r.y1 - r.y0 {
+        for x in 0..r.x1 - r.x0 {
+            let i = ((r.y0 + y) * w + r.x0 + x) * 4
+            let a = px[i + 3].to_f64()
+            if a == 0.0 { continue }
+            let lit = s.x.at(x.to_f64(), y.to_f64()) * lx + s.y.at(x.to_f64(), y.to_f64()) * ly
+            let k = ramp(0.18, 0.75, lit) * bm.num.unit(l.rim)
+            if k <= 0.0 { continue }
+            for c in 0..3u64 { px[i + c] = (bm.num.lerp(px[i + c].to_f64(), warm[c] * a, k) + 0.5).to_u8() }
+        }
+    }
+}
+
+/// Puts `color` below pixel `i`, by `share`.
+priv fn beneath(mut px: Vec<u8>, i: u64, color: [f64; 3], share: f64) {
+    let gap = (1.0 - px[i + 3].to_f64() / 255.0) * share
+    if gap <= 0.0 { return }
+    for c in 0..3u64 { px[i + c] = bm.num.min(255.0, px[i + c].to_f64() + color[c] * gap * 255.0 + 0.5).to_u8() }
+    px[i + 3] = bm.num.min(255.0, px[i + 3].to_f64() + gap * 255.0 + 0.5).to_u8()
+}
+
+priv fn sheet_shadow(mut px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64) {
+    let soft = bm.num.max(0.8, size * 0.012)
+    let m = shrunk(px, w, r, bm.num.clamp((soft / 1.5).floor(), 1.0, 12.0).to_u64())
+    bm.filter.blur_map(mut m.v, m.w, m.h, soft / m.q.to_f64())
+    let color: [f64; 3] = [part_of(l.dark, 0) * 0.6, part_of(l.dark, 1) * 0.6, part_of(l.dark, 2) * 0.6]
+    for y in 0..r.y1 - r.y0 {
+        for x in 0..r.x1 - r.x0 {
+            let i = ((r.y0 + y) * w + r.x0 + x) * 4
+            if px[i + 3] < 255 { beneath(mut px, i, color, m.at(x.to_f64() + l.x * size * 0.02, y.to_f64() + l.y * size * 0.02) * 0.42 * l.sheet) }
+        }
+    }
+}
+
+/// How far the shadow leans over for each pixel of height: across, and up the picture.
+priv fn lean(l: Lit) -> (f64, f64) {
+    let high = bm.num.max(0.34, -l.y)
+    (bm.num.clamp(-l.x / high, -1.5, 1.5) * 0.9, bm.num.clamp(0.16 * l.z / high + 0.04, -0.3, 0.26))
+}
+
+/// How far past the art a look can reach.
+pub fn reach(l: Lit, size: f64) -> f64 {
+    let (across, _) = lean(l)
+    let far = if l.cast > 0.0 { size * (bm.num.abs(across) + 0.1) } else { size * 0.12 }
+    (if l.cast > 0.0 || l.contact > 0.0 { far } else { 0.0 }) + size * (l.line + 0.05 * l.sheet) + 3.0
+}
+
+/// The shadow on the ground: the silhouette laid over, and the dark below what touches.
+priv fn thrown(mut px: Vec<u8>, w: u64, r: bm.filter.Region, l: Lit, size: f64, ground: f64) {
+    let soft = bm.num.max(1.0, size * (if l.hard > 0.5 { 0.006 } else { 0.016 }))
+    let m = shrunk(px, w, r, bm.num.clamp((soft / 1.6).floor(), 1.0, 12.0).to_u64())
+    bm.filter.blur_map(mut m.v, m.w, m.h, soft / m.q.to_f64())
+    let (sx, sy) = lean(l)
+    let color: [f64; 3] = [part_of(l.dark, 0) * 0.22, part_of(l.dark, 1) * 0.22, part_of(l.dark, 2) * 0.3]
+    let line = ground - r.y0.to_f64()
+    let (wide, high) = ((r.x1 - r.x0).to_f64(), (r.y1 - r.y0).to_f64())
+    // Feet stand a little above and below the line of the ground.
+    let low = line + size * 0.012
+    let steep = if bm.num.abs(sy) < 0.03 { 0.03 } else { sy }
+    for y in 0..r.y1 - r.y0 {
+        let up = (low - y.to_f64()) / steep
+        let close = bm.num.abs(y.to_f64() - low) / (size * 0.05)
+        if (up < 0.0 || up > size * 1.5) && close > 1.0 { continue }
+        for x in 0..r.x1 - r.x0 {
+            let i = ((r.y0 + y) * w + r.x0 + x) * 4
+            if px[i + 3] == 255 { continue }
+            let k: f64 = 0.0
+            if l.cast > 0.0 && up >= 0.0 && up <= size * 1.5 {
+                let (fx, fy) = (x.to_f64() - up * sx, low - up)
+                if fx >= 0.0 && fy >= 0.0 && fx < wide && fy < high { k = m.at(fx, fy) * l.cast * (1.0 - 0.6 * bm.num.unit(up / size)) }
+            }
+            if l.contact > 0.0 && close <= 1.0 {
+                // What is above a place within a hand's breadth of the ground.
+                let sum: f64 = 0.0
+                for n in 0..5u64 {
+                    let h = size * 0.018 * n.to_f64()
+                    if low - h >= 0.0 && low - h < high { sum = bm.num.max(sum, m.at(x.to_f64(), low - h) * (1.0 - 0.19 * n.to_f64())) }
+                }
+                let v = sum * l.contact * (1.0 - bm.num.smooth(bm.num.unit(close)))
+                k = k + v * (1.0 - k)
+            }
+            if k > 0.004 { beneath(mut px, i, color, bm.num.unit(k)) }
+        }
+    }
+}
+
+// ---- the whole picture ----
+
+/// Noise that is the same for the same place, 0 to 1.
+@overflow(wrap)
+priv fn noise(x: u64, y: u64, seed: u64) -> f64 {
+    let h = (x * 374761393) + (y * 668265263) + (seed * 2147483647)
+    let k = (h ^ (h >> 13)) * 1274126177
+    ((k ^ (k >> 16)) & 65535).to_f64() / 65535.0
+}
+
+priv fn cloud(x: f64, y: f64, seed: u64) -> f64 {
+    let (ix, iy) = (x.floor(), y.floor())
+    let (u, v) = (bm.num.smooth(x - ix), bm.num.smooth(y - iy))
+    let (a, b) = (ix.to_u64(), iy.to_u64())
+    bm.num.lerp(bm.num.lerp(noise(a, b, seed), noise(a + 1, b, seed), u), bm.num.lerp(noise(a, b + 1, seed), noise(a + 1, b + 1, seed), u), v)
+}
+
+/// Grain, paper, dots and the darker corners. `h` is the height of the picture, and `tick` moves the grain.
+pub fn finish(mut px: Vec<u8>, w: u64, r: bm.filter.Region, f: Finish, tick: f64) {
+    let h = px.len() / 4 / w
+    let unit = h.to_f64() / 720.0
+    let beat = (tick / 2.0).floor().to_u64()
+    let plate = if f.dots > 0.0 { px.clone() } else { [] }
+    let cell = bm.num.max(3.0, 5.2 * unit)
+    let shift = bm.num.max(1.0, 1.6 * unit).round().to_u64()
+    for y in r.y0..r.y1 {
+        for x in r.x0..r.x1 {
+            let i = (y * w + x) * 4
+            let a = px[i + 3].to_f64()
+            if a == 0.0 { continue }
+            let v: [f64; 3] = [px[i].to_f64() / 255.0, px[i + 1].to_f64() / 255.0, px[i + 2].to_f64() / 255.0]
+            if f.dots > 0.0 { v = dotted(plate, w, h, x, y, v, f.dots, cell, shift) }
+            let k: f64 = 1.0
+            if f.vignette > 0.0 {
+                let (u, t) = ((x.to_f64() + 0.5) / w.to_f64() * 2.0 - 1.0, (y.to_f64() + 0.5) / h.to_f64() * 2.0 - 1.0)
+                k *= 1.0 - f.vignette * ramp(0.45, 1.9, u * u + t * t)
+            }
+            if f.fibre > 0.0 {
+                let (fx, fy) = (x.to_f64() / unit, y.to_f64() / unit)
+                let long = cloud(fx * 0.05 + 40.0, fy * 0.6, 3) + cloud(fx * 0.7, fy * 0.06 + 9.0, 5)
+                k *= 1.0 + f.fibre * ((long - 1.0) * 0.045 + (cloud(fx * 0.35, fy * 0.35, 7) - 0.5) * 0.05 + (noise(x, y, 11) - 0.5) * 0.05)
+            }
+            let g = if f.grain > 0.0 { (noise(x + 7919 * beat % 10007, y + 104729 * beat % 9973, 17) + noise(y + 15485863 * beat % 9941, x + 31337 * beat % 9967, 91) - 1.0) * f.grain * 2.0 } else { 0.0 }
+            for c in 0..3u64 { px[i + c] = (bm.num.clamp(v[c] * k + g, 0.0, a / 255.0) * 255.0 + 0.5).to_u8() }
+        }
+    }
+}
+
+/// A picture as three inks print it: each in dots on a screen of its own turn, and not quite in register.
+priv fn dotted(plate: Vec<u8>, w: u64, h: u64, x: u64, y: u64, own: [f64; 3], mix: f64, cell: f64, shift: u64) -> [f64; 3] {
+    let out: [f64; 3] = own
+    let turns: [(f64, f64); 3] = [(0.966, 0.259), (0.259, 0.966), (0.707, 0.707)]
+    for c in 0..3u64 {
+        let (sx, sy) = if c == 0 { (std.num.min(x + shift, w - 1), y) } else if c == 1 { (x, std.num.min(y + shift, h - 1)) } else { (x, y) }
+        let v = plate[(sy * w + sx) * 4 + c].to_f64() / 255.0
+        let (ca, sa) = turns[c]
+        let (u, t) = ((x.to_f64() * ca - y.to_f64() * sa) / cell, (x.to_f64() * sa + y.to_f64() * ca) / cell)
+        let wave = 0.5 + 0.25 * (std.f64.cos(u * bm.num.TAU) + std.f64.cos(t * bm.num.TAU))
+        // More ink is a larger dot. Full ink and bare paper stay as they are.
+        let ink = 1.0 - v
+        let dot = 1.0 - ramp(wave - 0.2, wave + 0.2, bm.num.lerp(-0.2, 1.2, ink))
+        out[c] = bm.num.lerp(v, bm.num.lerp(v * 0.82, 0.4 + 0.6 * v, dot), 0.55 * mix)
+    }
+    out
+}

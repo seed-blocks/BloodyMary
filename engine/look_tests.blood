@@ -1,0 +1,78 @@
+/// Threads between the drops of a liquid.
+namespace bm.look_tests
+
+@derive(Copy)
+priv struct Dice { s: u64 }
+
+priv fn Dice.next(mut d: Dice, lo: f64, hi: f64) -> f64 {
+    d.s = (d.s * 48271 + 11) % 2147483647
+    lo + (hi - lo) * (d.s % 10007).to_f64() / 10007.0
+}
+
+/// One of several looks: a slab, a disc, a solid, or two parts on two bones.
+fn rig(seed: u64, size: f64) -> str {
+    let fill = "\"fill\":{\"type\":\"solid\",\"color\":\"#b5533c\"}"
+    let half = size / 2.0
+    let slab = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M${-half} ${-half * 0.7}h${size}v${size * 0.7}h${-size}Z\",$fill}]}"
+    let (bones, slots, parts) = match seed % 3 {
+        0 => ("{\"id\":\"b\"}", "{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}", "{\"slot\":\"s\",\"name\":\"a\",\"shape\":$slab}"),
+        1 => ("{\"id\":\"b\",\"length\":$size}", "{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"}", "{\"slot\":\"s\",\"name\":\"a\",\"shape\":{\"type\":\"capsule\",\"width\":${size * 0.6},\"color\":\"#346\"}}"),
+        _ => ("{\"id\":\"b\"},{\"id\":\"c\",\"parent\":\"b\",\"x\":10}", "{\"id\":\"s\",\"bone\":\"b\",\"attachment\":\"a\"},{\"id\":\"t\",\"bone\":\"c\",\"attachment\":\"a\"}", "{\"slot\":\"s\",\"name\":\"a\",\"shape\":$slab},{\"slot\":\"t\",\"name\":\"a\",\"shape\":$slab}"),
+    }
+    "{\"id\":\"r\",\"bones\":[$bones],\"slots\":[$slots],\"skins\":[{\"id\":\"default\",\"parts\":[$parts]}]}".replace("#346", "#334466")
+}
+
+/// A scene in which one thing always moves and another has `keys`.
+fn scene(seed: u64, keys: str, more: str = "") -> bm.eval.Prepared fails { std.json.Bad } {
+    let d = Dice { s: seed * 7919 + 17 }
+    let size = d.next(50.0, 110.0)
+    let text = "{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":120,\"layers\":[{\"id\":\"l\"}],\"rigs\":[${rig(seed, size)}],\"actors\":[{\"id\":\"other\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":120,\"y\":90,\"ease\":\"inout\"},{\"t\":60,\"x\":700,\"ease\":\"inout\"},{\"t\":119,\"x\":200}]},{\"id\":\"it\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[$keys]}]$more}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return scene(seed, keys, more)? }
+    bm.eval.prepare(move m)
+}
+
+fn key(t: f64, x: f64, y: f64, ease: str, more: str = "") -> str {
+    "{\"t\":${t.round().to_i64()},\"x\":$x,\"y\":$y,\"ease\":\"$ease\"$more}"
+}
+
+fn drops(seed: u64, ticks: u64) -> bm.eval.Prepared fails { std.json.Bad } {
+    let d = Dice { s: seed * 61 + 7 }
+    let (r, q) = (d.next(18.0, 46.0), d.next(14.0, 40.0))
+    let far = r + q + d.next(1.1, 2.4) * bm.num.max(r, q)
+    let thick = d.next(2.5, 6.0)
+    let blue = "\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"}"
+    let one = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M${-r} 0a$r $r 0 1 0 ${2.0 * r} 0a$r $r 0 1 0 ${-2.0 * r} 0Z\",$blue}]}"
+    let two = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M${-q} 0a$q $q 0 1 0 ${2.0 * q} 0a$q $q 0 1 0 ${-2.0 * q} 0Z\",$blue}]}"
+    let strip = "{\"type\":\"shape\",\"parts\":[{\"d\":\"M0 ${-thick / 2.0}h${far}v${thick}h${-far}Z\",$blue}]}"
+    let on = if ticks == 0 { "" } else { ",{\"t\":30,\"slots\":{\"c\":{\"attachment\":\"x\"}}},{\"t\":${30 + ticks},\"slots\":{\"c\":{\"attachment\":\"\"}}}" }
+    let text = "{\"canvas\":{\"width\":960,\"height\":540,\"fps\":24},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\"},{\"id\":\"b\",\"x\":$far}],\"slots\":[{\"id\":\"a\",\"bone\":\"a\",\"attachment\":\"x\"},{\"id\":\"b\",\"bone\":\"b\",\"attachment\":\"x\"},{\"id\":\"c\",\"bone\":\"a\",\"attachment\":\"\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"a\",\"name\":\"x\",\"shape\":$one},{\"slot\":\"b\",\"name\":\"x\",\"shape\":$two},{\"slot\":\"c\",\"name\":\"x\",\"shape\":$strip}]}]}],\"actors\":[{\"id\":\"w\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":250,\"y\":200,\"rotation\":${d.next(-60.0, 60.0)}}$on,{\"t\":59,\"x\":${d.next(250.0, 600.0)},\"y\":${d.next(200.0, 320.0)}}]}],\"effects\":[{\"id\":\"wet\",\"layer\":\"l\",\"start\":0,\"duration\":60,\"target\":{\"actor\":\"w\"},\"kind\":{\"type\":\"liquid\",$blue,\"smoothing\":0.2,\"slots\":[\"a\",\"b\",\"c\"]}}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    for n in c.notes { let _ = dbg("${n.path} ${n.message}") }
+    let .Some(m) = move c.model else { assert false; return drops(seed, ticks)? }
+    bm.eval.prepare(move m)
+}
+
+/// Drops thrown up that fall apart and run together as they like.
+fn splash(seed: u64) -> bm.eval.Prepared fails { std.json.Bad } {
+    let n = 6 + seed * 2
+    scene(seed, key(0.0, 300.0, 300.0, "linear"), ",\"effects\":[{\"id\":\"wet\",\"layer\":\"l\",\"start\":0,\"duration\":70,\"seed\":${seed + 1},\"target\":{\"x\":480,\"y\":300},\"kind\":{\"type\":\"liquid\",\"fill\":{\"type\":\"solid\",\"color\":\"#2563ff\"},\"smoothing\":${0.2 + 0.05 * seed.to_f64()},\"emitters\":[{\"burst\":$n,\"speed\":[4,${8 + seed}],\"spread\":140,\"direction\":-90,\"gravity\":0.6,\"life\":[30,60],\"size\":[${30 + 3 * seed},8]}]}}]")?
+}
+
+fn threads(p: bm.eval.Prepared) -> u64 {
+    let pile = bm.critique.Pile.new(0, 60)
+    let cover = bm.critique.Coverage.new(0, 60, 60)
+    bm.look.threads(p, 0, 60, mut pile, mut cover)
+    pile.items.len()
+}
+
+@timeout(ms: 90000)
+test "a thread between drops is seen on drops that move, and a splash has none" {
+    for seed in 0..5u64 {
+        assert threads(drops(seed, 1 + seed % 6)?) == 1
+        assert threads(drops(seed, 0)?) == 0
+        assert threads(splash(seed)?) == 0
+    }
+}
+

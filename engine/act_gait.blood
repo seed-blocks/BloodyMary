@@ -25,15 +25,17 @@ pub struct Gait {
     rise: [f64; 5]
     /// How fast the foot leaves the ground.
     leave: f64
+    /// How far behind the hip joint a foot can stay on the ground.
+    trail: f64 = 0.68
     turn: f64
 }
 
 const WALK: Gait = Gait {
     pace: 1.44, stride: 1.46, stance: 0.62, shift: -0.07,
-    hip: [0.943, 0.934, 0.997, 0.988, 0.943, 0.934, 0.997, 0.988], spine: [2.0, 4.0, 2.0, 1.0, 2.0, 4.0, 2.0, 1.0],
+    hip: [0.958, 0.974, 0.999, 0.986, 0.958, 0.974, 0.999, 0.986], spine: [2.0, 4.0, 2.0, 1.0, 2.0, 4.0, 2.0, 1.0],
     chest: [-2.0, -1.0, -2.0, -3.0, -2.0, -1.0, -2.0, -3.0], head: [1.0, -1.0, 0.0, 2.0, 1.0, -1.0, 0.0, 2.0],
     arm: [-24.0, -20.0, -8.0, 8.0, 20.0, 17.0, 6.0, -12.0], elbow: [10.0, 12.0, 16.0, 22.0, 30.0, 27.0, 20.0, 13.0],
-    pitch: [-18.0, 0.0, 0.0, 6.0, 20.0, 44.0, 20.0, -10.0], rise: [0.0, 0.07, 0.1, 0.07, 0.0], leave: 1.1, turn: 1.0,
+    pitch: [-18.0, 0.0, 0.0, 6.0, 20.0, 44.0, 20.0, -10.0], rise: [0.0, 0.07, 0.1, 0.07, 0.0], leave: 0.7, turn: 1.0,
 }
 
 const RUN: Gait = Gait {
@@ -62,7 +64,7 @@ const SNEAK: Gait = Gait {
 
 const MARCH: Gait = Gait {
     pace: 1.35, stride: 1.25, stance: 0.58, shift: -0.05,
-    hip: [0.955, 0.95, 0.994, 0.988, 0.955, 0.95, 0.994, 0.988], spine: [-2.0, -1.0, -2.0, -3.0, -2.0, -1.0, -2.0, -3.0],
+    hip: [0.966, 0.976, 0.999, 0.988, 0.966, 0.976, 0.999, 0.988], spine: [-2.0, -1.0, -2.0, -3.0, -2.0, -1.0, -2.0, -3.0],
     chest: [-4.0, -4.0, -4.0, -5.0, -4.0, -4.0, -4.0, -5.0], head: [4.0, 4.0, 4.0, 5.0, 4.0, 4.0, 4.0, 5.0],
     arm: [-42.0, -32.0, 0.0, 34.0, 50.0, 40.0, 10.0, -22.0], elbow: [6.0, 6.0, 6.0, 8.0, 10.0, 9.0, 7.0, 6.0],
     pitch: [-6.0, 0.0, 0.0, 4.0, 16.0, 34.0, 24.0, 0.0], rise: [0.0, 0.26, 0.44, 0.32, 0.0], leave: 0.5, turn: 1.0,
@@ -79,6 +81,15 @@ priv fn mix8(a: [f64; 8], b: [f64; 8], w: f64) -> [f64; 8] {
     out
 }
 
+/// The same for legs that end at the ankle. No heel or toe makes them longer where the weight goes from one to the other,
+/// so the hips are lower there, and a foot leaves sooner and more softly than one that rolls.
+priv fn Gait.bare(a: Gait) -> Gait {
+    if a.stance <= 0.5 { return a }
+    let hip = a.hip
+    for i in [0u64, 4] { hip[i] -= 0.015; hip[i + 1] -= 0.04 }
+    Gait { hip, trail: 0.39, leave: bm.num.min(a.leave, 0.25), ..a }
+}
+
 pub fn Gait.mix(a: Gait, b: Gait, w: f64) -> Gait {
     if w >= 1.0 { return b }
     let rise = a.rise
@@ -88,7 +99,7 @@ pub fn Gait.mix(a: Gait, b: Gait, w: f64) -> Gait {
         stance: bm.num.lerp(a.stance, b.stance, w), shift: bm.num.lerp(a.shift, b.shift, w),
         hip: mix8(a.hip, b.hip, w), spine: mix8(a.spine, b.spine, w), chest: mix8(a.chest, b.chest, w),
         head: mix8(a.head, b.head, w), arm: mix8(a.arm, b.arm, w), elbow: mix8(a.elbow, b.elbow, w),
-        pitch: mix8(a.pitch, b.pitch, w), rise, leave: bm.num.lerp(a.leave, b.leave, w),
+        pitch: mix8(a.pitch, b.pitch, w), rise, leave: bm.num.lerp(a.leave, b.leave, w), trail: bm.num.lerp(a.trail, b.trail, w),
         turn: bm.num.lerp(a.turn, b.turn, w),
     }
 }
@@ -150,6 +161,7 @@ pub struct Trip {
     fps: f64
     lean: f64
     energy: f64
+    longer: (f64, f64)
     ground: Vec<bm.spec.Ground>
 }
 
@@ -157,7 +169,7 @@ pub fn Trip.none() -> Trip {
     Trip {
         start: 0.0, up: 0.0, steady: 0.0, down: 0.0, x0: 0.0, x1: 0.0, way: 1.0, v0: 0.0, v: 0.0, rest: 0.0, flows: false,
         phase: [], old: WALK, new: WALK, blend: 1.0, front: [], back: [], turned: 0.0, reverse: false, leg: 1.0, fps: 24.0, lean: 0.0,
-        energy: 1.0, ground: [],
+        energy: 1.0, longer: (0.0, 0.0), ground: [],
     }
 }
 
@@ -263,19 +275,27 @@ pub struct Setting {
     /// Where a foot stands under the actor's root, toward the way it faces.
     home_front: f64
     home_back: f64
+    /// Where the joint of each leg is.
+    joint_front: f64
+    joint_back: f64
+    /// How much longer each leg is than the shorter one, in leg lengths.
+    longer: (f64, f64)
+    /// It has feet to roll over.
+    feet: bool
     /// It faced the other way until now, so the feet stand the wrong way round.
     about: bool = false
 }
 
 /// Plans a trip to `to`. `from` is the trip that it takes over, when there is one that goes the same way.
-priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean: f64, energy: f64, ground: Vec<bm.spec.Ground>,
+priv fn plan(s: Setting, to: f64, ticks: Option<i64>, style: Gait, speed: f64, lean: f64, energy: f64, ground: Vec<bm.spec.Ground>,
     flows: bool, from: Option<Trip>) -> Trip {
+    let g = if s.feet { style } else { style.bare() }
     let way: f64 = if to < s.x { -1.0 } else { 1.0 }
     let far = bm.num.abs(to - s.x)
     let v = speed * g.pace * s.leg / s.fps
     let p = Trip {
         start: s.start, x0: s.x, x1: to, way, v0: s.v * way, v, flows, new: g, reverse: way != s.face, about: s.about, leg: s.leg,
-        fps: s.fps, lean, energy, ground: ground.clone(), ..Trip.none()
+        fps: s.fps, lean, energy, longer: s.longer, ground: ground.clone(), ..Trip.none()
     }
     p.old = g
     let old_phase: Option<f64> = .None
@@ -330,7 +350,8 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
     p.phase.push(begin)
     for i in 0..n {
         let mid = s.start + i.to_f64() + 0.5
-        let share = bm.num.min(1.0, p.length() - i.to_f64())
+        // A trip that flows on fills its last tick, as its body does. What comes after its end goes at that pace.
+        let share = if flows { 1.0 } else { bm.num.min(1.0, p.length() - i.to_f64()) }
         let last = p.phase[p.phase.len() - 1]
         p.phase.push(last + share * cadence(p.style(mid), p.speed(mid), s.leg, s.fps))
     }
@@ -352,6 +373,7 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
         let list: Vec<Plant> = []
         let offset: f64 = if side == 0 { 0.0 } else { 0.5 }
         let home = if side == 0 { s.home_front } else { s.home_back }
+        let joint = if side == 0 { s.joint_front } else { s.joint_back }
         let first: Plant = Plant { on: 0.0, off: 0.0, x: 0.0 }
         let coming: Option<Plant> = .None
         if from is .Some(q) {
@@ -368,7 +390,7 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
             while off < begin { off += 1.0 }
             first = Plant { on: off - g.stance, off, x: if side == 0 { front.x } else { back.x } }
         }
-        first.off = p.let_go(first)
+        first.off = p.let_go(first, s.face * joint)
         list.push(first)
         let on = (first.off - offset + 0.001).ceil() + offset
         let last = if flows { end + 2.0 } else { end + 0.001 }
@@ -376,7 +398,8 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
             let t = p.when(on)
             let here = p.style(t)
             let m = p.when(on + here.stance / 2.0)
-            let x = p.x(m) + way * here.shift * s.leg * p.amount(m) + s.face * home * (1.0 - 0.5 * p.amount(m))
+            // Each foot steps around the joint of its own leg, or one of them would come down short and bend its knee.
+            let x = p.x(m) + way * here.shift * s.leg * p.amount(m) + s.face * bm.num.lerp(home, joint, p.amount(m))
             // The last landing of each foot is where it stands afterwards.
             let down = on
             if !flows && on > end - 0.75 {
@@ -385,12 +408,12 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
                 down = bm.num.clamp(p.at_phase(p.nears(x, 0.47 * s.leg)), on, end)
             }
             // Not farther ahead than the leg can land.
-            let most = p.x(t) + way * 0.5 * s.leg
+            let most = p.x(t) + s.face * joint + way * 0.5 * s.leg
             if flows || on <= end - 0.75 { x = if way > 0.0 { bm.num.min(x, most) } else { bm.num.max(x, most) } }
             if coming is .Some(k) && bm.num.abs(k.on - on) < 0.01 { x = k.x }
             coming = .None
             let next = Plant { on: down, off: down + here.stance, x }
-            next.off = p.let_go(next)
+            next.off = p.let_go(next, s.face * joint)
             list.push(next)
             on += 1.0
         }
@@ -411,15 +434,15 @@ pub fn Trip.nears(p: Trip, x: f64, reach: f64) -> f64 {
 
 /// The phase at which a foot leaves its stand: at the end of its share of the cycle, or sooner when
 /// the body runs away from it, as it does while one gait turns into another.
-pub fn Trip.let_go(p: Trip, k: Plant) -> f64 {
+pub fn Trip.let_go(p: Trip, k: Plant, joint: f64) -> f64 {
     let t = p.when(k.off)
     let g = p.style(t)
-    let trail = bm.num.min(0.68, 0.55 * g.stance * g.stride - g.shift + 0.04) * p.leg
-    if bm.num.abs(p.x(t) - k.x) <= trail { return k.off }
+    let trail = bm.num.min(g.trail, 0.55 * g.stance * g.stride - g.shift + 0.04) * p.leg
+    if bm.num.abs(p.x(t) + joint - k.x) <= trail { return k.off }
     let (lo, hi) = (bm.num.max(p.start, p.when(k.on)), t)
     for _ in 0..24 {
         let mid = (lo + hi) / 2.0
-        if bm.num.abs(p.x(mid) - k.x) <= trail { lo = mid } else { hi = mid }
+        if bm.num.abs(p.x(mid) + joint - k.x) <= trail { lo = mid } else { hi = mid }
     }
     bm.num.max(k.on + 0.02, bm.num.min(k.off, p.at_phase(lo)))
 }
@@ -476,6 +499,9 @@ priv fn stretched(a: [f64; 8], phase: f64, energy: f64) -> f64 {
 }
 
 /// The body over the feet, laid over the pose of someone who stands.
+/// How much of the body a leg carries, by the phase from the middle of its stance on.
+priv fn carries(phase: f64) -> f64 { bm.num.smooth(0.5 + 0.9 * std.f64.cos(bm.num.TAU * phase)) }
+
 pub fn Trip.pose(p: Trip, t: f64, still: Pose, armed: bool) -> Pose {
     let g = p.style(t)
     let much = p.amount(t)
@@ -501,6 +527,10 @@ pub fn Trip.pose(p: Trip, t: f64, still: Pose, armed: bool) -> Pose {
         let top = 0.0
         for v in g.hip { top = bm.num.max(top, v) }
         height = top + (cycle(g.hip, ph) - top) * (0.5 + 0.5 * e)
+    }
+    if g.stance > 0.5 {
+        // Legs are rarely quite alike in a figure made from a picture. The hips rise over the longer one while it carries.
+        height += p.longer.0 * carries(ph - g.stance / 2.0) + p.longer.1 * carries(ph - 0.5 - g.stance / 2.0)
     }
     let full = Pose {
         hx: 0.0, hy: height, tilt: 0.0, turn, spine, chest, twist: -turn,

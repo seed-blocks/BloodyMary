@@ -1,0 +1,123 @@
+/// The way of a thing that is thrown, as gravity has it: up and down once, and then the hops on the ground.
+namespace bm.studio
+
+/// What a flight says, and where it is. What is left out follows from the place where it starts.
+pub struct Toss {
+    x: Option<f64>, y: Option<f64>, height: Option<f64>, ticks: Option<f64>
+    spin: f64, bounces: i64
+    /// Where its middle is when it lies on the ground.
+    floor: f64
+    /// The height of the canvas, which gravity goes by.
+    canvas: f64
+    fps: f64
+}
+
+/// Where a thing is `dt` ticks after it was thrown.
+pub struct Aloft { dt: i64, x: f64, y: f64, turn: f64 }
+
+/// A flight from one place, before any of it is made.
+pub struct Arc { x: f64, y: f64, tx: f64, ty: f64, high: f64, top: f64, pull: f64, long: f64, peak: f64, hops: Vec<f64> }
+
+fn Toss.of(f: std.json.Value, s: Stage, floor: f64) -> Toss {
+    let to = field(f, "to")
+    Toss {
+        x: field(to, "x").as_f64(), y: field(to, "y").as_f64(), height: field(f, "height").as_f64(), ticks: field(f, "duration").as_f64(),
+        spin: num_of(f, "spin", 1.0), bounces: field(f, "bounces").as_i64() ?? 2, floor, canvas: s.height, fps: s.fps,
+    }
+}
+
+fn Toss.arc(o: Toss, x: f64, y: f64) -> Arc {
+    let (tx, ty) = (o.x ?? x, o.y ?? o.floor)
+    let high = bm.num.max(o.height ?? bm.num.max(0.12 * o.canvas, 0.25 * bm.num.abs(tx - x)), 1.0)
+    // The height counts from the higher end.
+    let top = bm.num.min(y, ty) - high
+    let (up, down) = (bm.num.sqrt0(y - top), bm.num.sqrt0(ty - top))
+    let pull = 0.0021 * o.canvas * (24.0 / o.fps) * (24.0 / o.fps)
+    let long = o.ticks ?? bm.num.clamp((up + down) / bm.num.sqrt0(pull / 2.0), 2.0, 600.0)
+    let first = bm.num.min(high, ty - top) * 0.3
+    let count: i64 = if bm.num.abs(ty - o.floor) < 2.0 { o.bounces } else { 0 }
+    let hops: Vec<f64> = [bm.num.max(4.0, 2.0 * bm.num.sqrt0(2.0 * first * std.f64.pow(0.3, i.to_f64()) / pull)) for i in 0..count]
+    Arc { x, y, tx, ty, high, top, pull, long, peak: long * up / (up + down), hops }
+}
+
+/// How long it is on its way.
+fn Arc.ticks(a: Arc) -> f64 { let out = a.long; for d in a.hops { out += d }; out }
+
+/// Every second tick of it, and where it touches down.
+fn Arc.path(a: Arc, turned: f64, turns: f64) -> Vec<Aloft> {
+    let spin = turns * 360.0 * (if a.tx >= a.x { 1.0 } else { -1.0 })
+    let put: fn(f64, f64, f64, f64) -> Aloft = { t, x, y, r => Aloft { dt: t.round().to_i64(), x, y, turn: r } }
+    let list: Vec<Aloft> = [put(0.0, a.x, a.y, turned)]
+    let t: f64 = 2.0
+    while t < a.long {
+        let v = (t - a.peak) / a.peak
+        list.push(put(t, bm.num.lerp(a.x, a.tx, t / a.long), a.top + (a.y - a.top) * v * v, turned + spin * t / a.long))
+        t += 2.0
+    }
+    list.push(put(a.long, a.tx, a.ty, turned + spin))
+    let (h, dx, at_t, turn, tx) = (bm.num.min(a.high, a.ty - a.top) * 0.3, (a.tx - a.x) * 0.3, a.long.round(), turned + spin, a.tx)
+    for d in a.hops {
+        let t: f64 = 2.0
+        while t < d {
+            let v = 2.0 * t / d - 1.0
+            list.push(put(at_t + t, tx + dx * t / d, a.ty - h * (1.0 - v * v), turn + 0.3 * spin * t / d))
+            t += 2.0
+        }
+        at_t = (at_t + d).round()
+        tx += dx
+        turn += 0.3 * spin
+        list.push(put(at_t, tx, a.ty, turn))
+        h *= 0.3
+        dx *= 0.45
+    }
+    list
+}
+
+// ---- struck again ----
+
+/// Where a thing is at `t` by the keys of its flights, which are in order: between two of them on its way, and after
+/// the last one where that is.
+priv fn on_way(keys: Vec<bm.spec.Key>, flown: Vec<u64>, t: i64) -> Option<(f64, f64, f64)> {
+    let spot: fn(bm.spec.Key) -> (f64, f64, f64) = { k => (k.x ?? 0.0, k.y ?? 0.0, k.rotation ?? 0.0) }
+    let before: Option<u64> = .None
+    for i in flown {
+        if keys[i].t <= t { before = .Some(i); continue }
+        let .Some(b) = before else { return .None }
+        let (p, q) = (spot(keys[b]), spot(keys[i]))
+        let k = (t - keys[b].t).to_f64() / (keys[i].t - keys[b].t).to_f64()
+        return .Some((bm.num.lerp(p.0, q.0, k), bm.num.lerp(p.1, q.1, k), bm.num.lerp(p.2, q.2, k)))
+    }
+    .None
+}
+
+/// Has each flight that starts while the one before it is still in the air go on from there. When `expand` wrote them out
+/// it did not know yet when that would be.
+priv fn strike_again(mut keys: Vec<bm.spec.Key>, mut marks: Vec<Mark>, tosses: Vec<Toss>, mut left: f64, mut n: bm.check.Notes) {
+    for f in 1..std.num.max(tosses.len(), 1) {
+        let mine: Vec<u64> = [i for i in 0..marks.len() if marks[i].flight == f.to_i64()]
+        if mine.is_empty() { continue }
+        let start = keys[mine[0]].t
+        let keep = cut_short(marks, [k.t for k in keys], f.to_i64())
+        let flown: Vec<u64> = [i for i in 0..marks.len() if marks[i].flight >= 0 && marks[i].flight < f.to_i64() && keep[i]]
+        let .Some((x, y, turned)) = on_way(keys, flown, start) else { continue }
+        let one = keys[mine[0]].clone()
+        let mark = marks[mine[0]].clone()
+        let arc = tosses[f].arc(x, y)
+        // From here it can be on its way for longer than was paid for.
+        let price = 60.0 * arc.ticks()
+        if price > left { n.err(.OutOfRange, mark.at.clone(), "this flight writes out more keys than a scene can hold", "give it a duration, or fewer bounces"); return }
+        left -= price
+        let path = arc.path(turned, tosses[f].spin)
+        let (rest, rest_of): (Vec<bm.spec.Key>, Vec<Mark>) = ([], [])
+        for i in 0..keys.len() {
+            if marks[i].flight == f.to_i64() {
+                if i == mine[0] { for p in path { rest.push(bm.spec.Key { t: start + p.dt, x: .Some(p.x), y: .Some(p.y), rotation: .Some(p.turn), ..one.clone() }); rest_of.push(mark.clone()) } }
+                continue
+            }
+            rest.push(keys[i].clone())
+            rest_of.push(marks[i].clone())
+        }
+        keys = rest
+        marks = rest_of
+    }
+}

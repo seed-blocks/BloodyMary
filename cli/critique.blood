@@ -28,7 +28,7 @@ pub struct Report {
 }
 
 priv fn line(f: bm.critique.Finding) -> str {
-    let level = if f.level is .Fault { "fault" } else { "warning" }
+    let level = match f.level { .Fault => "fault", .Warning => "warning", .Note => "note" }
     let part = if f.part.is_empty() { "" } else if f.actor.is_empty() { f.part } else { "/${f.part}" }
     let who = if f.actor.is_empty() && part.is_empty() { "" } else { " ${f.actor}$part" }
     let place = if f.place is .Some(b) { " at ${b.x.round().to_i64()},${b.y.round().to_i64()} ${b.width.round().to_i64()}x${b.height.round().to_i64()}" } else { "" }
@@ -74,21 +74,8 @@ priv fn load(path: str, lib: Option<str>) -> (bm.eval.Prepared, Vec<str>) needs 
 pub fn judge(a: bmcli.Critique, hand_over: bool) -> Vec<Vec<u8>> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { bmcli.Failure } {
     let full = a.full || a.strips.is_some()
     let (p, deaf): (bm.eval.Prepared, Vec<str>) = if full { load(a.scene, a.lib)? } else { (bmcli.command.load(a.scene, a.lib)?, []) }
-    let last = p.model.duration.to_u64()
-    let (from, to) = (0u64, last)
-    if a.frames is .Some(r) {
-        let (x, y) = bmcli.command.pair(r, ":", "--frames")?
-        from = x
-        to = y
-    }
-    if from >= to || to > last {
-        fail bmcli.failure(bmcli.USAGE, "usage", "ticks $from to $to are not in the scene, which has ticks 0 to ${last - 1}")
-    }
-    let only: Option<u64> = .None
-    if a.actor is .Some(id) {
-        for i in 0..p.model.actors.len() { if p.model.actors[i].id == id { only = .Some(i) } }
-        if only is .None { fail bmcli.failure(bmcli.USAGE, "usage", "--actor names no actor of the scene: \"$id\"") }
-    }
+    let (from, to) = bmcli.command.ticks(p, a.frames)?
+    let only = bmcli.command.actor(p, a.actor)?
     let pictures: Vec<Vec<u8>> = []
     let strips: Vec<StripNote> = []
     let r = if full {
@@ -109,12 +96,12 @@ pub fn judge(a: bmcli.Critique, hand_over: bool) -> Vec<Vec<u8>> needs { std.sys
         made.report
     } else { bm.critique.watch(p, from, to, only) }
     for id in deaf {
-        r.coverage.skip(bm.critique.Skip { check: "sound", actor: "", from: 0, to: last, why: "the sound `$id` is no WAV file, and there is no ffmpeg to decode it, so it was taken for silence" })
+        r.coverage.skip(bm.critique.Skip { check: "sound", actor: "", from: 0, to: p.model.duration.to_u64(), why: "the sound `$id` is no WAV file, and there is no ffmpeg to decode it, so it was taken for silence" })
     }
     if !full {
         r.coverage.skip(bm.critique.Skip { check: "picture and sound", actor: "", from, to, why: "only motion was judged: `--full` looks at every frame and listens to the mix" })
     }
-    let (faults, warnings) = (r.faults(), r.findings.len() - r.faults())
+    let (faults, warnings) = (r.faults(), r.count(.Warning))
     let covered = r.covers()
     if a.json {
         bmcli.command.say(std.json.encode(Report {
@@ -125,7 +112,7 @@ pub fn judge(a: bmcli.Critique, hand_over: bool) -> Vec<Vec<u8>> needs { std.sys
         say_coverage(r.coverage)?
         for s in strips { bmcli.command.say("look at ${s.file ?? "the picture"}: ${s.about}")? }
         let more = if r.dropped > 0 { ", and ${r.dropped} more that are not listed" } else { "" }
-        bmcli.command.say("ticks ${r.from}:${r.to}: ${count(faults, "fault")}, ${count(warnings, "warning")}$more${if covered { "" } else { ", low coverage" }}")?
+        bmcli.command.say("ticks ${r.from}:${r.to}: ${count(faults, "fault")}, ${count(warnings, "warning")}, ${count(r.count(.Note), "note")}$more${if covered { "" } else { ", low coverage" }}")?
     }
     // The report has said it all, so main must not print more.
     if a.strict && (faults > 0 || !covered) { fail bmcli.Failure { exit: bmcli.INVALID, error: "", message: "" } }

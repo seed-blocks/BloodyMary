@@ -38,7 +38,11 @@ priv fn Desk.shoot(mut d: Desk, p: bm.eval.Prepared, tick: u64) {
 priv fn Desk.ground(mut d: Desk, p: bm.eval.Prepared, tick: u64) -> Vec<u8> {
     bm.eval.frame(p, tick.to_f64(), mut d.frame)
     bm.draw.list(p, d.frame, mut d.items)
-    d.items.truncate(1)
+    // A look opens groups round everything. The background is seen through them, and each has to be closed again, or it
+    // would swallow the next frame.
+    let first = d.items.find_index({ x => !(x is .Push { .. }) }) ?? 0
+    d.items.truncate(first + 1)
+    for _ in 0..first { d.items.push(.Pop) }
     let out: Vec<u8> = []
     d.renderer.render(p, d.items, mut out)
     out
@@ -50,12 +54,21 @@ priv fn Desk.probe(mut d: Desk, p: bm.eval.Prepared, s: bm.look.Subject, tick: u
     // Without effects there is nothing left when the actors are gone.
     for k in 0..(if p.model.effects.is_empty() { 3u64 } else { 4 }) {
         bm.eval.frame(p, tick.to_f64(), mut d.frame)
-        if k == 1 || k == 3 { s.part(mut d.frame, false) }
-        if k >= 2 { s.part(mut d.frame, true) }
+        if k == 1 || k == 3 { s.part(p.model, mut d.frame, false) }
+        if k >= 2 { s.part(p.model, mut d.frame, true) }
         if k < 2 { bm.draw.list(p, d.frame, mut d.items) } else { bm.draw.cast(p, d.frame, mut d.items) }
         d.renderer.render(p, d.items, mut d.more[k])
     }
-    d.seen = .Some(bm.look.weigh(d.more[0], d.more[1], d.more[2], d.more[3], w, h))
+    let seen = bm.look.weigh(d.more[0], d.more[1], d.more[2], d.more[3], w, h)
+    if s.slot >= 0 && seen.faint > 0.5 {
+        // Is it faint, or under something of its own colour?
+        bm.eval.frame(p, tick.to_f64(), mut d.frame)
+        s.shout(mut d.frame)
+        bm.draw.list(p, d.frame, mut d.items)
+        d.renderer.render(p, d.items, mut d.more[1])
+        seen.covered = bm.num.max(seen.covered, bm.look.deaf(d.more[0], d.more[1], d.more[2]))
+    }
+    d.seen = .Some(seen)
 }
 
 /// As many desks as there are processors, and memory for.
@@ -76,13 +89,16 @@ pub fn run(
 ) -> Full needs { std.tasks.Tasks } fails { bmcli.Failure } {
     let r = bm.critique.watch(p, from, to, only)
     let m = p.model
-    let found: Vec<bm.critique.Finding> = []
+    // The other judges see all of it, also when the motion was too much.
+    r.to = std.num.max(r.to, to)
+    let found = bm.critique.Pile.new(from, to, if only is .Some(i) { .Some(m.actors[i].id.clone()) } else { .None })
+    let one: i32 = if only is .Some(i) { i.to_i32() } else { -1 }
 
     // Every tick, small.
     let (w, h) = bm.look.size_for(p, bm.look.FILM_WIDTH)
-    let cast = bm.look.Cast.new(p)
+    let cast = bm.look.Cast.new(p, one)
     let crew = desks(p, w, h, to - from)?
-    let film = bm.look.Film.new(w, h, from, if m.background.is_some() { crew[0].ground(p, from) } else { [] })
+    let film = bm.look.Film.new(w, h, from, if m.background.is_some() { crew[0].ground(p, from) } else { [] }, one)
     let t = from
     while t < to {
         let n = std.num.min(crew.len(), to - t)
@@ -99,8 +115,9 @@ pub fn run(
 
     // Texts and figures, larger, with and without them.
     cast.lost(p, mut found)
-    let subjects = cast.subjects(p, mut r.coverage)
-    if only is .Some(i) { subjects.retain { s => s.actor.to_u64() == i } }
+    cast.strays(m, from, mut found)
+    let subjects = cast.subjects(p, from, to, mut r.coverage)
+    bm.look.crossed(p, subjects, from == 0 && to >= m.duration.to_u64() && only.is_none(), mut found)
     let (pw, ph) = bm.look.size_for(p, bm.look.PROBE_WIDTH, true)
     let total = subjects.len() * bm.look.SAMPLES
     if total > 0 {
@@ -126,8 +143,6 @@ pub fn run(
     if only.is_none() { bm.listen.judge(p, mut found, mut r.coverage) } else {
         r.coverage.skip(bm.critique.Skip { check: "sound", actor: "", from, to, why: "--actor asks about one actor, and the mix is of all" })
     }
-    found.retain { f => f.from < to && f.to > from }
-    if only is .Some(i) { found.retain { f => f.actor.is_empty() || f.actor == m.actors[i].id } }
     r.include(move found)
     let strips: Vec<Strip> = if look { cut(p, r, film.change, from, to)? } else { [] }
     Full { report: r, strips }

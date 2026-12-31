@@ -1,0 +1,144 @@
+/// What the short fields hold is checked by their schema before anything is made of it, so that no recipe meets a number
+/// that it cannot count with, and nothing that somebody wrote goes by without a word.
+namespace bm.studio
+
+/// Whether a scene has anything to write out.
+pub fn short(v: std.json.Value) -> bool {
+    let shapes = shapes()
+    for (name, _) in of_scene(shapes, .Null) { if name != "look" && !field(v, name).is_null() { return true } }
+    // Captions of a scene without a font are set in one of the library.
+    if field(v, "look").as_str().is_some() || !field(v, "captions").is_null() { return true }
+    if list_of(v, "layers").any({ l => field(l, "look").as_str().is_some() }) { return true }
+    let names = [q.0.clone() for q in of_actor(shapes, .Null) if q.0 != "look"]
+    list_of(v, "actors").any({ a => field(a, "look").as_str().is_some() || names.any({ k => !field(a, k).is_null() }) })
+}
+
+/// The names of the short fields of a scene.
+pub fn scene_words() -> Vec<str> { [q.0.clone() for q in of_scene(shapes(), .Null)] }
+
+/// Notes everything in the short fields of a scene that they cannot hold.
+priv fn inspect(v: std.json.Value, mut n: bm.check.Notes) {
+    let shapes = shapes()
+    let canvas = field(v, "canvas")
+    for (name, most) in [("width", bm.check.MAX_SIDE.to_f64()), ("height", bm.check.MAX_SIDE.to_f64()), ("fps", 240.0)] {
+        if field(canvas, name).is_number() { fits(field(canvas, name), json("{'type':'number','minimum':1,'maximum':$most}"), "/canvas/$name", mut n) }
+    }
+    if field(v, "duration").is_number() { fits(field(v, "duration"), json("{'type':'integer','minimum':1,'maximum':${bm.check.MAX_TICKS}}"), "/duration", mut n) }
+    fields(v, of_scene(shapes, .Null), "", mut n)
+    let actors = list_of(v, "actors")
+    let own = of_actor(shapes, .Null)
+    for i in 0..actors.len() {
+        let at = "/actors/$i"
+        fields(actors[i], own, at, mut n)
+        for name in ["id", "layer"] { if text_of(actors[i], name).len() > 200 { n.err(.OutOfRange, "$at/$name", "a name has at most 200 bytes") } }
+        let has: fn(std.json.Value, str) -> bool = { a, name => !field(a, name).is_null() }
+        for (a, b) in [("cast", "rig"), ("prop", "rig"), ("cast", "prop")] {
+            if has(actors[i], a) && has(actors[i], b) { n.err(.OutOfRange, "$at/$a", "\"$a\" stands in place of a \"$b\", so an actor has one of them") }
+        }
+        if has(actors[i], "flights") && !has(actors[i], "prop") { n.err(.OutOfRange, "$at/flights", "only a thing that \"prop\" makes has flights") }
+        if has(actors[i], "prop") { for name in ["facing", "view", "holds"] { if has(actors[i], name) { n.err(.OutOfRange, "$at/$name", "a thing has no \"$name\"") } } }
+        if has(actors[i], "attach") { for name in ["size", "facing"] { if has(actors[i], name) { n.warn(.Dropped, "$at/$name", "\"$name\" is not used for an actor that hangs on another", "key its scale or flip_x") } } }
+    }
+    let layers = list_of(v, "layers")
+    for i in 0..layers.len() { fields(layers[i], [("look", or_name(style_names(), .Null))], "/layers/$i", mut n) }
+}
+
+/// The fields of `v` that `list` knows. What else it has is for the check of the scene.
+priv fn fields(v: std.json.Value, list: Vec<(str, std.json.Value)>, at: str, mut n: bm.check.Notes) {
+    for (name, shape) in list { if v.get_view(name) is .Some(x) { if !x.is_null() { fits(x, shape, "$at/$name", mut n) } } }
+}
+
+priv fn accepts(v: std.json.Value, shape: std.json.Value) -> bool {
+    if shape.is_null() || !field(shape, "enum").is_null() { return if shape.is_null() { v.is_object() } else { v.is_str() } }
+    let t = field(shape, "type")
+    let kinds: Vec<str> = if t.as_str() is .Some(k) { [k] } else { [k.as_str() ?? "" for k in list_of(shape, "type")] }
+    for k in kinds {
+        let ok = match k {
+            "string" => v.is_str(), "number" | "integer" => v.is_number(), "boolean" => v.is_bool(), "array" => v.is_array(), "object" => v.is_object(), _ => true,
+        }
+        if ok { return true }
+    }
+    kinds.is_empty()
+}
+
+/// In words, what a shape takes.
+priv fn wants(shape: std.json.Value) -> str {
+    if shape.is_null() { return "an object" }
+    if !field(shape, "enum").is_null() { return "a name" }
+    let any = list_of(shape, "anyOf")
+    if !any.is_empty() { return std.text.join([wants(q) for q in any], " or ") }
+    let list = list_of(shape, "type")
+    let kinds: Vec<str> = if list.is_empty() { [text_of(shape, "type")] } else { [k.as_str() ?? "" for k in list] }
+    std.text.join([match k { "integer" => "a whole number", "string" => if list.is_empty() { "a text" } else { "a beat" }, "array" => "a list", "object" => "an object", "boolean" => "true or false", _ => "a $k" } for k in kinds], " or ")
+}
+
+/// Notes where `v` is not what `shape`, a schema of `shapes`, asks for.
+priv fn fits(v: std.json.Value, shape: std.json.Value, at: str, mut n: bm.check.Notes) {
+    let any = list_of(shape, "anyOf")
+    if !any.is_empty() {
+        for q in any { if accepts(v, q) { fits(v, q, at, mut n); return } }
+    }
+    if !any.is_empty() || !accepts(v, shape) { n.err(.OutOfRange, at.clone(), "this has to be ${wants(shape)}", ""); return }
+    match v {
+        .Str { value } => {
+            // Names and beats are written out again for every key that is made of them.
+            let most = num_of(shape, "maxLength", 200.0)
+            if value.len().to_f64() > most { n.err(.OutOfRange, at.clone(), "this text has ${value.len()} bytes, and $most is the most", ""); return }
+            if text_of(shape, "format") == "tick" && !tick_text(value) { n.err(.OutOfRange, at.clone(), "this is no beat", "write a tick, or a name with ticks added, as in cut.contact+6") }
+            let names = [x.as_str() ?? "" for x in list_of(shape, "enum")]
+            if !names.is_empty() && !names.contains(value) { unknown(value, names, "there is no \"$value\"", at, mut n) }
+            if text_of(shape, "format") == "color" && bm.check.parse_color(value).is_none() { n.err(.BadColor, at.clone(), "\"$value\" is not a colour", "write #rrggbb or #rrggbbaa") }
+            if text_of(shape, "format") == "name" && !bm.beats.is_name(value) { n.err(.OutOfRange, at.clone(), "\"$value\" cannot name an action", "use letters, digits and _, with no digit first") }
+        }
+        .Number { .. } => {
+            let x = v.as_f64() ?? 1.0e300
+            let (lo, hi) = (num_of(shape, "minimum", -MOST), num_of(shape, "maximum", MOST))
+            if !(x >= lo && x <= hi) { n.err(.OutOfRange, at.clone(), "$x is outside $lo to $hi", "") }
+            else if x != x.floor() && !takes_shares(shape) { n.err(.OutOfRange, at.clone(), "$x is not a whole number", "") }
+        }
+        .List { items } => {
+            let (lo, hi) = (num_of(shape, "minItems", 0.0), num_of(shape, "maxItems", 1000.0))
+            let len = items.len().to_f64()
+            if len < lo || len > hi { n.err(.OutOfRange, at.clone(), "there are ${items.len()} of them, and it has to be ${if lo == hi { "$lo" } else { "$lo to $hi" }}", ""); return }
+            let one = field(shape, "items")
+            for i in 0..items.len() { fits(items[i], one, "$at/$i", mut n) }
+        }
+        .Object { keys, values } => {
+            let known = field(shape, "properties")
+            let other = field(shape, "additionalProperties")
+            let most = num_of(shape, "maxProperties", 100.0)
+            let long = keys.len().to_f64() > most
+            for i in 0..keys.len() { if keys[i].len() > 200 { long = true } }
+            if long { n.err(.OutOfRange, at.clone(), "there are more or longer names here than it can hold", "$most names of 200 bytes are the most"); return }
+            for i in 0..keys.len() {
+                let here = "$at/${bm.check.esc(keys[i])}"
+                if known.get_view(keys[i]) is .Some(q) { fits(values[i], q, here, mut n) }
+                else if other.is_object() { fits(values[i], other, here, mut n) }
+                else if other.as_bool() == .Some(false) { if known is .Object { keys: names, .. } { unknown(keys[i], [names[k].clone() for k in 0..names.len()], "there is no field \"${keys[i]}\" here", here, mut n) } }
+            }
+            for q in list_of(shape, "required") { if field(v, q.as_str() ?? "").is_null() { n.err(.OutOfRange, at.clone(), "\"${q.as_str() ?? ""}\" is missing", "") } }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a text has only what beats are written with.
+priv fn tick_text(s: str) -> bool {
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '+' || c == '-' || c == ' ') { return false }
+    }
+    !s.is_empty()
+}
+
+/// The largest number that a short field takes, as for a place on the canvas.
+const MOST: f64 = 1000000.0
+
+priv fn takes_shares(shape: std.json.Value) -> bool { text_of(shape, "type") == "number" || list_of(shape, "type").any({ k => k.as_str() == .Some("number") }) }
+
+priv fn unknown(name: str, list: Vec<str>, move message: str, at: str, mut n: bm.check.Notes) {
+    let names = bm.check.Names.new()
+    for x in list { let _ = names.intern(x) }
+    let near = names.near(name)
+    n.err(.UnknownRef, at.clone(), message, if near.starts_with("did") { near } else { "there are ${std.text.join(list, ", ")}" })
+}

@@ -49,7 +49,7 @@ const MAX_SKIPS: u64 = 100
 
 pub fn Coverage.new(from: u64, to: u64, asked: u64) -> Coverage {
     let c = Coverage { checks: [Cover { check: l.text(), judged: 0, due: 0 } for l in LOOKS], skipped: [], more: 0, weak: [] }
-    if to < asked { c.skip(Skip { check: "all", actor: "", from: to, to: asked, why: "the scene is too large to watch at once: go on with `--frames $to:$asked`" }) }
+    if to < asked { c.skip(Skip { check: "motion", actor: "", from: to, to: asked, why: "there is too much motion to watch at once: go on with `--frames $to:$asked`" }) }
     if from == to { c.weak.push("") }
     c
 }
@@ -120,9 +120,11 @@ priv fn cover_motion(
     let speeds: Vec<f64> = Vec.filled(n, 0.0)
     let counts: Vec<u64> = Vec.filled(12, 0)
     let (moving, seen, unseen) = (0u64, 0u64, 0u64)
+    // Both lists run through the ticks in order.
+    let at: u64 = 0
     for (a, b) in list {
-        let g: Option<view Gait> = .None
-        for q in gaits { if q.a == a && q.b == b { g = .Some(q) } }
+        while at < gaits.len() && gaits[at].a < a { at += 1 }
+        let g: Option<view Gait> = if at < gaits.len() && gaits[at].a == a && gaits[at].b == b { .Some(gaits[at]) } else { .None }
         for t in a..b {
             if !k.ticks[t].seen { unseen += 1; continue }
             seen += 1
@@ -145,7 +147,7 @@ priv fn cover_motion(
                     else if LOOKS[i] is .Knees | .Flight | .Posture && legs != 2 { .LegCount }
                     else if LOOKS[i] is .Knees && !joints { .Joints }
                     else if LOOKS[i] is .Posture && (k.body.spine.is_empty() || bm.num.abs(k.body.lean) > 45.0) { .NoSpine }
-                    else if (LOOKS[i] is .Knees && actor.sneaking((t + out.from).to_f64())) || (LOOKS[i] is .Posture && actor.leaning((t + out.from).to_f64())) { .Bent }
+                    else if (LOOKS[i] is .Knees && (actor.guard || actor.sneaking((t + out.from).to_f64()))) || (LOOKS[i] is .Posture && actor.leaning((t + out.from).to_f64())) { .Bent }
                     else if LOOKS[i] is .Feet && jumped[t] { .Jumped }
                     else { left_out(LOOKS[i], k, g, t) },
                 )
@@ -222,10 +224,54 @@ pub fn figures(p: bm.eval.Prepared) -> Vec<bool> {
     [body(p.model.rigs[a.rig.to_u64()], p.rigs[a.rig.to_u64()].rest).character for a in p.model.actors]
 }
 
+/// Where the judges put what they find. What was not asked for never takes a place, and when there are too many the
+/// worst stay and the others are counted.
+pub struct Pile { from: u64, to: u64, only: Option<str>, items: Vec<Finding> = [], dropped: u64 = 0 }
+
+/// For findings that touch the ticks `from` up to `to`, and are of the actor `only` or of nobody.
+pub fn Pile.new(from: u64, to: u64, only: Option<str> = .None) -> Pile { Pile { from, to, only: only.clone() } }
+
+pub fn Pile.wants(l: Pile, from: u64, to: u64) -> bool { from < l.to && to > l.from }
+
+/// How bad a finding is beside others of its level: 1 at its limit, and more beyond.
+priv fn Finding.excess(f: Finding) -> f64 {
+    let (v, l) = (bm.num.abs(f.value), bm.num.abs(f.limit))
+    match f.code {
+        // Decibels, which can lie on both sides of 0.
+        .Masked | .Loudness => 1.0 + bm.num.abs(f.value - f.limit) / 6.0,
+        // Values that are too small.
+        .StiffLegs | .Tiny | .Unread | .LegsUnknown | .TextSmall | .TextContrast | .TextBrief => bm.num.min(bm.num.div_or(l, v, 100.0), 100.0),
+        // Without a limit the value only says when or how often.
+        _ => if l > 0.0 { bm.num.min(v / l, 100.0) } else { 1.0 },
+    }
+}
+
+priv fn worse(x: Finding, y: Finding) -> std.Ordering {
+    if x.level != y.level { return x.level.rank().cmp(y.level.rank()) }
+    let (a, b) = (x.excess(), y.excess())
+    if a > b { .Less } else if a < b { .Greater } else { x.from.cmp(y.from) }
+}
+
+pub fn Pile.put(mut l: Pile, move f: Finding) {
+    if !l.wants(f.from, f.to) { return }
+    if l.only is .Some(id) && !f.actor.is_empty() && f.actor != id { return }
+    l.items.push(f)
+    if l.items.len() >= 4 * MAX_FINDINGS { l.trim() }
+}
+
+pub fn Pile.trim(mut l: Pile) {
+    if l.items.len() <= MAX_FINDINGS { return }
+    l.items.sort_by { x, y => worse(x, y) }
+    l.dropped += l.items.len() - MAX_FINDINGS
+    l.items.truncate(MAX_FINDINGS)
+}
+
 /// Adds the findings of other judges, with the worst first.
-pub fn Report.include(mut r: Report, move more: Vec<Finding>) {
-    r.findings.append_move(move more)
-    r.findings.sort_by { x, y => if x.level == y.level { .Equal } else if x.level is .Fault { .Less } else { .Greater } }
+pub fn Report.include(mut r: Report, move more: Pile) {
+    more.trim()
+    r.dropped += more.dropped
+    r.findings.append_move(move more.items)
+    r.findings.sort_by { x, y => x.level.rank().cmp(y.level.rank()) }
     if r.findings.len() > MAX_FINDINGS {
         r.dropped += r.findings.len() - MAX_FINDINGS
         r.findings.truncate(MAX_FINDINGS)
