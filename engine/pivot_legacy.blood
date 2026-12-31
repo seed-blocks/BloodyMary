@@ -1,4 +1,4 @@
-/// Versions 2 to 4 and the old `.stk` (`docs/spec/codecs.md` 4 and 5), read as the version 5 model.
+/// Versions 2 to 4 and the old `.stk` (`docs/formats.md`), read as the version 5 model.
 namespace bm.pivot
 
 /// One 24-byte segment, and the byte or two after it for an image.
@@ -155,13 +155,13 @@ priv fn old_figure(
     (f, joints)
 }
 
-priv fn old_background(mut r: std.bytes.Reader, version: u8) -> Background fails { bm.codec.CodecError } {
+priv fn old_background(mut r: std.bytes.Reader, version: u8, mut g: Guess) -> Background fails { bm.codec.CodecError } {
     let at = r.pos()
     let kind = u8_of(mut r)?
     let bytes = match kind {
         0 => bmp_of(mut r)?,
         1 => {
-            let b = blob(mut r)?
+            let b = blob(mut r, mut g)?
             b.truncate(jpeg_end(b))
             b
         }
@@ -173,9 +173,12 @@ priv fn old_background(mut r: std.bytes.Reader, version: u8) -> Background fails
 /// The one colour of an old object, as an override that covers everything.
 priv fn cover(c: u32) -> u32 { if c & 0x80000000 != 0 { 0xff000000 } else { c | 0xff000000 } }
 
+/// Twenty turns, in radians.
+priv const WOUND: f64 = 125.66370614359172
+
 /// Versions 2 and 3 store no ids, so an object is known by its slot.
 priv fn old_object(
-    mut r: std.bytes.Reader, version: u8, d: Document, slot: u64,
+    mut r: std.bytes.Reader, version: u8, d: Document, slot: u64, mut reset: u64,
 ) -> Object fails { bm.codec.CodecError } {
     let id = if version == 4 { u32_of(mut r)? } else { (slot + 1).to_u32() }
     let at = r.pos()
@@ -191,10 +194,9 @@ priv fn old_object(
     let color = cover(u32_of(mut r)?)
     let transparency: u8 = if version == 4 { u8_of(mut r)? } else { 0 }
     let mirror = has_media(d.figures[k]) && u8_of(mut r)? != 0
-    let angles_at = r.pos()
     let angles = angles_of(mut r, n)?
-    // Larger angles stand for a reset that no one has described.
-    for a in angles { if bm.num.abs(a) > 100.0 { fail stop(.BadValue, angles_at) } }
+    // Nobody winds a limb up that far, so the number means something else. The limb then rests.
+    for i in 0..n { if bm.num.abs(angles[i]) > WOUND { angles[i] = d.figures[k].segments[i].angle; reset += 1 } }
     let x = f32_of(mut r)?
     let o = Object { id, figure, scale, color, transparency, mirror, angles, x, y: f32_of(mut r)? }
     if version == 4 {
@@ -207,7 +209,7 @@ priv fn old_object(
     o
 }
 
-priv fn legacy(b: [u8]) -> Document fails { bm.codec.CodecError } {
+priv fn legacy(b: [u8], mut g: Guess) -> Document fails { bm.codec.CodecError } {
     let r = std.bytes.Reader.new(b)
     let version = u8_of(mut r)?
     let backed = version == 2 && u8_of(mut r)? != 0
@@ -225,7 +227,7 @@ priv fn legacy(b: [u8]) -> Document fails { bm.codec.CodecError } {
         let at = r.pos()
         let slots = u8_of(mut r)?
         if slots < 1 { fail stop(.BadValue, at) }
-        for _ in 1..slots { d.backgrounds.push(old_background(mut r, version)?) }
+        for _ in 1..slots { d.backgrounds.push(old_background(mut r, version, mut g)?) }
     }
     let kinds_at = r.pos()
     let kinds = if version == 4 { u16_of(mut r)? } else { u8_of(mut r)?.to_u16() }
@@ -241,6 +243,7 @@ priv fn legacy(b: [u8]) -> Document fails { bm.codec.CodecError } {
     let keys_at = r.pos()
     let keys = u32_of(mut r)?.to_u64()
     if keys > MAX_KEYS || (version == 4 && keys == 0) { fail stop(.CountLimit, keys_at) }
+    let (loose, stirred, reset) = (0u64, 0u64, 0u64)
     for _ in 0..keys {
         let at = r.pos()
         let k = Keyframe { background: d.backgrounds.len().to_u16() }
@@ -251,15 +254,18 @@ priv fn legacy(b: [u8]) -> Document fails { bm.codec.CodecError } {
             if k.background.to_u64() > d.backgrounds.len() { fail stop(.BadReference, at) }
         }
         let count = if version == 4 { u16_of(mut r)?.to_u64() } else { u8_of(mut r)?.to_u64() }
-        for i in 0..count { k.objects.push(old_object(mut r, version, d, i)?) }
+        for i in 0..count { k.objects.push(old_object(mut r, version, d, i, mut reset)?) }
         if version == 4 {
-            check_joins(d, joints, k.objects, at)?
-            k.order = permutation(mut r, count)?
+            loose += mend_joins(d, joints, mut k.objects)
+            k.order = shorts_of(mut r, count)?
+            if mend_order(mut k.order) { stirred += 1 }
         } else {
             k.order = ranks_in_order(count)
         }
         d.keys.push(move k)
     }
+    mend_note(mut d, loose, stirred)
+    if reset > 0 { d.mended.push("$reset angles of more than twenty turns are those of the figure at rest") }
     d.fps = 13
     if version > 2 {
         let at = r.pos()

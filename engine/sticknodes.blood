@@ -1,14 +1,21 @@
-/// Reads the files of Stick Nodes (`docs/spec/codecs.md` 6): `.nodes` figures, `.nodemc` movie clips,
+/// Reads the files of Stick Nodes (`docs/formats.md`): `.nodes` figures, `.nodemc` movie clips,
 /// `.stknds` projects, and a `.zip` of any of them. `bm.lower_nodes` writes the first and the last kind.
 /// No Stick Nodes app has confirmed the files we write. Only our own reader has.
 ///
-/// Some meanings are our reading, because the spec does not state them: lower node IDs are drawn first, items of
+/// Some meanings are our reading, because the files do not show them: lower node IDs are drawn first, items of
 /// a frame are drawn in list order, sprite pivots count from the lower left corner, a movie clip's items count
 /// from the clip, a polyfill starts at its anchor,
 /// and connector pairs name node IDs.
 namespace bm.sticknodes
 
-const MIB: u64 = 1048576
+/// Bytes of a project file, and of what it unpacks to. Pictures in it are not packed, so they shrink well.
+const MAX_PROJECT: u64 = 300000000
+pub const MAX_UNPACKED: u64 = 600000000
+/// Bytes that a figure file, which has no pictures, unpacks to.
+const MAX_PLAIN: u64 = 80000000
+/// How far into a figure file its packed part may start, and how many places are tried.
+const REACH: u64 = 8192
+const TRIES: u64 = 40
 
 /// The largest `.nodes` file.
 pub const MAX_FIGURE_BYTES: u64 = 25165824
@@ -47,12 +54,12 @@ fn unzip_gzip(d: [u8], cap: u64) -> Vec<u8> fails { bm.codec.CodecError } {
 
 /// The bytes of a project or movie clip: raw, gzip, or nine marker bytes and then gzip.
 pub fn unwrap(d: [u8]) -> Vec<u8> fails { bm.codec.CodecError } {
-    if d.len() > 256 * MIB { fail refuse(.TooLarge) }
-    if is_gzip(d) { return unzip_gzip(d, 512 * MIB)? }
+    if d.len() > MAX_PROJECT { fail refuse(.TooLarge) }
+    if is_gzip(d) { return unzip_gzip(d, MAX_UNPACKED)? }
     if d.len() > 9 {
         let marked = true
         for i in 0..9 { marked = marked && d[i].to_u64() == i + 1 }
-        if marked { return unzip_gzip(d[9..], 512 * MIB)? }
+        if marked { return unzip_gzip(d[9..], MAX_UNPACKED)? }
     }
     d.to_vec()
 }
@@ -63,26 +70,26 @@ fn is_raw_figure(d: [u8]) -> bool {
     v >= 160 && d[if v >= 403 { 16 } else { 12 }] == 255
 }
 
-/// A figure file. A compressed one may start some way in, so the first 4096 bytes are searched.
+/// A figure file. A compressed one may start some way in, so its first bytes are searched.
 pub fn unwrap_figure(d: [u8]) -> FigureRead fails { bm.codec.CodecError } {
     if d.len() > MAX_FIGURE_BYTES { fail refuse(.TooLarge) }
     if is_raw_figure(d) { return read_figure(d)? }
     let why = refuse(.BadMagic)
     let tries: u64 = 0
-    for at in 0..std.num.min(d.len(), 4096) {
+    for at in 0..std.num.min(d.len(), REACH) {
         let rest = d[at..]
         let gzip = is_gzip(rest)
         if !gzip && !is_zlib(rest) { continue }
-        if tries == 32 { break }
+        if tries == TRIES { break }
         tries += 1
         let plain: Vec<u8> = []
         if gzip {
-            match (try unzip_gzip(rest, 64 * MIB)) {
+            match (try unzip_gzip(rest, MAX_PLAIN)) {
                 .Ok(v) => { plain = v.clone() }
                 .Err(e) => { why = e; continue }
             }
         } else {
-            let opts = std.compress.deflate.Options { max_out: 64 * MIB }
+            let opts = std.compress.deflate.Options { max_out: MAX_PLAIN }
             match (try std.compress.deflate.inflate_zlib_consumed_into(rest, opts, mut plain)) {
                 .Ok(r) => {
                     if r.consumed < rest.len() { why = refuse(.TrailingBytes); continue }
@@ -171,7 +178,7 @@ fn zip_error(e: zip.Error) -> bm.codec.CodecError {
     })
 }
 
-/// Whether a ZIP64 locator stands right before an end record. The spec (6.7) refuses those.
+/// Whether a ZIP64 locator stands right before an end record. Our reader of archives knows only the older layout.
 fn is_zip64(d: [u8]) -> bool {
     if d.len() < 42 { return false }
     // The end record is 22 bytes and a comment of up to 65535.
@@ -187,8 +194,8 @@ fn is_zip64(d: [u8]) -> bool {
 fn decode_zip(bytes: [u8]) -> bm.codec.Imported fails { bm.codec.CodecError } {
     if is_zip64(bytes) { fail refuse(.Unsupported) }
     let opts = zip.Options {
-        max_entries: 500, max_archive_bytes: 48 * MIB, max_entry_bytes: 96 * MIB, max_inflated_bytes: 96 * MIB,
-        max_inflate_bytes: 64 * MIB,
+        max_entries: 500, max_archive_bytes: 50000000, max_entry_bytes: 100000000, max_inflated_bytes: 100000000,
+        max_inflate_bytes: 100000000,
     }
     let archive = match (try zip.Archive.from_bytes_with(bytes, opts)) { .Ok(a) => a, .Err(e) => fail zip_error(e) }
     let entries = archive.entries()

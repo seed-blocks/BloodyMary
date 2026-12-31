@@ -1,6 +1,6 @@
 # BloodyMary
 
-A headless character animation engine in Blood. `engine/` is the pure library `bm`, `cli/` is the `bm` command, and `docs/spec/` holds the format and behaviour references.
+A headless character animation engine in Blood. `engine/` is the pure library `bm`, `cli/` is the `bm` command, `docs/formats.md` holds the file formats of other programs and `docs/design.md` how the engine thinks.
 
 This is a Blood workspace (`workspace.blood` lists the members). Run `blood guide` for syntax, `blood guide std` for standard library signatures and `blood guide list` for all topics. After edits, run `blood check` and the tests of what you changed.
 
@@ -36,3 +36,10 @@ Every milestone is reviewed before anything is built on it. A milestone is a mer
 - Fix every confirmed finding with one commit and one test each. A finding that is wrong gets an answer with evidence.
 - The reviewer then reads the fixes. The milestone is done when no blocker or major finding is open.
 - A release needs all of this for its full diff.
+
+## Our own work
+
+- Do not open, copy or translate the source, tests or files of other projects.
+- Work expected numbers out ourselves: by hand, from a public standard, or in `engine/golden/reference.py`.
+- Choose looks by eye, on strips, and never from another program's defaults.
+- Name the standard or the paper in the code when a method is not ours.
