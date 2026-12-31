@@ -152,11 +152,12 @@ priv fn wake(program: str) -> bool needs { std.sys.Process } fails { bmcli.Failu
 
 const UNSETTLED: str = "Vois Studio has a charge that is not settled. Run `vois-cli credits sync --format json` once. If `vois-cli status --format json` still says credit_reconciliation_required or contact_support after that, write to Vois support; do not buy anything or ask again"
 
-/// Refuses to ask for anything while a bill is open. An answer that does not say so clearly settles nothing that was
-/// open before.
-priv fn solvent(program: str, scene: str, mut lock: Lock, settled: bool) needs { std.sys.Fs, std.sys.Process } fails { bmcli.Failure } {
+/// Whether recordings cost nothing, as with a subscription. If they do cost, this refuses to ask for anything while a
+/// bill is open. An answer that does not say so clearly settles nothing that was open before.
+priv fn solvent(program: str, scene: str, mut lock: Lock, settled: bool) -> bool needs { std.sys.Fs, std.sys.Process } fails { bmcli.Failure } {
     let status = run(program, ["status", "--format", "json"])?
     let v = report(status)
+    if status.code == .Some(0) && detail(v, "access_mode") is .Some(.Str { value: "subscription" }) { return true }
     let clear = detail(v, "credit_reconciliation_required") is .Some(.Bool { value: false }) || settled
     if status.code != .Some(0) || owes(v) || (lock.stopped.is_some() && !clear) {
         if owes(v) && lock.stopped is .None {
@@ -169,6 +170,7 @@ priv fn solvent(program: str, scene: str, mut lock: Lock, settled: bool) needs {
         lock.stopped = .None
         save(scene, lock)?
     }
+    false
 }
 
 priv fn rest(program: str, started: bool) needs { std.sys.Process } {
@@ -254,9 +256,9 @@ priv fn in_doubt(w: bm.voice.Want, here: str) -> bmcli.Failure {
     bmcli.failure(bmcli.VOICE, "held", "line \"${w.id}\" was asked for before and may have been charged for, but its recording is not in $here. If you have the file, put it there as ${w.key}.wav. Otherwise look at your account with `vois-cli status`, and run `bm voice` with --again ${w.id} to have it made, and perhaps charged for, once more")
 }
 
-/// Has one line spoken into its file. The reservation is written before the service is asked, and only a certain answer
-/// takes it back.
-priv fn speak(program: str, scene: str, w: bm.voice.Want, path: str, mut lock: Lock) needs { std.sys.Fs, std.sys.Process } fails { bmcli.Failure } {
+/// Has one line spoken into its file. Unless that is `free`, a reservation is written before the service is asked, and
+/// only a certain answer takes it back.
+priv fn speak(program: str, scene: str, w: bm.voice.Want, path: str, free: bool, mut lock: Lock) needs { std.sys.Fs, std.sys.Process } fails { bmcli.Failure } {
     let part = working(path)
     let old = try std.sys.Fs.remove(part)
     if old is .Err(e) && !(e.kind is .NotFound) { fail bmcli.failure(bmcli.IO, "io", "could not remove $part: $e") }
@@ -264,6 +266,14 @@ priv fn speak(program: str, scene: str, w: bm.voice.Want, path: str, mut lock: L
     if !w.engine.is_empty() { args.push("--engine"); args.push(w.engine.clone()) }
     if !w.language.is_empty() { args.push("--language"); args.push(w.language.clone()) }
     args.append_move(["--output", part.clone(), "--format", "json"])
+    if free {
+        let r = run(program, args)?
+        if r.code == .Some(0) && measure(w, std.sys.Fs.read(part) ?? []) is .Some(t) { place(scene, w, path, t, mut lock)?; return }
+        let _ = try std.sys.Fs.remove(part)
+        if r.code == .Some(0) { fail bmcli.failure(bmcli.VOICE, "bad_take", "Vois Studio reported success for line \"${w.id}\", but left no WAV file that can be read") }
+        fail why(r, "line \"${w.id}\"")
+    }
+    let before: Option<Take> = if lock.takes.find_index({ x => x.key == w.key }) is .Some(i) { .Some(lock.takes[i].clone()) } else { .None }
     lock.takes.retain { x => x.key != w.key }
     lock.takes.push(blank(w, "asked"))
     save(scene, lock)?
@@ -281,7 +291,11 @@ priv fn speak(program: str, scene: str, w: bm.voice.Want, path: str, mut lock: L
     if bill { lock.stopped = .Some("line ${w.id}") }
     match bmcli.ledger.judge(answer) {
         .Keep => { if take is .Some(t) { place(scene, w, path, t.clone(), mut lock)? } }
-        .Clear => { lock.takes.retain { x => x.key != w.key } }
+        // It takes back this request, not what was known before it.
+        .Clear => {
+            lock.takes.retain { x => x.key != w.key }
+            if before is .Some(t) { lock.takes.push(t.clone()) }
+        }
         .Hold => {}
     }
     save(scene, lock)?
@@ -327,7 +341,7 @@ priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<st
     let lock = lock_of(scene)?
     let (seen, todo): (Set<str>, Vec<u64>) = (Set.new(), [])
     let out = Report { made: 0, kept: 0, missing: 0, characters: 0, lines: [] }
-    let doubt: Option<u64> = .None
+    let doubts: Vec<u64> = []
     for i in 0..wants.len() {
         let w = wants[i]
         if !seen.insert(w.key.clone()) { out.lines.push(Made { id: w.id.clone(), key: w.key.clone(), state: "shared", characters: 0, seconds: .None }); continue }
@@ -364,23 +378,22 @@ priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<st
             }
             .Stop => {
                 line.state = "held"
-                if doubt is .None { doubt = .Some(i) }
+                doubts.push(i)
             }
         }
         out.lines.push(move line)
     }
     if a.dry_run { return out }
-    if doubt is .Some(i) { fail in_doubt(wants[i], here) }
     for i in todo {
         if wants[i].voice.is_empty() { fail bmcli.failure(bmcli.INVALID, "no_voice", "nobody is named to speak line \"${wants[i].id}\"; set `voice` for the scene or the line (`bm voice --list` prints the ids)") }
         if wants[i].text.trim().is_empty() { fail bmcli.failure(bmcli.INVALID, "invalid_scene", "line \"${wants[i].id}\" says nothing") }
     }
-    if todo.is_empty() { return out }
+    if todo.is_empty() && doubts.is_empty() { return out }
     let program = program()?
     // The service writes the file, and it may stand in another folder.
     let full = std.path.resolve(here) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not find $here: $e") }
     let started = wake(program)?
-    let done = try speak_all(program, scene, wants, todo, full, a.settled, mut lock, mut out)
+    let done = try speak_all(program, scene, wants, todo, doubts, full, a.settled, mut lock, mut out)
     rest(program, started)
     if done is .Err(e) { fail e.clone() }
     out
@@ -388,12 +401,17 @@ priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<st
 
 /// Asks for one line after the other, and stops at the first that did not go well.
 priv fn speak_all(
-    program: str, scene: str, wants: Vec<bm.voice.Want>, todo: Vec<u64>, full: str, settled: bool, mut lock: Lock, mut out: Report,
+    program: str, scene: str, wants: Vec<bm.voice.Want>, move todo: Vec<u64>, doubts: Vec<u64>, full: str, settled: bool, mut lock: Lock, mut out: Report,
 ) needs { std.sys.Fs, std.sys.Process } fails { bmcli.Failure } {
-    solvent(program, scene, mut lock, settled)?
+    let free = solvent(program, scene, mut lock, settled)?
+    if !doubts.is_empty() {
+        if !free { fail in_doubt(wants[doubts[0]], folder(scene)) }
+        for i in doubts { todo.push(i); out.missing += 1; for x in mut out.lines { if x.key == wants[i].key && x.state == "held" { x.state = "missing" } } }
+        todo.sort()
+    }
     for i in todo {
         let w = wants[i]
-        speak(program, scene, w, std.path.join(full, "${w.key}.wav"), mut lock)?
+        speak(program, scene, w, std.path.join(full, "${w.key}.wav"), free, mut lock)?
         out.made += 1
         out.missing -= 1
         for x in mut out.lines { if x.key == w.key && x.state == "missing" { x.state = "made"; x.seconds = .Some(lock.takes[lock.takes.len() - 1].seconds) } }

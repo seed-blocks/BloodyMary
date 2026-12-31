@@ -195,3 +195,43 @@ test "a run holds the recordings for itself while the service is asked" {
         }
     }
 }
+
+test "with a subscription a line that failed is simply asked for again" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-free")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            // A hold from the time when lines were paid for one by one.
+            let good = std.sys.Fs.read("$dir/take.wav")?
+            put(dir, "take.wav", "")?
+            put(dir, "end", "9")?
+            assert attempt(dir, .None) == ("vois", 1) && attempt(dir, .None) == ("held", 1)
+            put(dir, "status", "{\"access_mode\":\"subscription\",\"credit_balance\":0}")?
+            assert attempt(dir, .None) == ("vois", 2) && attempt(dir, .None) == ("vois", 3)
+            put(dir, "end", "0")?
+            std.sys.Fs.write("$dir/take.wav", good)?
+            assert attempt(dir, .None) == ("", 5) && attempt(dir, .None) == ("", 5)
+        }
+    }
+}
+
+test "a refusal to make a paid line again does not make it free" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bm-back")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = t.path().clone()
+        stage(dir)?
+        provide { std.sys.Env.Overlay(fake(dir)?) } {
+            assert attempt(dir, .None) == ("", 2)
+            let key = bm.voice.wants(std.json.Value.parse(LINES)?)[0].key.clone()
+            std.sys.Fs.remove("$dir/.bm/voice/$key.wav")?
+            // Refused, with nothing written.
+            std.sys.Fs.remove("$dir/take.wav")?
+            put(dir, "end", "7")?
+            assert attempt(dir, .Some("a")) == ("vois", 3)
+            assert attempt(dir, .None) == ("held", 3)
+        }
+    }
+}
