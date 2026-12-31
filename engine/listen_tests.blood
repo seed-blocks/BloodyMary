@@ -309,3 +309,56 @@ fn codes(p: bm.eval.Prepared) -> str {
     for f in heard(p) { if (f.code is .OffSync | .Unheard) && !out.contains(f.code.text()) { out.push(f.code.text()) } }
     std.text.join(out, ",")
 }
+
+/// The humanoid with a voice from tick 24 and a mouth that starts `off` ticks later: by a text, or by keys of its slot.
+fn speaker(seed: u64, off: i64, keyed: bool, twice: bool = false) -> Vec<bm.critique.Finding> {
+    let d = Dice.new(seed)
+    let voice = talk(mut d, 2.0 + seed.to_f64() * 0.3, 24000.0)
+    // The first sound of the voice, not the start of its file, is what the mouth goes with.
+    let first: u64 = 0
+    while first < voice.len() && voice[first] < 0.02f32 && voice[first] > -0.02f32 { first += 1 }
+    let long = (voice.len() - first).to_i64() * 24 / 24000
+    let s = bm.preset.humanoid()
+    s.duration = 24 + long + 80
+    s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+    let at = 24 + first.to_i64() * 24 / 24000 + off
+    s.actors[0].actions = []
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }]
+    if keyed {
+        let t = at
+        while t < at + long - 3 {
+            for shape in ["a", "m", "o", "e", "f"] {
+                if t >= at + long - 3 { break }
+                let slots: Map<str, bm.spec.SlotPose> = Map.new()
+                slots.insert("mouth", bm.spec.SlotPose { attachment: .Some(shape.clone()) })
+                s.actors[0].keys.push(bm.spec.Key { t, slots })
+                t += 3
+            }
+        }
+    } else {
+        let line = "one two three four five six seven eight nine ten eleven"
+        s.actors[0].say = [bm.spec.Say { start: .Some(at), text: .Some(line.clone()), duration: .Some(long) }]
+        if twice { s.actors[0].say.push(bm.spec.Say { start: .Some(at + long + 30), text: .Some(line), duration: .Some(30) }) }
+    }
+    s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 24 }] })
+    let all = bm.check.Assets.none()
+    all.files.insert("v", as_file(voice, 24000))
+    let c = bm.check.compile(s, all)
+    for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+    let .Some(m) = move c.model else { assert false; return [] }
+    heard(bm.eval.prepare(move m))
+}
+
+@timeout(ms: 120000)
+test "a mouth that starts before or after the voice, or moves in silence, is seen" {
+    for seed in 0..4u64 {
+        for keyed in [false, true] {
+            let near = speaker(seed, 0, keyed)
+            assert !near.any({ f => f.part == "hero" })
+            for off in [-14i64, -8, 8, 14] {
+                assert speaker(seed, off, keyed).any({ f => f.code is .OffSync && f.part == "hero" && f.level is .Fault && (f.value > 0.0) == (off < 0) })
+            }
+        }
+        assert speaker(seed, 0, false, true).any({ f => f.code is .Unheard && f.part == "hero" })
+    }
+}
