@@ -20,7 +20,7 @@ Work in that order: **check, pose, critique, critique --full, look at the strips
 
 `bm pose` also lists `order`: every slot and effect that the frame draws, from back to front, across layers, actor `z` and `attach.under`. Slots that show nothing are not in it.
 
-`bm pose --frames A:B` prints `{"fps", "width", "height", "from", "to", "trail", "frames": [...]}`, where each of `frames` is what `--frame` prints for that tick. The scene is read and prepared once, so a program that draws the figure itself asks once and not for each tick. `--actor ID` leaves out all other actors, which makes the answer of a full scene much shorter.
+`bm pose --frames A:B` prints `{"fps", "width", "height", "from", "to", "trail", "frames": [...], "next"}`, where each of `frames` is what `--frame` prints for that tick. The scene is read and prepared once, so a program that draws the figure itself asks once and not for each tick. `--actor ID` leaves out all other actors, which makes the answer of a full scene much shorter. As a tool of an agent, one answer holds about a megabyte: `next` is then the tick to ask on from, and null when the range is whole.
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
