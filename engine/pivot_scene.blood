@@ -486,7 +486,7 @@ priv fn keys_of(mut b: Build, d: Document, cues: Vec<Cue>, g: Rigged, t: Track, 
         if clear { key.opacity = .Some(seen(o.transparency)) }
         if covered {
             if g.pictures {
-                // The spec gives images no colour, only alpha, so we take it that the override
+                // Pivot gives images no colour, only alpha, so we take it that the override
                 // passes them by. A tint on the actor would turn old sprites into black shapes.
                 for s in f.segments {
                     if s.primitive is .Image { continue }
@@ -572,30 +572,34 @@ priv fn steps(d: Document, cues: Vec<Cue>, g: Rigged, t: Track, c: Cast, mut out
 @derive(Copy, std.Eq)
 priv struct Backing { under: u16, over: u16, mix: f64, to: f64 }
 
-/// How one key's background becomes the next (`docs/spec/timeline.md` 2.11).
+/// How much of image `k` a key shows, 0 to 255.
+priv fn shown(a: Keyframe, k: u16) -> f64 {
+    let m = a.mix.to_f64()
+    (if a.background == k { 255.0 - m } else { 0.0 }) + (if a.mix != 0 && a.second == k { m } else { 0.0 })
+}
+
+/// The image that a key shows most.
+priv fn foremost(a: Keyframe) -> u16 { if shown(a, a.background) >= 127.5 { a.background } else { a.second } }
+
+/// How one key's background becomes the next. Each key mixes one image or two. When both keys are made of the
+/// same two, one over the other can be either mix and all between them. With more images than that, the one that
+/// shows most in the first key fades to the one that shows most in the next.
 priv fn backing(a: Keyframe, next: Option<view Keyframe>) -> Backing {
     let m = a.mix.to_f64()
     let still = Backing { under: a.background, over: a.second, mix: m, to: m }
     let .Some(n) = next else { return still }
     if a.duration <= 1 || (a.background == n.background && a.second == n.second && a.mix == n.mix) { return still }
-    let (c, d, w) = (n.background, n.second, n.mix.to_f64())
-    if a.mix != 0 && n.mix != 0 {
-        if a.background == c && a.second == d { return Backing { to: w, ..still } }
-        if a.background == d && a.second == c { return Backing { to: 255.0 - w, ..still } }
-    } else if a.mix != 0 {
-        if c == a.background { return Backing { to: 0.0, ..still } }
-        if c == a.second { return Backing { to: 255.0, ..still } }
-    } else if n.mix != 0 {
-        if a.background == c { return Backing { under: c, over: d, mix: 0.0, to: w } }
-        if a.background == d { return Backing { under: c, over: d, mix: 255.0, to: w } }
+    let used: Vec<u16> = []
+    for k in [a.background, a.second, n.background, n.second] {
+        if !used.contains(k) && shown(a, k) + shown(n, k) > 0.0 { used.push(k) }
     }
-    let p = if a.mix >= 128 { a.second } else { a.background }
-    let q = if n.mix >= 128 { d } else { c }
+    let (p, q) = if used.len() == 1 { (used[0], used[0]) } else if used.len() == 2 { (used[0], used[1]) } else { (foremost(a), foremost(n)) }
     if p == q { return Backing { under: p, over: p, mix: 0.0, to: 0.0 } }
-    Backing { under: p, over: q, mix: 0.0, to: 255.0 }
+    if used.len() > 2 { return Backing { under: p, over: q, mix: 0.0, to: 255.0 } }
+    Backing { under: p, over: q, mix: shown(a, q), to: shown(n, q) }
 }
 
-/// The spec does not say what alpha means here. We take 0 and 255 as solid and note the rest.
+/// We have not seen what alpha means here. We take 0 and 255 as solid and note the rest.
 priv fn Build.solid(mut b: Build, color: u32) -> str {
     let alpha = color >> 24
     if alpha != 0 && alpha != 255 {
@@ -767,6 +771,7 @@ pub fn to_scene(d: Document) -> bm.codec.Imported fails { bm.codec.CodecError } 
     if !d.trailer.is_empty() {
         b.notes.warn(.Dropped, "", "${d.trailer.len()} bytes at the end of the file have no known meaning")
     }
+    for m in d.mended { b.notes.warn(.Dropped, "", "the file is damaged: $m") }
     if d.fps > 240 { b.notes.warn(.OutOfRange, "/canvas/fps", "${d.fps} frames a second become 240") }
     backgrounds(mut b, d, cues)
     let rigs = b.survey(d)
