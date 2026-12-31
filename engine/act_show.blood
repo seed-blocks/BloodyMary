@@ -1,0 +1,1347 @@
+/// Gestures: what a body says with arms, trunk, head, hands and face together.
+/// Each is a script like the other acted moves, with anticipation, overlap and settle, and cues beside it for
+/// the parts that are no angles: the form of a hand, the feelings, the gaze and the mouth.
+/// The trunk and the head move by what they are away from the pose they start in, so a gesture also works seated.
+namespace bm.act
+
+/// Something that is set at a time of the script.
+@derive(Copy)
+priv enum Cue {
+    /// A feeling by its index, reached at this time.
+    Feel { i: u32, v: f64 }
+    /// The head turned about its upright axis, in degrees from where it was.
+    Yaw { v: f64 }
+    /// The far forearm before the body, or back behind it.
+    Over { on: bool }
+    /// A place on the canvas, or the viewer.
+    Look { x: f64, y: f64, head: f64 }
+    LookOut
+}
+
+/// The form of a hand, or of the mouth.
+priv struct Form { t: f64, part: u64, name: str }
+
+const HAND_F: u64 = 0
+const HAND_B: u64 = 1
+const LIPS: u64 = 2
+
+pub struct Show {
+    script: Script
+    cues: Vec<(f64, Cue)>
+    forms: Vec<Form>
+    /// The arms it needs. The other one goes on with what it does when the actor walks.
+    arm_f: bool = true
+    arm_b: bool = true
+    /// The pose is kept after the end.
+    stay: bool = false
+    /// It moves the hips and feet, so it stops a walk.
+    whole: bool = false
+}
+
+/// A show on the actor's clock.
+priv struct Played { start: f64, end: f64, pace: f64, show: Show, look: i32 }
+
+/// What a gesture is aimed at, on the canvas, and the actor whose head it is.
+@derive(Copy)
+pub struct Target { x: f64, y: f64, actor: i32 }
+
+/// All that a gesture is made from.
+priv struct Cast {
+    b: Body
+    n: Pose
+    k: f64
+    seated: bool
+    /// The length asked for, in ticks of the tables.
+    ticks: Option<f64>
+    seed: u32
+    x: f64
+    y: f64
+    face: f64
+    scale: f64
+    aim: Option<Target>
+}
+
+const JOY: u32 = 0
+const SAD: u32 = 1
+const ANGER: u32 = 2
+const FEAR: u32 = 3
+const SURPRISE: u32 = 4
+const SMIRK: u32 = 6
+const FOCUS: u32 = 7
+const SHUT: u32 = 8
+
+priv fn Show.new() -> Show { Show { script: Script { beats: [], front: [], back: [] }, cues: [], forms: [] } }
+
+priv fn Show.beat(mut s: Show, t: f64, p: Pose) { s.script.beats.push(Beat { t, p }) }
+priv fn Show.hand(mut s: Show, t: f64, part: u64, name: str) { s.forms.push(Form { t, part, name: name.clone() }) }
+priv fn Show.hands(mut s: Show, t: f64, f: str, b: str) {
+    s.hand(t, HAND_F, f)
+    s.hand(t, HAND_B, b)
+}
+priv fn Show.feel(mut s: Show, t: f64, i: u32, v: f64) { s.cues.push((t, Cue.Feel { i, v: bm.num.unit(v) })) }
+priv fn Show.over(mut s: Show, from: f64, to: f64) {
+    s.cues.push((from, Cue.Over { on: true }))
+    s.cues.push((to, Cue.Over { on: false }))
+}
+
+/// Feet from a list of `(t, ahead, pitch)`.
+priv fn walked(list: Vec<(f64, f64, f64)>) -> Vec<Step> { [Step { t, at: .Down { x }, pitch } for (t, x, pitch) in list] }
+
+/// The pose it starts from with the trunk moved: hips, spine, chest and head, by degrees and leg lengths.
+priv fn Cast.body(c: Cast, hx: f64, hy: f64, spine: f64, chest: f64, head: f64) -> Pose {
+    let (n, k) = (c.n, c.k)
+    let low: f64 = if c.seated { 0.0 } else { k }
+    Pose { hx: n.hx + low * hx, hy: n.hy + low * hy, spine: n.spine + k * spine, chest: n.chest + k * chest, head: n.head + k * head, ..n }
+}
+
+/// The size of an arm's move at this intensity.
+priv fn Cast.size(c: Cast) -> f64 { 0.55 + 0.45 * c.k }
+
+priv fn Cast.near(c: Cast, p: Pose, up: f64, elbow: f64, wrist: f64) -> Pose {
+    let k = c.size()
+    Pose { up_f: bm.num.lerp(c.n.up_f, up, k), elbow_f: bm.num.lerp(c.n.elbow_f, elbow, k), wrist_f: bm.num.lerp(c.n.wrist_f, wrist, k), ..p }
+}
+
+priv fn Cast.far(c: Cast, p: Pose, up: f64, elbow: f64, wrist: f64) -> Pose {
+    let k = c.size()
+    Pose { up_b: bm.num.lerp(c.n.up_b, up, k), elbow_b: bm.num.lerp(c.n.elbow_b, elbow, k), wrist_b: bm.num.lerp(c.n.wrist_b, wrist, k), ..p }
+}
+
+priv fn Cast.arm(c: Cast, hand: bm.spec.Limb, p: Pose, up: f64, elbow: f64, wrist: f64) -> Pose {
+    if hand is .F { c.near(p, up, elbow, wrist) } else { c.far(p, up, elbow, wrist) }
+}
+
+/// Uneven chance between -1 and 1.
+priv fn Cast.dice(c: Cast, i: u64, k: u32) -> f64 { 2.0 * bm.brush.rand(i.to_u32(), k, c.seed) - 1.0 }
+
+/// How long the held middle of a gesture is, when all of it takes `other` ticks besides.
+priv fn Cast.hold(c: Cast, usual: f64, other: f64) -> f64 {
+    if c.ticks is .Some(t) { bm.num.max(4.0, t - other) } else { usual }
+}
+
+// ---- which gesture ----
+
+/// What the scene says of a gesture that others need to know.
+pub fn gesture_common(a: bm.spec.Action) -> Common {
+    match a {
+        .Wave { start, duration, intensity, .. } | .Point { start, duration, intensity, .. } | .Look { start, duration, intensity, .. } |
+            .Count { start, duration, intensity, .. } | .Lean { start, duration, intensity, .. } | .Throw { start, duration, intensity, .. } |
+            .Beckon { start, duration, intensity, .. } | .Pose { start, duration, intensity, .. } => Common { start, duration, intensity },
+        .Nod { start, duration, intensity, .. } | .ShakeHead { start, duration, intensity, .. } | .Shrug { start, duration, intensity, .. } |
+            .Stop { start, duration, intensity, .. } | .Clap { start, duration, intensity, .. } | .Think { start, duration, intensity, .. } |
+            .Facepalm { start, duration, intensity, .. } | .Bow { start, duration, intensity, .. } | .Salute { start, duration, intensity, .. } |
+            .Cheer { start, duration, intensity, .. } | .Present { start, duration, intensity, .. } | .Talk { start, duration, intensity, .. } |
+            .CrossArms { start, duration, intensity, .. } | .HandsOnHips { start, duration, intensity, .. } | .Pray { start, duration, intensity, .. } |
+            .Plead { start, duration, intensity, .. } | .Laugh { start, duration, intensity, .. } | .Cry { start, duration, intensity, .. } |
+            .Gasp { start, duration, intensity, .. } | .Tremble { start, duration, intensity, .. } | .Sit { start, duration, intensity, .. } |
+            .Kneel { start, duration, intensity, .. } | .Type { start, duration, intensity, .. } | .Phone { start, duration, intensity, .. } |
+            .Carry { start, duration, intensity, .. } | .Push { start, duration, intensity, .. } | .Pull { start, duration, intensity, .. } |
+            .Catch { start, duration, intensity, .. } | .Drink { start, duration, intensity, .. } => Common { start, duration, intensity },
+        _ => Common { start: .None, duration: .None, intensity: 1.0 },
+    }
+}
+
+pub fn gesture_id(a: bm.spec.Action) -> Option<str> {
+    match a {
+        .Wave { id, .. } | .Nod { id, .. } | .ShakeHead { id, .. } | .Point { id, .. } | .Look { id, .. } | .Shrug { id, .. } | .Beckon { id, .. } | .Stop {
+            id, .. } | .Clap { id, .. } | .Think { id, .. } | .Facepalm { id, .. } | .Bow { id, .. } | .Salute { id, .. } | .Cheer { id, .. } | .Present { id, ..
+            } | .Count { id, .. } | .Talk { id, .. } | .CrossArms { id, .. } | .HandsOnHips { id, .. } | .Pray { id, .. } | .Plead { id, .. } | .Laugh { id, .. }
+            | .Cry { id, .. } | .Gasp { id, .. } | .Tremble { id, .. } | .Sit { id, .. } | .Kneel { id, .. } | .Lean { id, .. } | .Type { id, .. } | .Phone { id,
+            .. } | .Carry { id, .. } | .Push { id, .. } | .Pull { id, .. } | .Throw { id, .. } | .Catch { id, .. } | .Drink { id, .. } | .Pose { id, .. } => id.clone(),
+        _ => .None,
+    }
+}
+
+/// What a gesture is aimed at.
+pub fn aim_of(a: bm.spec.Action) -> Option<bm.spec.Aim> {
+    match a {
+        .Look { at, .. } => .Some(at.clone()),
+        .Point { at, .. } => at.clone(),
+        .Throw { to, .. } => to.clone(),
+        .Lean { on, .. } => on.clone(),
+        _ => .None,
+    }
+}
+
+priv fn perform(a: bm.spec.Action, rig: bm.model.Rig, c: Cast) -> Option<Show> {
+    .Some(match a {
+        .Wave { hand, .. } => wave(c, hand),
+        .Nod { .. } => nod(c),
+        .ShakeHead { .. } => shake_head(c),
+        .Point { hand, .. } => point(c, hand),
+        .Look { .. } => look(c),
+        .Shrug { .. } => shrug(c),
+        .Beckon { hand, .. } => beckon(c, hand),
+        .Stop { .. } => stop(c),
+        .Clap { .. } => clap(rig, c),
+        .Think { .. } => think(rig, c),
+        .Facepalm { .. } => facepalm(rig, c),
+        .Bow { .. } => bow(rig, c),
+        .Salute { .. } => salute(rig, c),
+        .Cheer { .. } => cheer(c),
+        .Present { .. } => present(c),
+        .Count { n, .. } => count(c, n),
+        .Talk { .. } => talk(c),
+        .CrossArms { .. } => cross_arms(rig, c),
+        .HandsOnHips { .. } => hands_on_hips(rig, c),
+        .Pray { .. } => pray(rig, c),
+        .Plead { .. } => plead(rig, c),
+        .Laugh { .. } => laugh(rig, c),
+        .Cry { .. } => cry(rig, c),
+        .Gasp { .. } => gasp(rig, c),
+        .Tremble { .. } => tremble(rig, c),
+        .Sit { .. } => sit(c),
+        .Kneel { .. } => kneel(c),
+        .Lean { .. } => lean_on(rig, c),
+        .Type { .. } => typing(rig, c),
+        .Phone { .. } => phone(rig, c),
+        .Carry { .. } => carry(rig, c),
+        .Push { .. } => push(c),
+        .Pull { .. } => pull(c),
+        .Throw { .. } => throw_it(c),
+        .Catch { .. } => catch_it(rig, c),
+        .Drink { .. } => drink(rig, c),
+        .Pose { name, mirror, .. } => {
+            let .Some(s) = strike(rig, c, name, mirror) else { return .None }
+            s
+        }
+        _ => return .None,
+    })
+}
+
+// ---- one hand ----
+
+priv fn wave(c: Cast, hand: bm.spec.Limb) -> Show {
+    let s = Show.new()
+    if hand is .F { s.arm_b = false } else { s.arm_f = false }
+    let side = if hand is .F { HAND_F } else { HAND_B }
+    s.hand(4.0, side, "open")
+    s.beat(5.0, c.arm(hand, c.body(0.02, -0.02, 3.0, 4.0, -3.0), 30.0, 112.0, -10.0))
+    let up = c.body(-0.04, 0.0, -2.0, -5.0, 6.0)
+    let t = 12.0
+    s.beat(t, c.arm(hand, up, 100.0, 104.0, 16.0))
+    let times = if c.ticks is .Some(d) { bm.num.clamp(((d - 32.0) / 11.0).round(), 1.0, 60.0).to_u64() } else { 3 }
+    for i in 0..times {
+        // Each swing is a little smaller than the last, and the hand trails the arm.
+        let k = 1.0 - 0.14 * bm.num.min(i.to_f64(), 4.0)
+        s.beat(t + 5.0, c.arm(hand, Pose { head: up.head + 2.0, ..up }, 98.0, 86.0 - 26.0 * k, -24.0 * k))
+        s.beat(t + 11.0, c.arm(hand, up, 102.0, 86.0 + 26.0 * k, 26.0 * k))
+        t += 11.0
+    }
+    s.beat(t + 14.0, c.n)
+    s.hand(t + 8.0, side, "")
+    s.feel(8.0, JOY, 0.65 * c.k)
+    s.feel(t + 4.0, JOY, 0.6 * c.k)
+    s
+}
+
+priv fn point(c: Cast, hand: bm.spec.Limb) -> Show {
+    let s = Show.new()
+    if hand is .F { s.arm_b = false } else { s.arm_f = false }
+    s.script.straight = true
+    let side = if hand is .F { HAND_F } else { HAND_B }
+    // The arm goes in a line from the shoulder to the mark.
+    let (up, behind): (f64, bool) = if c.aim is .Some(g) {
+        let x = (g.x - c.x) * c.face / c.scale - c.b.hip.x
+        let y = (g.y - c.y) / c.scale - c.b.hip.y + 0.78 * c.b.leg
+        (90.0 - bm.num.deg(std.f64.atan2(y, bm.num.abs(x))), x < 0.0)
+    } else { (90.0, false) }
+    let turn: f64 = if behind { -1.0 } else { 1.0 }
+    let hold = c.hold(24.0, 30.0)
+    let nod = bm.num.clamp((90.0 - up) * 0.2, -14.0, 14.0)
+    s.hand(7.0, side, "point")
+    s.beat(6.0, c.arm(hand, c.body(-0.05, -0.03, -3.0, -5.0, 3.0), turn * 16.0, turn * 118.0, 0.0))
+    let out = c.body(0.06, -0.015, 4.0, 5.0, nod)
+    let far = Pose { twist: turn * 1.5, ..out }
+    // The arm itself does not get weaker with the intensity: it has to hit the mark.
+    s.beat(10.0, straight(hand, far, turn * (up + 5.0), 0.0))
+    s.beat(13.0, straight(hand, far, turn * up, turn * 3.0))
+    s.beat(13.0 + hold, straight(hand, Pose { hx: far.hx - 0.01, ..far }, turn * (up - 1.0), turn * 4.0))
+    s.beat(24.0 + hold, c.n)
+    s.hand(19.0 + hold, side, "")
+    s.feel(8.0, FOCUS, 0.5 * c.k)
+    s.feel(12.0 + hold, FOCUS, 0.45 * c.k)
+    if c.aim is .Some(g) {
+        s.cues.push((0.0, Cue.Look { x: g.x, y: g.y, head: 1.0 }))
+        s.cues.push((16.0 + hold, Cue.LookOut))
+    }
+    s
+}
+
+priv fn straight(hand: bm.spec.Limb, p: Pose, up: f64, elbow: f64) -> Pose {
+    if hand is .F { Pose { up_f: up, elbow_f: elbow, wrist_f: 0.0, ..p } } else { Pose { up_b: up, elbow_b: elbow, wrist_b: 0.0, ..p } }
+}
+
+priv fn beckon(c: Cast, hand: bm.spec.Limb) -> Show {
+    let s = Show.new()
+    if hand is .F { s.arm_b = false } else { s.arm_f = false }
+    let side = if hand is .F { HAND_F } else { HAND_B }
+    let body = c.body(0.02, -0.01, 4.0, 3.0, -5.0)
+    s.hand(5.0, side, "open")
+    s.beat(5.0, c.arm(hand, c.body(-0.02, -0.02, -2.0, 0.0, 2.0), 20.0, 90.0, 0.0))
+    let t = 12.0
+    s.beat(t, c.arm(hand, body, 62.0, 36.0, 34.0))
+    for i in 0..3u64 {
+        s.hand(t + 4.0, side, "relaxed")
+        s.beat(t + 6.0, c.arm(hand, Pose { chest: body.chest - 3.0, head: body.head - 3.0, ..body }, 54.0, 98.0 - 6.0 * i.to_f64(), 58.0))
+        s.hand(t + 8.0, side, "open")
+        s.beat(t + 13.0, c.arm(hand, body, 60.0, 40.0, 26.0))
+        t += 13.0
+    }
+    s.beat(t + 13.0, c.n)
+    s.hand(t + 8.0, side, "")
+    s.feel(10.0, JOY, 0.35 * c.k)
+    s.feel(t, JOY, 0.35 * c.k)
+    s
+}
+
+priv fn stop(c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_f = false
+    let hold = c.hold(26.0, 32.0)
+    s.hand(5.0, HAND_B, "open")
+    s.beat(5.0, c.far(c.body(-0.03, -0.03, -2.0, 4.0, 2.0), 30.0, 124.0, 40.0))
+    let out = c.body(0.04, -0.03, 5.0, -2.0, -4.0)
+    // The palm faces what is to stop, so the hand stands across the arm.
+    s.beat(9.0, c.far(out, 90.0, 4.0, 84.0))
+    s.beat(13.0, c.far(out, 86.0, 10.0, 80.0))
+    s.beat(13.0 + hold, c.far(out, 85.0, 11.0, 80.0))
+    s.beat(26.0 + hold, c.n)
+    s.hand(20.0 + hold, HAND_B, "")
+    for (i, v) in [(FOCUS, 0.55f64), (ANGER, 0.35)] {
+        s.feel(9.0, i, v * c.k)
+        s.feel(12.0 + hold, i, v * c.k)
+    }
+    s
+}
+
+priv fn count(c: Cast, n: i64) -> Show {
+    let s = Show.new()
+    s.arm_f = false
+    let names: [str; 6] = ["fist", "point", "peace", "three", "four", "open"]
+    s.hand(5.0, HAND_B, "fist")
+    s.beat(5.0, c.far(c.body(0.0, -0.01, 2.0, 2.0, -1.0), 34.0, 124.0, 0.0))
+    let up = c.body(-0.02, 0.0, 0.0, -3.0, 4.0)
+    s.beat(11.0, c.far(up, 74.0, 116.0, 0.0))
+    let t = 14.0
+    for i in 1..=n.to_u64() {
+        // A small dip leads into every number, and the head marks it.
+        s.beat(t, c.far(Pose { head: up.head - 3.0, ..up }, 68.0, 118.0, -10.0))
+        s.hand(t + 2.0, HAND_B, names[i])
+        s.beat(t + 4.0, c.far(Pose { head: up.head + 6.0, ..up }, 80.0, 114.0, 8.0))
+        s.beat(t + 11.0, c.far(up, 75.0, 115.0, 0.0))
+        t += 15.0
+    }
+    s.beat(t + 14.0, c.n)
+    s.hand(t + 6.0, HAND_B, "")
+    s.feel(10.0, FOCUS, 0.35 * c.k)
+    s.feel(t, FOCUS, 0.35 * c.k)
+    s
+}
+
+// ---- the head ----
+
+priv fn nod(c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_f = false
+    s.arm_b = false
+    for (t, a, chest) in [(4.0f64, -6.0f64, -1.0f64), (9.0, 21.0, 4.0), (14.0, 1.0, 1.0), (19.0, 15.0, 3.0), (25.0, 3.0, 1.0), (33.0, 0.0, 0.0)] {
+        s.beat(t, c.body(0.0, 0.0, 0.3 * chest, chest, a))
+    }
+    s.feel(8.0, JOY, 0.25 * c.k)
+    s.feel(24.0, JOY, 0.25 * c.k)
+    s
+}
+
+priv fn shake_head(c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_f = false
+    s.arm_b = false
+    // The chin draws a flat bow: down in the middle and up at the ends.
+    for (t, yaw, a) in [(4.0f64, 12.0f64, -2.0f64), (10.0, -58.0, 5.0), (17.0, 24.0, 3.0), (24.0, -46.0, 5.0), (31.0, 12.0, 4.0), (40.0, 0.0, 0.0)] {
+        s.cues.push((t, Cue.Yaw { v: yaw * bm.num.min(1.3, c.k) }))
+        s.beat(t + 1.0, Pose { twist: c.n.twist + 0.01 * yaw * c.k, ..c.body(0.0, 0.0, 0.0, 1.0, a) })
+    }
+    for (i, v) in [(SAD, 0.3f64), (FOCUS, 0.35)] {
+        s.feel(6.0, i, v * c.k)
+        s.feel(32.0, i, v * c.k)
+    }
+    s
+}
+
+/// The eyes lead and head and chest come after, which the gaze itself does.
+priv fn look(c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_f = false
+    s.arm_b = false
+    let hold = c.hold(40.0, 14.0)
+    s.beat(6.0, c.body(0.0, 0.0, 0.0, 0.0, -1.0))
+    s.beat(12.0, c.body(0.015, 0.0, 1.0, 1.0, 0.0))
+    s.beat(8.0 + hold, c.n)
+    if c.aim is .Some(g) {
+        s.cues.push((0.0, Cue.Look { x: g.x, y: g.y, head: bm.num.unit(c.k) }))
+        s.cues.push((hold + 4.0, Cue.LookOut))
+    }
+    s
+}
+
+// ---- both arms ----
+
+priv fn shrug(c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(16.0, 32.0)
+    s.hands(5.0, "open", "open")
+    s.beat(5.0, c.far(c.near(c.body(0.0, -0.025, 4.0, 4.0, 4.0), 12.0, 40.0, 0.0), 14.0, 50.0, 0.0))
+    // The chest comes up and the head sinks between the shoulders, to one side.
+    let up = c.body(0.0, 0.0, 1.0, -8.0, 15.0)
+    s.beat(11.0, c.far(c.near(up, -24.0, -102.0, 34.0), 28.0, 104.0, -34.0))
+    s.beat(14.0, c.far(c.near(up, -20.0, -94.0, 26.0), 24.0, 97.0, -26.0))
+    s.beat(14.0 + hold, c.far(c.near(Pose { head: up.head - 2.0, ..up }, -18.0, -91.0, 24.0), 21.0, 95.0, -24.0))
+    s.beat(23.0 + hold, c.far(c.near(c.body(0.0, -0.015, 4.0, 3.0, 2.0), 0.0, 10.0, 0.0), 2.0, 20.0, 0.0))
+    s.beat(32.0 + hold, c.n)
+    s.hands(18.0 + hold, "", "")
+    for (i, v) in [(SAD, 0.45f64), (SURPRISE, 0.12)] {
+        s.feel(10.0, i, v * c.k)
+        s.feel(14.0 + hold, i, v * c.k)
+    }
+    s
+}
+
+priv fn clap(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.hands(4.0, "flat", "flat")
+    s.over(3.0, 0.0)
+    let times = if c.ticks is .Some(d) { bm.num.clamp(((d - 24.0) / 8.0).round(), 1.0, 200.0).to_u64() } else { 6 }
+    let t = 7.0
+    let up = c.body(0.02, 0.0, 2.0, -3.0, -3.0)
+    for i in 0..=times {
+        let j = 0.02 * c.dice(i, 1)
+        let wide = Pose { chest: up.chest - 1.5, ..up }
+        touch(rig, c.b, mut wide, true, .Chest, 0.16 - 0.06 * c.k, 0.0 - 0.1 * c.k + j, -36.0)
+        touch(rig, c.b, mut wide, false, .Chest, 0.5 + 0.06 * c.k, 0.12 + 0.06 * c.k, -72.0)
+        s.beat(t, wide)
+        if i == times { break }
+        let shut = Pose { head: up.head + 3.0, hy: up.hy - 0.006, ..up }
+        touch(rig, c.b, mut shut, true, .Chest, 0.33, 0.0 + j, -48.0)
+        touch(rig, c.b, mut shut, false, .Chest, 0.37, 0.03 + j, -58.0)
+        s.beat(t + 3.0, shut)
+        s.beat(t + 4.2, shut)
+        t += 8.0 + 0.8 * c.dice(i, 2)
+    }
+    s.cues[1].0 = t + 5.0
+    s.beat(t + 13.0, c.n)
+    s.hands(t + 6.0, "", "")
+    s.feel(8.0, JOY, 0.85 * c.k)
+    s.feel(t, JOY, 0.8 * c.k)
+    s
+}
+
+priv fn think(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(48.0, 36.0)
+    s.hand(7.0, HAND_F, "point")
+    s.over(5.0, 17.0 + hold)
+    s.beat(5.0, c.near(c.body(0.02, -0.02, 4.0, 4.0, 5.0), 20.0, 80.0, 0.0))
+    let there = c.body(-0.05, -0.005, 3.0, 2.0, 5.0)
+    touch(rig, c.b, mut there, true, .Head, 0.24, -0.54, -76.0)
+    touch(rig, c.b, mut there, false, .Chest, 0.02, -0.2, 176.0, true)
+    s.beat(14.0, there)
+    // The finger taps while the mind works, and the weight goes over once.
+    for i in 0..3u64 {
+        let t = 14.0 + hold * (0.3 + 0.2 * i.to_f64())
+        s.beat(t, Pose { hx: there.hx + 0.02, wrist_f: there.wrist_f + 12.0, head: there.head - 3.0, ..there })
+        s.beat(t + 4.0, Pose { hx: there.hx + 0.02, head: there.head - 3.0, ..there })
+    }
+    s.beat(14.0 + hold, there)
+    s.beat(28.0 + hold, c.n)
+    s.hand(20.0 + hold, HAND_F, "")
+    let unit = c.b.leg * c.scale
+    s.cues.push((10.0, Cue.Look { x: c.x + c.face * 2.4 * unit, y: c.y - 4.0 * unit, head: 0.25 }))
+    s.cues.push((14.0 + hold * 0.7, Cue.Look { x: c.x + c.face * 3.0 * unit, y: c.y - 2.4 * unit, head: 0.15 }))
+    s.cues.push((14.0 + hold, Cue.LookOut))
+    for (i, v) in [(FOCUS, 0.6f64), (SMIRK, 0.2)] {
+        s.feel(12.0, i, v * c.k)
+        s.feel(14.0 + hold, i, v * c.k)
+    }
+    s
+}
+
+priv fn facepalm(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_b = false
+    let hold = c.hold(34.0, 36.0)
+    s.hand(5.0, HAND_F, "open")
+    s.beat(6.0, c.near(c.body(-0.03, 0.0, -5.0, -6.0, -9.0), 34.0, 60.0, -20.0))
+    let there = c.body(-0.03, -0.02, 8.0, 10.0, 20.0)
+    touch(rig, c.b, mut there, true, .Head, 0.24, 0.02, -100.0)
+    s.beat(12.0, there)
+    let deep = c.body(-0.04, -0.03, 10.0, 12.0, 26.0)
+    touch(rig, c.b, mut deep, true, .Head, 0.24, 0.0, -100.0)
+    s.beat(16.0, deep)
+    // A slow no behind the hand.
+    s.beat(16.0 + hold, deep)
+    s.beat(23.0 + hold, c.near(c.body(-0.02, -0.01, 5.0, 5.0, 8.0), 40.0, 70.0, 0.0))
+    s.beat(34.0 + hold, c.n)
+    s.hand(21.0 + hold, HAND_F, "")
+    for (i, v) in [(SHUT, 1.0f64), (SAD, 0.5), (ANGER, 0.2)] {
+        s.feel(10.0, i, v * bm.num.min(1.0, if i == SHUT { 1.0 } else { c.k }))
+        s.feel(14.0 + hold, i, v * bm.num.min(1.0, if i == SHUT { 1.0 } else { c.k }))
+    }
+    s
+}
+
+priv fn bow(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.whole = !c.seated
+    let hold = c.hold(16.0, 42.0)
+    s.hand(5.0, HAND_F, "flat")
+    s.beat(6.0, c.body(0.02, 0.0, -4.0, -6.0, -4.0))
+    // The hips go back as the head goes forward, or the bow would tip over.
+    let low = c.body(-0.18, -0.015, 42.0, 14.0, 14.0)
+    touch(rig, c.b, mut low, true, .Chest, 0.12, -0.26, 14.0)
+    low.up_b = c.n.up_b + 4.0
+    s.beat(19.0, low)
+    let hang = c.body(-0.185, -0.018, 45.0, 15.0, 18.0)
+    touch(rig, c.b, mut hang, true, .Chest, 0.12, -0.26, 14.0)
+    s.beat(19.0 + hold, hang)
+    s.beat(35.0 + hold, c.body(0.01, 0.0, -2.0, -3.0, -3.0))
+    s.beat(43.0 + hold, c.n)
+    s.hand(31.0 + hold, HAND_F, "")
+    s.feel(14.0, SHUT, 1.0)
+    s.feel(20.0 + hold, SHUT, 1.0)
+    s.feel(28.0 + hold, SHUT, 0.0)
+    s.feel(14.0, JOY, 0.3)
+    s.feel(34.0 + hold, JOY, 0.4)
+    s
+}
+
+priv fn salute(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(26.0, 28.0)
+    s.hands(4.0, "flat", "flat")
+    s.beat(5.0, c.near(c.body(0.0, -0.02, 2.0, 2.0, 4.0), -14.0, 30.0, 0.0))
+    let up = c.far(c.body(0.0, 0.004, -3.0, -9.0, -1.0), -2.0, 0.0, 0.0)
+    touch(rig, c.b, mut up, true, .Head, -0.16, 0.2, -22.0, true)
+    s.beat(9.0, Pose { up_f: up.up_f - 5.0, ..up })
+    s.beat(12.0, up)
+    s.beat(12.0 + hold, up)
+    // Down is cut as sharply as up.
+    s.beat(17.0 + hold, c.far(c.near(c.body(0.0, 0.0, -2.0, -6.0, 0.0), -2.0, 2.0, 0.0), -2.0, 2.0, 0.0))
+    s.beat(27.0 + hold, c.n)
+    s.hands(22.0 + hold, "", "")
+    s.feel(8.0, FOCUS, 0.55 * c.k)
+    s.feel(14.0 + hold, FOCUS, 0.5 * c.k)
+    s
+}
+
+/// Up on the toes and down again, with both fists over the head.
+priv fn cheer(c: Cast) -> Show {
+    let s = Show.new()
+    s.whole = !c.seated
+    s.hands(4.0, "fist", "fist")
+    let dip = c.far(c.near(c.body(-0.03, -0.15, 16.0, 6.0, 4.0), -20.0, 96.0, 0.0), 26.0, 108.0, 0.0)
+    let up = c.far(c.near(c.body(0.0, 0.075, -5.0, -9.0, -12.0), -154.0, -10.0, 0.0), 152.0, 8.0, 0.0)
+    let bob = c.far(c.near(c.body(0.0, -0.05, -1.0, -5.0, -5.0), -136.0, -46.0, 0.0), 134.0, 44.0, 0.0)
+    s.beat(6.0, dip)
+    for (t, p) in [(11.0f64, up), (16.0, bob), (21.0, up), (26.0, bob), (31.0, up)] { s.beat(t, p) }
+    s.beat(36.0, Pose { hy: c.n.hy, ..up })
+    s.beat(50.0, c.n)
+    s.hands(43.0, "", "")
+    let toes = 34.0 * bm.num.min(1.0, c.k)
+    if !c.seated {
+        s.script.front = walked([(5.0, -0.1, 0.0), (7.0, -0.1, 0.0), (11.0, -0.1, toes), (16.0, -0.1, 0.0), (21.0, -0.1, toes), (26.0, -0.1, 0.0), (31.0, -0.1, toes), (38.0, -0.1, 0.0)])
+        s.script.back = walked([(3.0, 0.12, 0.0), (7.0, 0.12, 0.0), (11.0, 0.12, toes), (16.0, 0.12, 0.0), (21.0, 0.12, toes), (26.0, 0.12, 0.0), (31.0, 0.12, toes), (38.0, 0.12, 0.0)])
+    }
+    s.feel(8.0, JOY, c.k)
+    s.feel(36.0, JOY, 0.9 * c.k)
+    s
+}
+
+priv fn present(c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(30.0, 34.0)
+    s.hand(6.0, HAND_B, "open")
+    // The arm gathers at the chest and opens in a wide bow.
+    s.beat(7.0, c.far(c.near(c.body(0.03, -0.02, 4.0, 6.0, 4.0), 0.0, 20.0, 0.0), 34.0, 122.0, -20.0))
+    let open = c.body(-0.06, 0.0, -3.0, -8.0, 2.0)
+    s.beat(15.0, c.far(c.near(open, -16.0, 38.0, 0.0), 74.0, 16.0, -30.0))
+    s.beat(20.0, c.far(c.near(open, -14.0, 36.0, 0.0), 68.0, 26.0, -38.0))
+    s.beat(20.0 + hold, c.far(c.near(Pose { hx: open.hx + 0.015, ..open }, -13.0, 34.0, 0.0), 66.0, 28.0, -38.0))
+    s.beat(33.0 + hold, c.n)
+    s.hand(26.0 + hold, HAND_B, "")
+    let unit = c.b.leg * c.scale
+    s.cues.push((6.0, Cue.Look { x: c.x + c.face * 1.6 * unit, y: c.y - 1.5 * unit, head: 0.8 }))
+    s.cues.push((18.0 + 0.5 * hold, Cue.LookOut))
+    s.feel(12.0, JOY, 0.55 * c.k)
+    s.feel(20.0 + hold, JOY, 0.55 * c.k)
+    s
+}
+
+/// The hands beat time to speech: a stress every third to half a second, now one hand, now the other, with rests between.
+priv fn talk(c: Cast) -> Show {
+    let s = Show.new()
+    let long = c.ticks ?? 90.0
+    let t = 5.0
+    let i: u64 = 0
+    s.hands(3.0, "relaxed", "open")
+    s.beat(t, c.far(c.body(0.01, -0.01, 2.0, 1.0, 0.0), 26.0, 74.0, 0.0))
+    while t < long - 16.0 && i < 2000 {
+        let gap = 12.0 + 4.0 * c.dice(i, 1)
+        let strong = 0.75 + 0.35 * c.dice(i, 2)
+        let which = c.dice(i, 3)
+        let lean = 2.5 * c.dice(i, 4)
+        // Each beat goes up a little before it falls.
+        let rest = c.far(c.near(c.body(0.02 * c.dice(i, 5), 0.0, 1.0 + lean, 1.0, -2.0 - 2.0 * strong), 16.0, 66.0, 0.0), 24.0, 72.0, -6.0)
+        let lift = if which < -0.25 { c.near(rest, -4.0, 98.0 + 18.0 * strong, 14.0) } else if which < 0.55 { c.far(rest, 40.0, 102.0 + 14.0 * strong, 14.0) } else {
+            c.far(c.near(rest, -6.0, -76.0, 20.0), 34.0, 92.0, -14.0) }
+        let hit = if which < -0.25 { c.near(rest, 14.0, 72.0, -14.0) } else if which < 0.55 { c.far(rest, 48.0, 58.0, -24.0) } else {
+            c.far(c.near(rest, -14.0, -66.0, 28.0), 40.0, 66.0, -34.0) }
+        s.beat(t + gap * 0.55, lift)
+        s.beat(t + gap, Pose { head: hit.head + (6.0 + 4.0 * strong) * c.k, chest: hit.chest + 2.0 * c.k, ..hit })
+        if which < -0.25 { s.hand(t + 2.0, HAND_F, if strong > 0.95 { "point" } else { "open" }) }
+        else if which >= 0.55 { s.hands(t + 2.0, "open", "open") }
+        else { s.hand(t + 2.0, HAND_B, if strong > 1.0 { "point" } else { "open" }) }
+        t += gap
+        // Between two thoughts the hands rest a moment.
+        if c.dice(i, 6) > 0.5 { s.beat(t + 5.0, rest); t += 5.0 }
+        i += 1
+    }
+    s.beat(t + 11.0, c.n)
+    s.hands(t + 5.0, "", "")
+    // A mouth without a voice of its own still says something: about five sounds a second, with breaths.
+    let shapes: [str; 7] = ["a", "m", "e", "o", "l", "i", "u"]
+    let m = 4.0
+    let k: u64 = 0
+    while m < t + 2.0 && k < 6000 {
+        if k % 13 == 12 { s.hand(m, LIPS, "rest"); m += 7.0 } else { s.hand(m, LIPS, shapes[(bm.brush.rand(k.to_u32(), 7, c.seed) * 6.99).to_u64()]) }
+        m += 5.8 + 1.2 * c.dice(k, 8)
+        k += 1
+    }
+    s.hand(t + 3.0, LIPS, "")
+    s
+}
+
+priv fn cross_arms(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(56.0, 30.0)
+    s.over(4.0, 17.0 + hold)
+    s.beat(5.0, c.far(c.near(c.body(0.0, 0.0, 1.0, -4.0, 0.0), -16.0, 60.0, 0.0), 34.0, 40.0, 0.0))
+    let shut = c.body(-0.04, 0.0, -2.0, -3.0, 2.0)
+    crossed(rig, c.b, mut shut)
+    // The far arm goes in first and the near one lies down over it.
+    s.beat(13.0, Pose { up_f: shut.up_f - 10.0, chest: shut.chest - 3.0, ..shut })
+    s.beat(17.0, shut)
+    let heavy = c.body(-0.055, -0.004, -1.0, -1.0, 4.0)
+    crossed(rig, c.b, mut heavy)
+    s.beat(17.0 + 0.5 * hold, heavy)
+    s.beat(17.0 + hold, shut)
+    s.beat(30.0 + hold, c.n)
+    for (i, v) in [(FOCUS, 0.5f64), (ANGER, 0.2)] {
+        s.feel(14.0, i, v * c.k)
+        s.feel(16.0 + hold, i, v * c.k)
+    }
+    s
+}
+
+priv fn hands_on_hips(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(50.0, 28.0)
+    s.hands(8.0, "fist", "fist")
+    s.beat(5.0, c.far(c.near(c.body(0.0, -0.02, 3.0, 4.0, 3.0), 14.0, 40.0, 0.0), 10.0, 40.0, 0.0))
+    let there = c.body(-0.05, 0.0, 0.0, -8.0, -1.0)
+    touch(rig, c.b, mut there, true, .Hip, -0.06, 0.12, 40.0)
+    touch(rig, c.b, mut there, false, .Hip, 0.1, 0.12, 140.0, true)
+    s.beat(13.0, Pose { chest: there.chest - 3.0, ..there })
+    s.beat(18.0, there)
+    let over = c.body(0.02, 0.0, 1.0, -7.0, 2.0)
+    touch(rig, c.b, mut over, true, .Hip, -0.06, 0.12, 40.0)
+    touch(rig, c.b, mut over, false, .Hip, 0.1, 0.12, 140.0, true)
+    s.beat(18.0 + 0.6 * hold, over)
+    s.beat(18.0 + hold, over)
+    s.beat(30.0 + hold, c.n)
+    s.hands(22.0 + hold, "", "")
+    s.feel(12.0, SMIRK, 0.4 * c.k)
+    s.feel(18.0 + hold, SMIRK, 0.4 * c.k)
+    s
+}
+
+priv fn pray(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(56.0, 36.0)
+    s.hands(6.0, "flat", "flat")
+    s.over(5.0, 24.0 + hold)
+    let wide = c.body(0.0, 0.0, -1.0, -4.0, -5.0)
+    touch(rig, c.b, mut wide, true, .Chest, 0.12, -0.02, -50.0)
+    touch(rig, c.b, mut wide, false, .Chest, 0.56, 0.02, -100.0)
+    s.beat(8.0, wide)
+    for (t, head) in [(17.0f64, 16.0f64), (17.0 + 0.5 * hold, 21.0), (17.0 + hold, 19.0)] {
+        let p = c.body(-0.01, -0.005, 4.0, 6.0, head)
+        palms(rig, c.b, mut p, 0.3, 0.05, -74.0)
+        s.beat(t, p)
+    }
+    s.beat(32.0 + hold, c.n)
+    s.hands(25.0 + hold, "", "")
+    s.feel(18.0, SHUT, 1.0)
+    s.feel(16.0 + hold, SHUT, 1.0)
+    s.feel(22.0 + hold, SHUT, 0.0)
+    s.feel(16.0, SAD, 0.2 * c.k)
+    s.feel(18.0 + hold, SAD, 0.1 * c.k)
+    s
+}
+
+priv fn plead(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.hands(5.0, "flat", "flat")
+    let start = c.body(-0.02, 0.0, -4.0, -4.0, -2.0)
+    palms(rig, c.b, mut start, 0.24, -0.06, -80.0)
+    s.beat(8.0, start)
+    let t = 13.0
+    let times = if c.ticks is .Some(d) { bm.num.clamp(((d - 32.0) / 9.0).round(), 1.0, 60.0).to_u64() } else { 4 }
+    s.over(4.0, 0.0)
+    for i in 0..times {
+        let low = c.body(0.04, -0.09, 13.0, 8.0, -20.0)
+        palms(rig, c.b, mut low, 0.42, 0.0, -56.0)
+        s.beat(t, low)
+        let high = c.body(0.03, -0.07, 10.0, 7.0, -23.0 - 2.0 * c.dice(i, 1))
+        palms(rig, c.b, mut high, 0.36, 0.12, -66.0)
+        s.beat(t + 4.5, high)
+        t += 9.0
+    }
+    s.cues[1].0 = t + 5.0
+    s.beat(t + 14.0, c.n)
+    s.hands(t + 7.0, "", "")
+    s.feel(10.0, SAD, 0.95 * c.k)
+    s.feel(t, SAD, 0.95 * c.k)
+    s
+}
+
+// ---- strong feelings ----
+
+priv fn laugh(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_b = false
+    let times = if c.ticks is .Some(d) { bm.num.clamp(((d - 30.0) / 6.0).round(), 2.0, 200.0).to_u64() } else { 8 }
+    s.hand(8.0, HAND_F, "flat")
+    s.beat(5.0, c.body(0.02, -0.02, 6.0, 6.0, 8.0))
+    let t = 11.0
+    for i in 0..times {
+        // It bursts out backward, shakes, and folds forward toward the end.
+        let u = i.to_f64() / times.to_f64()
+        let fold = bm.num.smooth((u - 0.35) / 0.4)
+        let (spine, chest, head) = (bm.num.lerp(-8.0, 16.0, fold), bm.num.lerp(-10.0, 10.0, fold), bm.num.lerp(-20.0, 2.0, fold))
+        for (e, shake) in [(0.0f64, 1.0f64), (3.0, -1.0)] {
+            let p = c.body(-0.02 - 0.05 * fold, -0.02 - 0.05 * fold - 0.006 * shake, spine + 1.4 * shake, chest + 4.0 * shake, head - 4.0 * shake)
+            touch(rig, c.b, mut p, true, .Chest, 0.1, -0.3, 6.0)
+            s.beat(t + e, p)
+        }
+        t += 6.0 + 0.7 * c.dice(i, 1)
+    }
+    s.beat(t + 6.0, c.body(0.0, 0.0, -3.0, -6.0, -4.0))
+    s.beat(t + 18.0, c.n)
+    s.hand(t + 9.0, HAND_F, "")
+    s.feel(8.0, JOY, 1.0)
+    s.feel(t, JOY, 1.0)
+    s.feel(9.0, SHUT, 0.62)
+    s.feel(t - 4.0, SHUT, 0.7)
+    s.feel(t + 6.0, SHUT, 0.0)
+    s
+}
+
+priv fn cry(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let times = if c.ticks is .Some(d) { bm.num.clamp(((d - 40.0) / 11.0).round(), 1.0, 100.0).to_u64() } else { 5 }
+    s.hands(8.0, "relaxed", "relaxed")
+    s.over(7.0, 0.0)
+    s.beat(6.0, c.body(-0.01, 0.0, -2.0, -5.0, -8.0))
+    let t = 16.0
+    for i in 0..times {
+        // Breath is drawn in jerks and let go in one.
+        for (e, up) in [(0.0f64, 0.0f64), (3.0, 1.0), (5.0, 0.6), (7.0, 1.3)] {
+            let p = c.body(-0.05, -0.05 + 0.008 * up, 11.0 - 1.5 * up, 16.0 - 3.6 * up, 23.0 - 3.0 * up)
+            let j = 0.02 * c.dice(i, 1)
+            touch(rig, c.b, mut p, true, .Head, 0.12, -0.06 + j, -84.0)
+            touch(rig, c.b, mut p, false, .Head, 0.42, -0.08 - j, -112.0)
+            s.beat(t + e, p)
+        }
+        t += 11.0
+    }
+    s.cues[1].0 = t + 9.0
+    // One wipe, and the arms sink.
+    let wipe = c.body(-0.03, -0.03, 7.0, 10.0, 14.0)
+    touch(rig, c.b, mut wipe, true, .Head, 0.34, 0.02, -70.0)
+    s.beat(t + 5.0, wipe)
+    s.beat(t + 22.0, c.n)
+    s.hands(t + 12.0, "", "")
+    s.feel(10.0, SAD, 1.0)
+    s.feel(t + 8.0, SAD, 1.0)
+    s.feel(14.0, SHUT, 0.9)
+    s.feel(t, SHUT, 0.9)
+    s.feel(t + 10.0, SHUT, 0.0)
+    s
+}
+
+priv fn gasp(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(30.0, 28.0)
+    s.hands(3.0, "open", "open")
+    s.beat(3.0, c.body(0.02, -0.03, 6.0, 5.0, 6.0))
+    let back = c.body(-0.1, 0.005, -9.0, -9.0, 2.0)
+    touch(rig, c.b, mut back, true, .Head, 0.34, -0.38, -66.0)
+    let wide = c.far(back, 44.0, 112.0, 30.0)
+    s.beat(7.0, wide)
+    s.beat(11.0, Pose { hx: wide.hx + 0.02, spine: wide.spine + 2.0, ..wide })
+    // Held breath: almost nothing moves.
+    s.beat(11.0 + hold, Pose { hx: wide.hx + 0.03, spine: wide.spine + 3.0, ..wide })
+    s.beat(17.0 + hold, c.body(-0.02, -0.02, 3.0, 5.0, 4.0))
+    s.beat(26.0 + hold, c.n)
+    s.hands(17.0 + hold, "", "")
+    s.feel(3.0, SURPRISE, 1.0)
+    s.feel(11.0 + hold, SURPRISE, 0.8 * c.k)
+    s.feel(12.0 + hold, FEAR, 0.4 * c.k)
+    s
+}
+
+priv fn tremble(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let long = bm.num.max(16.0, (c.ticks ?? 72.0) - 26.0)
+    s.hands(6.0, "fist", "fist")
+    s.over(5.0, 12.0 + long)
+    s.beat(5.0, c.body(-0.04, -0.03, -2.0, 4.0, 4.0))
+    let i: u64 = 0
+    while i.to_f64() * 2.0 < long {
+        let w: f64 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        let j = w * (0.7 + 0.5 * c.dice(i, 1))
+        let p = c.body(-0.07 + 0.004 * j, -0.07, 9.0 + 0.7 * j, 15.0 - 1.1 * j, -4.0 + 1.6 * j)
+        touch(rig, c.b, mut p, true, .Chest, 0.27, 0.06 + 0.012 * j, -58.0)
+        touch(rig, c.b, mut p, false, .Chest, 0.17, 0.02 - 0.012 * j, -104.0)
+        s.beat(11.0 + 2.0 * i.to_f64(), p)
+        i += 1
+    }
+    s.beat(24.0 + long, c.n)
+    s.hands(15.0 + long, "", "")
+    s.feel(8.0, FEAR, 1.0)
+    s.feel(12.0 + long, FEAR, 0.9 * c.k)
+    s
+}
+
+// ---- the whole body ----
+
+priv fn sit(c: Cast) -> Show {
+    let s = Show.new()
+    s.stay = true
+    s.whole = true
+    s.script.firm = true
+    let n = Pose {}
+    // The seat is behind: the trunk goes forward while the hips go back and down, or the body would fall.
+    s.beat(5.0, Pose { hx: -0.02, hy: 0.98, spine: -2.0, chest: -2.0, head: 6.0, ..n })
+    s.beat(13.0, Pose { hx: -0.26, hy: 0.78, spine: 36.0, chest: 8.0, head: -20.0, up_f: 34.0, elbow_f: 30.0, up_b: 24.0, elbow_b: 30.0, ..n })
+    s.beat(21.0, Pose { hx: -0.44, hy: 0.49, spine: 14.0, chest: 8.0, head: -8.0, up_f: 34.0, elbow_f: 34.0, up_b: 38.0, elbow_b: 30.0, ..n })
+    s.beat(25.0, Pose { hx: -0.45, hy: 0.475, spine: 4.0, chest: 10.0, head: 5.0, up_f: 30.0, elbow_f: 34.0, up_b: 36.0, elbow_b: 26.0, ..n })
+    s.beat(34.0, Pose { hx: -0.45, hy: 0.49, spine: -1.0, chest: 3.0, head: 0.0, up_f: 29.0, elbow_f: 36.0, up_b: 36.0, elbow_b: 28.0, ..n })
+    s.script.front = walked([(8.0, -0.05, 0.0)])
+    s.script.back = walked([(5.0, 0.17, 0.0)])
+    s
+}
+
+priv fn kneel(c: Cast) -> Show {
+    let s = Show.new()
+    s.stay = true
+    s.whole = true
+    s.script.firm = true
+    let n = Pose {}
+    s.beat(5.0, Pose { hx: 0.0, hy: 0.97, spine: -2.0, chest: -2.0, head: 4.0, ..n })
+    s.beat(14.0, Pose { hx: -0.04, hy: 0.74, spine: 16.0, chest: 4.0, head: -4.0, up_f: -14.0, elbow_f: 20.0, up_b: 34.0, elbow_b: 24.0, ..n })
+    s.beat(22.0, Pose { hx: -0.04, hy: 0.5, spine: 10.0, chest: 8.0, head: 6.0, up_f: 4.0, elbow_f: 24.0, up_b: 50.0, elbow_b: 28.0, ..n })
+    s.beat(32.0, Pose { hx: -0.04, hy: 0.515, spine: 3.0, chest: 0.0, head: 3.0, up_f: 6.0, elbow_f: 22.0, up_b: 45.0, elbow_b: 34.0, ..n })
+    s.script.front = walked([(9.0, -0.54, 40.0), (20.0, -0.54, 74.0), (24.0, -0.54, 76.0)])
+    s.script.back = walked([(3.0, 0.1, 0.0), (6.0, 0.1, 0.0), (15.0, 0.36, 0.0)])
+    s
+}
+
+/// Against a wall behind the back, or with a hand on what `on` names.
+priv fn lean_on(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.stay = true
+    s.whole = true
+    let n = Pose {}
+    if c.aim is .Some(g) {
+        let x = (g.x - c.x) * c.face / c.scale
+        let y = (g.y - c.y) / c.scale
+        let front = x < 0.0
+        let way: f64 = if front { -1.0 } else { 1.0 }
+        let p = Pose { hx: -0.03 * way, hy: 0.965, tilt: 0.0, spine: 9.0 * way, chest: 3.0 * way, head: -8.0 * way, turn: -way, ..n }
+        // The hand lies flat on the place, as far as the arm goes.
+        let (_, f) = posed(rig, c.b, p, .None)
+        let m = if front { c.b.front_arm } else { c.b.back_arm }
+        let long = 0.0 + rig.bones[m.upper].length + (if m.fore >= 0 { 0.0 + rig.bones[m.fore.to_u64()].length } else { 0.0 })
+        let (dx, dy) = (x - f[m.upper].start.x, f[m.upper].start.y - y)
+        touch(rig, c.b, mut p, front, .Shoulder, dx / long, dy / long, if front { 170.0 } else { 10.0 }, front)
+        if !front { touch(rig, c.b, mut p, true, .Hip, -0.06, 0.1, 50.0) }
+        s.hand(9.0, if front { HAND_F } else { HAND_B }, "flat")
+        s.beat(6.0, Pose { hy: 0.985, spine: -2.0 * way, head: 3.0, ..n })
+        s.beat(14.0, Pose { spine: p.spine + 4.0 * way, hy: p.hy - 0.02, ..p })
+        s.beat(22.0, p)
+        s.script.front = walked([(8.0, if front { 0.14 } else { -0.2 }, 0.0)])
+        s.script.back = walked([(16.0, if front { 0.3 } else { 0.1 }, if front { 0.0 } else { 0.0 })])
+        return s
+    }
+    let p = Pose { hx: -0.24, hy: 0.955, spine: -9.0, chest: 1.0, head: 9.0, ..n }
+    crossed(rig, c.b, mut p)
+    s.over(9.0, 1.0e6)
+    s.beat(6.0, Pose { hx: 0.0, hy: 0.98, spine: 2.0, chest: 2.0, head: -2.0, up_f: -20.0, up_b: -14.0, ..n })
+    s.beat(15.0, Pose { hx: -0.25, hy: 0.93, spine: -11.0, chest: 6.0, head: 14.0, up_f: -10.0, elbow_f: 40.0, up_b: 30.0, elbow_b: 40.0, ..n })
+    s.beat(26.0, p)
+    s.script.front = walked([(9.0, 0.14, 0.0)])
+    s.script.back = [Step { t: 14.0, at: .Down { x: 0.08 } }, Step { t: 18.0, at: .Down { x: 0.08 } }, Step { t: 26.0, at: .Up { x: 0.34, y: 0.68 }, pitch: 26.0 }]
+    s
+}
+
+// ---- things in the hands ----
+
+priv fn typing(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let long = bm.num.max(12.0, (c.ticks ?? 72.0) - 24.0)
+    s.hands(5.0, "claw", "claw")
+    s.beat(5.0, c.far(c.near(c.body(0.0, 0.0, 2.0, 3.0, 4.0), 10.0, 70.0, 0.0), 14.0, 74.0, 0.0))
+    let i: u64 = 0
+    while i.to_f64() * 3.0 < long && i < 4000 {
+        // The hands strike in turn, never quite evenly, and move along the keys.
+        let (f, g) = (if i % 2 == 0 { 1.0f64 } else { 0.0 }, if i % 2 == 0 { 0.0f64 } else { 1.0 })
+        let p = c.body(0.0, 0.0, 5.0, 8.0, 12.0 + 1.5 * c.dice(i / 6, 4))
+        let along = 0.03 * c.dice(i / 4, 1)
+        touch(rig, c.b, mut p, true, .Chest, 0.52 + along, -0.32 - 0.05 * f, 14.0 + 12.0 * f)
+        touch(rig, c.b, mut p, false, .Chest, 0.74 + along, -0.32 - 0.05 * g, 14.0 + 12.0 * g)
+        s.beat(11.0 + 3.0 * i.to_f64() + 0.6 * c.dice(i, 3), p)
+        i += 1
+    }
+    s.beat(22.0 + long, c.n)
+    s.hands(15.0 + long, "", "")
+    let unit = c.b.leg * c.scale
+    s.cues.push((4.0, Cue.Look { x: c.x + c.face * 1.3 * unit, y: c.y - (if c.seated { 0.8 } else { 1.25 }) * unit, head: 0.4 }))
+    s.cues.push((12.0 + long, Cue.LookOut))
+    s.feel(10.0, FOCUS, 0.6 * c.k)
+    s.feel(12.0 + long, FOCUS, 0.6 * c.k)
+    s
+}
+
+priv fn phone(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let long = bm.num.max(20.0, (c.ticks ?? 90.0) - 32.0)
+    s.hand(7.0, HAND_F, "grip")
+    s.beat(6.0, c.near(c.body(0.0, -0.01, 3.0, 3.0, 6.0), 14.0, 50.0, 0.0))
+    let i: u64 = 0
+    let t = 15.0
+    while t < 15.0 + long && i < 1000 {
+        let p = c.far(c.body(0.03 * c.dice(i, 1), 0.0, 2.0 * c.dice(i, 2), -3.0, 7.0 + 3.0 * c.dice(i, 3)), 20.0 + 10.0 * c.dice(i, 4), 70.0 + 26.0 * c.dice(i, 5), 0.0)
+        touch(rig, c.b, mut p, true, .Head, -0.24, -0.14, -64.0, true)
+        s.beat(t, p)
+        t += 15.0 + 5.0 * c.dice(i, 6)
+        i += 1
+    }
+    s.beat(t + 14.0, c.n)
+    s.hand(t + 8.0, HAND_F, "")
+    s
+}
+
+priv fn carry(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    let hold = c.hold(60.0, 36.0)
+    s.hands(8.0, "flat", "flat")
+    s.beat(8.0, c.far(c.near(c.body(0.0, -0.12, 20.0, 8.0, -4.0), 46.0, 10.0, 0.0), 54.0, 10.0, 0.0))
+    // The load pulls down in front, so the trunk leans back against it.
+    let up = c.body(-0.06, -0.035, -9.0, -3.0, 6.0)
+    touch(rig, c.b, mut up, true, .Chest, 0.5, -0.36, -4.0)
+    touch(rig, c.b, mut up, false, .Chest, 0.62, -0.36, -4.0)
+    s.beat(18.0, Pose { spine: up.spine - 4.0, hy: up.hy - 0.02, ..up })
+    s.beat(23.0, up)
+    s.beat(23.0 + hold, up)
+    s.beat(36.0 + hold, c.n)
+    s.hands(29.0 + hold, "", "")
+    s.feel(12.0, FOCUS, 0.5 * c.k)
+    s.feel(22.0 + hold, FOCUS, 0.4 * c.k)
+    s
+}
+
+priv fn push(c: Cast) -> Show {
+    let s = Show.new()
+    s.whole = !c.seated
+    s.script.straight = true
+    let hold = c.hold(48.0, 40.0)
+    s.hands(6.0, "flat", "flat")
+    s.beat(6.0, c.far(c.near(c.body(-0.06, -0.06, 2.0, 0.0, 4.0), 30.0, 116.0, 60.0), 38.0, 112.0, 60.0))
+    let set = c.body(0.1, -0.2, 30.0, 6.0, -18.0)
+    s.beat(13.0, c.far(c.near(set, 80.0, 24.0, 84.0), 90.0, 20.0, 84.0))
+    // It gives way in three heaves.
+    for i in 0..3u64 {
+        let t = 13.0 + hold * (i.to_f64() + 0.5) / 3.0
+        s.beat(t, c.far(c.near(Pose { hx: set.hx + 0.05 * c.k, hy: set.hy - 0.03, spine: set.spine + 5.0, head: set.head + 12.0, ..set }, 84.0, 8.0, 80.0), 94.0, 5.0, 80.0))
+        s.beat(t + hold / 6.0, c.far(c.near(set, 80.0, 24.0, 84.0), 90.0, 20.0, 84.0))
+    }
+    s.beat(33.0 + hold, c.n)
+    s.hands(22.0 + hold, "", "")
+    if !c.seated {
+        s.script.front = walked([(10.0, -0.58, 30.0), (13.0 + hold, -0.58, 36.0), (24.0 + hold, -0.1, 0.0)])
+        s.script.back = walked([(6.0, 0.14, 0.0), (16.0 + hold, 0.14, 0.0)])
+    }
+    for (i, v) in [(ANGER, 0.6f64), (FOCUS, 0.5)] {
+        s.feel(12.0, i, v * c.k)
+        s.feel(13.0 + hold, i, v * c.k)
+    }
+    s
+}
+
+priv fn pull(c: Cast) -> Show {
+    let s = Show.new()
+    s.whole = !c.seated
+    s.script.straight = true
+    let hold = c.hold(48.0, 40.0)
+    s.hands(7.0, "grip", "grip")
+    s.beat(7.0, c.far(c.near(c.body(0.06, -0.06, 16.0, 6.0, -8.0), 76.0, 6.0, 0.0), 82.0, 6.0, 0.0))
+    let set = c.body(-0.2, -0.16, -14.0, 6.0, 10.0)
+    s.beat(14.0, c.far(c.near(set, 76.0, 4.0, 0.0), 80.0, 4.0, 0.0))
+    for i in 0..3u64 {
+        let t = 14.0 + hold * (i.to_f64() + 0.5) / 3.0
+        let heave = Pose { hx: set.hx - 0.1 * c.k, hy: set.hy - 0.05, spine: set.spine - 9.0 * c.k, head: set.head + 6.0, ..set }
+        s.beat(t, c.far(c.near(heave, 58.0, 44.0, 0.0), 62.0, 42.0, 0.0))
+        s.beat(t + hold / 6.0, c.far(c.near(set, 76.0, 6.0, 0.0), 80.0, 6.0, 0.0))
+    }
+    s.beat(33.0 + hold, c.n)
+    s.hands(22.0 + hold, "", "")
+    if !c.seated {
+        s.script.front = walked([(8.0, -0.12, 0.0), (17.0 + hold, -0.12, 0.0)])
+        s.script.back = walked([(12.0, 0.36, -10.0), (14.0 + hold, 0.36, -10.0), (25.0 + hold, 0.1, 0.0)])
+    }
+    for (i, v) in [(ANGER, 0.6f64), (FOCUS, 0.4)] {
+        s.feel(13.0, i, v * c.k)
+        s.feel(14.0 + hold, i, v * c.k)
+    }
+    s
+}
+
+/// The hand opens at tick 20, which is when a thrown thing should leave it.
+priv fn throw_it(c: Cast) -> Show {
+    let s = Show.new()
+    s.whole = !c.seated
+    // A far mark takes a higher arc.
+    let high = if c.aim is .Some(g) { bm.num.clamp((c.y - g.y) / (c.scale * c.b.leg) * 12.0, -14.0, 30.0) } else { 0.0 }
+    s.hand(3.0, HAND_F, "grip")
+    s.hand(5.0, HAND_B, "open")
+    s.beat(6.0, c.far(c.near(c.body(0.03, -0.03, 5.0, 4.0, 0.0), 20.0, 70.0, 0.0), 20.0, 50.0, 0.0))
+    let back = Pose { twist: -2.0, turn: -1.0, ..c.body(-0.16, -0.06, -16.0, -13.0, 14.0) }
+    s.beat(14.0, c.far(c.near(back, -104.0, -62.0, 20.0), 84.0 + high, 6.0, 0.0))
+    s.beat(17.0, c.far(c.near(Pose { hx: back.hx + 0.08, ..back }, -118.0, -74.0, 40.0), 80.0 + high, 10.0, 0.0))
+    // Hips, trunk, arm, hand: each comes after the one that carries it. The arm goes over the head.
+    let go = Pose { twist: 2.0, turn: 1.0, ..c.body(0.14, -0.08, 12.0, 8.0, -10.0) }
+    s.beat(20.0, c.far(c.near(go, -232.0 + high, -10.0, -10.0), 10.0, 80.0, 0.0))
+    let after = Pose { twist: 2.5, turn: 1.0, ..c.body(0.2, -0.14, 30.0, 14.0, -26.0) }
+    s.beat(25.0, c.far(c.near(after, -330.0, -6.0, 0.0), -24.0, 60.0, 0.0))
+    s.beat(31.0, c.far(c.near(after, -350.0, -14.0, 0.0), -20.0, 50.0, 0.0))
+    s.beat(46.0, Pose { up_f: c.n.up_f - 360.0, elbow_f: -c.n.elbow_f, ..c.n })
+    s.hand(20.0, HAND_F, "open")
+    s.script.contact = 20.0
+    s.hands(36.0, "", "")
+    if !c.seated {
+        s.script.front = walked([(5.0, -0.18, 0.0), (17.0, -0.18, 8.0), (22.0, -0.18, 42.0), (31.0, -0.18, 46.0), (41.0, -0.1, 0.0)])
+        s.script.back = [Step { t: 8.0, at: .Down { x: 0.1 } }, Step { t: 14.0, at: .Up { x: 0.36, y: 0.78 }, pitch: -10.0 }, Step { t: 18.0, at: .Down { x: 0.44 }, pitch: -8.0 },
+            Step { t: 20.0, at: .Down { x: 0.44 } }, Step { t: 33.0, at: .Down { x: 0.44 } }, Step { t: 44.0, at: .Down { x: 0.12 } }]
+    }
+    if c.aim is .Some(g) {
+        s.cues.push((0.0, Cue.Look { x: g.x, y: g.y, head: 0.7 }))
+        s.cues.push((38.0, Cue.LookOut))
+    }
+    s.feel(12.0, FOCUS, 0.6 * c.k)
+    s.feel(26.0, FOCUS, 0.6 * c.k)
+    s
+}
+
+/// The hands close at tick 16.
+priv fn catch_it(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.hands(4.0, "open", "open")
+    s.over(4.0, 34.0)
+    s.beat(6.0, c.body(-0.02, -0.06, 6.0, 4.0, -8.0))
+    let reach = c.body(0.06, -0.07, 8.0, 2.0, -8.0)
+    touch(rig, c.b, mut reach, true, .Chest, 0.78, 0.18, -50.0)
+    touch(rig, c.b, mut reach, false, .Chest, 0.86, 0.24, -70.0)
+    s.beat(12.0, reach)
+    s.beat(15.0, reach)
+    // The arms give with the thing and bring it to the chest.
+    let hold = c.body(-0.08, -0.09, 4.0, 10.0, 14.0)
+    touch(rig, c.b, mut hold, true, .Chest, 0.3, -0.06, -30.0)
+    touch(rig, c.b, mut hold, false, .Chest, 0.38, 0.0, -60.0)
+    s.beat(21.0, hold)
+    s.beat(28.0, Pose { hy: hold.hy + 0.05 * c.k, ..hold })
+    s.beat(44.0, c.n)
+    s.hands(16.0, "claw", "claw")
+    s.script.contact = 16.0
+    s.hands(35.0, "", "")
+    s.feel(8.0, FOCUS, 0.6 * c.k)
+    s.feel(16.0, FOCUS, 0.5 * c.k)
+    s.feel(20.0, FOCUS, 0.0)
+    s.feel(26.0, JOY, 0.6 * c.k)
+    s.feel(36.0, JOY, 0.5 * c.k)
+    s
+}
+
+priv fn drink(rig: bm.model.Rig, c: Cast) -> Show {
+    let s = Show.new()
+    s.arm_f = false
+    let hold = c.hold(26.0, 40.0)
+    s.hand(4.0, HAND_B, "grip")
+    s.over(8.0, 35.0 + hold)
+    s.beat(6.0, c.far(c.body(0.0, 0.0, 2.0, 2.0, 4.0), 24.0, 70.0, 0.0))
+    let lips = c.body(0.0, 0.0, 0.0, -2.0, 2.0)
+    touch(rig, c.b, mut lips, false, .Head, 0.62, -0.34, -8.0)
+    s.beat(15.0, lips)
+    let tip = c.body(-0.03, 0.0, -5.0, -7.0, -19.0)
+    touch(rig, c.b, mut tip, false, .Head, 0.6, -0.26, -44.0)
+    s.beat(21.0, tip)
+    s.beat(21.0 + hold, tip)
+    s.beat(27.0 + hold, lips)
+    s.beat(33.0 + hold, c.far(c.body(0.0, 0.0, 1.0, -3.0, 0.0), 26.0, 76.0, 0.0))
+    s.beat(44.0 + hold, c.n)
+    s.hand(38.0 + hold, HAND_B, "")
+    s.feel(20.0, SHUT, 0.8)
+    s.feel(20.0 + hold, SHUT, 0.8)
+    s.feel(26.0 + hold, SHUT, 0.0)
+    s.feel(30.0 + hold, JOY, 0.5 * c.k)
+    s.feel(40.0 + hold, JOY, 0.3 * c.k)
+    s
+}
+
+/// Goes into a pose of the library and stays there.
+priv fn strike(rig: bm.model.Rig, c: Cast, name: str, mirror: bool) -> Option<Show> {
+    let .Some(q) = stance(name, rig, c.b) else { return .None }
+    let (p, front, back) = if mirror { (q.p.other(), q.back, q.front) } else { (q.p, q.front, q.back) }
+    let s = Show.new()
+    s.stay = true
+    s.whole = true
+    s.script.firm = true
+    let (f, b) = if mirror { (q.hand_b.clone(), q.hand_f.clone()) } else { (q.hand_f.clone(), q.hand_b.clone()) }
+    s.hands(8.0, f, b)
+    if q.over { s.over(8.0, 1.0e6) }
+    // It gathers the other way first, goes a little too far, and settles.
+    let from = c.n.list()
+    let to = p.list()
+    let (gather, past) = (from, to)
+    for i in 0..POSE {
+        gather[i] = from[i] - 0.12 * (to[i] - from[i])
+        past[i] = to[i] + 0.06 * (to[i] - from[i])
+    }
+    gather[1] = bm.num.min(from[1], to[1]) - 0.03
+    past[1] = to[1] - 0.015
+    s.beat(6.0, Pose.of(gather))
+    s.beat(14.0, Pose.of(past))
+    s.beat(22.0, p)
+    s.script.front = step_to(front, 6.0, c.b, true)
+    s.script.back = step_to(back, 10.0, c.b, false)
+    .Some(s)
+}
+
+/// The step that brings a foot to its place in a stance. A script counts from the foot's own hip.
+priv fn step_to(f: Footing, t: f64, b: Body, front: bool) -> Vec<Step> {
+    let mid = (b.front_leg.joint.x + b.back_leg.joint.x) / 2.0
+    let x = f.x + (mid - (if front { b.front_leg } else { b.back_leg }).joint.x) / b.leg
+    if f.lift > 0.03 { return [Step { t: t + 6.0, at: .Up { x, y: bm.num.max(0.1, 1.0 - f.lift) }, pitch: f.pitch }] }
+    [Step { t: t + 4.0, at: .Down { x }, pitch: 0.4 * f.pitch }, Step { t: t + 8.0, at: .Down { x }, pitch: f.pitch }]
+}
+
+// ---- on the actor's clock ----
+
+/// The pace, the lean and the energy of a walk under each mood, all of it at its full amount.
+const MOOD_GAIT: [(f64, f64, f64); 8] = [(0.92, -2.0, 1.2), (0.6, 4.0, 0.45), (0.66, 3.0, 0.4), (1.12, -1.0, 1.35), (1.2, 7.0, 1.2), (1.1, -4.0, 0.5), (1.0, -8.0, 1.0), (0.68, 0.0, 0.9)]
+
+/// Where an actor's root goes, for others to aim at.
+pub struct Root { x: Option<bm.model.Channel>, y: Option<bm.model.Channel>, parent: Option<u32>, high: f64 }
+
+/// `channels` are the actor's, or those that it will have.
+pub fn Root.of(a: bm.model.Actor, channels: Vec<bm.model.Channel>, rig: bm.model.Rig) -> Root {
+    let r = Root { x: .None, y: .None, parent: .None, high: 0.0 }
+    if a.attach is .Some(t) { r.parent = .Some(t.actor) }
+    let scale: f64 = 1.0
+    for c in channels {
+        if c.prop is .X { r.x = .Some(c.clone()) }
+        if c.prop is .Y { r.y = .Some(c.clone()) }
+        if c.prop is .Scale { scale = 0.0 + c.keys[0].v }
+    }
+    let head = if rig.roles is .Some(k) { k.head.to_i32() } else if rig.beast is .Some(k) { k.head } else { -1 }
+    if head >= 0 {
+        let h = rest_frames(rig)[head.to_u64()]
+        r.high = scale * (h.start.y + h.tip.y) / 2.0
+    }
+    r
+}
+
+/// Whether some gesture is aimed at another actor, whose way has to be known first.
+pub fn aims(list: Vec<bm.spec.Action>) -> bool { list.any { a => aim_of(a) is .Some(w) && w.actor.is_some() } }
+
+/// Who feels like sneaking does not stroll.
+priv fn gait_of(m: [f64; 8], asked: bm.spec.Style) -> bm.spec.Style { if m[6] >= 0.5 && asked is .Walk { .Sneak } else { asked } }
+
+priv fn moody(m: [f64; 8], speed: f64, lean: f64, energy: f64) -> (f64, f64, f64) {
+    let (v, l, e) = (speed, lean, energy)
+    for i in 0..8u64 {
+        let k = bm.num.unit(m[i])
+        v *= 1.0 + k * (MOOD_GAIT[i].0 - 1.0)
+        l += k * MOOD_GAIT[i].1
+        e *= 1.0 + k * (MOOD_GAIT[i].2 - 1.0)
+    }
+    (v, bm.num.clamp(l, -60.0, 60.0), bm.num.clamp(e, 0.0, 2.0))
+}
+
+/// The place on the canvas that an aim names, at tick `t`.
+priv fn target_of(s: Stage, w: bm.spec.Aim, t: f64) -> Target {
+    let .Some(id) = w.actor.clone() else { return Target { x: w.x ?? 0.0, y: w.y ?? 0.0, actor: -1 } }
+    let .Some(i) = s.index.lookup(id) else { return Target { x: 0.0, y: 0.0, actor: -1 } }
+    // Someone who hangs on another is where that one is.
+    let k = i.to_u64()
+    for _ in 0..33 { if s.placed[k].parent is .Some(p) { k = p.to_u64() } }
+    let x = if s.placed[k].x is .Some(c) { bm.channel.sample(c, t) ?? 0.0 } else { 0.0 }
+    let y = if s.placed[k].y is .Some(c) { bm.channel.sample(c, t) ?? 0.0 } else { 0.0 }
+    Target { x, y: y + s.placed[k].high, actor: i.to_i32() }
+}
+
+priv fn cast_of(s: Stage, rig: bm.model.Rig, a: bm.spec.Action, r: Run, c: Common, walking: bool) -> Option<Show> {
+    let body = Body.of(rig, s.body.roles)
+    let aim: Option<Target> = .None
+    if aim_of(a) is .Some(w) { aim = .Some(target_of(s, w, r.start + 12.0 * r.pace)) }
+    // Out of a stance on both legs a gesture of the whole body starts from standing.
+    let low = s.kept is .Some(p) && p.hy < 0.8
+    let whole = a is .Bow { .. } | .Cheer { .. } | .Push { .. } | .Pull { .. } | .Throw { .. }
+    let cast = Cast {
+        b: body, n: if whole && !low { r.still } else { s.kept ?? r.still }, k: c.intensity, seated: walking || low,
+        ticks: if c.duration is .Some(d) { .Some(d.to_f64() / r.pace - LAST) } else { .None },
+        seed: s.seed + s.shows.len().to_u32() * 131, x: s.now.x, y: s.now.y, face: s.face, scale: s.scale, aim,
+    }
+    let .Some(show) = perform(a, rig, cast) else { return .None }
+    if whole && s.kept.is_some() && show.script.front.is_empty() {
+        // The feet leave the stance as well.
+        show.script.front = [Step { t: 1.0, at: .Stay }, Step { t: 8.0, at: .Down { x: -0.02 } }]
+        show.script.back = [Step { t: 8.0, at: .Stay }, Step { t: 19.0, at: .Down { x: 0.04 } }]
+    }
+    .Some(show)
+}
+
+/// The gestures that bend the back or the knees on purpose.
+priv fn stoops(a: bm.spec.Action) -> bool {
+    a is .Bow { .. } | .Sit { .. } | .Kneel { .. } | .Lean { .. } | .Push { .. } | .Pull { .. } | .Throw { .. } | .Catch { .. } | .Laugh { .. } |
+        .Cry { .. } | .Facepalm { .. } | .Plead { .. } | .Tremble { .. } | .Pose { .. }
+}
+
+/// From when to when a script holds the body bent, in its own time: from the beat before to the beat after.
+priv fn bending(s: Script, n: Pose) -> Option<(f64, f64)> {
+    let (from, to) = (-1.0f64, -1.0f64)
+    for i in 0..s.beats.len() {
+        let p = s.beats[i].p
+        if bm.num.abs(p.spine + p.chest - n.spine - n.chest) < 10.0 && p.hy > n.hy - 0.08 { continue }
+        if from < 0.0 { from = if i > 0 { s.beats[i - 1].t } else { 0.0 } }
+        to = s.beats[std.num.min(i + 1, s.beats.len() - 1)].t + LAST
+    }
+    if from < 0.0 { .None } else { .Some((from, to)) }
+}
+
+/// Ends a pose that was kept: the hands and the order of the arms go back to what they were.
+priv fn release(mut s: Stage, t: f64) {
+    if s.kept.is_none() { return }
+    s.kept = .None
+    // Getting up out of it takes a moment.
+    for k in mut s.bent { if k.end == 1.0e9 { k.end = t + 0.6 * s.fps } }
+    let show = Show.new()
+    show.hands(4.0, "", "")
+    show.cues.push((4.0, Cue.Over { on: false }))
+    s.shows.push(Played { start: t, end: t + 4.0, pace: 1.0, show, look: -1 })
+}
+
+priv fn unknown_pose(mut n: bm.check.Notes, name: str, at: str) {
+    n.err(.UnknownRef, "$at/name", "the library has no pose \"$name\"", "it has ${std.text.join([s.clone() for s in STANCES], ", ")}")
+}
+
+/// Writes what the shows set besides angles.
+priv fn cue_channels(shows: Vec<Played>, b: Body, a: bm.model.Actor, rig: bm.model.Rig, mut out: Vec<bm.model.Channel>) {
+    let keys: Vec<(bm.model.Prop, u32, bm.model.ChannelKey)> = []
+    let mouth: i32 = if rig.face is .Some(f) { f.slots[10] } else { -1 }
+    for p in shows {
+        for f in p.show.forms {
+            let slot = if f.part == LIPS { mouth } else { rig.hands[f.part] }
+            if slot < 0 { continue }
+            let t = place(p, f.t)
+            let own = below(a, rig, .SlotName, slot.to_u32(), t, bm.model.NAME_AUTO.to_f64()) ?? bm.model.NAME_AUTO.to_f64()
+            let v: f64 = own
+            if !f.name.is_empty() {
+                let .Some(name) = rig.names.find_index({ x => x == f.name }) else { continue }
+                if bm.eval.lookup(rig, a.skins, slot.to_u32(), name.to_u32()) < 0 { continue }
+                v = name.to_f64()
+            }
+            keys.push((.SlotName, slot.to_u32(), key_at(t, v, .Hold)))
+        }
+        let first: [bool; 9] = [true; 9]
+        let yaws = false
+        for (when, cue) in p.show.cues {
+            let t = place(p, when)
+            match cue {
+                .Feel { i, v } => {
+                    if rig.face.is_none() { continue }
+                    let own = below(a, rig, .Feeling, i, t, 0.0) ?? 0.0
+                    if first[i.to_u64()] {
+                        // It grows from what was felt before, and goes back there after the end.
+                        first[i.to_u64()] = false
+                        let from = bm.num.max(p.start, t - 7.0 * p.pace)
+                        if from < t { keys.push((.Feeling, i, key_at(from, below(a, rig, .Feeling, i, from, 0.0) ?? 0.0, .InOut))) }
+                        let end = bm.num.max(t + 1.0, p.end)
+                        keys.push((.Feeling, i, key_at(end, below(a, rig, .Feeling, i, end, 0.0) ?? 0.0, .Hold)))
+                    }
+                    keys.push((.Feeling, i, key_at(t, bm.num.max(v, own * (if v > 0.0 { 1.0 } else { 0.0 })), .InOut)))
+                }
+                .Yaw { v } => {
+                    let .Some(f) = rig.face else { continue }
+                    let rest: f64 = rig.bones[f.bone.to_u64()].yaw
+                    if !yaws {
+                        yaws = true
+                        keys.push((.BoneYaw, f.bone, key_at(p.start, below(a, rig, .BoneYaw, f.bone, p.start, rest) ?? rest, .InOut)))
+                    }
+                    keys.push((.BoneYaw, f.bone, key_at(t, (below(a, rig, .BoneYaw, f.bone, t, rest) ?? rest) + bm.num.rad(v), .InOut)))
+                }
+                .Over { on } => {
+                    if when > 1.0e5 { continue }
+                    for (slot, up) in arm_slots(rig, b) {
+                        let rest: f64 = rig.slots[slot.to_u64()].z
+                        let own = below(a, rig, .SlotZ, slot, t, rest) ?? rest
+                        keys.push((.SlotZ, slot, key_at(t, own + (if on { up } else { 0.0 }), .Hold)))
+                    }
+                }
+                .Look { x, y, head } => {
+                    if rig.face.is_none() { continue }
+                    let kind = if p.look >= 0 { bm.model.GAZE_ACTOR } else { bm.model.GAZE_PLACE }
+                    for (prop, v) in [(bm.model.Prop.Gaze, kind), (.GazeX, if p.look >= 0 { p.look.to_f64() } else { x }), (.GazeY, y), (.GazeHead, head)] {
+                        keys.push((prop, 0, key_at(t, v, .Hold)))
+                    }
+                }
+                .LookOut => {
+                    if rig.face.is_none() { continue }
+                    for prop in [bm.model.Prop.Gaze, .GazeX, .GazeY, .GazeHead] { keys.push((prop, 0, key_at(t, below(a, rig, prop, 0, t, 0.0) ?? 0.0, .Hold))) }
+                }
+            }
+        }
+    }
+    for (prop, target, key) in keys {
+        let i: u64 = 0
+        while i < out.len() && !(out[i].prop == prop && out[i].target == target) { i += 1 }
+        if i == out.len() { out.push(bm.model.Channel { prop, target, keys: [] }) }
+        // By time, and at one tick the later gesture has the word.
+        let k = bm.channel.upto(out[i].keys, key.t)
+        if k > 0 && out[i].keys[k - 1].t == key.t { out[i].keys[k - 1] = key; continue }
+        out[i].keys.push(key)
+        let last = out[i].keys.len() - 1
+        while last > k {
+            out[i].keys[last] = out[i].keys[last - 1]
+            last -= 1
+        }
+        out[i].keys[k] = key
+    }
+}
+
+priv fn place(p: Played, t: f64) -> f64 { (p.start + t * p.pace).round() }
+
+priv fn key_at(t: f64, v: f64, ease: bm.spec.Ease) -> bm.model.ChannelKey {
+    bm.model.ChannelKey { t: bm.num.Coord.check(bm.num.min(t, MAX_TICKS)) ?? 0.0, v: bm.num.Val.check(v) ?? 0.0, ease }
+}

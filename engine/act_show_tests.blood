@@ -1,0 +1,174 @@
+namespace bm.act_show_tests
+
+const GESTURES: [str; 33] = [
+    "wave", "nod", "shake_head", "point", "shrug", "beckon", "stop", "clap", "think", "facepalm", "bow", "salute", "cheer", "present", "count",
+    "talk", "cross_arms", "hands_on_hips", "pray", "plead", "laugh", "cry", "gasp", "tremble", "type", "phone", "carry", "push", "pull", "throw",
+    "catch", "drink", "look",
+]
+
+fn line(id: str, start: i64) -> str {
+    let at = if id == "look" { ",\"at\":{\"x\":500,\"y\":100}" } else { "" }
+    "{\"type\":\"$id\",\"start\":$start$at}"
+}
+
+fn point(a: bm.eval.Actor, p: bm.eval.Prepared, bone: str) -> bm.num.Vec2 {
+    let i = p.model.rigs[0].bone_names.find_index({ n => n == bone }) ?? 0
+    bm.eval.corner(p.model.rigs[0], a, i.to_i32())
+}
+
+test "gestures of the upper body leave the feet and the pace of a walk alone" {
+    let walk = "{\"type\":\"move\",\"to\":560}"
+    let .Some(p) = bm.act_tests.play(0, walk, bm.act_tests.START, 110, 24)? else { assert false; return }
+    for id in GESTURES {
+        // These move the hips and feet, so they stop a walk.
+        if id is "cheer" | "push" | "pull" | "throw" | "bow" { continue }
+        let .Some(q) = bm.act_tests.play(0, "$walk,${line(id, 14)}", bm.act_tests.START, 110, 24)? else { assert false; return }
+        for t in 0..80u64 {
+            let (a, b) = (bm.act_tests.shown(p, t.to_f64()), bm.act_tests.shown(q, t.to_f64()))
+            for bone in ["foot_l", "shin_l", "foot_r", "shin_r"] {
+                if point(a, p, bone).dist(point(b, q, bone)) > 0.02 {
+                    let _ = dbg("$id moves $bone at $t")
+                    assert false
+                }
+            }
+        }
+    }
+}
+
+test "every stance that claims balance has its weight over its feet, on any figure and either side" {
+    for kind in 0..3u64 {
+        let s = bm.act_tests.stage(bm.act_tests.figure(kind), "", "", 10, 24)?
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = c.model else { assert false; return }
+        let rig = m.rigs[0]
+        let .Some(roles) = rig.roles else { assert false; return }
+        let b = bm.act.Body.of(rig, roles)
+        let stood: u64 = 0
+        for name in bm.act.STANCES {
+            let .Some(q) = bm.act.stance(name, rig, b) else { assert false; return }
+            let (_, f) = bm.act.posed(rig, b, q.p, .Some((q.front, q.back)))
+            if !q.balanced { continue }
+            stood += 1
+            let (at, left, right) = bm.act.weight(rig, b, f)
+            if !(at > left && at < right) { let _ = dbg("$kind $name: $at in $left..$right"); assert false }
+        }
+        assert stood >= 28
+    }
+}
+
+test "a pose of the library blends like any other, and a wrong name is answered with the near one" {
+    let keys = "{\"t\":0,\"x\":300,\"y\":300,\"alive\":false,\"ease\":\"linear\",\"pose\":\"@stand\"},{\"t\":20,\"pose\":\"@crouch\"}"
+    let .Some(p) = bm.act_tests.play(0, "", keys, 40, 24)? else { assert false; return }
+    let (a, b, c) = (point(bm.act_tests.shown(p, 0.0), p, "hip").y, point(bm.act_tests.shown(p, 10.0), p, "hip").y, point(bm.act_tests.shown(p, 20.0), p, "hip").y)
+    assert c - a > 50.0 && bm.num.abs(b - (a + c) / 2.0) < 0.5
+    let bad = bm.act_tests.stage(bm.act_tests.figure(0), "", "{\"t\":0,\"pose\":\"@crouhc\"}", 10, 24)?
+    let text = bm.act_tests.errors(bm.check.compile(bad, bm.check.Assets.none()))
+    assert text.contains("unknown_ref /actors/0/keys/0/pose") && text.contains("crouch")
+}
+
+test "a hand goes to the face of any figure it belongs to" {
+    for kind in 0..3u64 {
+        let keys = "{\"t\":0,\"x\":300,\"y\":400}"
+        let .Some(p) = bm.act_tests.play(kind, "{\"type\":\"facepalm\"}", keys, 60, 24)? else { assert false; return }
+        let rig = p.model.rigs[0]
+        let .Some(r) = rig.roles else { assert false; return }
+        let a = bm.act_tests.shown(p, 24.0)
+        let h = a.bones[r.head.to_u64()]
+        let k = rig.iks[r.hand_f.to_u64()].chain
+        let w = a.bones[k[k.len() - 1].to_u64()].tip
+        let long = bm.num.hypot(h.tip.x - h.start.x, h.tip.y - h.start.y)
+        let far = bm.num.hypot(w.x - (h.start.x + h.tip.x) / 2.0, w.y - (h.start.y + h.tip.y) / 2.0)
+        if far > 0.9 * bm.num.max(long, 20.0) { let _ = dbg("$kind: $far for a head of $long"); assert false }
+    }
+}
+
+test "who sits stays seated through a gesture and gets up to go" {
+    let list = "{\"type\":\"sit\"},{\"type\":\"wave\",\"start\":40},{\"type\":\"move\",\"start\":100,\"to\":500}"
+    let .Some(p) = bm.act_tests.play(0, list, bm.act_tests.START, 200, 24)? else { assert false; return }
+    let seat = point(bm.act_tests.shown(p, 39.0), p, "hip").y
+    for t in 40..100u64 { assert bm.num.abs(point(bm.act_tests.shown(p, t.to_f64()), p, "hip").y - seat) < 3.0 }
+    assert seat - point(bm.act_tests.shown(p, 140.0), p, "hip").y > 40.0
+}
+
+test "a mood slows the walk, bends the back and shows on the face" {
+    let walk = "{\"type\":\"move\",\"to\":900}"
+    let .Some(p) = bm.act_tests.play(0, walk, bm.act_tests.START, 100, 24)? else { assert false; return }
+    let .Some(q) = bm.act_tests.play(0, walk, "{\"t\":0,\"x\":100,\"y\":300,\"mood\":{\"type\":\"sad\"}}", 100, 24)? else { assert false; return }
+    let (a, b) = (bm.act_tests.shown(p, 60.0), bm.act_tests.shown(q, 60.0))
+    assert b.world.e - 100.0 < 0.8 * (a.world.e - 100.0)
+    // The head hangs ahead of the hips.
+    assert point(b, q, "head").x - point(b, q, "hip").x > point(a, p, "head").x - point(a, p, "hip").x + 15.0
+}
+
+test "a pointing arm goes in a line to its mark" {
+    for (x, y) in [(800.0f64, 60.0f64), (700.0, 300.0)] {
+        let .Some(p) = bm.act_tests.play(0, "{\"type\":\"point\",\"at\":{\"x\":$x,\"y\":$y}}", bm.act_tests.START, 60, 24)? else { assert false; return }
+        let a = bm.act_tests.shown(p, 24.0)
+        let (s, e) = (point(a, p, "upper_arm_l"), point(a, p, "hand_l"))
+        let (is, want) = (std.f64.atan2(e.y - s.y, e.x - s.x), std.f64.atan2(y - s.y, x - s.x))
+        assert bm.num.abs(bm.num.deg(bm.num.shortest(is, want))) < 5.0
+    }
+}
+
+test "a gesture over a walk does not hide what is wrong with the walk, and a bow is no slouch" {
+    // The clip walks on bent knees and the key bends the back.
+    let rig = bm.act_tests.figure(0)
+    for i in 0..rig.clips.len() {
+        if rig.clips[i].id != "walk" { continue }
+        for k in 0..rig.clips[i].keys.len() {
+            let b = rig.clips[i].keys[k].bones.lookup("hip") ?? bm.spec.BonePose {}
+            if b.y is .Some(y) { rig.clips[i].keys[k].bones.insert("hip", bm.spec.BonePose { y: .Some(y + 26.0) }) }
+        }
+    }
+    let far = 100.0 + 96.0 * bm.preset.WALK_SPEED
+    let keys = "{\"t\":0,\"x\":100,\"y\":300,\"bones\":{\"spine\":{\"angle\":-45}}},{\"t\":96,\"x\":$far}"
+    // A trip that the engine walks itself, with the same bent back.
+    let slouched = "{\"t\":0,\"x\":100,\"y\":300},{\"t\":1,\"bones\":{\"spine\":{\"angle\":-45}}}"
+    for wave in ["", ",{\"type\":\"wave\",\"start\":10,\"duration\":70}"] {
+        let s = bm.act_tests.stage(rig.clone(), wave.replace(",{", "{"), keys, 97, 24)?
+        s.canvas.width = 1200
+        s.actors[0].play = [bm.spec.Play { clip: "walk" }]
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = c.model else { assert false; return }
+        let codes = [f.code.text() for f in bm.critique.watch(bm.eval.prepare(m.clone()), 0, 97).findings]
+        assert codes.any({ x => x == "bent_knees" }) && !codes.any({ x => x == "foot_slide" })
+        let .Some(p) = bm.act_tests.play(0, "{\"type\":\"move\",\"to\":700}$wave", slouched, 110, 24)? else { assert false; return }
+        assert bm.critique.watch(p, 0, 90).findings.any({ f => f.code is .Slouch })
+    }
+    let .Some(q) = bm.act_tests.play(0, "{\"type\":\"bow\"}", bm.act_tests.START, 90, 24)? else { assert false; return }
+    assert !bm.critique.watch(q, 0, 90).findings.any({ f => f.code is .Slouch })
+}
+
+test "no mood spoils the walk under it" {
+    for mood in ["proud", "tired", "sad", "happy", "angry", "scared", "sneaky", "drunk"] {
+        for amount in [0.5f64, 1.0] {
+            let keys = "{\"t\":0,\"x\":100,\"y\":300,\"mood\":{\"type\":\"$mood\",\"amount\":$amount}}"
+            let .Some(p) = bm.act_tests.play(0, "{\"type\":\"move\",\"to\":560}", keys, 170, 24)? else { assert false; return }
+            let found = [f.code.text() for f in bm.critique.watch(p, 0, 170).findings if !(f.code is .OffScreen)]
+            if !found.is_empty() { let _ = dbg("$mood $amount $found") }
+            assert found.is_empty()
+        }
+    }
+}
+
+test "a person points at an animal where it has gone, in either order" {
+    for first in [true, false] {
+        let s = bm.act_tests.stage(bm.act_tests.figure(0), "{\"type\":\"point\",\"start\":100,\"at\":{\"actor\":\"dog\"}}", "{\"t\":0,\"x\":700,\"y\":300}", 150, 24)?
+        let .Some(kennel) = bm.preset.animal("dog") else { assert false; return }
+        s.rigs.push(kennel.rigs[0].clone())
+        let dog = bm.spec.Actor {
+            id: "dog", rig: kennel.rigs[0].id.clone(), layer: "l", keys: [bm.spec.Key { t: 0, x: .Some(150.0), y: .Some(300.0) }],
+            actions: [bm.spec.Action.Move { to: 1150.0, style: .Gallop }],
+        }
+        let person = s.actors[0].clone()
+        s.actors = if first { [person, dog] } else { [dog, person] }
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = move c.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(p, 118.0, mut f)
+        let k: u64 = if first { 0 } else { 1 }
+        let hand = bm.act_tests.bone(p, "hand_l")
+        assert f.actors[k].world.apply(f.actors[k].bones[hand].tip.x, f.actors[k].bones[hand].tip.y).x > 740.0
+    }
+}

@@ -1,0 +1,342 @@
+/// The pose library: whole stances by role, in leg lengths and degrees, with hands that find the body.
+/// A stance is worked out on the rig that takes it, so that a hand on the hip lies on that rig's hip.
+namespace bm.act
+
+/// Where a foot is in a stance: ahead of the middle between the hips at rest, and off the ground.
+@derive(Copy)
+pub struct Footing { x: f64 = 0.0, lift: f64 = 0.0, pitch: f64 = 0.0 }
+
+pub struct Stance {
+    p: Pose
+    front: Footing = Footing { x: -0.09 }
+    back: Footing = Footing { x: 0.1 }
+    /// The names of the hands' parts.
+    hand_f: str = "relaxed"
+    hand_b: str = "relaxed"
+    /// The hands lie before the body, so the far arm comes in front of it.
+    over: bool = false
+    /// It stands by itself, so its weight has to be over its feet.
+    balanced: bool = true
+}
+
+/// What a hand can be placed by. Offsets turn with the part and count in its own size.
+@derive(Copy, std.Eq)
+pub enum Mark { Head, Chest, Hip, Shoulder }
+
+/// The names of the library, as they are written after `@`.
+pub const STANCES: [str; 44] = [
+    "stand", "hero", "contrapposto", "ready", "lunge", "crouch", "fall", "sit_floor", "sit_chair", "lean_wall", "slump", "triumph", "think",
+    "cross_arms", "hands_on_hips", "salute", "bow", "kneel", "kneel_both", "pray", "point", "wave", "shrug", "run", "walk", "jump", "land",
+    "throw", "punch", "guard", "kick", "push", "pull", "reach_up", "cower", "sneak", "stretch", "relax", "lie", "star", "dance", "present",
+    "phone", "facepalm",
+]
+
+priv fn Body.middle(b: Body) -> f64 { (b.front_leg.joint.x + b.back_leg.joint.x) / 2.0 }
+
+/// The bones of a rig in a pose, with the legs reaching for the feet.
+pub fn posed(rig: bm.model.Rig, b: Body, p: Pose, feet: Option<(Footing, Footing)>) -> (Vec<bm.pose.Bone>, Vec<bm.pose.Frame>) {
+    let v: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(r) for r in rig.bones]
+    let r = b.roles
+    let body = p.tilt + p.spine + p.chest
+    let drop = b.ground - b.sole - p.hy * b.leg - (b.front_leg.joint.y + b.back_leg.joint.y) / 2.0
+    let hip = within(p.hx * b.leg, drop, b.hip_base)
+    let h = r.hip.to_u64()
+    v[h].x += hip.x
+    v[h].y += hip.y
+    v[h].angle += bm.num.rad(p.tilt)
+    v[r.spine.to_u64()].angle += bm.num.rad(p.spine)
+    v[r.chest.to_u64()].angle += bm.num.rad(p.chest)
+    let neck: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
+    if r.neck >= 0 { v[r.neck.to_u64()].angle += bm.num.rad(neck * p.head) }
+    v[r.head.to_u64()].angle += bm.num.rad((1.0 - neck) * p.head)
+    for (m, up, elbow, wrist, side) in [(b.front_arm, p.up_f, p.elbow_f, p.wrist_f, 1.0f64), (b.back_arm, p.up_b, p.elbow_b, p.wrist_b, -1.0)] {
+        let o = within(side * p.twist * 0.04 * b.leg, 0.0, m.base)
+        v[m.upper].x += o.x
+        v[m.upper].y += o.y
+        v[m.upper].angle = bm.num.rad(90.0 - up - (if b.rest[m.upper].inherit { m.base + body } else { 0.0 }))
+        if m.fore >= 0 { v[m.fore.to_u64()].angle = -bm.num.rad(elbow) }
+        if m.hand >= 0 { v[m.hand.to_u64()].angle -= bm.num.rad(wrist) }
+    }
+    let held = bm.pose.held(rig)
+    let frames: Vec<bm.pose.Frame> = []
+    bm.pose.forward(rig, held, v, svg.tf_identity(), mut frames)
+    if feet is .Some((front, back)) {
+        let scratch = bm.pose.Scratch.new()
+        for (l, f) in [(b.front_leg, front), (b.back_leg, back)] {
+            let o = b.roll(f.pitch)
+            let goal = bm.pose.Goal {
+                x: b.middle() + f.x * b.leg + o.x, y: b.ground - f.lift * b.leg - o.y, mix: 1.0, rotation: bm.num.rad(l.flat + f.pitch), turn_mix: 1.0,
+            }
+            bm.pose.reach(rig, held, rig.iks[l.ik.to_u64()], goal, svg.tf_identity(), mut v, mut frames, mut scratch)
+        }
+    }
+    (v, frames)
+}
+
+/// Puts a hand of the pose on the body. `x` is forward and `y` up from the mark, `way` the heading of the hand on the drawing,
+/// and `out` bends the elbow away from the front.
+pub fn touch(rig: bm.model.Rig, b: Body, mut p: Pose, front: bool, mark: Mark, x: f64, y: f64, way: f64, out: bool = false) {
+    let (_, f) = posed(rig, b, p, .None)
+    let m = if front { b.front_arm } else { b.back_arm }
+    let from = f[m.upper].start
+    let upper: f64 = rig.bones[m.upper].length
+    let lower: f64 = if m.fore >= 0 { 0.0 + rig.bones[m.fore.to_u64()].length } else { 0.0 }
+    let r = b.roles
+    let (o, unit, turn) = match mark {
+        .Head => {
+            let h = f[r.head.to_u64()]
+            let long = bm.num.max(0.2 * b.leg, bm.num.hypot(h.tip.x - h.start.x, h.tip.y - h.start.y))
+            (bm.num.vec2((h.start.x + h.tip.x) / 2.0, (h.start.y + h.tip.y) / 2.0), long, bm.num.rad(p.tilt + p.spine + p.chest + p.head))
+        }
+        .Chest => {
+            let h = f[r.chest.to_u64()]
+            (bm.num.vec2(bm.num.lerp(h.start.x, h.tip.x, 0.6), bm.num.lerp(h.start.y, h.tip.y, 0.6)), upper + lower, bm.num.rad(p.tilt + p.spine + p.chest))
+        }
+        .Hip => {
+            let h = f[(if front { b.front_leg } else { b.back_leg }).thigh]
+            (bm.num.vec2(h.start.x, h.start.y), upper + lower, bm.num.rad(p.tilt))
+        }
+        .Shoulder => (bm.num.vec2(from.x, from.y), upper + lower, 0.0f64),
+    }
+    let (s, c) = (std.f64.sin(turn), std.f64.cos(turn))
+    let hand = if m.hand >= 0 { 0.5 * rig.bones[m.hand.to_u64()].length } else { 0.0 }
+    let w = bm.num.rad(way)
+    let gx = o.x + unit * (x * c + y * s) - hand * std.f64.cos(w) - from.x
+    let gy = o.y + unit * (x * s - y * c) - hand * std.f64.sin(w) - from.y
+    let far = bm.num.clamp(bm.num.hypot(gx, gy), bm.num.abs(upper - lower) + 0.02 * (upper + lower), 0.995 * (upper + lower))
+    let aim = bm.num.deg(std.f64.atan2(gy, gx))
+    let side: f64 = if out { -1.0 } else { 1.0 }
+    let open = bm.num.deg(bm.num.acos1(bm.num.div_or(far * far + upper * upper - lower * lower, 2.0 * far * upper, 1.0)))
+    let bend = bm.num.deg(bm.num.acos1(bm.num.div_or(far * far - upper * upper - lower * lower, 2.0 * upper * lower, 1.0)))
+    let up = bm.num.deg(bm.num.wrap_pi(bm.num.rad(90.0 - aim - side * open)))
+    let rest: f64 = if m.hand >= 0 { b.turn(m.hand.to_u64()) } else { 0.0 }
+    let wrist = bm.num.deg(bm.num.wrap_pi(bm.num.rad(90.0 - up - side * bend + rest - way)))
+    if front {
+        p.up_f = up
+        p.elbow_f = side * bend
+        p.wrist_f = wrist
+    } else {
+        p.up_b = up
+        p.elbow_b = side * bend
+        p.wrist_b = wrist
+    }
+}
+
+/// The middle of the body's weight across the drawing, and the ends of what the feet cover.
+pub fn weight(rig: bm.model.Rig, b: Body, f: Vec<bm.pose.Frame>) -> (f64, f64, f64) {
+    let r = b.roles
+    let (sum, all) = (0.0f64, 0.0f64)
+    let parts: Vec<(u64, f64)> = [(r.spine.to_u64(), 0.26), (r.chest.to_u64(), 0.24), (r.head.to_u64(), 0.08)]
+    for a in [b.front_arm, b.back_arm] {
+        parts.push((a.upper, 0.028))
+        if a.fore >= 0 { parts.push((a.fore.to_u64(), 0.022)) }
+    }
+    for l in [b.front_leg, b.back_leg] {
+        let c = rig.iks[l.ik.to_u64()].chain
+        parts.push((c[0].to_u64(), 0.1))
+        parts.push((c[c.len() - 1].to_u64(), 0.06))
+    }
+    for (i, w) in parts {
+        sum += w * (f[i].start.x + f[i].tip.x) / 2.0
+        all += w
+    }
+    let (left, right): (f64, f64) = (1.0e9, -1.0e9)
+    // Only a foot on the ground carries.
+    let low = -1.0e9
+    let ankles: Vec<bm.num.Vec2> = []
+    for l in [b.front_leg, b.back_leg] {
+        let c = rig.iks[l.ik.to_u64()].chain
+        let t = f[c[c.len() - 1].to_u64()].tip
+        ankles.push(bm.num.vec2(t.x, t.y))
+        low = bm.num.max(low, t.y)
+    }
+    for a in ankles {
+        if a.y < low - 0.12 * b.leg { continue }
+        left = bm.num.min(left, a.x - bm.num.max(b.heel, 0.06 * b.leg))
+        right = bm.num.max(right, a.x + bm.num.max(b.toe, 0.1 * b.leg))
+    }
+    (sum / all, left, right)
+}
+
+/// A stance of the library on this rig.
+pub fn stance(name: str, rig: bm.model.Rig, b: Body) -> Option<Stance> {
+    let n = Pose {}
+    let s = Stance { p: n }
+    match name {
+        "stand" => {}
+        "hero" => {
+            s = Stance { p: Pose { hy: 0.96, spine: -3.0, chest: -8.0, head: 2.0, ..n }, front: Footing { x: -0.24 }, back: Footing { x: 0.26 }, hand_f: "fist", hand_b: "fist" }
+            touch(rig, b, mut s.p, true, .Hip, -0.06, 0.12, 30.0)
+            touch(rig, b, mut s.p, false, .Hip, 0.1, 0.12, 150.0, true)
+        }
+        "contrapposto" => {
+            s = Stance { p: Pose { hx: -0.08, hy: 0.985, turn: 1.0, spine: 4.0, chest: -8.0, head: 8.0, up_b: 8.0, elbow_b: 22.0, ..n }, front: Footing { x: -0.1 }, back: Footing { x: 0.24 } }
+            touch(rig, b, mut s.p, true, .Hip, -0.06, 0.1, 50.0)
+        }
+        "ready" => { s = Stance { p: Pose { hx: 0.0, hy: 0.85, spine: 16.0, chest: 6.0, head: -16.0, up_f: 24.0, elbow_f: 96.0, up_b: 44.0, elbow_b: 86.0, ..n }, front: Footing { x: -0.3 }, back: Footing { x: 0.3 }, hand_f: "fist", hand_b: "fist" } }
+        "lunge" => { s = Stance { p: Pose { hx: 0.12, hy: 0.66, spine: 10.0, chest: -4.0, head: -6.0, up_f: -52.0, elbow_f: 24.0, up_b: 74.0, elbow_b: 22.0, turn: -1.0, ..n }, front: Footing { x: -0.66, pitch: 38.0 }, back: Footing { x: 0.5 }, hand_f: "fist", hand_b: "open" } }
+        "crouch" => { s = Stance { p: Pose { hx: -0.06, hy: 0.5, spine: 40.0, chest: 12.0, head: -34.0, up_f: 30.0, elbow_f: 40.0, up_b: 52.0, elbow_b: 50.0, ..n }, front: Footing { x: -0.2, pitch: 22.0 }, back: Footing { x: 0.18 } } }
+        "fall" => { s = Stance { p: Pose { hx: -0.1, hy: 0.95, tilt: -38.0, spine: 8.0, chest: 8.0, head: 24.0, up_f: 128.0, elbow_f: 24.0, up_b: 96.0, elbow_b: 34.0, ..n }, front: Footing { x: 0.44, lift: 0.26, pitch: -24.0 }, back: Footing { x: 0.6, lift: 0.46, pitch: -34.0 }, hand_f: "open", hand_b: "open", balanced: false } }
+        "sit_floor" => { s = Stance { p: Pose { hx: -0.3, hy: 0.09, tilt: -14.0, spine: -4.0, chest: 16.0, head: 4.0, up_f: -34.0, elbow_f: 6.0, wrist_f: 70.0, up_b: 52.0, elbow_b: 16.0, ..n }, front: Footing { x: 0.52 }, back: Footing { x: 0.24 }, hand_f: "flat", hand_b: "relaxed", balanced: false } }
+        "sit_chair" => { s = Stance { p: Pose { hx: -0.42, hy: 0.5, spine: 0.0, chest: 4.0, head: -2.0, up_f: 30.0, elbow_f: 34.0, up_b: 38.0, elbow_b: 26.0, ..n }, front: Footing { x: 0.06 }, back: Footing { x: 0.12 }, balanced: false } }
+        "lean_wall" => {
+            s = Stance { over: true, p: Pose { hx: -0.26, hy: 0.95, spine: -10.0, chest: 2.0, head: 10.0, ..n }, front: Footing { x: 0.12 }, back: Footing { x: 0.0, lift: 0.3, pitch: 24.0 }, balanced: false }
+            crossed(rig, b, mut s.p)
+        }
+        "slump" => { s = Stance { p: Pose { hx: -0.03, hy: 0.93, spine: 18.0, chest: 20.0, head: 24.0, up_f: 6.0, elbow_f: 8.0, up_b: 10.0, elbow_b: 6.0, ..n } } }
+        "triumph" => { s = Stance { p: Pose { hy: 0.97, spine: -6.0, chest: -12.0, head: -10.0, up_f: -152.0, elbow_f: -12.0, up_b: 148.0, elbow_b: 12.0, ..n }, front: Footing { x: -0.24 }, back: Footing { x: 0.24 }, hand_f: "fist", hand_b: "fist" } }
+        "think" => { s = thinker(rig, b, n) }
+        "cross_arms" => {
+            s = Stance { over: true, p: Pose { hx: -0.02, hy: 0.985, spine: -2.0, chest: -4.0, head: 2.0, ..n }, front: Footing { x: -0.14 }, back: Footing { x: 0.16 } }
+            crossed(rig, b, mut s.p)
+        }
+        "hands_on_hips" => {
+            s = Stance { p: Pose { hx: -0.03, hy: 0.985, spine: 2.0, chest: -5.0, head: 6.0, ..n }, front: Footing { x: -0.12 }, back: Footing { x: 0.2 } }
+            touch(rig, b, mut s.p, true, .Hip, -0.06, 0.1, 60.0)
+            touch(rig, b, mut s.p, false, .Hip, 0.1, 0.12, 130.0, true)
+        }
+        "salute" => {
+            s = Stance { p: Pose { spine: -2.0, chest: -8.0, head: 2.0, up_b: 0.0, elbow_b: 2.0, ..n }, front: Footing { x: -0.02 }, back: Footing { x: 0.02 }, hand_f: "flat", hand_b: "flat" }
+            touch(rig, b, mut s.p, true, .Head, -0.16, 0.18, -22.0, true)
+        }
+        "bow" => {
+            s = Stance { p: Pose { hx: -0.16, hy: 0.98, spine: 42.0, chest: 14.0, head: 14.0, up_b: 6.0, elbow_b: 10.0, ..n }, front: Footing { x: -0.02 }, back: Footing { x: 0.03 }, hand_f: "flat", hand_b: "relaxed" }
+            touch(rig, b, mut s.p, true, .Chest, 0.14, -0.26, 20.0)
+        }
+        "kneel" => { s = Stance { p: Pose { hx: -0.02, hy: 0.52, spine: 4.0, chest: -2.0, head: 4.0, up_f: 6.0, elbow_f: 20.0, up_b: 44.0, elbow_b: 34.0, ..n }, front: Footing { x: -0.52, pitch: 76.0, lift: 0.02 }, back: Footing { x: 0.36 }, balanced: false } }
+        "kneel_both" => { s = Stance { p: Pose { hx: -0.1, hy: 0.42, spine: 6.0, chest: 4.0, head: 6.0, up_f: 14.0, elbow_f: 34.0, up_b: 22.0, elbow_b: 34.0, ..n }, front: Footing { x: -0.58, pitch: 84.0 }, back: Footing { x: -0.52, pitch: 84.0 }, balanced: false } }
+        "pray" => {
+            s = Stance { over: true, p: Pose { spine: 5.0, chest: 6.0, head: 20.0, ..n }, front: Footing { x: -0.04 }, back: Footing { x: 0.05 }, hand_f: "flat", hand_b: "flat" }
+            palms(rig, b, mut s.p, 0.3, 0.04, -72.0)
+        }
+        "point" => { s = Stance { p: Pose { hx: 0.04, hy: 0.98, spine: 4.0, chest: 2.0, head: -4.0, twist: 1.5, up_f: 90.0, elbow_f: 0.0, up_b: -14.0, elbow_b: 24.0, ..n }, front: Footing { x: -0.16 }, back: Footing { x: 0.16 }, hand_f: "point", hand_b: "relaxed" } }
+        "wave" => { s = Stance { p: Pose { hx: -0.03, spine: -2.0, chest: -4.0, head: 6.0, up_b: 96.0, elbow_b: 92.0, wrist_b: 6.0, ..n }, hand_f: "relaxed", hand_b: "open" } }
+        "shrug" => { s = Stance { p: Pose { hy: 0.985, spine: 3.0, chest: -4.0, head: 13.0, up_f: -20.0, elbow_f: -98.0, wrist_f: 26.0, up_b: 22.0, elbow_b: 98.0, wrist_b: -26.0, ..n }, hand_f: "open", hand_b: "open" } }
+        "run" => { s = Stance { p: Pose { hx: 0.06, hy: 0.93, spine: 18.0, chest: 4.0, head: -16.0, turn: -1.0, twist: 1.0, up_f: 48.0, elbow_f: 92.0, up_b: -56.0, elbow_b: 84.0, ..n }, front: Footing { x: -0.72, lift: 0.36, pitch: 72.0 }, back: Footing { x: 0.42, lift: 0.3, pitch: -4.0 }, hand_f: "fist", hand_b: "fist", balanced: false } }
+        "walk" => { s = Stance { p: Pose { hx: 0.02, hy: 0.95, spine: 4.0, head: -2.0, turn: -1.0, up_f: 26.0, elbow_f: 26.0, up_b: -24.0, elbow_b: 14.0, ..n }, front: Footing { x: -0.3, pitch: 26.0 }, back: Footing { x: 0.3, pitch: -14.0 } } }
+        "jump" => { s = Stance { p: Pose { hx: 0.0, hy: 1.34, spine: -4.0, chest: -10.0, head: -8.0, up_f: -146.0, elbow_f: -14.0, up_b: 156.0, elbow_b: 14.0, ..n }, front: Footing { x: -0.42, lift: 0.62, pitch: 62.0 }, back: Footing { x: 0.12, lift: 0.5, pitch: 40.0 }, hand_f: "open", hand_b: "open", balanced: false } }
+        "land" => { s = Stance { p: Pose { hx: -0.06, hy: 0.52, spine: 40.0, chest: 10.0, head: -24.0, up_f: -44.0, elbow_f: 10.0, up_b: 46.0, elbow_b: 10.0, ..n }, front: Footing { x: -0.18 }, back: Footing { x: 0.2 }, hand_f: "open", hand_b: "open" } }
+        "throw" => { s = Stance { p: Pose { hx: -0.1, hy: 0.9, spine: -14.0, chest: -12.0, head: 14.0, twist: -2.0, up_f: -96.0, elbow_f: -70.0, wrist_f: 20.0, up_b: 82.0, elbow_b: 8.0, ..n }, front: Footing { x: -0.3 }, back: Footing { x: 0.36, pitch: -14.0 }, hand_f: "grip", hand_b: "open" } }
+        "punch" => { s = Stance { p: Pose { hx: 0.12, hy: 0.86, spine: 14.0, chest: 10.0, head: -18.0, twist: 2.5, up_f: 92.0, elbow_f: 2.0, up_b: 22.0, elbow_b: 128.0, ..n }, front: Footing { x: -0.36, pitch: 26.0 }, back: Footing { x: 0.3 }, hand_f: "fist", hand_b: "fist" } }
+        "guard" => { s = Stance { p: Pose { hx: -0.03, hy: 0.88, spine: 10.0, chest: 6.0, head: -8.0, up_f: 40.0, elbow_f: 118.0, up_b: 58.0, elbow_b: 104.0, ..n }, front: Footing { x: -0.24, pitch: 10.0 }, back: Footing { x: 0.24 }, hand_f: "fist", hand_b: "fist" } }
+        "kick" => { s = Stance { p: Pose { hx: 0.0, hy: 0.985, spine: -26.0, chest: 2.0, head: 16.0, up_f: -34.0, elbow_f: 40.0, up_b: 40.0, elbow_b: 96.0, turn: -1.0, ..n }, front: Footing { x: 0.05 }, back: Footing { x: 0.94, lift: 0.86, pitch: -80.0 }, hand_f: "fist", hand_b: "fist", balanced: false } }
+        "push" => { s = Stance { p: Pose { hx: 0.1, hy: 0.8, spine: 32.0, chest: 6.0, head: -18.0, up_f: 82.0, elbow_f: 14.0, wrist_f: 76.0, up_b: 92.0, elbow_b: 12.0, wrist_b: 76.0, ..n }, front: Footing { x: -0.6, pitch: 34.0 }, back: Footing { x: 0.12 }, hand_f: "flat", hand_b: "flat", balanced: false } }
+        "pull" => { s = Stance { p: Pose { hx: -0.3, hy: 0.8, spine: -22.0, chest: 6.0, head: 14.0, up_f: 78.0, elbow_f: 14.0, up_b: 74.0, elbow_b: 10.0, ..n }, front: Footing { x: -0.1 }, back: Footing { x: 0.36, pitch: -12.0 }, hand_f: "grip", hand_b: "grip", balanced: false } }
+        "reach_up" => { s = Stance { p: Pose { hx: 0.04, hy: 1.06, spine: -4.0, chest: -8.0, head: -24.0, up_f: -10.0, elbow_f: 16.0, up_b: 164.0, elbow_b: 2.0, ..n }, front: Footing { x: -0.06, pitch: 40.0 }, back: Footing { x: 0.06, pitch: 40.0 }, hand_f: "relaxed", hand_b: "open" } }
+        "cower" => {
+            s = Stance { over: true, p: Pose { hx: -0.14, hy: 0.66, spine: 34.0, chest: 24.0, head: 14.0, ..n }, front: Footing { x: -0.12 }, back: Footing { x: 0.12 }, hand_f: "open", hand_b: "open" }
+            touch(rig, b, mut s.p, true, .Head, 0.3, 0.42, -110.0)
+            touch(rig, b, mut s.p, false, .Head, 0.62, 0.2, -80.0)
+        }
+        "sneak" => { s = Stance { p: Pose { hx: 0.02, hy: 0.78, spine: 26.0, chest: 14.0, head: -26.0, up_f: 40.0, elbow_f: 96.0, wrist_f: -50.0, up_b: 62.0, elbow_b: 76.0, wrist_b: -50.0, ..n }, front: Footing { x: -0.32, pitch: 38.0 }, back: Footing { x: 0.26 }, hand_f: "claw", hand_b: "claw" } }
+        "stretch" => { s = Stance { p: Pose { hx: 0.04, hy: 1.02, spine: -12.0, chest: -14.0, head: -18.0, up_f: -168.0, elbow_f: -44.0, up_b: 172.0, elbow_b: 40.0, ..n }, front: Footing { x: -0.08, pitch: 24.0 }, back: Footing { x: 0.12, pitch: 24.0 }, hand_f: "fist", hand_b: "open" } }
+        "relax" => {
+            s = Stance { p: Pose { hx: -0.02, hy: 0.99, spine: -6.0, chest: -8.0, head: 0.0, ..n }, front: Footing { x: -0.14 }, back: Footing { x: 0.18 } }
+            touch(rig, b, mut s.p, true, .Head, -0.4, 0.0, -30.0, true)
+            touch(rig, b, mut s.p, false, .Head, 0.3, 0.12, 200.0)
+        }
+        "lie" => { s = Stance { p: Pose { hx: -0.3, hy: 0.09, tilt: -88.0, spine: 0.0, chest: 0.0, head: 2.0, up_f: 84.0, elbow_f: 6.0, up_b: 92.0, elbow_b: 10.0, ..n }, front: Footing { x: 0.72, pitch: -80.0 }, back: Footing { x: 0.68, pitch: -72.0 }, balanced: false } }
+        "star" => { s = Stance { p: Pose { hy: 0.93, chest: -4.0, up_f: -112.0, elbow_f: -4.0, up_b: 112.0, elbow_b: 4.0, ..n }, front: Footing { x: -0.4 }, back: Footing { x: 0.4 }, hand_f: "open", hand_b: "open" } }
+        "dance" => { s = Stance { p: Pose { hx: -0.08, hy: 0.93, turn: 1.0, spine: 12.0, chest: -16.0, head: 10.0, up_f: -64.0, elbow_f: -76.0, wrist_f: -24.0, up_b: 138.0, elbow_b: 34.0, wrist_b: 20.0, ..n }, front: Footing { x: -0.12 }, back: Footing { x: 0.36, pitch: 30.0 }, hand_f: "open", hand_b: "point" } }
+        "present" => { s = Stance { p: Pose { hx: -0.05, hy: 0.985, spine: -2.0, chest: -6.0, head: 6.0, up_f: -18.0, elbow_f: 34.0, up_b: 62.0, elbow_b: 34.0, wrist_b: -30.0, ..n }, front: Footing { x: -0.12 }, back: Footing { x: 0.16 }, hand_f: "relaxed", hand_b: "open" } }
+        "phone" => {
+            s = Stance { p: Pose { hx: -0.04, spine: 2.0, chest: -3.0, head: 8.0, up_b: 22.0, elbow_b: 76.0, ..n }, front: Footing { x: -0.12 }, back: Footing { x: 0.16 }, hand_f: "grip", hand_b: "relaxed" }
+            touch(rig, b, mut s.p, true, .Head, -0.26, -0.12, -62.0, true)
+        }
+        "facepalm" => {
+            s = Stance { p: Pose { hx: -0.03, spine: 7.0, chest: 9.0, head: 22.0, up_b: 2.0, elbow_b: 12.0, ..n }, hand_f: "open", hand_b: "relaxed" }
+            touch(rig, b, mut s.p, true, .Head, 0.24, 0.0, -96.0)
+        }
+        _ => return .None,
+    }
+    settle(rig, b, mut s)
+    .Some(s)
+}
+
+/// One hand on the other arm, the near arm on top.
+priv fn crossed(rig: bm.model.Rig, b: Body, mut p: Pose) {
+    touch(rig, b, mut p, true, .Chest, 0.31, -0.24, -12.0)
+    touch(rig, b, mut p, false, .Chest, -0.2, -0.16, 188.0, true)
+}
+
+/// Both palms together before the chest.
+priv fn palms(rig: bm.model.Rig, b: Body, mut p: Pose, x: f64, y: f64, way: f64) {
+    touch(rig, b, mut p, true, .Chest, x - 0.03, y, way)
+    touch(rig, b, mut p, false, .Chest, x + 0.05, y, way)
+}
+
+priv fn thinker(rig: bm.model.Rig, b: Body, n: Pose) -> Stance {
+    let s = Stance { over: true, p: Pose { hx: -0.04, spine: 3.0, chest: 2.0, head: 6.0, ..n }, front: Footing { x: -0.12 }, back: Footing { x: 0.14 }, hand_f: "point", hand_b: "relaxed" }
+    touch(rig, b, mut s.p, true, .Head, 0.22, -0.5, -74.0)
+    touch(rig, b, mut s.p, false, .Chest, 0.04, -0.2, 176.0, true)
+    s
+}
+
+/// Lowers the hips until both legs reach their places, and moves them until the weight is well inside the feet.
+priv fn settle(rig: bm.model.Rig, b: Body, mut s: Stance) {
+    for _ in 0..8 {
+        let (_, f) = posed(rig, b, s.p, .Some((s.front, s.back)))
+        let short: f64 = 0.0
+        for (l, at) in [(b.front_leg, s.front), (b.back_leg, s.back)] {
+            let c = rig.iks[l.ik.to_u64()].chain
+            let t = f[c[c.len() - 1].to_u64()].tip
+            let o = b.roll(at.pitch)
+            short = bm.num.max(short, bm.num.hypot(b.middle() + at.x * b.leg + o.x - t.x, b.ground - at.lift * b.leg - o.y - t.y))
+        }
+        s.p.hy -= 1.2 * short / b.leg
+        if !s.balanced {
+            if short < 0.002 * b.leg { return }
+            continue
+        }
+        let (at, left, right) = weight(rig, b, f)
+        let room = 0.28 * (right - left)
+        let to = bm.num.clamp(at, left + room, right - room)
+        if bm.num.abs(to - at) + short < 0.002 * b.leg { return }
+        s.p.hx += (to - at) / b.leg
+    }
+}
+
+/// A stance as keys can hold it: bones, the parts of the hands and the places of the arms in the drawing order.
+pub struct Taken { bones: Vec<(u32, bm.spec.BonePose)>, hand_f: str, hand_b: str, z: Vec<(u32, f64)> }
+
+/// The bone values of a stance of the library, by bone, and the parts of its hands. `.None` for a name it does not have.
+pub fn pose_of(name: str, mirror: bool, rig: bm.model.Rig, roles: bm.model.Roles) -> Option<Taken> {
+    let b = Body.of(rig, roles)
+    let .Some(s) = stance(name, rig, b) else { return .None }
+    if mirror {
+        // The other side leads: arms and legs change places, and the figure still faces the same way.
+        s = Stance { p: s.p.other(), front: s.back, back: s.front, hand_f: s.hand_b.clone(), hand_b: s.hand_f.clone(), over: s.over, balanced: s.balanced }
+        settle(rig, b, mut s)
+    }
+    let (v, _) = posed(rig, b, s.p, .Some((s.front, s.back)))
+    let used: Vec<u32> = [roles.hip, roles.spine, roles.chest, roles.head]
+    if roles.neck >= 0 { used.push(roles.neck.to_u32()) }
+    for k in [roles.hand_f, roles.hand_b, roles.foot_f, roles.foot_b] {
+        let i = rig.iks[k.to_u64()]
+        for c in i.chain { used.push(c) }
+        if i.foot >= 0 { used.push(i.foot.to_u32()) }
+    }
+    let out: Vec<(u32, bm.spec.BonePose)> = []
+    for i in used {
+        let q = v[i.to_u64()]
+        let moved = i == roles.hip || i.to_u64() == b.front_arm.upper || i.to_u64() == b.back_arm.upper
+        out.push((i, bm.spec.BonePose {
+            angle: .Some(bm.num.deg(q.angle)), x: if moved { .Some(q.x) } else { .None }, y: if moved { .Some(q.y) } else { .None },
+        }))
+    }
+    let z: Vec<(u32, f64)> = []
+    for (slot, up) in arm_slots(rig, b) { z.push((slot, rig.slots[slot.to_u64()].z + (if s.over { up } else { 0.0 }))) }
+    .Some(Taken { bones: out, hand_f: s.hand_f.clone(), hand_b: s.hand_b.clone(), z })
+}
+
+/// The slots of both arms and how far each comes up when the arms cross the body: the far forearm over the trunk, the near arm over that.
+priv fn arm_slots(rig: bm.model.Rig, b: Body) -> Vec<(u32, f64)> {
+    let out: Vec<(u32, f64)> = []
+    for i in 0..rig.slots.len() {
+        let bone = rig.slots[i].bone.to_i32()
+        let far = bone >= 0 && (bone == b.back_arm.fore || bone == b.back_arm.hand)
+        if far { out.push((i.to_u32(), 1.0)) }
+        else if bone.to_u64() == b.front_arm.upper || bone == b.front_arm.fore || bone == b.front_arm.hand { out.push((i.to_u32(), 2.0)) }
+    }
+    out
+}

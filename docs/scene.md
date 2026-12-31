@@ -3,7 +3,7 @@
 A scene is one JSON file. `bm` checks it, tells you where everything is, and renders it. You never need a window.
 
 ```sh
-bm new humanoid -o scene.json          # a character with a walk, faces and two skins, written out in full
+bm new humanoid -o scene.json          # a character with a face, hands and springs; --look mint, noir or rose for others
 bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: animals that act by `actions`
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
@@ -149,6 +149,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 - **`ik`** bends a chain toward a target. `tip` is its last bone, `length` its bone count, `bend` its side (-1, 0 or 1), and `foot` a child bone that takes the target's rotation. Limits and lengths win over reaching the target; `bm pose` reports what is left as `error`.
 - **`locks`** hold a bone's direction whatever its parents do. **`connectors`** stretch a bone between two other tips, in list order.
 - **`poses`** are named sets of bone values. **`clips`** are reusable animations.
+- **`face`** and **`hands`** say which slots are the eyes, brows, mouth and hands, so that keys can move them by feeling and by name.
 - **`roles`** say which bones and IK chains are the hips, trunk, head, hands and feet, so that `actions` can move the rig.
 - **`scale`**, on a rig or a bone, resizes it with its art and all that hangs on it.
 - **`palette`** names colours. Parts write `"$skin"`, and each actor can change it.
@@ -368,6 +369,55 @@ A stated `start` always holds: whatever still runs then, even a flight or a leap
 
 `look`, `bark`, `howl` and `sniff` with a `start` inside a `move` go on top of it. All take `duration` and `intensity` 0 to 2. An animal that waits still breathes.
 
+### Acting with the face, hands and body
+
+```json
+"keys": [
+  {"t": 0, "x": 300, "y": 500, "mood": {"type": "tired", "amount": 0.6}, "gaze": {"actor": "bob"}},
+  {"t": 40, "face": {"joy": 0}},
+  {"t": 50, "face": {"joy": 0.8, "surprise": 0.3}, "hands": {"f": "open"}},
+  {"t": 90, "ease": "inout", "pose": "@hero", "gaze": {"camera": true}}
+]
+```
+
+- **`face`** mixes `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk` and `focus`, each 0 to 1, and `closed` shuts the eyes. The parts move and the mouth changes its curve; the eyes start, then the brows, then the mouth. One that is not stated keeps its value, so write `"joy": 0` to end it.
+- **`gaze`** is `{"actor"}`, `{"x", "y"}` or `{"camera": true}`. The eyes leap first, then the head turns, then the chest. `"head": 0` moves the eyes alone, and `{}` ends it. The head can look back over its shoulder.
+- A face blinks, darts its eyes and breathes by itself. `"alive": false` stops that, and no `freeze` holds a blink.
+- **`mood`** is `proud`, `tired`, `sad`, `happy`, `angry`, `scared`, `sneaky` or `drunk`. It changes posture and face from its key on, over time when a later key has another amount, and the pace and swing of every `move` that starts under it.
+- **`hands`** sets the front (`f`) and back (`b`) hand to `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace` or `claw`; the starter also has `three` and `four`.
+- **`pose`** with an `@` takes a pose of the library, on any rig with `roles`: `stand`, `hero`, `contrapposto`, `ready`, `lunge`, `crouch`, `fall`, `sit_floor`, `sit_chair`, `lean_wall`, `slump`, `triumph`, `think`, `cross_arms`, `hands_on_hips`, `salute`, `bow`, `kneel`, `kneel_both`, `pray`, `point`, `wave`, `shrug`, `run`, `walk`, `jump`, `land`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `cower`, `sneak`, `stretch`, `relax`, `lie`, `star`, `dance`, `present`, `phone`, `facepalm`. `"mirror": true` swaps the sides. They blend like your own poses. A mistyped name lists the near one.
+
+A gesture is an action. While a `move` runs, only the upper body acts and the feet go on. Give it a `start` inside the move.
+
+```json
+"actions": [{"type": "move", "to": 700}, {"type": "wave", "start": 14}, {"type": "sit", "start": 90}, {"type": "talk", "duration": 96}]
+```
+
+| Actions | |
+|---|---|
+| `wave`, `point`, `beckon` | `hand` is `f` or `b`; `point` takes `at`: `{"actor"}` or `{"x", "y"}` |
+| `nod`, `shake_head`, `look` | `look` needs `at` and goes back after its `duration` |
+| `shrug`, `stop`, `clap`, `think`, `facepalm`, `salute`, `present`, `cross_arms`, `hands_on_hips`, `pray`, `plead` | `duration` is how long it is held or repeated |
+| `count` | `n` 1 to 5 on the fingers |
+| `talk`, `phone`, `type` | go on for `duration`; `talk` beats time with hands and head and moves a mouth that has no voice |
+| `laugh`, `cry`, `gasp`, `tremble` | bring their face with them |
+| `bow`, `cheer`, `push`, `pull`, `throw`, `catch`, `drink`, `carry` | `throw` takes `to` and lets go 16 ticks in at 24 a second; `catch` closes after 13 |
+| `sit`, `kneel`, `lean`, `pose` | stay until the next move or whole-body action. The seat is 0.45 leg lengths behind and half a leg high. `lean` takes `on`, a place for the hand; `pose` takes `name` and `mirror` |
+
+`intensity` 0 to 2 sets how large all of this is.
+
+A rig of your own names its parts for this, as slots:
+
+```json
+"face": {"head": "face", "brow_l": "brow_l", "brow_r": "brow_r", "eye_l": "eye_l", "eye_r": "eye_r", "pupil_l": "pupil_l", "pupil_r": "pupil_r",
+         "lid_l": {"upper": "lid_l", "lower": "under_l"}, "lid_r": {"upper": "lid_r", "lower": "under_r"}, "mouth": "mouth", "nose": "nose"},
+"hands": {"f": "fingers_l", "b": "fingers_r"}
+```
+
+Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the bone whose `yaw` turns the head; put eyes, brows and mouth on bones of their own in front of it (`z`), and they stay on the face as it turns. Brows and pupils move as they are. For the rest, draw the form of a feeling as a part of the same slot, named `joy`, `sad` and so on, with the same path commands as the default part; a lid closes toward its part `closed`. A mouth for speech has the parts `rest`, `a`, `e`, `i`, `o`, `u`, `m`, `f` and `l`.
+
+`examples/acting.json` is a minute of all this.
+
 ### Which value wins
 
 1. **Numbers:** the rest value, then each `play` entry in order, then the actor's own key, then the expression's offsets, then IK, then locks and connectors, then springs.
@@ -375,6 +425,8 @@ A stated `start` always holds: whatever still runs then, even a flight or a leap
 3. **A part:** the actor's `skins` from last to first, then `default`.
 
 `views` pick an attachment by the bone's own `yaw`. Art that a view picked is not foreshortened, because it is already drawn for that angle.
+
+`turns` go smoothly from one drawing to the next instead: `"turns": [{"yaw": 0, "attachment": "front"}, {"yaw": 40, "attachment": "quarter"}, {"yaw": 80, "attachment": "side"}]`. The drawings must be shapes with the same parts and the same path commands, and a yaw below zero turns them over. `also` gives one part to more slots: `{"slot": "hand_l", "also": ["hand_r"], "name": "fist", "shape": ...}`.
 
 ### Hanging one actor on another
 
@@ -387,7 +439,7 @@ A stated `start` always holds: whatever still runs then, even a flight or a leap
 
 ## Feet that do not slide
 
-Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 7.333 pixels a tick, and its `run` 23.25. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
+Use a `move` action. Or key the foot targets in world space, or use a clip with actor-space targets and move the actor at the clip's own speed. The starter's `walk` covers 8.054 pixels a tick, and its `run` 25.53. To test it, `bm pose scene.json --frame 0 --trail hero/shin_l` prints that tip at every tick: x must not change while the foot is down.
 
 ### Contacts
 

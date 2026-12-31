@@ -1,0 +1,607 @@
+/// Faces that move: feelings as motion of the parts, blinks, eye darts, and a gaze that starts in the eyes.
+/// Everything is worked out from the actor's keys and its own tick, so a face has no memory.
+namespace bm.face
+
+/// The parts of a face, by their place in `bm.model.Features.slots`.
+const BROW_L: u64 = 0
+const EYE_L: u64 = 2
+const EYE_R: u64 = 3
+const PUPIL_L: u64 = 4
+const PUPIL_R: u64 = 5
+const UPPER_L: u64 = 6
+const LOWER_L: u64 = 8
+const LOWER_R: u64 = 9
+const MOUTH: u64 = 10
+const JAW: u64 = 11
+const NOSE: u64 = 12
+const CHEEK_L: u64 = 13
+pub const PARTS: u64 = 15
+
+pub const FEELINGS: u64 = 8
+const JOY: u64 = 0
+const SAD: u64 = 1
+const ANGER: u64 = 2
+const FEAR: u64 = 3
+const SURPRISE: u64 = 4
+const DISGUST: u64 = 5
+const SMIRK: u64 = 6
+const FOCUS: u64 = 7
+const CLOSED: u64 = 8
+
+pub const MOODS: u64 = 8
+const PROUD: u64 = 0
+const TIRED: u64 = 1
+const GLUM: u64 = 2
+const HAPPY: u64 = 3
+const ANGRY: u64 = 4
+const SCARED: u64 = 5
+const SNEAKY: u64 = 6
+const DRUNK: u64 = 7
+
+/// What each mood puts on the face.
+const MOOD_FACE: [[f64; 8]; 8] = [
+    [0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.3, 0.1], [0.0, 0.35, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.85, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    [0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.85, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.85, 0.0, 0.0, 0.0, 0.0],
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.55, 0.45], [0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.15, 0.0],
+]
+
+/// Spine, chest and head in degrees forward, then the lift and the bend of both arms.
+const MOOD_BODY: [[f64; 5]; 8] = [
+    [-3.0, -8.0, -3.0, -7.0, 8.0], [8.0, 11.0, 13.0, 3.0, -4.0], [6.0, 12.0, 19.0, 4.0, -2.0], [-2.0, -5.0, -3.0, -3.0, 10.0],
+    [7.0, 6.0, -7.0, -8.0, 26.0], [-7.0, 12.0, 0.0, 17.0, 62.0], [15.0, 12.0, -18.0, 14.0, 56.0], [2.0, 5.0, 6.0, 4.0, 6.0],
+]
+
+/// How a part is moved, and the forms it is drawn between.
+pub struct Mark {
+    slot: u32
+    /// In the space of the part.
+    tf: svg.Transform
+    /// Forms and the share of the way that the drawing goes toward each.
+    mix: Vec<Share>
+    hidden: bool = false
+}
+
+/// The way from form `base` to form `to`, `w` of it. Added to what the slot shows.
+@derive(Copy)
+pub struct Share { base: u32, to: u32, w: f64 }
+
+/// The state of a face at a tick.
+pub struct Mind {
+    /// The feelings as the eyes, the brows and the mouth show them, each a little later than the last.
+    eyes: [f64; 8]
+    brows: [f64; 8]
+    mouth: [f64; 8]
+    moods: [f64; 8]
+    /// 0 with open eyes, 1 with closed ones.
+    blink: f64
+    dart: bm.num.Vec2
+    alive: bool
+}
+
+/// The place of the eyes' goal on the canvas while they go from one to another.
+@derive(Copy)
+priv struct Look { to: Option<bm.num.Vec2>, camera: bool, head: f64 }
+
+// ---- the keys ----
+
+priv fn has(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop) -> bool {
+    for c in a.channels { if c.prop == prop { return true } }
+    for p in a.plays { for c in rig.clips[p.clip.to_u64()].channels { if c.prop == prop { return true } } }
+    false
+}
+
+/// The mean of the last few ticks, so a value that jumps still takes a moment to get there.
+priv fn soft(a: bm.model.Actor, rig: bm.model.Rig, prop: bm.model.Prop, count: u64, t: f64, step: f64) -> [f64; 8] {
+    let out: [f64; 8] = [0.0; 8]
+    for i in 0..count {
+        for k in 0..5u64 {
+            let at = bm.num.max(0.0, t - k.to_f64() * step)
+            out[i] += bm.num.unit(bm.act.below(a, rig, prop, i.to_u32(), at, 0.0) ?? 0.0) / 5.0
+        }
+    }
+    out
+}
+
+/// The starts of the last few gaze keys at `t`, the oldest first. A gaze that is cut short is left from where it was.
+priv fn looks(a: bm.model.Actor, t: f64) -> Vec<f64> {
+    for c in a.channels {
+        if !(c.prop is .Gaze) { continue }
+        let n = bm.channel.upto(c.keys, t)
+        return [0.0 + c.keys[k].t for k in (if n > 4 { n - 4 } else { 0 })..n]
+    }
+    []
+}
+
+/// 0 open to 1 closed, `e` ticks after a blink starts, at `k` ticks for each at 24 a second.
+priv fn lid(e: f64, k: f64) -> f64 {
+    let u = e / k
+    if u <= 0.0 || u >= 8.0 { return 0.0 }
+    if u < 2.0 { return bm.num.smooth(u / 2.0) }
+    if u < 3.2 { return 1.0 }
+    1.0 - bm.num.smooth((u - 3.2) / 4.8)
+}
+
+/// The start of blink `i`, by a seed. Every window has one, at no even pace.
+priv fn blink_at(i: f64, seed: u32, fps: f64) -> f64 {
+    let span = 3.1 * fps
+    (i + 0.12 + 0.76 * bm.brush.rand(i.to_u32(), 1, seed)) * span
+}
+
+/// How far the lids are shut by blinking at `t`.
+priv fn blinking(a: bm.model.Actor, seed: u32, t: f64, fps: f64) -> f64 {
+    let k = fps / 24.0
+    let out: f64 = 0.0
+    let window = (t / (3.1 * fps)).floor()
+    for i in [window - 1.0, window] {
+        if i < 0.0 { continue }
+        let at = blink_at(i, seed, fps)
+        // Nobody blinks through a hold: one that a freeze would catch is left out.
+        let caught = false
+        for f in a.freezes { if at <= f.start && at + 8.0 * k > f.start { caught = true } }
+        if caught { continue }
+        out = bm.num.max(out, lid(t - at, k))
+        if bm.brush.rand(i.to_u32(), 2, seed) < 0.18 { out = bm.num.max(out, lid(t - at - 9.0 * k, k)) }
+    }
+    // The eyes blink as they leap to something new, and faster.
+    let turns = looks(a, t)
+    if turns.len() > 1 { let from = turns[turns.len() - 1]; out = bm.num.max(out, 0.9 * lid(t - from + 0.5 * k, 0.75 * k)) }
+    out
+}
+
+priv fn dart(n: f64, seed: u32) -> bm.num.Vec2 {
+    let i = n.to_u32()
+    let far = if bm.brush.rand(i, 3, seed) < 0.3 { 0.3 } else { 0.1 }
+    bm.num.vec2(far * (2.0 * bm.brush.rand(i, 4, seed) - 1.0), 0.6 * far * (2.0 * bm.brush.rand(i, 5, seed) - 1.0))
+}
+
+/// Where the eyes rest between two small darts.
+priv fn darts(seed: u32, t: f64, fps: f64) -> bm.num.Vec2 {
+    let span = 0.9 * fps
+    let i = (t / span).floor()
+    let start = (i + 0.5 * bm.brush.rand(i.to_u32(), 6, seed)) * span
+    let from = if i >= 1.0 { dart(i - 1.0, seed) } else { bm.num.vec2(0.0, 0.0) }
+    from.lerp(dart(i, seed), bm.num.unit((t - start) * 24.0 / fps / 1.5))
+}
+
+/// What the actor feels at its own tick `t`, or `.None` for a rig without face and roles.
+pub fn mind(a: bm.model.Actor, rig: bm.model.Rig, index: u64, t: f64, fps: f64) -> Option<Mind> {
+    let moody = has(a, rig, .Mood)
+    if rig.face.is_none() && !(moody && rig.roles.is_some()) { return .None }
+    let k = fps / 24.0
+    let none: [f64; 8] = [0.0; 8]
+    let m = Mind { eyes: none, brows: none, mouth: none, moods: none, blink: 0.0, dart: bm.num.vec2(0.0, 0.0), alive: true }
+    if moody { m.moods = soft(a, rig, .Mood, MOODS, t, 2.5 * k) }
+    if rig.face.is_none() { return .Some(m) }
+    m.alive = (bm.act.below(a, rig, .Alive, 0, t, 1.0) ?? 1.0) >= 0.5
+    if has(a, rig, .Feeling) {
+        m.eyes = soft(a, rig, .Feeling, FEELINGS, t, k)
+        m.brows = soft(a, rig, .Feeling, FEELINGS, t - 1.5 * k, 1.2 * k)
+        m.mouth = soft(a, rig, .Feeling, FEELINGS, t - 3.0 * k, 1.4 * k)
+    }
+    m.eyes = joined(m.eyes, m.moods)
+    m.brows = joined(m.brows, m.moods)
+    m.mouth = joined(m.mouth, m.moods)
+    if m.alive {
+        let seed = 101 + index.to_u32() * 37
+        // Wide or fixed eyes stay open.
+        let stare = bm.num.unit(1.4 * bm.num.max(m.eyes[FEAR], m.eyes[SURPRISE]))
+        m.blink = blinking(a, seed, t, fps) * (1.0 - 0.6 * stare)
+        m.dart = darts(seed, t, fps)
+    }
+    if has(a, rig, .Feeling) {
+        m.blink = bm.num.max(m.blink, shut(a, rig, t, k))
+    }
+    .Some(m)
+}
+
+/// How far keys shut the eyes, eased over a few ticks.
+priv fn shut(a: bm.model.Actor, rig: bm.model.Rig, t: f64, k: f64) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..4u64 { sum += bm.num.unit(bm.act.below(a, rig, .Feeling, CLOSED.to_u32(), bm.num.max(0.0, t - i.to_f64() * k), 0.0) ?? 0.0) / 4.0 }
+    sum
+}
+
+/// The feelings with those of the moods behind them. What the keys say comes first.
+priv fn joined(own: [f64; 8], moods: [f64; 8]) -> [f64; 8] {
+    let most: f64 = 0.0
+    for v in own { most = bm.num.max(most, v) }
+    let out = own
+    for i in 0..FEELINGS {
+        let more: f64 = 0.0
+        for m in 0..MOODS { more += moods[m] * MOOD_FACE[m][i] }
+        out[i] = bm.num.unit(own[i] + more * (1.0 - most))
+    }
+    out
+}
+
+// ---- the body ----
+
+priv fn lean(mut bones: Vec<bm.pose.Bone>, bone: i32, degrees: f64) {
+    if bone >= 0 { bones[bone.to_u64()].angle += bm.num.rad(degrees) }
+}
+
+/// Lays the posture of the moods, and the breath of someone alive, over the pose.
+pub fn bear(rig: bm.model.Rig, m: Mind, t: f64, fps: f64, mut bones: Vec<bm.pose.Bone>) {
+    let .Some(r) = rig.roles else { return }
+    let sum: [f64; 5] = [0.0; 5]
+    for i in 0..MOODS { for k in 0..5u64 { sum[k] += m.moods[i] * MOOD_BODY[i][k] } }
+    let s = t / fps
+    let drunk = m.moods[DRUNK]
+    if drunk > 0.0 {
+        let sway = std.f64.sin(1.9 * s) + 0.5 * std.f64.sin(3.1 * s + 1.0)
+        sum[0] += 7.0 * drunk * sway
+        sum[1] += 5.0 * drunk * std.f64.sin(1.9 * s - 0.7)
+        sum[2] -= 9.0 * drunk * std.f64.sin(1.9 * s - 1.5)
+        sum[3] += 9.0 * drunk * std.f64.sin(1.9 * s - 1.9)
+    }
+    let shake = m.moods[SCARED]
+    if shake > 0.0 {
+        // Too fast and too small to be a gesture.
+        sum[1] += 0.9 * shake * std.f64.sin(47.0 * s)
+        sum[4] += 3.0 * shake * std.f64.sin(53.0 * s)
+    }
+    let tired = m.moods[TIRED]
+    if tired > 0.0 {
+        // The head sinks slowly and is caught again.
+        let u = s / 3.4 - (s / 3.4).floor()
+        sum[2] += 9.0 * tired * (if u < 0.85 { bm.num.smooth(u / 0.85) } else { 1.0 - bm.num.smooth((u - 0.85) / 0.15) })
+    }
+    if m.alive && rig.face.is_some() {
+        let breath = std.f64.sin(bm.num.TAU * s / 3.7)
+        sum[1] -= 0.7 * breath
+        sum[2] += 0.5 * breath + 0.8 * std.f64.sin(0.83 * s) * std.f64.sin(0.37 * s + 1.0)
+    }
+    lean(mut bones, r.spine.to_i32(), sum[0])
+    lean(mut bones, r.chest.to_i32(), sum[1])
+    lean(mut bones, r.neck, if r.neck >= 0 { 0.4 * sum[2] } else { 0.0 })
+    lean(mut bones, r.head.to_i32(), if r.neck >= 0 { 0.6 * sum[2] } else { sum[2] })
+    for (ik, side) in [(r.hand_f, 1.0f64), (r.hand_b, 0.8)] {
+        let c = rig.iks[ik.to_u64()].chain
+        // The arms hang down, so they do not lean with the trunk.
+        lean(mut bones, c[0].to_i32(), -(sum[0] + sum[1]) - side * sum[3])
+        if c.len() > 1 { lean(mut bones, c[c.len() - 1].to_i32(), -side * sum[4]) }
+    }
+}
+
+// ---- the gaze ----
+
+priv fn reads(a: bm.model.Actor, prop: bm.model.Prop, t: f64) -> f64 {
+    for c in a.channels { if c.prop == prop { return bm.channel.sample(c, t) ?? 0.0 } }
+    0.0
+}
+
+/// Whether the actor ever looks at something.
+pub fn gazes(a: bm.model.Actor) -> bool { a.channels.any { c => c.prop is .Gaze } }
+
+/// The goal of the gaze key that starts at `from`, for the tick `now` of the scene.
+priv fn goal(p: bm.eval.Prepared, a: bm.model.Actor, from: f64, now: f64) -> Look {
+    let kind = reads(a, .Gaze, from)
+    let head = if kind == bm.model.GAZE_NONE { 0.0 } else { reads(a, .GazeHead, from) }
+    if kind == bm.model.GAZE_CAMERA { return Look { to: .None, camera: true, head } }
+    if kind == bm.model.GAZE_PLACE { return Look { to: .Some(bm.num.vec2(reads(a, .GazeX, from), reads(a, .GazeY, from))), camera: false, head } }
+    if kind == bm.model.GAZE_ACTOR { return Look { to: .Some(bm.eval.head_of(p, reads(a, .GazeX, from).to_u64(), now)), camera: false, head } }
+    Look { to: .None, camera: false, head: 0.0 }
+}
+
+/// The yaw and the nod of a head that turns to a place, in radians, and how far each eye turns: the whole
+/// way in the plane, which no limit bends away from the goal.
+priv fn turned(l: Look, eye: bm.num.Vec2, back: svg.Transform, yaw: f64) -> (f64, f64) {
+    if l.camera { return (-yaw, 0.0) }
+    let .Some(to) = l.to else { return (0.0, 0.0) }
+    let x = back.a * (to.x - eye.x) + back.c * (to.y - eye.y)
+    let y = back.b * (to.x - eye.x) + back.d * (to.y - eye.y)
+    let far = bm.num.hypot(x, y)
+    if far < 0.000001 { return (0.0, 0.0) }
+    let across = bm.num.clamp(1.5 * x / far, -1.0, 1.0)
+    let side = bm.num.rad(52.0) * across
+    let nod = std.f64.atan2(y, bm.num.max(bm.num.abs(x), 0.2 * far)) * across
+    (side - yaw, bm.num.clamp(0.6 * nod, -0.52, 0.5))
+}
+
+/// Turns chest, neck and head toward what the actor looks at. The eyes left first.
+pub fn follow(
+    p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, t: f64, now: f64, world: svg.Transform, frames: Vec<bm.pose.Frame>,
+    mut bones: Vec<bm.pose.Bone>,
+) {
+    let .Some(f) = rig.face else { return }
+    let .Some(r) = rig.roles else { return }
+    let turns = looks(a, t)
+    if turns.is_empty() { return }
+    let .Some(back) = world.invert() else { return }
+    let k = p.model.fps.to_f64() / 24.0
+    let eye = centre(rig, f, frames, world)
+    let own = bones[f.bone.to_u64()].yaw
+    let (yaw, nod, bow) = (0.0f64, 0.0f64, 0.0f64)
+    for from in turns {
+        let l = goal(p, a, from, now)
+        let (y, n) = turned(l, eye, back, own)
+        // Someone who looks from the first tick on has looked there all along.
+        let e = if from <= 0.0 { 1000.0 } else { (t - from) / k }
+        let head = bm.num.smooth((e - 2.0) / 9.0)
+        yaw = bm.num.lerp(yaw, y * l.head, head)
+        nod = bm.num.lerp(nod, n * l.head, head)
+        bow = bm.num.lerp(bow, n * l.head, bm.num.smooth((e - 5.0) / 13.0))
+    }
+    bones[f.bone.to_u64()].yaw += yaw
+    let share: f64 = if r.neck >= 0 { 0.4 } else { 0.0 }
+    if r.neck >= 0 { bones[r.neck.to_u64()].angle += share * nod }
+    bones[r.head.to_u64()].angle += (1.0 - share) * nod
+    bones[r.chest.to_u64()].angle += 0.18 * bow
+}
+
+/// The middle between the eyes on the canvas, or of the head without eyes.
+pub fn centre(rig: bm.model.Rig, f: bm.model.Features, frames: Vec<bm.pose.Frame>, world: svg.Transform) -> bm.num.Vec2 {
+    let (x, y, n) = (0.0f64, 0.0f64, 0.0f64)
+    for i in [EYE_L, EYE_R] {
+        if f.slots[i] < 0 { continue }
+        let q = bm.pose.project(rig, frames[rig.slots[f.slots[i].to_u64()].bone.to_u64()].start)
+        x += q.x
+        y += q.y
+        n += 1.0
+    }
+    if n == 0.0 {
+        let q = bm.pose.project(rig, frames[f.bone.to_u64()].tip)
+        x = q.x
+        y = q.y
+        n = 1.0
+    }
+    let c = world.apply(x / n, y / n)
+    bm.num.vec2(c.x, c.y)
+}
+
+// ---- the parts ----
+
+/// The part that a slot shows for a form of a feeling, or -1.
+priv fn form(rig: bm.model.Rig, f: bm.model.Features, skins: u32, slot: u64, i: u64) -> i32 {
+    bm.eval.lookup(rig, skins, slot.to_u32(), f.names[i])
+}
+
+/// The rise and the inner tilt of a brow in eye heights and degrees, inner end up.
+const BROW: [(f64, f64); 8] = [(0.14, 2.0), (0.06, 26.0), (-0.34, -21.0), (0.3, 16.0), (0.44, 2.0), (-0.2, -9.0), (0.0, 0.0), (-0.2, -8.0)]
+/// How far the upper and the lower lid shut. Below zero the eye opens wider.
+const LIDS: [(f64, f64); 8] = [(0.1, 0.42), (0.34, 0.0), (0.26, 0.24), (-0.3, -0.1), (-0.36, -0.12), (0.34, 0.42), (0.2, 0.16), (0.27, 0.26)]
+const PUPIL: [f64; 8] = [1.06, 1.04, 0.86, 0.74, 0.8, 0.94, 1.0, 0.94]
+
+priv fn about(c: bm.num.Vec2, dx: f64, dy: f64, turn: f64, sx: f64, sy: f64) -> svg.Transform {
+    let (s, k) = (std.f64.sin(turn), std.f64.cos(turn))
+    svg.tf_mul(svg.tf_translate(c.x + dx, c.y + dy), svg.tf_mul(svg.Transform { a: k * sx, b: s * sx, c: -s * sy, d: k * sy, e: 0.0, f: 0.0 }, svg.tf_translate(-c.x, -c.y)))
+}
+
+priv fn middle(b: bm.camera.Box) -> bm.num.Vec2 { if b.valid { bm.num.vec2((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0) } else { bm.num.vec2(0.0, 0.0) } }
+
+priv fn sum(v: [f64; 8], by: (u64) -> f64) -> f64 {
+    let out: f64 = 0.0
+    for i in 0..FEELINGS { out += v[i] * by(i) }
+    out
+}
+
+/// Moves and shapes the parts of the face. `shown` is the part of each slot.
+pub fn express(
+    p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, boxes: Vec<bm.camera.Box>, m: Mind, skins: u32, t: f64, now: f64,
+    world: svg.Transform, frames: Vec<bm.pose.Frame>, slots: Vec<bm.eval.Slot>, mut marks: Vec<Mark>,
+) {
+    let .Some(f) = rig.face else { return }
+    for i in 0..PARTS {
+        if f.slots[i] < 0 { continue }
+        let slot = f.slots[i].to_u64()
+        if slots[slot].part < 0 { continue }
+        let bone = frames[rig.slots[slot].bone.to_u64()]
+        let mark = Mark { slot: slot.to_u32(), tf: svg.tf_identity(), mix: [], hidden: bone.m.z.z < 0.08 }
+        let c = middle(box(boxes, slots, f.slots[i]))
+        let base = slots[slot].part.to_u32()
+        let left = i % 2 == 0
+        if i < EYE_L {
+            let v = m.brows
+            let other = if f.slots[1 - i] >= 0 { frames[rig.slots[f.slots[1 - i].to_u64()].bone.to_u64()].start.x } else { bone.start.x }
+            // The inner end is the one toward the other brow.
+            let inner: f64 = if bone.start.x > other || (bone.start.x == other && left) { 1.0 } else { -1.0 }
+            let rise = sum(v, { (k: u64) -> f64 => BROW[k].0 }) + v[SMIRK] * (if left { 0.42 } else { -0.12 }) + v[DISGUST] * (if left { 0.0 } else { 0.16 })
+            let tilt = sum(v, { (k: u64) -> f64 => BROW[k].1 }) + v[SMIRK] * (if left { -7.0 } else { -5.0 })
+            // A blink pulls the brows along a little.
+            rise = bm.num.clamp(rise, -0.42, 0.6) - 0.05 * m.blink
+            mark.tf = about(c, 0.0, -rise * f.unit, bm.num.rad(inner * bm.num.clamp(tilt, -28.0, 28.0)), 1.0, 1.0)
+            blend(rig, f, skins, slot, base, v, 1.0, mut mark.mix)
+        } else if i < UPPER_L {
+            let wide = bm.num.max(0.0, -sum(m.eyes, { (k: u64) -> f64 => LIDS[k].0 }))
+            let open = 1.0 + 0.5 * bm.num.min(0.4, wide)
+            if i < PUPIL_L { mark.tf = about(c, 0.0, 0.0, 0.0, 0.5 + 0.5 * open, open) } else {
+                let e = box(boxes, slots, f.slots[i - 2])
+                let size = bm.num.clamp(1.0 + sum(m.eyes, { (k: u64) -> f64 => PUPIL[k] - 1.0 }), 0.6, 1.2)
+                let own = box(boxes, slots, f.slots[i])
+                let room = bm.num.vec2(
+                    bm.num.max(0.14 * (e.x1 - e.x0), 0.5 * ((e.x1 - e.x0) - 0.72 * (own.x1 - own.x0))),
+                    bm.num.max(0.14 * (e.y1 - e.y0), 0.5 * ((e.y1 - e.y0) - 0.72 * (own.y1 - own.y0))),
+                )
+                let o = eyes(p, a, m, t, now, world, bone, rig, c, room)
+                mark.tf = about(c, o.x, o.y, 0.0, size, size)
+            }
+            blend(rig, f, skins, slot, base, m.eyes, 1.0, mut mark.mix)
+        } else if i < MOUTH {
+            let upper = i < LOWER_L
+            let v = m.eyes
+            let shut = sum(v, { (k: u64) -> f64 => if upper { LIDS[k].0 } else { LIDS[k].1 } })
+            if upper {
+                shut += 0.42 * m.moods[TIRED] + 0.34 * m.moods[DRUNK] + 0.12 * m.moods[PROUD]
+                if v[SMIRK] > 0.0 && left { shut -= 0.12 * v[SMIRK] }
+            }
+            let closed = form(rig, f, skins, slot, CLOSED)
+            let part = box(boxes, slots, f.slots[if left { EYE_L } else { EYE_R }])
+            let wide = 1.0 + 0.5 * bm.num.min(0.4, bm.num.max(0.0, -sum(v, { (k: u64) -> f64 => LIDS[k].0 })))
+            mark.tf = about(middle(part), 0.0, 0.0, 0.0, 0.5 + 0.5 * wide, wide)
+            shut = bm.num.clamp(shut, 0.0, 0.72)
+            // The upper lid comes down to the lower one, which rises to meet it where the feeling has it.
+            let w = if upper { shut + (1.0 - shut - low(rig, f, m, left)) * m.blink } else { shut }
+            if closed >= 0 { mark.mix.push(Share { base, to: closed.to_u32(), w: bm.num.unit(w) }) }
+            blend(rig, f, skins, slot, base, v, 1.0 - bm.num.unit(w), mut mark.mix)
+        } else if i == MOUTH {
+            blend(rig, f, skins, slot, base, m.mouth, 1.0, mut mark.mix)
+        } else if i == JAW {
+            let v = m.mouth
+            let drop = 0.36 * v[SURPRISE] + 0.24 * v[FEAR] + 0.12 * v[JOY] + 0.1 * v[ANGER]
+            mark.tf = svg.tf_translate(0.0, drop * f.unit)
+            blend(rig, f, skins, slot, base, v, 1.0, mut mark.mix)
+        } else if i == NOSE {
+            let v = m.mouth
+            mark.tf = about(c, 0.0, -0.1 * v[DISGUST] * f.unit, 0.0, 1.0 + 0.1 * v[ANGER], 1.0 - 0.12 * v[DISGUST])
+            blend(rig, f, skins, slot, base, v, 1.0, mut mark.mix)
+        } else {
+            let v = m.mouth
+            mark.tf = svg.tf_translate(0.0, -(0.22 * v[JOY] + 0.16 * v[DISGUST] + (if i == CHEEK_L { 0.16 * v[SMIRK] } else { 0.0 })) * f.unit)
+            blend(rig, f, skins, slot, base, v, 1.0, mut mark.mix)
+        }
+        // What cuts the pupils to the eye goes with the eye.
+        if i == EYE_L || i == EYE_R {
+            for k in 0..rig.slots.len() {
+                if rig.slots[k].bone != rig.slots[slot].bone || slots[k].part < 0 { continue }
+                if rig.parts[slots[k].part.to_u64()].attachment is .Clip { .. } {
+                    marks.push(Mark { slot: k.to_u32(), tf: mark.tf, mix: [], hidden: false })
+                }
+            }
+        }
+        // A form that turns with the head is moved on from where the turn has it.
+        match marks.find_index({ x => x.slot == mark.slot }) {
+            .Some(k) => {
+                marks[k].tf = svg.tf_mul(marks[k].tf, mark.tf)
+                for x in mark.mix { marks[k].mix.push(x) }
+                marks[k].hidden = mark.hidden
+            }
+            .None => marks.push(mark),
+        }
+    }
+}
+
+/// How far up the lower lid of one eye is.
+priv fn low(rig: bm.model.Rig, f: bm.model.Features, m: Mind, left: bool) -> f64 {
+    if f.slots[if left { LOWER_L } else { LOWER_R }] < 0 { return 0.0 }
+    bm.num.clamp(sum(m.eyes, { (k: u64) -> f64 => LIDS[k].1 }), 0.0, 0.72)
+}
+
+priv fn box(boxes: Vec<bm.camera.Box>, slots: Vec<bm.eval.Slot>, slot: i32) -> bm.camera.Box {
+    if slot < 0 || slots[slot.to_u64()].part < 0 { return bm.camera.Box.empty() }
+    boxes[slots[slot.to_u64()].part.to_u64()]
+}
+
+/// Adds the forms of the feelings, which share one way between them when they ask for more than one.
+priv fn blend(rig: bm.model.Rig, f: bm.model.Features, skins: u32, slot: u64, base: u32, v: [f64; 8], k: f64, mut out: Vec<Share>) {
+    let all: f64 = 0.0
+    for i in 0..FEELINGS { all += v[i] }
+    if !(all > 0.0) { return }
+    let rest = bm.eval.lookup(rig, skins, slot.to_u32(), rig.slots[slot].name)
+    // A mouth that speaks keeps its shape and takes on part of the feeling. On an `m` the lips have to meet.
+    let part: f64 = if rest < 0 || rest.to_u32() == base { 1.0 } else if rig.names[rig.parts[base.to_u64()].name.to_u64()] == "m" { 0.16 } else { 0.55 }
+    for i in 0..FEELINGS {
+        if !(v[i] > 0.0) { continue }
+        let to = form(rig, f, skins, slot, i)
+        let from = if rest >= 0 { rest.to_u32() } else { base }
+        if to >= 0 && from != to.to_u32() { out.push(Share { base: from, to: to.to_u32(), w: k * v[i] / bm.num.max(1.0, all) * part }) }
+    }
+}
+
+/// The place of a pupil that looks at `l`, from the middle of its eye.
+priv fn toward(l: Look, plane: svg.Transform, c: bm.num.Vec2, room: bm.num.Vec2, dart: bm.num.Vec2, idle: bm.num.Vec2) -> bm.num.Vec2 {
+    if l.camera { return bm.num.vec2(0.1 * dart.x * room.x, 0.1 * dart.y * room.y) }
+    let .Some(to) = l.to else { return idle }
+    let eye = plane.apply(c.x, c.y)
+    let .Some(back) = plane.invert() else { return idle }
+    let (dx, dy) = (to.x - eye.x, to.y - eye.y)
+    let x = back.a * dx + back.c * dy
+    let y = back.b * dx + back.d * dy
+    let far = bm.num.hypot(x / room.x, y / room.y)
+    if far < 0.000001 { return bm.num.vec2(0.0, 0.0) }
+    // Only the depth of the look varies: its line stays on the goal.
+    let k = bm.num.min(1.0, far / 6.0) * (0.92 + 0.25 * bm.num.min(0.0, dart.x)) / far
+    bm.num.vec2(x * k, y * k)
+}
+
+/// How far a pupil is from the middle of its eye, in the space of the pupil's part.
+priv fn eyes(
+    p: bm.eval.Prepared, a: bm.model.Actor, m: Mind, t: f64, now: f64, world: svg.Transform, bone: bm.pose.Frame, rig: bm.model.Rig,
+    c: bm.num.Vec2, room: bm.num.Vec2,
+) -> bm.num.Vec2 {
+    let droop = 0.35 * m.eyes[SAD] + 0.3 * m.moods[TIRED]
+    let idle = bm.num.vec2(m.dart.x * room.x, (m.dart.y + droop) * room.y)
+    let plane = svg.tf_mul(world, bone.plane(rig, false))
+    let out = idle
+    for from in looks(a, t) {
+        let there = toward(goal(p, a, from, now), plane, c, room, m.dart, idle)
+        let w = if from <= 0.0 { 1.0 } else { bm.num.smooth((t - from) * 24.0 / p.model.fps.to_f64() / 2.5) }
+        out = out.lerp(there, w)
+    }
+    out
+}
+
+/// The turn of a slot that has forms by yaw: the two forms around it, and which way it faces.
+pub fn between(slot: bm.model.Slot, yaw: f64) -> (u32, u32, f64) {
+    let y = bm.num.abs(bm.num.wrap_pi(yaw))
+    let n = slot.turns.len()
+    if y <= slot.turns[0].yaw { return (slot.turns[0].name, slot.turns[0].name, 0.0) }
+    for i in 1..n {
+        let (a, b) = (slot.turns[i - 1], slot.turns[i])
+        if y < b.yaw { return (a.name, b.name, bm.num.div_or(y - a.yaw, b.yaw - a.yaw, 0.0)) }
+    }
+    (slot.turns[n - 1].name, slot.turns[n - 1].name, 0.0)
+}
+
+// ---- forms ----
+
+/// Whether two parts are forms of one drawing: shapes of the same pieces with the same path commands.
+pub fn alike(a: bm.model.Attachment, b: bm.model.Attachment) -> bool {
+    let .Shape { parts: p, .. } = a else { return false }
+    let .Shape { parts: q, .. } = b else { return false }
+    if p.len() != q.len() { return false }
+    for i in 0..p.len() {
+        let (x, y) = (p[i].path.cmds.len(), q[i].path.cmds.len())
+        if x != y { return false }
+        for k in 0..x { if !same(p[i].path.cmds[k], q[i].path.cmds[k]) { return false } }
+    }
+    true
+}
+
+priv fn same(a: svg.PathCmd, b: svg.PathCmd) -> bool {
+    match a {
+        .Move { .. } => b is .Move { .. },
+        .Line { .. } => b is .Line { .. },
+        .Quad { .. } => b is .Quad { .. },
+        .Cubic { .. } => b is .Cubic { .. },
+        .Close => b is .Close,
+    }
+}
+
+/// `v` moved by the way from `a` to `b`.
+priv fn moved(v: svg.PathCmd, a: svg.PathCmd, b: svg.PathCmd, w: f64) -> svg.PathCmd {
+    if v is .Move { x, y } && a is .Move { x: ax, y: ay } && b is .Move { x: bx, y: by } { return .Move { x: x + (bx - ax) * w, y: y + (by - ay) * w } }
+    if v is .Line { x, y } && a is .Line { x: ax, y: ay } && b is .Line { x: bx, y: by } { return .Line { x: x + (bx - ax) * w, y: y + (by - ay) * w } }
+    if v is .Quad { cx, cy, x, y } && a is .Quad { cx: acx, cy: acy, x: ax, y: ay } && b is .Quad { cx: bcx, cy: bcy, x: bx, y: by } {
+        return .Quad { cx: cx + (bcx - acx) * w, cy: cy + (bcy - acy) * w, x: x + (bx - ax) * w, y: y + (by - ay) * w }
+    }
+    if v is .Cubic { c1x, c1y, c2x, c2y, x, y } && a is .Cubic { c1x: a1, c1y: a2, c2x: a3, c2y: a4, x: ax, y: ay } &&
+        b is .Cubic { c1x: b1, c1y: b2, c2x: b3, c2y: b4, x: bx, y: by } {
+        return .Cubic { c1x: c1x + (b1 - a1) * w, c1y: c1y + (b2 - a2) * w, c2x: c2x + (b3 - a3) * w, c2y: c2y + (b4 - a4) * w, x: x + (bx - ax) * w, y: y + (by - ay) * w }
+    }
+    v
+}
+
+/// The shape of `part` on its way to other forms. Forms that do not match are left out.
+pub fn shaped(rig: bm.model.Rig, part: u64, mix: Vec<Share>) -> Option<bm.model.Attachment> {
+    if mix.is_empty() { return .None }
+    let .Shape { tf, parts } = rig.parts[part].attachment else { return .None }
+    let out = parts.clone()
+    let any = false
+    for s in mix {
+        if s.w == 0.0 || !alike(rig.parts[part].attachment, rig.parts[s.to.to_u64()].attachment) ||
+            !alike(rig.parts[part].attachment, rig.parts[s.base.to_u64()].attachment) { continue }
+        let .Shape { parts: from, .. } = rig.parts[s.base.to_u64()].attachment else { continue }
+        let .Shape { parts: to, .. } = rig.parts[s.to.to_u64()].attachment else { continue }
+        any = true
+        for i in 0..out.len() {
+            for k in 0..out[i].path.cmds.len() {
+                let c = moved(out[i].path.cmds[k], from[i].path.cmds[k], to[i].path.cmds[k], s.w)
+                out[i].path.cmds[k] = c
+            }
+            let width = out[i].width + (to[i].width - from[i].width) * s.w
+            out[i].width = bm.num.Len.check(bm.num.max(0.0, width)) ?? 0.0
+        }
+    }
+    if !any { return .None }
+    .Some(bm.model.Attachment.Shape { tf, parts: out })
+}

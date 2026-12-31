@@ -1,0 +1,179 @@
+namespace bm.face_tests
+
+fn play(keys: str, more: str = "", duration: i64 = 120) -> bm.eval.Prepared fails { std.json.Bad } {
+    let s = bm.spec.parse("{\"canvas\":{\"width\":800,\"height\":600},\"duration\":$duration,\"layers\":[{\"id\":\"l\"}],\"actors\":[{\"id\":\"a\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[$keys]}$more]}")?
+    s.rigs.push(bm.preset.humanoid_rig())
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    assert bm.act_tests.errors(c) == ""
+    let .Some(m) = c.model else { fail std.json.Bad { expected: "a scene", found: .Other, field: .None, at: 0 } }
+    bm.eval.prepare(m.clone())
+}
+
+fn shown(p: bm.eval.Prepared, i: u64, t: f64) -> bm.eval.Actor {
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut all)
+    all[i].clone()
+}
+
+fn mark(p: bm.eval.Prepared, a: bm.eval.Actor, slot: str) -> bm.face.Mark {
+    let i = p.model.rigs[0].slot_names.find_index({ n => n == slot }) ?? 0
+    a.marks[a.mark(i) ?? 0].clone()
+}
+
+fn sum(m: bm.face.Mark) -> f64 {
+    let all: f64 = 0.0
+    for s in m.mix { all += s.w }
+    all
+}
+
+/// How far the lid of the near eye is on its way to shut.
+fn lid(p: bm.eval.Prepared, t: f64) -> f64 {
+    let rig = p.model.rigs[0]
+    let shut = rig.names.find_index({ n => n == "closed" }) ?? 0
+    for s in mark(p, shown(p, 0, t), "lid_l").mix { if rig.parts[s.to.to_u64()].name.to_u64() == shut { return s.w } }
+    0.0
+}
+
+/// The angle in degrees between the way a pupil has gone in its eye and the way to a place.
+fn miss(p: bm.eval.Prepared, i: u64, t: f64, x: f64, y: f64) -> f64 {
+    let a = shown(p, i, t)
+    let rig = p.model.rigs[0]
+    let worst: f64 = 0.0
+    for side in ["l", "r"] {
+        let m = mark(p, a, "pupil_$side")
+        if m.hidden { continue }
+        let bone = rig.bone_names.find_index({ n => n == "eye_$side" }) ?? 0
+        let plane = svg.tf_mul(a.world, a.bones[bone].plane(rig, false))
+        let eye = plane.apply(0.0, 0.0)
+        let o = m.tf.apply(0.0, 0.0)
+        let pupil = plane.apply(o.x, o.y)
+        let is = std.f64.atan2(pupil.y - eye.y, pupil.x - eye.x)
+        let want = std.f64.atan2(y - eye.y, x - eye.x)
+        worst = bm.num.max(worst, bm.num.abs(bm.num.deg(bm.num.shortest(is, want))))
+        assert bm.num.hypot(pupil.x - eye.x, pupil.y - eye.y) > 0.5
+    }
+    worst
+}
+
+test "eyes point at what they look at, wherever it is and however the actor stands" {
+    for (x, y) in [(700.0f64, 300.0f64), (60.0, 340.0), (520.0, 20.0), (300.0, 580.0), (430.0, 330.0)] {
+        for how in ["", ",\"flip_x\":true", ",\"scale\":0.5,\"rotation\":20"] {
+            let p = play("{\"t\":0,\"x\":400,\"y\":560$how},{\"t\":10,\"gaze\":{\"x\":$x,\"y\":$y}}")?
+            for t in [40.0f64, 77.0, 118.0] { assert miss(p, 0, t, x, y) < 2.0 }
+        }
+    }
+}
+
+test "two actors look each other in the eye while one walks" {
+    let other = ",{\"id\":\"b\",\"rig\":\"humanoid\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":700,\"y\":560,\"flip_x\":true,\"gaze\":{\"actor\":\"a\"}},{\"t\":100,\"x\":400}]}"
+    let p = play("{\"t\":0,\"x\":100,\"y\":560,\"gaze\":{\"actor\":\"b\"}}", other)?
+    for t in [0.0f64, 30.0, 60.0, 90.0] {
+        for i in 0..2u64 {
+            let to = bm.eval.head_of(p, 1 - i, t)
+            assert miss(p, i, t, to.x, to.y) < 2.0
+        }
+    }
+}
+
+test "a gaze starts in the eyes and the head comes after" {
+    let p = play("{\"t\":0,\"x\":400,\"y\":560,\"alive\":false},{\"t\":20,\"gaze\":{\"x\":100,\"y\":300}}")?
+    let head = p.model.rigs[0].bone_names.find_index({ n => n == "face" }) ?? 0
+    let (rest, soon, late) = (shown(p, 0, 19.0), shown(p, 0, 22.0), shown(p, 0, 50.0))
+    assert bm.num.abs(mark(p, soon, "pupil_l").tf.apply(0.0, 0.0).x - mark(p, rest, "pupil_l").tf.apply(0.0, 0.0).x) > 0.8
+    assert bm.num.abs(soon.bones[head].m.x.x - rest.bones[head].m.x.x) < 0.02
+    // It looks back over the shoulder in the end: the face has turned past the viewer.
+    assert late.bones[head].m.z.x < -0.5 && rest.bones[head].m.z.x > 0.5
+}
+
+test "sampled: any mix of feelings keeps the parts of a face in their places" {
+    verify.property(seed: 5, trials: 120) { mut t =>
+        let list: Vec<str> = []
+        for id in ["joy", "sad", "anger", "fear", "surprise", "disgust", "smirk", "focus"] {
+            if t.pick(2) == 1 { list.push("\"$id\":${(t.pick(5) + 1).to_f64() / 5.0}") }
+        }
+        let p = play("{\"t\":0,\"x\":400,\"y\":560,\"face\":{${std.text.join(list, ",")}}}") catch { _ => { assert false; return false } }
+        let f = p.model.rigs[0].face ?? bm.model.Features { bone: 0, slots: [-1; 15], unit: 1.0, names: [0; 9] }
+        for m in shown(p, 0, 12.0 + t.pick(80).to_f64()).marks {
+            let all: f64 = 0.0
+            for s in m.mix {
+                assert s.w >= 0.0 && s.w <= 1.0
+                all += s.w
+            }
+            // Forms by yaw come on top of those of the feelings only for the nose, which has none.
+            assert all <= 1.000001
+            let o = m.tf.apply(0.0, 0.0)
+            assert bm.num.hypot(o.x, o.y) < f.unit && bm.num.abs(m.tf.a * m.tf.d - m.tf.b * m.tf.c) < 2.0
+        }
+        true
+    }
+}
+
+test "a living face blinks, one that is not alive never does, and no freeze holds a blink" {
+    let alive = play("{\"t\":0,\"x\":400,\"y\":560}", "", 900)?
+    let still = play("{\"t\":0,\"x\":400,\"y\":560,\"alive\":false}", "", 900)?
+    let shut: Vec<u64> = []
+    for t in 0..900u64 {
+        if lid(alive, t.to_f64()) > 0.95 { shut.push(t) }
+        assert lid(still, t.to_f64()) < 0.05
+    }
+    // One blink is shut for a tick or two; there is one about every three seconds.
+    assert shut.len() >= 8 && shut.len() < 60
+    let at = shut[0]
+    let held = play("{\"t\":0,\"x\":400,\"y\":560}", "", 900)?
+    held.model.actors[0].freezes = [bm.model.Freeze { start: bm.num.Coord.check(at.to_f64()) ?? 0.0, ticks: 40.0 }]
+    for t in at..at + 40 { assert lid(held, t.to_f64()) < 0.05 }
+}
+
+test "a feeling passes the eyes before the mouth, and closed eyes stay closed" {
+    let p = play("{\"t\":0,\"x\":400,\"y\":560,\"alive\":false,\"face\":{\"joy\":0},\"ease\":\"hold\"},{\"t\":20,\"face\":{\"joy\":1}},{\"t\":60,\"face\":{\"closed\":1}}")?
+    let (a, b) = (shown(p, 0, 22.0), shown(p, 0, 40.0))
+    let eyes = sum(mark(p, a, "under_l")) / sum(mark(p, b, "under_l"))
+    assert eyes > 0.4 && sum(mark(p, a, "mouth")) < 0.1
+    assert lid(p, 70.0) > 0.45
+}
+
+test "forms that are not drawn alike are refused where they turn into each other" {
+    let s = bm.preset.humanoid()
+    for i in 0..s.rigs[0].skins[0].parts.len() {
+        if s.rigs[0].skins[0].parts[i].slot == "hair" && s.rigs[0].skins[0].parts[i].name == "side" {
+            s.rigs[0].skins[0].parts[i].shape = bm.spec.Attachment.Shape { parts: [bm.spec.ShapePart { d: "M0 0L9 0L9 9Z" }] }
+        }
+    }
+    let text = bm.act_tests.errors(bm.check.compile(s, bm.check.Assets.none()))
+    assert text.contains("bad_path") && text.contains("/turns/2/attachment")
+}
+
+test "a written scene leaves out defaults and reads back the same" {
+    let s = bm.preset.humanoid()
+    let text = bm.spec.write(s)
+    assert std.json.encode(bm.spec.parse(text)?) == std.json.encode(s)
+    assert !text.contains("follow_stretch") && text.len() < std.json.encode(s).len()
+}
+
+test "a smiling mouth shuts on an m and opens wide on an a" {
+    let gap = [0.0f64; 2]
+    for (i, shape) in [(0u64, "m"), (1, "a")] {
+        let p = play("{\"t\":0,\"x\":400,\"y\":560,\"face\":{\"joy\":1},\"slots\":{\"mouth\":{\"attachment\":\"$shape\"}}}")?
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(p, 60.0, mut f)
+        let rig = p.model.rigs[0]
+        let slot = rig.slot_names.find_index({ s => s == "mouth" }) ?? 0
+        let .Some(k) = f.actors[0].mark(slot) else { assert false; return }
+        let .Some(.Shape { parts, .. }) = bm.face.shaped(rig, f.actors[0].slots[slot].part.to_u64(), f.actors[0].marks[k].mix) else { assert false; return }
+        // The middles of the upper and the lower lip.
+        let (up, low) = (parts[0].path.cmds[1], parts[0].path.cmds[3])
+        if up is .Cubic { y: a, .. } && low is .Cubic { y: b, .. } { gap[i] = b - a }
+    }
+    // The line of the lips is 1.7 wide, so less than that is shut.
+    assert gap[0] > 0.0 && gap[0] < 1.7 && gap[1] > 6.0
+}
+
+test "a face with keys does not hide the moments of an action" {
+    let s = bm.preset.humanoid()
+    s.duration = 90
+    s.actors[0].keys = [bm.spec.Key { t: 0, x: .Some(100.0), y: .Some(300.0), face: .Some(bm.spec.Feelings { joy: .Some(1.0) }), alive: .Some(false) }]
+    s.actors[0].actions = [.Punch { id: .Some("jab"), start: .Some(10) }]
+    let got = bm.beats.read(bm.spec.write(s).replace("\"duration\":90", "\"duration\":90,\"beats\":{\"lands\":\"jab.contact\"}"))?
+    let .Some(scene) = move got.scene else { assert got.notes[0].message == ""; return }
+    assert (scene.beats.lookup("lands") ?? 0) > 10
+}
