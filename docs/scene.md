@@ -3,8 +3,9 @@
 A scene is one JSON file. `bm` checks it, tells you where everything is, and renders it. You never need a window.
 
 ```sh
-bm new humanoid -o scene.json          # a character with a face, hands and springs; --look mint, noir or rose for others
-bm new dog -o scene.json               # or cat, horse, wolf, bird, spider: animals that act by `actions`
+bm new explainer -o scene.json         # or fight, story, promo, talk: a short scene of that kind, to change
+bm new teacher -o scene.json           # or anybody that `cast` knows: woman, robot, puppy, tabby, horse and so on
+bm new humanoid -o scene.json          # a character with its whole rig written out; also stick, bird, spider
 bm rig ana.png --joints ana.json -o ana_scene.json   # a rig from one picture of a whole figure
 bm lib list                            # what a scene can use without writing it
 bm check scene.json --json             # every problem, each with a JSON pointer and a hint
@@ -40,14 +41,14 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 
 ```json
 {
-  "canvas": {"width": 1280, "height": 720}, "duration": 240,
+  "canvas": {"width": 1280, "height": 720}, "duration": 260,
   "place": {"name": "temple", "time": "sunset"}, "look": "ink",
   "actors": [
     {"id": "kai", "cast": "fighter", "size": 330, "keys": [{"t": 0, "x": 330}]},
     {"id": "ren", "cast": {"as": "swordsman", "hair": "long"}, "holds": "sword", "facing": "left", "size": 350, "keys": [{"t": 0, "x": 930}]}
   ],
-  "shots": [{"type": "wide"}, {"type": "eyes", "on": ["ren", "kai"], "start": 22, "duration": 18}],
-  "fight": {"between": ["kai", "ren"], "start": 40, "blows": [
+  "shots": [{"type": "wide"}, {"type": "eyes", "on": ["ren", "kai"], "start": 12, "duration": 14}],
+  "fight": {"between": ["kai", "ren"], "start": 28, "blows": [
     {"by": "ren", "blow": "slash", "then": "dodge"}, {"by": "kai", "blow": "kick"},
     {"by": "ren", "blow": "slash", "then": "shatter"}, {"by": "kai", "blow": "punch", "then": "down"}]}
 }
@@ -55,10 +56,14 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 
 - **`look`** on the scene, a layer or an actor: `flat`, `soft3d` (rounded, with rim light and a shadow on the ground), `ink` (outlines, one hard shade), `night`, `paper` (cut sheets), `print` (dots) or `none`. As an object it takes `style` and amounts that multiply what the style has, 0 to 4: `volume`, `rim`, `shadow`, `line`, `grain`, `haze`, `vignette`; and the colours `air`, `ground` and `grade`. The scene's `light` says where the light is; a `yaw` past 90 puts it behind the figures. Figures are rigs with `roles`; texts and layers of the `screen` stay as they are.
 - **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.
-  - People: `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`.
+  - People, and a machine: `robot`, `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`.
   - `hair`: `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`. `wear`: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`. `build`: `slim`, `broad`, `round`, `tall`, `small`, `old`. `extra`: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap`.
   - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
+- **`view`** `front` or `side`. Somebody who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at us; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
+- **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
+- **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys and actions count from its own beginning; the names of moments and lines still mean what they say.
 - **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower` or `lantern` in the front hand.
+- **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
 - **`place`**: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio` or `temple`, or `{"name", "time", "seed", "color", "ground"}`. `time` is `day`, `sunset`, `night` or `dawn`. It brings its light. Actors without a `layer` stand in it, on the layer `stage`.
 - **`shots`** are `{"type", "on", "start", "duration", "zoom", "strength"}`. `start` can be a moment such as `"finish.contact"`.
 
@@ -71,11 +76,13 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 | `speed_lines`, `rush` (nothing behind but speed), `smear`, `debris` | one of these alone |
 | `slow` | plays the action `of` this id `by` times as slowly |
 
-- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and films it, unless `"camera": false`. The blows are actions named `blow_1`, `blow_2` and so on.
-- **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`; `style` is `title`, `plain`, `party` or `shout`.
+- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and films it, unless `"camera": false`. Both keep a low guard between the blows, which `"guard": true` gives any figure. The blows are actions named `blow_1`, `blow_2` and so on.
+- **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`, or in one of the library; `style` is `title`, `plain`, `party` or `shout`.
 - **`chart`**: bars that grow: `{"title", "values", "labels", "base", "prefix", "start", "each", "x", "y", "width", "height"}`. `start` can be a list with one tick for each of the first bars, and they are the actors `bar_0`, `bar_1` to point at.
 
-`examples/studio` has a dog, a horse, a fight and an explainer made this way, each in fewer than 60 lines.
+- **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. They have the Latin letters.
+
+`examples/studio` has eight films made this way, each in fewer than 60 lines.
 
 ## The smallest scene
 
@@ -385,7 +392,7 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `move` goes to `to` in x, from where the actor is or from `from`. `style` is `walk`, `run`, `sneak`, `march` or `sprint`, and `speed` 1 is the natural pace of that style. `duration` sets the time instead. `lean` adds degrees, and `energy` 0 to 2 the size of the swing.
 - Feet are planted on the canvas, so they do not slide. A move that follows another the same way takes over its pace. The figure turns to the way it goes; `"face": "right"` makes it walk backwards to the left.
 - `"path": [{"x": 0, "y": 300}, {"x": 400, "y": 260}]` gives the height of the ground.
-- `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there.
+- `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there. `"thrown": 260` on a `fall` carries the figure that many pixels back through the air first.
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
 - All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
 - A blow, a block or a draw during a `move` uses the upper body, and the legs go on. A jump, a kick or a fall ends the move.
@@ -422,7 +429,7 @@ Every action also has `start`. Gestures have `start`, `settle` and `end`, and ta
 
 ### Animals
 
-Animals take the same `actions` by roles of their own. `bm new dog`, `cat`, `horse`, `wolf`, `bird` and `spider` have them. The rig faces right at rest and stands on its origin, and `l` is the near side.
+Animals take the same `actions` by roles of their own. Every animal of `cast` has them. The rig faces right at rest and stands on its origin, and `l` is the near side.
 
 ```json
 "roles": {"hip": "croup", "chest": "withers", "head": "head", "jaw": "jaw", "tail": ["tail_1", "tail_2"], "ears": ["ear_l", "ear_r"],

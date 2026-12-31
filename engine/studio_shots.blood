@@ -14,7 +14,11 @@ priv fn Stage.framing(s: Stage, w: Who, kind: str) -> (f64, f64, f64) {
     (bm.num.clamp(bm.num.min(s.height, s.width * 0.9) / (share * size), 1.0, 12.0), side * dx * size, dy * size)
 }
 
-priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str { "{'actor':${quoted(w.id)},'bone':'${w.face}','x':${num(dx)},'y':${num(dy)}$more}" }
+priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str {
+    // A whole animal is seen, and its head goes up and down.
+    if w.face.is_empty() { return "{'actor':${quoted(w.id)},'x':0,'y':${num(-0.52 * w.size)}$more}" }
+    "{'actor':${quoted(w.id)},'bone':'${w.face}','x':${num(dx)},'y':${num(dy)}$more}"
+}
 
 /// Frames of light and dark lines that run out from the middle, for an actor pinned to `on`.
 priv fn Stage.burst(mut s: Stage, id: str, layer: str, on: str, bone: str, start: std.json.Value, ticks: i64, inner: f64, color: str, count: u64, back: str, look: str = "") {
@@ -117,7 +121,7 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
     if field(shot, "duration").as_i64() is .Some(n) { long = std.num.max(n, 1) }
     let k = bm.num.clamp(num_of(shot, "strength", 1.0), 0.1, 3.0)
     let id = "${kind}_$index"
-    let chest = if w.beast { "withers" } else { "chest" }
+    let chest = if w.face == "b" { "b" } else if w.beast { "withers" } else { "chest" }
     let unit = s.height / 720.0
     match kind {
         "wide" => {
@@ -140,11 +144,16 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, mut actors: Vec
             // Both in the frame, as close as they let it be.
             let other = text_of(shot, "with", if both.len() > 1 { both[1].clone() } else { "" })
             let .Some(o) = s.find(other) else { s.notes.err(.UnknownRef, "$at/with", "a shot for two needs somebody \"with\" the one that it is \"on\"", ""); return }
-            let zoom = num_of(shot, "zoom", 0.62 * s.height / bm.num.max(w.size, o.size))
-            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.06)}},'ease':'linear','track':${track_of(w, 0.0, w.size * 0.36, ",'lag':7,'with':${quoted(o.id)}")},'handheld':0.12}")
+            let tall = bm.num.max(w.size, o.size)
+            let gap = bm.num.abs(o.x - w.x) + 0.62 * tall
+            let zoom = num_of(shot, "zoom", bm.num.clamp(bm.num.min(0.76 * s.height / tall, 0.94 * s.width / gap), 0.6, 3.0))
+            // The ground stays near the lower edge, however far the two are apart.
+            let low = (if s.height > s.width { 0.26 } else { 0.35 }) * s.height / zoom
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.05)}},'ease':'linear','track':{'actor':${quoted(w.id)},'x':0,'y':${num(-low)},'lag':7,'with':${quoted(o.id)},'room':0.66},'handheld':0.12}")
         }
         "push_in" | "pull_out" => {
             let (z, dx, dy) = s.framing(w, text_of(shot, "to", "close"))
+            if w.beast && text_of(shot, "to", "close") != "close" { w = Who { face: "", ..w.clone() } }
             let zoom = num_of(shot, "zoom", z)
             let into = kind == "push_in"
             let way = if into { "'settle'" } else { "'release'" }

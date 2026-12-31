@@ -8,7 +8,7 @@ pub struct Expanded { value: std.json.Value, ahead: u64, notes: bm.check.Notes }
 
 /// Whether a scene has anything to write out.
 pub fn wanted(text: str) -> bool {
-    for w in ["\"look\"", "\"cast\"", "\"place\"", "\"shots\"", "\"words\"", "\"chart\"", "\"size\"", "\"facing\"", "\"fight\"", "\"holds\""] { if text.contains(w) { return true } }
+    for w in ["\"look\"", "\"cast\"", "\"place\"", "\"shots\"", "\"words\"", "\"chart\"", "\"size\"", "\"facing\"", "\"fight\"", "\"holds\"", "\"view\"", "\"prop\"", "\"captions\""] { if text.contains(w) { return true } }
     false
 }
 
@@ -89,11 +89,16 @@ pub struct Stage {
     font: str = ""
     cast: Vec<Who> = []
     style: str = "soft3d"
+    /// The actors that speak a line, and whether something is shown beside them.
+    speakers: Vec<str> = []
+    shown: bool = false
+    /// A single speaker without shots is seen from the waist up.
+    closer: bool = false
     notes: bm.check.Notes
 }
 
 /// What the recipes know of an actor that they made.
-pub struct Who { id: str, rig: str, x: f64, y: f64, size: f64, left: bool, beast: bool, face: str, eyes: (f64, f64), palette: Map<str, str> }
+pub struct Who { front: bool = false, id: str, rig: str, x: f64, y: f64, size: f64, left: bool, beast: bool, face: str, eyes: (f64, f64), palette: Map<str, str> }
 
 pub fn Stage.find(s: Stage, id: str) -> Option<Who> { for w in s.cast { if w.id == id { return .Some(w.clone()) } }; .None }
 
@@ -115,14 +120,27 @@ pub fn expand(v: std.json.Value) -> Expanded {
     s.style = text_of(field(out, "look"), "style", "none")
     let place = field(v, "place")
     if !place.is_null() { set_place(mut s, place); out = without(out, "place") }
+    // Words and numbers have a font of the library where the scene brings none.
+    if s.font.is_empty() && (!list_of(v, "words").is_empty() || !field(v, "chart").is_null() || !field(v, "captions").is_null()) {
+        s.font = "lib_round"
+        let files = list_of(out, "assets")
+        for name in bm.fonts.NAMES { files.push(json("{'id':'lib_$name','type':'font','path':'lib:$name'}")) }
+        out = with(out, "assets", list_from(files))
+    }
     let layers = list_of(out, "layers")
     for l in mut layers { l = with_look(l, "look") }
     let actors = list_of(out, "actors")
     let count: u64 = 0
-    for a in actors { if field(a, "attach").is_null() { count += 1 } }
+    for a in actors { if field(a, "attach").is_null() && field(a, "prop").is_null() { count += 1 } }
+    for l in list_of(v, "lines") { s.speakers.push(text_of(l, "actor")) }
+    let lines = spoken(v)
+    s.shown = !field(v, "chart").is_null() || (s.width > s.height && list_of(v, "words").any({ w => text_of(w, "style", "title") != "plain" }))
+    s.closer = count == 1 && list_of(v, "shots").is_empty() && field(v, "camera").is_null()
     let k: u64 = 0
     for i in 0..actors.len() {
+        if !field(actors[i], "prop").is_null() { actors[i] = s.thing(with_look(actors[i], "look"), "/actors/$i"); continue }
         if field(actors[i], "attach").is_null() { k += 1 }
+        actors[i] = s.converse(actors[i], text_of(actors[i], "id"), lines)
         actors[i] = somebody(mut s, actors[i], i, k, count, !place.is_null())
     }
     for w in list_of(v, "words") { set_words(mut s, w) }
@@ -153,7 +171,12 @@ pub fn expand(v: std.json.Value) -> Expanded {
         if !au.is_null() { au = more(au, "sounds", list_of(au, "sounds"), s.sounds); out = with(out, "audio", au) }
     }
     out = with(out, "layers", list_from(layers))
-    out = more(out, "actors", actors, s.actors)
+    out = more(out, "actors", actors, [])
+    if !s.actors.is_empty() {
+        let all = actors.clone()
+        for x in s.actors { all.push(from_start(json(x))) }
+        out = with(out, "actors", list_from(all))
+    }
     out = more(out, "rigs", list_of(out, "rigs"), s.rigs)
     out = more(out, "effects", list_of(out, "effects"), s.effects)
     if !s.background.is_empty() && field(canvas, "background").is_null() { out = with(out, "canvas", with(canvas, "background", json(s.background))) }
@@ -181,6 +204,19 @@ pub fn arrange(mut s: bm.spec.Scene) {
     s.camera = .Some(bm.spec.Camera { shots: out, ..c.clone() })
 }
 
+/// What begins with the film has two keys at its first tick, of which the second has the word.
+priv fn from_start(v: std.json.Value) -> std.json.Value {
+    let keys = list_of(v, "keys")
+    if keys.len() < 2 || field(keys[0], "t").as_f64() != .Some(0.0) || field(keys[1], "t").as_f64() != .Some(0.0) { return v.clone() }
+    let k = keys[0].clone()
+    if keys[1] is .Object { keys: names, values } { for i in 0..names.len() { k = with(k, names[i], values[i].clone()) } }
+    let rest = [q.clone() for q in keys]
+    rest[1] = k
+    let out: Vec<std.json.Value> = []
+    for i in 1..rest.len() { out.push(rest[i].clone()) }
+    with(v, "keys", list_from(out))
+}
+
 /// `own` items of a list of the scene, and those that were made.
 priv fn more(v: std.json.Value, name: str, own: Vec<std.json.Value>, made: Vec<str>) -> std.json.Value {
     if own.is_empty() && made.is_empty() { return v.clone() }
@@ -202,6 +238,51 @@ priv fn hash(s: str) -> u32 {
     let h: u64 = 7
     for i in 0..s.len() { h = (h * 131 + s.byte(i).to_u64()) % 1000003 }
     h.to_u32()
+}
+
+/// The names of the lines of a scene, by who speaks them.
+priv fn spoken(v: std.json.Value) -> Vec<(str, str)> {
+    [(text_of(l, "actor"), text_of(l, "id")) for l in list_of(v, "lines") if !text_of(l, "id").is_empty()]
+}
+
+/// Whoever has a line and nothing else to do talks with the hands, and those who only listen look at the one who speaks and nod.
+priv fn Stage.converse(s: Stage, a: std.json.Value, id: str, lines: Vec<(str, str)>) -> std.json.Value {
+    if lines.is_empty() || field(a, "cast").is_null() || !field(a, "holds").is_null() { return a.clone() }
+    let kind = text_of(field(a, "cast"), "as", field(a, "cast").as_str() ?? "")
+    if !bm.preset.PEOPLE.to_vec().contains(kind) { return a.clone() }
+    let acts = list_of(a, "actions")
+    for x in acts { if !["sit", "idle", "kneel"].to_vec().contains(text_of(x, "type")) { return a.clone() } }
+    let own = lines.any { l => l.0 == id }
+    for (who, line) in lines {
+        if own && who == id { acts.push(json("{'type':'talk','start':${quoted(line)},'duration':${quoted("$line.end-$line")}}")) }
+        if !own && !who.is_empty() { acts.push(json("{'type':'nod','start':${quoted("$line.end-8")},'intensity':0.6}")) }
+    }
+    let out = with(a, "actions", list_from(acts))
+    let keys = list_of(a, "keys")
+    if !own && !lines[0].0.is_empty() && !keys.any({ k => !field(k, "gaze").is_null() }) {
+        if keys.is_empty() { keys.push(json("{'t':0}")) }
+        let k = with(keys[0], "gaze", json("{'actor':${quoted(lines[0].0)}}"))
+        keys[0] = k
+        out = with(out, "keys", list_from(keys))
+    }
+    out
+}
+
+/// Whether an actor talks to us and stays where it is, so that it is better seen from the front.
+priv fn Stage.addresses(s: Stage, a: std.json.Value, id: str) -> bool {
+    if !field(a, "facing").is_null() || !field(a, "attach").is_null() || !field(a, "holds").is_null() { return false }
+    let speaks = s.speakers.contains(id) || !field(a, "say").is_null()
+    for x in list_of(a, "actions") {
+        match text_of(x, "type") {
+            "talk" | "present" | "count" | "wave" | "shrug" => { speaks = true }
+            "nod" | "shake_head" | "point" | "look" | "stop" | "think" | "clap" | "cheer" | "cross_arms" | "hands_on_hips" | "gasp" | "laugh" | "idle" | "facepalm" | "beckon" | "salute" | "freeze" => {}
+            _ => { return false }
+        }
+    }
+    for k in list_of(a, "keys") {
+        if !field(field(k, "gaze"), "actor").is_null() || !field(k, "pose").is_null() || (num_of(k, "t", 0.0) > 0.0 && !field(k, "x").is_null()) { return false }
+    }
+    speaks
 }
 
 /// An actor with a rig of its own, and a place to stand.
@@ -227,9 +308,13 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
             who_is.face = if rig.face.is_some() { "face" } else { "head" }
             s.rigs.push(std.json.encode(rig).replace("'", "\\u0027"))
         } else {
+            let view = text_of(a, "view")
+            if !view.is_empty() { known(mut s, view, ["front", "side"].to_vec(), "/actors/$index", "view") }
+            let front = view == "front" || (view.is_empty() && s.addresses(a, id))
+            who_is.front = front
             let extra: Vec<str> = [x.as_str() ?? "" for x in list_of(who, "extra")]
             if field(who, "extra").as_str() is .Some(x) { extra.push(x) }
-            let p = bm.preset.Person { id: name.clone(), kind: kind.clone(), seed, hair: text_of(who, "hair"), wear: text_of(who, "wear"), build: text_of(who, "build"), extra, palette }
+            let p = bm.preset.Person { id: name.clone(), kind: kind.clone(), seed, hair: text_of(who, "hair"), wear: text_of(who, "wear"), build: text_of(who, "build"), extra, palette, front }
             let at = "/actors/$index/cast"
             known(mut s, kind, bm.preset.kinds(), at, "as")
             if !p.hair.is_empty() { known(mut s, p.hair, bm.preset.HAIR.to_vec(), at, "hair") }
@@ -248,7 +333,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
         out = with(without(out, "cast"), "rig", .Str(name))
     }
     let sized = !field(a, "size").is_null()
-    if cast.is_null() && !sized && field(a, "facing").is_null() && !(placed && field(a, "layer").is_null()) { return out }
+    if cast.is_null() && !sized && field(a, "facing").is_null() && field(a, "view").is_null() && !(placed && field(a, "layer").is_null()) { return out }
     if field(a, "layer").is_null() { out = with(out, "layer", .Str("stage")) }
     if tall <= 0.0 { tall = 300.0 }
     if field(a, "attach").is_null() && (!cast.is_null() || sized || !field(a, "facing").is_null()) {
@@ -256,7 +341,15 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
         if keys.is_empty() || field(keys[0], "t").as_f64() != .Some(0.0) { keys.insert(0, json("{'t':0}")) ?? () }
         let k = keys[0].clone()
         let share = if text_of(field(a, "cast"), "as", field(a, "cast").as_str() ?? "") is "horse" { 0.5f64 } else { 0.6f64 }
-        let size = num_of(a, "size", bm.num.min(share * s.height, 0.9 * s.width))
+        // Somebody who talks to us, alone, is close: the lower edge cuts the figure at the hips.
+        let near = who_is.front && s.closer && !sized && field(k, "y").is_null()
+        let tight = bm.num.min(1.42 * s.height, 1.5 * s.width)
+        let size = if near { tight } else { num_of(a, "size", bm.num.min(share * s.height, 0.9 * s.width)) }
+        if near {
+            k = with(k, "y", .from_f64((s.height * (if s.height > s.width { 0.42 } else { 0.13 }) + size).round()))
+            if s.shown && field(k, "x").is_null() { k = with(k, "x", .from_f64((s.width * 0.21).round())) }
+        }
+        if who_is.front && field(k, "gaze").is_null() { k = with(k, "gaze", json("{'camera':true}")) }
         if field(k, "x").is_null() { k = with(k, "x", .from_f64((s.width * nth.to_f64() / (count.to_f64() + 1.0)).round())) }
         if field(k, "y").is_null() { k = with(k, "y", .from_f64(s.ground.round())) }
         if field(k, "scale").is_null() { k = with(k, "scale", .from_f64((size / tall * 1000.0).round() / 1000.0)) }
@@ -276,7 +369,7 @@ priv fn somebody(mut s: Stage, a: std.json.Value, index: u64, nth: u64, count: u
         let keys = list_of(out, "keys")
         if !keys.is_empty() && field(keys[0], "hands").is_null() { let k = with(keys[0], "hands", json("{'f':'grip'}")); keys[0] = k; out = with(out, "keys", list_from(keys)) }
     }
-    without(without(without(out, "size"), "facing"), "holds")
+    without(without(without(without(out, "size"), "facing"), "holds"), "view")
 }
 
 /// Notes a name that is not on a list.

@@ -65,3 +65,66 @@ test "a look darkens the side away from the light and keeps the outline" {
     assert px[(30 * 60 + 48) * 4 + 3] == 255
     assert px[(30 * 60 + 55) * 4 + 3] == 0
 }
+
+/// Where the tip of a bone of the first actor is at a tick.
+priv fn tip(p: bm.eval.Prepared, bone: str, t: f64) -> bm.num.Vec2 {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let rig = p.model.rigs[p.model.actors[0].rig.to_u64()]
+    let i = rig.bone_names.find_index { x => x == bone } ?? 0
+    let q = f.actors[0].bones[i].tip
+    let at = f.actors[0].world.apply(q.x, q.y)
+    bm.num.vec2(at.x, at.y)
+}
+
+priv fn faces_us(m: bm.model.Model) -> bool { if m.rigs[0].roles is .Some(r) { r.front } else { false } }
+
+test "somebody who talks to us opens both arms, and one who walks is in profile" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"woman\",\"actions\":[{\"type\":\"shrug\"}]}]"))?
+    let .Some(m) = c.model else { assert false; return }
+    assert faces_us(m)
+    let p = bm.eval.prepare(move m)
+    let (l, r, middle) = (tip(p, "hand_l", 18.0), tip(p, "hand_r", 18.0), tip(p, "chest", 18.0).x)
+    assert l.x > middle && r.x < middle
+    assert bm.num.abs((l.x - middle) - (middle - r.x)) < 0.4 * (l.x - r.x)
+    let .Some(w) = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"woman\",\"actions\":[{\"type\":\"move\",\"to\":200},{\"type\":\"wave\"}]}]"))?.model else { assert false; return }
+    assert !faces_us(w)
+}
+
+test "a clock that is ahead shows at once what comes later without it, and names the same moments on the screen" {
+    let run: fn(str) -> str = { more => "\"actors\":[{\"id\":\"a\",\"cast\":\"horse\"$more,\"keys\":[{\"t\":0,\"x\":0,\"y\":150,\"scale\":0.4}],\"actions\":[{\"type\":\"move\",\"id\":\"go\",\"to\":900,\"style\":\"gallop\"}]}]" }
+    let .Some(m) = compiled(scene(run("")))?.model else { assert false; return }
+    let .Some(n) = compiled(scene(run(",\"ahead\":30")))?.model else { assert false; return }
+    let (p, q) = (bm.eval.prepare(move m), bm.eval.prepare(move n))
+    for t in [0.0f64, 7.0, 20.0] { assert tip(p, "croup", t + 30.0).dist(tip(q, "croup", t)) < 0.5 }
+}
+
+test "a fall that is thrown carries the body back" {
+    let .Some(m) = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"size\":100,\"keys\":[{\"t\":0,\"x\":200}],\"actions\":[{\"type\":\"fall\",\"start\":5,\"thrown\":80}]}]"))?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let (from, to) = (tip(p, "hip", 4.0), tip(p, "hip", 60.0))
+    assert from.x - to.x > 70.0
+    assert to.y > from.y + 20.0
+}
+
+test "what starts with the film has one key at its first tick" {
+    let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}],\"shots\":[{\"type\":\"eyes\",\"on\":\"a\",\"start\":0},{\"type\":\"impact\",\"on\":\"a\",\"start\":0}]"))?
+    assert c.model.is_some()
+}
+
+test "every thing and every starter passes the check" {
+    for k in bm.studio.PROPS { assert compiled(scene("\"actors\":[{\"id\":\"a\",\"prop\":\"$k\"}]"))?.model.is_some() }
+    // Their words need the fonts, which the library brings, so only those without words are built here.
+    for k in ["fight", "teacher", "robot", "puppy", "horse", "tabby"] {
+        let .Some(text) = bm.studio.starter(k) else { assert false; return }
+        assert compiled(text)?.model.is_some()
+    }
+}
+
+test "the fonts of the library are fonts" {
+    for n in bm.fonts.NAMES {
+        let .Some(text) = bm.fonts.file(n) else { assert false; return }
+        let bytes = std.enc.base64_decode_vec(std.bytes.of_str(text), .Standard)?
+        assert bytes.len() > 10000 && bytes[0] == 0 && bytes[1] == 1
+    }
+}

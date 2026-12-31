@@ -7,6 +7,12 @@ priv fn text_shape(font: str, text: str, size: f64, color: str, edge: str, more:
     "{'type':'text','asset':${quoted(font)},'text':${quoted(text)},'size':${num(size)},'align':'center','fill':{'type':'solid','color':'$color'}$edge$more}"
 }
 
+/// Whether a colour is dark, so that letters of it need no dark edge.
+priv fn Stage.dark(_: Stage, color: str) -> bool {
+    let c = bm.check.parse_color(color) ?? 0xffffffff
+    0.3 * (c >> 24 & 255).to_f64() + 0.59 * (c >> 16 & 255).to_f64() + 0.11 * (c >> 8 & 255).to_f64() < 120.0
+}
+
 /// `{"text", "start", "end", "style", "x", "y", "size", "color"}`. Styles are `plain`, `title`, `party` and `shout`.
 priv fn set_words(mut s: Stage, w: std.json.Value) {
     let index = s.actors.len()
@@ -14,24 +20,28 @@ priv fn set_words(mut s: Stage, w: std.json.Value) {
     let style = text_of(w, "style", "title")
     known(mut s, style, ["plain", "title", "party", "shout"].to_vec(), at, "style")
     if w is .Object { keys, .. } { for i in 0..keys.len() { known(mut s, keys[i], ["text", "start", "end", "style", "x", "y", "size", "color", "font"].to_vec(), at, keys[i]) } }
-    let font = text_of(w, "font", s.font)
+    // Without a font of the scene, each style has the one of the library that suits it.
+    let font = text_of(w, "font", if s.font != "lib_round" { s.font } else { match style { "shout" => "lib_poster", "title" => "lib_serif", "plain" => "lib_sans", _ => "lib_round" } })
     if font.is_empty() { s.notes.err(.UnsupportedFont, "/words", "words need a font", "add {\"id\": \"font\", \"type\": \"font\", \"path\": \"/path/to/a.ttf\"} to assets") }
     if s.notes.errors > 0 { return }
     let text = text_of(w, "text")
     let start = field(w, "start")
     if start.is_null() { start = .from_i64(0) }
     let (ww, h) = (s.width, s.height)
+    // Beside a speaker who fills one side of the picture, words have the other one.
+    let beside = s.shown && s.closer && ww > h && style != "plain" && s.cast.any({ w => w.front })
+    let room: f64 = if beside { 0.56 } else { 0.86 }
     // As large as fits, up to a size that suits the style.
     let letters = 1.0f64
     for line in text.split("\n") { letters = bm.num.max(letters, line.len().to_f64()) }
-    let size = num_of(w, "size", bm.num.min((if style == "plain" { 0.062 } else { 0.13 }) * bm.num.min(h, ww * 1.2), 0.86 * ww / (letters * 0.56)))
+    let size = num_of(w, "size", bm.num.min((if style == "plain" { 0.062 } else { 0.13 }) * bm.num.min(h, ww * 1.2), room * ww / (letters * 0.56)))
     let color = text_of(w, "color", if style == "party" { "#ff4f6d" } else { "#fff6e6" })
     let spans: Vec<str> = []
     if style == "party" {
         let n: u64 = 0
         for i in 0..text.len() { if text.byte(i) != ' ' && text.byte(i) < 128 { spans.push("{'from':$i,'to':${i + 1},'fill':{'type':'solid','color':'${PARTY[n % 6]}'}}"); n += 1 } }
     }
-    let edge = if style == "party" { ",'stroke':{'type':'solid','color':'#ffffff'},'stroke_width':${num(size * 0.17)}" } else { "" }
+    let edge = if style == "party" { ",'stroke':{'type':'solid','color':'#2a1f3d'},'stroke_width':${num(size * 0.17)}" } else if style == "plain" || !s.dark(color) { ",'stroke':{'type':'solid','color':'#2a1f3d'},'stroke_width':${num(size * (if style == "shout" { 0.13 } else { 0.075 }))}" } else { "" }
     let (each, life) = (if style == "plain" { 0.5f64 } else { 1.4f64 }, s.ticks(if style == "title" { 20.0 } else { 14.0 }))
     let from = match style { "party" => "{'y':${num(size * 0.9)},'scale':0.3,'rotation':-24}", "shout" => "{'scale':3.2,'rotation':-8}", "title" => "{'y':${num(size * 0.5)},'blur':${num(size * 0.09)}}", _ => "{'y':${num(size * 0.35)}}" }
     let ease = if style == "party" { "back" } else { "expo" }
@@ -45,16 +55,18 @@ priv fn set_words(mut s: Stage, w: std.json.Value) {
     let (slots, parts) = ("{'id':'a','bone':'b','attachment':'a'}", "{'slot':'a','name':'a','shape':${text_shape(font, text, size, color, "", "$colours$animate")}}")
     if !edge.is_empty() {
         slots = "{'id':'e','bone':'b','attachment':'a'},$slots"
-        parts = "{'slot':'e','name':'a','shape':${text_shape(font, text, size, "#ffffff", edge, animate)}},$parts"
+        parts = "{'slot':'e','name':'a','shape':${text_shape(font, text, size, "#2a1f3d", edge, animate)}},$parts"
     }
     s.rigs.push("{'id':'$name','bones':[{'id':'b'}],'slots':[$slots],'skins':[{'id':'default','parts':[$parts]}]}")
-    let y = num_of(w, "y", if style == "plain" { h * 0.9 } else { h * (if h > ww { 0.2 } else { 0.17 }) })
-    let x = num_of(w, "x", ww / 2.0)
+    let y = num_of(w, "y", if beside { h * 0.42 } else if style == "plain" { h * 0.9 } else { h * (if h > ww { 0.2 } else { 0.17 }) })
+    let x = num_of(w, "x", if beside { ww * 0.67 } else { ww / 2.0 })
     s.actors.push("{'id':'$name','rig':'$name','layer':'words','keys':[{'t':0,'x':${num(x)},'y':${num(y)},'scale':1,'ease':'linear'},{'t':${s.duration},'scale':${if style == "title" { "1.05" } else { "1" }}}]}")
     s.effects.push("{'id':'${name}_shade','layer':'words','start':0,'duration':${s.duration},'target':{'actor':'$name'},'kind':{'type':'filter','filter':{'type':'shadow','color':'#1c1030','radius':${num(size * 0.12)},'offset_x':0,'offset_y':${num(size * 0.06)},'opacity':${if style == "party" { "0.34" } else { "0.5" }}}}}")
     if style == "party" {
+        // It rains behind the people, so that it hides no face.
+        s.ensure("confetti", false, ",'space':'screen'")
         for (i, side) in [(0u64, 0.0f64), (1, 1.0)] {
-            s.effects.push("{'id':'${name}_confetti_$i','layer':'words','place':'behind','start':${later(start, 2)},'duration':${s.duration},'seed':${i + 1},'target':{'x':${num(ww * side)},'y':${num(h * 0.62)}},'kind':{'type':'emitter','emitters':[{'burst':80,'jitter':${s.ticks(16.0)},'life':[60,130],'speed':[${num(h * 0.017)},${num(h * 0.05)}],'direction':${if i == 0 { "-58" } else { "-122" }},'spread':50,'gravity':${num(h * 0.00072)},'drag':0.045,'turbulence':1.6,'size':[${num(h * 0.026)},${num(h * 0.023)}],'colors':['#ff4f6d','#ff9f1c','#2ec4a6','#3a86ff','#b15cff','#ffd60a'],'look':'petal','spin':[-14,14]}]}}")
+            s.effects.push("{'id':'${name}_confetti_$i','layer':'confetti','start':${later(start, 2)},'duration':${s.duration},'seed':${i + 1},'target':{'x':${num(ww * side)},'y':${num(h * 0.62)}},'kind':{'type':'emitter','emitters':[{'burst':80,'jitter':${s.ticks(16.0)},'life':[60,130],'speed':[${num(h * 0.017)},${num(h * 0.05)}],'direction':${if i == 0 { "-58" } else { "-122" }},'spread':50,'gravity':${num(h * 0.00072)},'drag':0.045,'turbulence':1.6,'size':[${num(h * 0.026)},${num(h * 0.023)}],'colors':['#ff4f6d','#ff9f1c','#2ec4a6','#3a86ff','#b15cff','#ffd60a'],'look':'petal','spin':[-14,14]}]}}")
         }
     }
 }
@@ -83,21 +95,24 @@ priv fn set_chart(mut s: Stage, c: std.json.Value) {
     let title = text_of(c, "title")
     let r = h * 0.03
     let card = "M${num(x + r)} ${num(y)}h${num(w - 2.0 * r)}a${num(r)} ${num(r)} 0 0 1 ${num(r)} ${num(r)}v${num(high - 2.0 * r)}a${num(r)} ${num(r)} 0 0 1 ${num(-r)} ${num(r)}h${num(2.0 * r - w)}a${num(r)} ${num(r)} 0 0 1 ${num(-r)} ${num(-r)}v${num(2.0 * r - high)}a${num(r)} ${num(r)} 0 0 1 ${num(r)} ${num(-r)}Z"
-    let (left, right, floor, top) = (x + w * 0.05, x + w * 0.95, y + high * 0.87, y + high * (if title.is_empty() { 0.16 } else { 0.27 }))
+    let (left, right, floor, top) = (x + w * 0.05, x + w * 0.95, y + high * 0.87, y + high * (if title.is_empty() { 0.17 } else { 0.34 }))
     s.art("board", "chart", [part_of(card, "#fffaf0"), part_of(box_of(left, floor, right - left, h * 0.005), ink)], 0.0, 0.0)
     s.effects.push("{'id':'chart_shade','layer':'chart','start':0,'duration':${s.duration},'target':{'actor':'place_board'},'kind':{'type':'filter','filter':{'type':'shadow','color':'#2a1a3c','radius':${num(h * 0.03)},'offset_x':${num(h * 0.006)},'offset_y':${num(h * 0.014)},'opacity':0.26}}}")
-    if !title.is_empty() { s.label("chart_title", title, x + w * 0.5, y + high * 0.11, high * 0.075, ink, "") }
+    if !title.is_empty() { s.label("chart_title", title, x + w * 0.5, y + high * 0.12, high * 0.09, ink, "") }
     let most = 0.000001f64
     for v in values { most = bm.num.max(most, v) }
     let n = values.len()
     let step = (right - left) / n.to_f64()
     let wide = step * 0.66
-    let small = bm.num.min(high * 0.06, step * 0.36)
+    let small = bm.num.min(high * 0.08, step * 0.4)
     for i in 0..n {
         let cx = left + step * (i.to_f64() + 0.5)
         let full = (floor - top) * values[i] / most
         let own = bm.num.min(full, (floor - top) * base / most)
         let from = if i < starts.len() { json(later(starts[i], 0).replace("'", "\"")) } else { json(later(if starts.is_empty() { start } else { starts[starts.len() - 1] }, (each * (i - (if starts.is_empty() { 0 } else { std.num.min(i, starts.len() - 1) })).to_f64()).round().to_i64()).replace("'", "\"")) }
+        // The first one is there from the start, so that the board is never empty.
+        let early = i == 0 && (starts.is_empty() || starts[0].as_f64() == .Some(0.0))
+        if early { from = .from_i64(0) }
         let life = s.ticks(16.0)
         let split = if base > 0.0 { bm.num.div_or(own, full, 1.0) } else { 1.0 }
         let k = wide * 0.5
@@ -106,10 +121,16 @@ priv fn set_chart(mut s: Stage, c: std.json.Value) {
         let body = "M0 ${num(-k)}H${num(full - round)}q${num(round)} 0 ${num(round)} ${num(round)}V${num(k - round)}q0 ${num(round)} ${num(-round)} ${num(round)}H0Z"
         let stops = if split < 0.999 { "{'at':0,'color':'$one'},{'at':${split},'color':'$one'},{'at':${split},'color':'$two'},{'at':1,'color':'$two'}" } else { "{'at':0,'color':'$one'},{'at':1,'color':'$one'}" }
         s.rigs.push("{'id':'bar_$i','bones':[{'id':'b','length':${num(full)},'angle':-90,'stretch':{'min':0,'max':1.2}}],'slots':[{'id':'a','bone':'b','attachment':'a'}],'skins':[{'id':'default','parts':[{'slot':'a','name':'a','follow_stretch':true,'shape':{'type':'shape','parts':[{'d':'$body','fill':{'type':'linear','x1':0,'y1':0,'x2':${num(full)},'y2':0,'stops':[$stops]}}]}},{'slot':'a','name':'top','shape':{'type':'point','x':${num(full)},'y':0}}]}]}")
-        s.actors.push("{'id':'bar_$i','rig':'bar_$i','layer':'chart','keys':[{'t':0,'x':${num(cx)},'y':${num(floor)},'visible':false},{'t':${later(from, 0)},'visible':true,'ease':'back','bones':{'b':{'length':0}}},{'t':${later(from, life)},'bones':{'b':{'length':${num(full)}}}}]}")
+        let here = "'x':${num(cx)},'y':${num(floor)}"
+        let grows = if early { "{'t':0,$here,'ease':'back','bones':{'b':{'length':${num(full * 0.4)}}}},{'t':$life,'bones':{'b':{'length':${num(full)}}}}" } else { "{'t':0,$here,'visible':false},{'t':${later(from, 0)},'visible':true,'ease':'back','bones':{'b':{'length':0}}},{'t':${later(from, life)},'bones':{'b':{'length':${num(full)}}}}" }
+        s.actors.push("{'id':'bar_$i','rig':'bar_$i','layer':'chart','keys':[$grows]}")
+        // Letters stay large enough to read, so that of many names only some are there.
+        let least = 0.034 * h
+        let every: u64 = if n <= 7 { 1 } else { ((least * 2.4 / step).ceil()).to_u64() }
+        let named = i == 0 || i + 1 == n || ((n - 1 - i) % every == 0 && i >= every)
         let shown = i == 0 || i + 1 == n || n <= 6
-        if shown { s.label("bar_${i}_value", "$prefix${values[i].round()}$suffix".replace(".0", ""), cx, floor - full - small * 0.75, if i + 1 == n && n > 6 { small * 1.5 } else { small * 1.1 }, if i + 1 == n && n > 1 { bm.preset.dim_hex(two, 0.35) } else { ink }, later(from, life / 2)) }
-        if i < labels.len() { s.label("bar_${i}_name", labels[i].as_str() ?? labels[i].encode(), cx, floor + small * 1.0, small * 0.86, ink, "") }
+        if shown { s.label("bar_${i}_value", "$prefix${values[i].round()}$suffix".replace(".0", ""), cx, floor - full - small * 0.75, if i + 1 == n && n > 1 { bm.num.max(1.5 * least, bm.num.min(small * 1.6, step * 0.62)) } else { bm.num.max(1.1 * least, small * 1.1) }, if i + 1 == n && n > 1 { bm.preset.dim_hex(two, 0.35) } else { ink }, later(from, life / 2)) }
+        if named && i < labels.len() { s.label("bar_${i}_name", labels[i].as_str() ?? labels[i].encode(), cx, floor + bm.num.max(1.1 * least, small), bm.num.max(least, small * 0.86), ink, "") }
     }
 }
 

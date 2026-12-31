@@ -50,7 +50,9 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
         let side: f64 = if two[you].x >= two[me].x { 1.0 } else { -1.0 }
         let to = two[you].x - side * share * size
         let way = bm.num.abs(to - two[me].x)
-        t += num_of(b, "after", if i == 0 { 0.0 } else { 3.0 })
+        // Whoever strikes twice in a row first gets the weapon back.
+        let again = i > 0 && text_of(blows[i - 1], "by", ids[(i - 1) % 2]) == by
+        t += num_of(b, "after", if i == 0 { 0.0 } else if again { 14.0 } else { 3.0 })
         let face = if side > 0.0 { "right" } else { "left" }
         if big {
             // A wind-up that everybody sees coming, on a ground of its own.
@@ -74,7 +76,7 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
         }
         two[me].x = to
         let hand = if (blow == "punch") && i % 2 == 1 { ",'hand':'b'" } else { "" }
-        two[me].acts.push("{'type':'$blow','id':${quoted(id)},'start':${ticked(t, v)},'intensity':${num(if big { 1.7 } else { 1.25 })}$hand${if blow == "slash" && i % 2 == 1 { ",'direction':'across'" } else { "" }}}")
+        two[me].acts.push("{'type':'$blow','id':${quoted(id)},'start':${ticked(t, v)},'intensity':${num(if big { 1.7 } else { 1.25 })}$hand}")
         let land = t + wait.to_f64()
         let back = side * two[you].who.size
         let hit = "'$id.contact'"
@@ -90,13 +92,12 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
                 // The other one meets the weapon with the bare fist, and it breaks.
                 two[you].acts.push("{'type':'punch','start':${ticked(land - 10.0, v)},'intensity':1.5}")
                 two[me].acts.push("{'type':'hit','start':${ticked(land + 1.0, v)},'force':1.6}")
-                two[me].slide(land + 7.0, 11.0, -side * size * 0.34, v)
+                two[me].slide(land + 10.0, 11.0, -side * size * 0.34, v)
             }
             "down" => {
                 // Off the feet and backwards, and down where that ends.
                 two[you].x += back * 0.75
-                two[you].acts.push("{'type':'jump','start':${ticked(land - 6.0, v)},'duration':${ticked(36.0, v)},'to_x':${num(two[you].x)},'height':${num(two[you].who.size * 0.24)},'air':'arch','face':'${if side > 0.0 { "left" } else { "right" }}'}")
-                two[you].acts.push("{'type':'fall','id':'${id}_down','start':${ticked(land + 13.0, v)}}")
+                two[you].acts.push("{'type':'fall','id':'${id}_down','start':${ticked(land, v)},'thrown':${num(bm.num.abs(back) * 0.75)}}")
                 s.pieces("${id}_dust", "dust", "{'actor':${quoted(two[you].who.id)},'bone':'hip'}", json("\"${id}_down.contact\""), 1.4, s.ground)
                 s.motion.push("{'type':'impact','start':'${id}_down.contact','duration':${ticked(16.0, v)},'strength':0.9}")
             }
@@ -115,8 +116,10 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
         if big && shown {
             shoot(mut s, "{'type':'rush','on':${quoted(by)},'start':'$id.start','duration':'$id.contact-$id.start'}", mut actors)
             shoot(mut s, "{'type':'two','on':[${quoted(ids[me])},${quoted(ids[you])}],'start':'$id.start'}", mut actors)
+            // Room for the way that the other one flies.
+            shoot(mut s, "{'type':'two','on':[${quoted(ids[me])},${quoted(ids[you])}],'start':'$id.contact+${ticked(6.0 + 6.0 * force, v)}','zoom':${num(0.56 * s.height / size)}}", mut actors)
         }
-        t = land + (if big { 40.0 } else if answer == "dodge" { 12.0 } else if answer == "shatter" { 14.0 } else { 9.0 })
+        t = land + (if big { 40.0 } else if answer == "block" { 18.0 } else if answer == "dodge" { 12.0 } else if answer == "shatter" { 14.0 } else { 11.0 })
         // The stop that the shot asks for is held by the blow itself.
         for x in mut two[me].acts { if x.contains("'id':${quoted(id)}") { x = x.replace("'intensity':", "'stop':${s.ticks(3.0 + 3.0 * force)},'stops':[${quoted(ids[you])}],'intensity':") } }
     }
@@ -124,11 +127,19 @@ priv fn set_fight(mut s: Stage, f: std.json.Value, mut actors: Vec<std.json.Valu
         for a in mut actors {
             if text_of(a, "id") != w.who.id { continue }
             let acts = list_of(a, "actions")
+            // Before the first of them it already waits on its guard.
+            let first: f64 = 1.0e9
+            for x in acts { first = bm.num.min(first, num_of(x, "start", 0.0)) }
+            if first > 1.0 {
+                if acts.is_empty() { for x in w.acts { first = bm.num.min(first, num_of(json(x), "start", 0.0)) } }
+                acts.insert(0, json("{'type':'idle','start':0,'duration':${std.num.max(1i64, first.to_i64() - 1)}}")) ?? ()
+            }
             for x in w.acts { acts.push(json(x)) }
             let keys = list_of(a, "keys")
             for x in w.keys { keys.push(json(x)) }
+            if !keys.is_empty() && field(keys[0], "pose").is_null() { let k = with(keys[0], "pose", .Str("@guard")); keys[0] = k }
             keys.sort_by { p, q => (field(p, "t").as_i64() ?? 0).cmp(field(q, "t").as_i64() ?? 0) }
-            a = with(with(a, "actions", list_from(acts)), "keys", list_from(keys))
+            a = with(with(with(a, "actions", list_from(acts)), "keys", list_from(keys)), "guard", .Bool(true))
         }
     }
 }
