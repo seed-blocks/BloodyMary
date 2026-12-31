@@ -55,7 +55,7 @@ Key `trim` from `{"to": 0}` to `{"to": 1}`. A `capsule` with square ends grows p
 
 ### Brushes
 
-For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
+For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. Corners come out round: a letter with sharp ones needs a stroke for each line. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
 
 ### Which solid
 

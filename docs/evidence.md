@@ -274,3 +274,20 @@ Everything is in `BloodyMary-evidence/second/`, a folder that is not in this rep
 ### After the test
 
 The engine tested was a35dfc5. Later changes before the release: other default looks of effects, mouths that speak letters, camera and flicker repairs, and the advice in the skill on when not to use `bm`. None of them has been tested blind.
+
+## How often an agent has to guess, 1 January 2027
+
+Three fresh agents got only the skill folder and `bm`, and requests full of rarely used features: a walk in the rain past lamp posts, a looping shop sign, a comic burglary. Each kept a list of every moment at which it did not know a name, a value, a unit or a behaviour. Then the gaps were closed and three other fresh agents got the same requests.
+
+| | Before | After |
+|---|---|---|
+| Rain | 47 | 29 |
+| Sign | 33 | 32 |
+| Burglary | 51 | 45 |
+| Together | 131 | 106 |
+| Error lines from `bm` in the logs | 28 | 16 |
+| Searches in the binary with `strings` | 1 | 2 |
+| All six films made | yes | yes |
+
+- **The gain is overstated.** The skill was changed after reading the first lists, for the same requests; the agents count by their own measure; and before, the shell found an older `bm` without `bm features`. One run for each cell.
+- **What is left** is for a large part taste (colours, sizes, volumes) and sound that an agent cannot hear. The gaps in the documentation that the second lists name were closed afterwards, and no third round was run.

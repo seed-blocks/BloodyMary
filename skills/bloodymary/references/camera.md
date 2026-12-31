@@ -43,7 +43,8 @@ Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene
 - It blends in and out over 8 ticks (`fade_in`, `fade_out`). One that starts at tick 0, where no camera key states `x` or `y`, is on its target at once.
 
 - A positive `offset_x` moves the figure to the right on the screen, a negative one to the left. "Behind her, looking ahead" is `offset_x` -200 to -300 for somebody who walks to the right, with `lag` 12 and `look_ahead` 6: the look-ahead takes away from the lag.
-- `camera.keys` with only `y`, `zoom` or `angle` go together with a `follow`, which then moves `x`.
+- `camera.keys` with only `y`, `zoom` or `angle` go together with a `follow`, which then moves `x`. A key at tick 0 makes the follow blend in from the middle: write `"fade_in": 0` to be on the target at once.
+- `bm pose` prints places on the screen, after the camera. For places in the scene, to key a crate to a hand, take the camera out for that call.
 
 `camera.motion` adds shakes. What each does when you leave the numbers out:
 

@@ -127,7 +127,7 @@ Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) 
 
 ## Decide
 
-- **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each and look better than what an agent draws by hand in the same time. Write your own rigs only for what they do not have.
+- **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
 - **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anybody who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
 - **Cast on purpose.** The judges of our test marked down films whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
 - **The same person again:** copy the `cast` with its `seed`, and `size`. There is nothing to put into the library.
@@ -220,6 +220,8 @@ For the moment when you add to what the short way draws, or change it. `bm pose 
 - Colours of `cast` people: `skin hair top trim shirt pants shoe accent scarf iris blush`. `accent` is for what they wear on top: headband, cap, scarf. The shades follow by themselves.
 - What `holds` puts into the hand swings with the arm. To keep an umbrella or a balloon upright, make it an actor of its own: `{"id": "umbrella", "prop": "umbrella", "attach": {"actor": "ana", "point": "hand_l", "under": "fingers_l", "inherit_rotation": false}, "keys": [{"t": 0, "x": 0, "y": 0, "scale": 1}]}`. With `attach`, `x` and `y` count from the hand: write 0, or it goes to the ground. `scale` sizes it, `size` does not.
 - Something that no `cast` or `prop` has (a mask, a crate, a rope): a rig of one `shape`, hung on `face`, `chest` or a hand by `attach`. x runs along the bone, y across it, in pixels of the figure's drawing.
+- Things of the place stand at fixed spots, and `bm pose` names them: `place_lamp_0` and so on. Your scene cannot key them; draw a lamp that goes on and off yourself.
+- `y` of `words` is the line on which the letters stand, and `x` is their middle. Capitals are about 0.75 of `size` high in the font `poster`: to centre them on 540 at size 200, write `y` 615.
 - `rotation` turns an actor around the place where it stands, not around its middle.
 
 # People: gestures, faces, holding on
@@ -247,7 +249,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - **`gaze` always.** `{"camera": true}` for whoever talks to us, the other person in a dialogue, the thing they point at.
 - **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the film is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
 - **Puppets.** 23 of those votes said that figures moved like puppets, or that limbs, hands and hair broke. What helps: `move` and actions instead of keys for single bones; no arm that hangs still while the other one talks; feet on the ground or a real `jump`; look at every strip of a fast move and shorten what breaks.
-- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
+- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for a picture model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
 - A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to us.
 
 ### Which mood, which pose
@@ -363,7 +365,8 @@ Contents: [Decide](#decide) · [Actions](#actions)
 
 - **`push`, `pull` and `carry` move only the figure's body.** Move the thing by keys of its own over the same ticks, and hold the hands to it by `contacts` with a `target` on it, 0.3 of the figure's `size` above the ground or higher.
 - **There is no action for hanging, swinging or climbing.** Pin the hand by `contacts` to the rope's bone, key the actor's `x`, `y` and `rotation` as a pendulum, and leave the legs to a pose such as `@fall`.
-- **A `y` key works on everything after it and also before it, up to the key before.** Put a key with the same `y` and `"ease": "hold"` at the tick where the flight begins, or the feet float in the actions before.
+- **From walking by actions to flying by keys: take two actors.** Later `x` and `y` keys also bend the way before them, back to the key before, and the feet stay planted below. Give a second actor the same `cast` with the same `seed`, let it wait at the take-off with `"visible": false`, and at that tick switch the `visible` of both. Hung-on things do not vanish with their actor: switch theirs too.
+- **A key for an arm holds through one action.** The next action takes the arm back: write the key again at its first tick.
 - **`jump`:** `height` is how far the hips rise above where they were. To land on something, `to_y` is its top, and `height` at least its height plus a third of the figure's `size`.
 - **The clock:** after a `freeze`, `contacts`, keys and actions of that actor come later by its length; so do `ahead` ticks earlier. Names (`grab.contact`) count both, numbers do not. `slow` stretches only the action that it names, not the others in the picture.
 - **Single steps have no names.** To let something happen when a foot lands, take the `step` lines of `bm render scene.json -o mix.wav`, or `bm pose --frames A:B --actor ID` and look where the foot's tip stops.
@@ -531,7 +534,8 @@ Contents: [Decide](#decide) · [Shots of the scene, by name](#shots-of-the-scene
 - It blends in and out over 8 ticks (`fade_in`, `fade_out`). One that starts at tick 0, where no camera key states `x` or `y`, is on its target at once.
 
 - A positive `offset_x` moves the figure to the right on the screen, a negative one to the left. "Behind her, looking ahead" is `offset_x` -200 to -300 for somebody who walks to the right, with `lag` 12 and `look_ahead` 6: the look-ahead takes away from the lag.
-- `camera.keys` with only `y`, `zoom` or `angle` go together with a `follow`, which then moves `x`.
+- `camera.keys` with only `y`, `zoom` or `angle` go together with a `follow`, which then moves `x`. A key at tick 0 makes the follow blend in from the middle: write `"fade_in": 0` to be on the target at once.
+- `bm pose` prints places on the screen, after the camera. For places in the scene, to key a crate to a hand, take the camera out for that call.
 
 `camera.motion` adds shakes. What each does when you leave the numbers out:
 
@@ -608,7 +612,7 @@ Key `trim` from `{"to": 0}` to `{"to": 1}`. A `capsule` with square ends grows p
 
 ### Brushes
 
-For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
+For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. Corners come out round: a letter with sharp ones needs a stroke for each line. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
 
 ### Which solid
 
@@ -714,6 +718,7 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 - `heavy` from `bm check` means over 2 s for a frame: fewer pieces, smaller `radius`, or a smaller area.
 
 - **Order:** effects of one layer are drawn in the order of the list, in front of its actors, or behind them with `"place": "behind"`. There is no `z`.
+- **Nesting of a filter:** `"kind": {"type": "filter", "filter": {"type": "shadow", "radius": 12}}`.
 - **Rain, snow over the whole frame:** an emitter has one place, so its drops fan out from a point. For even rain take an actor with a short stroke and `repeat` with `rows`, larger than the frame, and move it by one row's distance in a loop: 30 to 80 px a tick, `opacity` 0.3 to 0.5, two or three layers.
 - **Ripples:** one ellipse as a `shape` stroke for each ring, `scale` 0.1 to 1 with `out`, `opacity` to 0, a new ring every 5 ticks. Bones have no `scale` in keys; actors have.
 - **Water in letters:** the liquid on a layer whose `matte` is the layer with the text or brush. A liquid stays level when its target turns. `prefill` gives emitters their run-up; waves do not need it.

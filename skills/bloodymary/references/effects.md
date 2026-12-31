@@ -24,6 +24,7 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 - `heavy` from `bm check` means over 2 s for a frame: fewer pieces, smaller `radius`, or a smaller area.
 
 - **Order:** effects of one layer are drawn in the order of the list, in front of its actors, or behind them with `"place": "behind"`. There is no `z`.
+- **Nesting of a filter:** `"kind": {"type": "filter", "filter": {"type": "shadow", "radius": 12}}`.
 - **Rain, snow over the whole frame:** an emitter has one place, so its drops fan out from a point. For even rain take an actor with a short stroke and `repeat` with `rows`, larger than the frame, and move it by one row's distance in a loop: 30 to 80 px a tick, `opacity` 0.3 to 0.5, two or three layers.
 - **Ripples:** one ellipse as a `shape` stroke for each ring, `scale` 0.1 to 1 with `out`, `opacity` to 0, a new ring every 5 ticks. Bones have no `scale` in keys; actors have.
 - **Water in letters:** the liquid on a layer whose `matte` is the layer with the text or brush. A liquid stays level when its target turns. `prefill` gives emitters their run-up; waves do not need it.

@@ -1658,7 +1658,7 @@ A sound made from nothing.
 - **start**! tick, 0 to 1e6 [tick]: when it begins; a beat or a moment can stand here
 - **type**! whoosh hit boom sword step cloth wind rain fire drone riser sub_drop click pop chime type glitch magic heartbeat [word]: which sound
 - **pitch** number `= 0.0`, -48 to 48 [semitones]: Semitones up or down.
-- **length** number, 0.1 to 1e6 [px]: Ticks. Without it, the natural length of the sound.
+- **length** number, 0.1 to 1e6 [ticks]: Ticks. Without it, the natural length of the sound.
 - **volume** number `= 1.0`, 0 to 16 [times]: loudness; 1 is as recorded
 - **pan** number `= 0.0`, -1 to 1 [-1 to 1]: left to right
 - **brightness** number `= 0.5`, 0 to 1 [share]: 0 is dull and 1 is sharp.

@@ -10,34 +10,37 @@ metadata:
 
 # BloodyMary (`bm`)
 
-One JSON file goes in; a checked, voiced, rendered film comes out. You say *what happens* ("walk to 700, then wave"), and the engine does the anatomy, the planted feet, the lip sync, the footsteps and the mix. Your part is direction: timing, framing, words, colour.
-
-**Never guess.** `bm features WORD` finds any feature with its exact syntax, and any part (`Shot`, `Emitter`) or field (`lag`) with type, default, range and unit. `references/features.md` is the same map to read whole: everything that `bm` can do, one line each, starting from what you want.
-
-## Start here
+Make the film with `bm`. See a first version of it now, with the starter from the table that is nearest to the request:
 
 ```sh
-bm --version                                   # not there? references/setup.md
-cp SKILL/recipes/presenter.json scene.json     # the nearest recipe; SKILL is the folder of this file. Or: bm new explainer -o scene.json
-bm check scene.json
-bm critique scene.json --full --strips look    # then open the pictures in look/
-bm render scene.json -o film.mp4
+bm new creature -o scene.json && bm render scene.json -o sheet.png --sheet 4x3    # under a second
 ```
 
-| They want | Recipe | Read first |
-|---|---|---|
-| a person who explains, presents, talks to us | `presenter`, `vertical` | `characters.md` |
-| people who talk with each other, a small story | `dialogue` | `characters.md`, `camera.md` |
-| an animal | `dog` | `animals.md` |
-| a fight, a chase, stunts | `fight` | `actions.md` |
-| words that move, a title, a promo | `promo`, `logo`, `product` | `graphics.md` |
-| numbers that tell something | `chart`, `chart_bars` | `graphics.md` |
-| a transparent overlay, a lower third, a sticker | `lower_third`, `loop` | `setup.md` |
-| water, smoke, sparks, glow | `liquid` | `effects.md` |
-| a voice, music, captions | any | `sound.md` |
-| a figure that is one picture | `bm rig` | `rigs.md` |
+Open `sheet.png`: 12 moments of a film that already has a set, a figure, camera moves and sound. `scene.json` is a page of JSON. Now turn it into the film that was asked for, one part at a time, and look again after each:
 
-All in `recipes/` and `references/`. Each reference begins with **Decide**: what to take first, with values that work, and how to tell that it is right. One or two of them are enough for a film. For every film: `basics.md` (time, keys, eases), `studio.md` (look, cast, place, words), `camera.md` (shots), `notes.md` (what a finding means and the first repair).
+```sh
+bm features WORD                               # any feature or field: syntax, default, range, unit. Never guess
+bm check scene.json                            # every mistake with its place
+bm critique scene.json --full --strips look    # what a viewer would notice; open the pictures in look/
+bm render scene.json -o film.mp4               # the film with its sound
+```
+
+| The request | `bm new` | Read next |
+|---|---|---|
+| a person who explains, presents, talks to us | `presenter`, 9:16 `vertical` | `characters.md` |
+| people who talk with each other, a small story | `dialogue`, `story` | `characters.md`, `camera.md` |
+| a dog, cat, fox, wolf, horse, bird | `dog`, `cat`, `horse` ... | `animals.md` |
+| any other creature or a thing with a face: snail, otter, teapot, cloud | `creature`: draw it from a few shapes on bones; one built like a dog or a cat: `fox` with a `palette` | `rigs.md` |
+| a fight, a chase, stunts | `fight` | `actions.md` |
+| words that move, a title, a promo, a logo | `promo`, `product`, `logo` | `graphics.md` |
+| numbers that tell something | `chart`, `chart_bars` | `graphics.md` |
+| a transparent overlay, a lower third, a loop, a sticker | `lower_third`, `loop` | `setup.md` |
+| water, smoke, sparks, glow | `liquid` | `effects.md` |
+| a painted or photographed figure that should move | `bm rig` | `rigs.md` |
+
+You say *what happens* ("walk to 700, then wave"); the engine does the anatomy, the planted feet, the lip sync, the footsteps and the mix. Your part is direction: timing, framing, words, colour, and who the figure is.
+
+The files are in `references/`. Each begins with **Decide**: what to take first, with values that work. For every film: `studio.md` (look, cast, place, words), `basics.md` (time, keys), `camera.md` (shots); for voice and music `sound.md`; for a finding of the critic `notes.md`; everything that there is, one line each, `features.md`. `bm` is not there? `setup.md`.
 
 ## The loop
 
@@ -64,24 +67,17 @@ From blind tests, in the order in which it cost votes:
 
 What made films win: big readable faces, a small story that a child can follow, one idea at a time, a last picture that is held for 1 to 1.5 s, and a place with a look instead of a blank sheet.
 
-## When not to use `bm`
-
-Say so and take the better tool:
-
-- photoreal pictures or filmed people: a video model or real footage;
-- a true 3D scene with cameras, materials and shadows: Three.js or Blender (`bm` turns simple solids and flat art in space, no more);
-- anything that a viewer clicks, scrolls or resizes: SVG, CSS or canvas in the page;
-- cutting, colouring or subtitling recorded footage: ffmpeg or an editor. Do make its overlays with `bm`, as transparent WebM;
-- one single film that stands or falls with the acting of drawn people: a drama, a chase, a joke told by a face. In a blind test the same agent's own canvas code was liked better there. In the same test `bm` won the one request with animals, was level on type and data, and took a fifth less writing, but cost no less. It also lost all 8 votes on a character in two films, both made in one run: the woman looked young and stiff, so look hard at who your figure is. Use `bm` for animals, type and data, for explanations when time counts (code won those narrowly, 5 votes to 3), for changes to come, and when the same figure must return exactly in later films;
-- a single static diagram, or one shape that slides once: a few lines of SVG are quicker.
-
 ## Traps
 
 - y points **down**; angles turn clockwise; times are ticks (`fps` of them a second).
 - An actor stands on its `y`, at the ground between its feet. In a `place` leave `y` out.
-- An ease stands on the key where the move begins, and a key wins over an action.
+- An ease stands on the key where the move begins, and a key wins over an action. A key of a bone's `x`, `y` replaces the value of the rig, it does not add to it.
 - Actions stand in the order of time. One without `start` follows the one before it. An action has two names, `sit.start` and `sit.end`; a line or a beat stands alone (`hello`).
 - A pose is `"@hero"` in a key and `{"type": "pose", "name": "hero"}` as an action.
 - `mood` and `hands` are for people; `gaze` and `face` also for dogs, cats, foxes and wolves.
 - Barks and howls make no sound; captions cannot be moved; `--frame` takes a number, and `python3 scripts/moment.py scene.json cut.contact` tells it.
 - Fonts are TrueType, or `lib:round`, `lib:serif`, `lib:sans`, `lib:poster`.
+
+## Other tools
+
+For photoreal pictures, for cutting filmed footage, for pages that a viewer clicks, and for true 3D worlds that the camera flies through, take another tool; `bm` can still make the titles and overlays (transparent WebM). Everything else that is drawn and moves is made here. What was measured, also where `bm` lost, stands in [evidence.md](https://bloodymary.dev/evidence.md).

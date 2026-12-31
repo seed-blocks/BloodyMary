@@ -1,6 +1,6 @@
 #!/bin/sh
 # Writes what agents read on bloodymary.dev from the repository, so that it cannot go stale:
-# llms.txt, llms-full.txt, features.md, schema.json, skill/, .well-known/ (what `npx skills add bloodymary.dev` reads),
+# llms.txt, llms-full.txt, features.md, evidence.md, schema.json, skill/, .well-known/ (what `npx skills add bloodymary.dev` reads),
 # the table of the page and the security policy.
 # Then it puts what is to be deployed, and nothing else, into out/site.
 # Run it after every change of the README, the guide, the skill, the engine or a page.

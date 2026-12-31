@@ -100,7 +100,7 @@ There is no public download of `bm` yet. `bm check`, `bm critique --full` and `b
 
 ## Skill
 
-- [The skill]({URL}/skill/SKILL.md): how to decide, the loop, what loses a film. `{INSTALL}` installs the whole folder.
+- [The skill]({URL}/skill/SKILL.md): a first film in one command, the loop, what loses a film. `{INSTALL}` installs the whole folder.
 - [Everything in one file]({URL}/llms-full.txt): the skill, the map of features and all references
 {chr(10).join(refs)}
 
@@ -115,10 +115,12 @@ There is no public download of `bm` yet. `bm check`, `bm critique --full` and `b
 
 ## Optional
 
+- [What was measured]({URL}/evidence.md): films made with and without `bm`, judged blind, also where `bm` lost
 - [JSON Schema of a scene]({URL}/schema.json): large; `bm schema --part Key` prints one definition
 - [Blood](https://github.com/anomalyco/blood): the language that it is written in
 """)
     (SITE / "features.md").write_text(re.sub(r"(?m)^<!-- try .* -->\n", "", features))
+    (SITE / "evidence.md").write_text((ROOT / "docs/evidence.md").read_text())
     order = [SKILL / "SKILL.md", SKILL / "references/features.md"] + [p for p in sorted((SKILL / "references").glob("*.md")) if p.name != "features.md"]
     whole = [f"# BloodyMary (`bm`), everything to read\n\nAn animation engine for AI agents, written in Blood. The skill, the map of features, the references and every field. Start with {URL}/llms.txt if you only want to know whether to use it."]
     whole += [f"<!-- skill/{p.relative_to(SKILL).as_posix()} -->\n\n" + re.sub(r"(?m)^<!-- (try|shown:) .* -->\n", "", p.read_text()).strip() for p in order]

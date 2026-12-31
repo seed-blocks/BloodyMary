@@ -20,7 +20,7 @@ One line for each feature: what it is for, how it is written, and the file in `r
 | a liquid, a glass that fills | effect `liquid`, `matte` | `recipes/liquid.json`, `effects.md` |
 | a voice and music | `lines`, `voice`, `audio.music` | `sound.md` |
 | my own picture to move | `bm rig`, `sprite`, `mesh` | `rigs.md` |
-| art cut into parts, a sprite sheet, a cut-out figure | `sprite` with `region`, a rig of parts, `bm rig` | `sprites.md` |
+| art cut into parts, a sprite sheet, a cut-out figure | `sprite` with `region`, a rig of parts, `bm rig` | `sprites.md`; to have it painted: `prompts.md` |
 | the same person in the next film | the same `cast` line, or `bm lib add` | `studio.md`, `rigs.md` |
 | to know whether it is good | `bm check`, `bm critique --full --strips look`, `--sheet` | `notes.md` |
 
@@ -293,7 +293,7 @@ One line for each feature: what it is for, how it is written, and the file in `r
 
 | Command | For | More |
 |---|---|---|
-| `bm new KIND -o scene.json` | a starter: `explainer`, `fight`, `story`, `promo`, `talk`, anybody that `cast` knows, or `humanoid` (`--look` `ember`, `mint`, `noir`, `rose`), `stick`, `bird`, `spider` with the whole rig | setup |
+| `bm new KIND -o scene.json` | a starter: `explainer`, `fight`, `story`, `promo`, `talk`, any recipe of the skill (`presenter`, `vertical`, `dialogue`, `creature`, `logo`, `product`, `chart`, `chart_bars`, `lower_third`, `loop`, `liquid`), anybody that `cast` knows, or `humanoid` (`--look` `ember`, `mint`, `noir`, `rose`), `stick`, `bird`, `spider` with the whole rig | setup |
 | `bm features WORD` | this map, or the lines and fields with a word | setup |
 | `bm skill --install DIR` | the skill with all its files; `--force` also over files that you changed | setup |
 | `bm check scene.json --json` | every error with its place | notes |

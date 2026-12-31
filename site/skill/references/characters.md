@@ -23,7 +23,7 @@ Contents: [Decide](#decide) · [Colours of `lib:humanoid`](#colours-of-libhumano
 - **`gaze` always.** `{"camera": true}` for whoever talks to us, the other person in a dialogue, the thing they point at.
 - **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the film is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
 - **Puppets.** 23 of those votes said that figures moved like puppets, or that limbs, hands and hair broke. What helps: `move` and actions instead of keys for single bones; no arm that hangs still while the other one talks; feet on the ground or a real `jump`; look at every strip of a fast move and shorten what breaks.
-- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
+- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for a picture model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
 - A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to us.
 
 ### Which mood, which pose

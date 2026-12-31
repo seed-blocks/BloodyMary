@@ -24,7 +24,8 @@ Contents: [Decide](#decide) · [Actions](#actions)
 
 - **`push`, `pull` and `carry` move only the figure's body.** Move the thing by keys of its own over the same ticks, and hold the hands to it by `contacts` with a `target` on it, 0.3 of the figure's `size` above the ground or higher.
 - **There is no action for hanging, swinging or climbing.** Pin the hand by `contacts` to the rope's bone, key the actor's `x`, `y` and `rotation` as a pendulum, and leave the legs to a pose such as `@fall`.
-- **A `y` key works on everything after it and also before it, up to the key before.** Put a key with the same `y` and `"ease": "hold"` at the tick where the flight begins, or the feet float in the actions before.
+- **From walking by actions to flying by keys: take two actors.** Later `x` and `y` keys also bend the way before them, back to the key before, and the feet stay planted below. Give a second actor the same `cast` with the same `seed`, let it wait at the take-off with `"visible": false`, and at that tick switch the `visible` of both. Hung-on things do not vanish with their actor: switch theirs too.
+- **A key for an arm holds through one action.** The next action takes the arm back: write the key again at its first tick.
 - **`jump`:** `height` is how far the hips rise above where they were. To land on something, `to_y` is its top, and `height` at least its height plus a third of the figure's `size`.
 - **The clock:** after a `freeze`, `contacts`, keys and actions of that actor come later by its length; so do `ahead` ticks earlier. Names (`grab.contact`) count both, numbers do not. `slow` stretches only the action that it names, not the others in the picture.
 - **Single steps have no names.** To let something happen when a foot lands, take the `step` lines of `bm render scene.json -o mix.wav`, or `bm pose --frames A:B --actor ID` and look where the foot's tip stops.

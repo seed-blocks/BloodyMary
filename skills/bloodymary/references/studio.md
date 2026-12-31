@@ -4,7 +4,7 @@ Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) 
 
 ## Decide
 
-- **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each and look better than what an agent draws by hand in the same time. Write your own rigs only for what they do not have.
+- **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
 - **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anybody who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
 - **Cast on purpose.** The judges of our test marked down films whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
 - **The same person again:** copy the `cast` with its `seed`, and `size`. There is nothing to put into the library.
@@ -97,4 +97,6 @@ For the moment when you add to what the short way draws, or change it. `bm pose 
 - Colours of `cast` people: `skin hair top trim shirt pants shoe accent scarf iris blush`. `accent` is for what they wear on top: headband, cap, scarf. The shades follow by themselves.
 - What `holds` puts into the hand swings with the arm. To keep an umbrella or a balloon upright, make it an actor of its own: `{"id": "umbrella", "prop": "umbrella", "attach": {"actor": "ana", "point": "hand_l", "under": "fingers_l", "inherit_rotation": false}, "keys": [{"t": 0, "x": 0, "y": 0, "scale": 1}]}`. With `attach`, `x` and `y` count from the hand: write 0, or it goes to the ground. `scale` sizes it, `size` does not.
 - Something that no `cast` or `prop` has (a mask, a crate, a rope): a rig of one `shape`, hung on `face`, `chest` or a hand by `attach`. x runs along the bone, y across it, in pixels of the figure's drawing.
+- Things of the place stand at fixed spots, and `bm pose` names them: `place_lamp_0` and so on. Your scene cannot key them; draw a lamp that goes on and off yourself.
+- `y` of `words` is the line on which the letters stand, and `x` is their middle. Capitals are about 0.75 of `size` high in the font `poster`: to centre them on 540 at size 200, write `y` 615.
 - `rotation` turns an actor around the place where it stands, not around its middle.
