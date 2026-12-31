@@ -647,6 +647,13 @@ priv fn Work.new(m: bm.model.Model, limits: Limits) -> Work {
     }
 }
 
+priv fn Work.layer_losses(mut w: Work, m: bm.model.Model) {
+    for i in 0..m.layers.len() {
+        if m.layers[i].opacity != 1.0 { w.losses.add(.Dropped, "/layers/$i/opacity", "Pivot has no layer opacity") }
+        if !(m.layers[i].blend is .Normal) { w.losses.add(.Dropped, "/layers/$i/blend", "Pivot has no blend modes") }
+    }
+}
+
 /// The scene as a Pivot 5 file. Keys are kept where Pivot moves between them in the same way, and
 /// otherwise every tick is a key.
 pub fn piv(p: bm.eval.Prepared) -> bm.codec.Lowered { piv_within(p, Limits {}) }
@@ -657,10 +664,7 @@ pub fn piv_within(p: bm.eval.Prepared, limits: Limits) -> bm.codec.Lowered {
     w.doc.fps = m.fps
     w.doc.easing = false
     w.backdrop(m)
-    for i in 0..m.layers.len() {
-        if m.layers[i].opacity != 1.0 { w.losses.add(.Dropped, "/layers/$i/opacity", "Pivot has no layer opacity") }
-        if !(m.layers[i].blend is .Normal) { w.losses.add(.Dropped, "/layers/$i/blend", "Pivot has no blend modes") }
-    }
+    w.layer_losses(m)
     for i in 0..m.effects.len() { w.losses.add(.Dropped, "/effects/$i", "Pivot has no effects or filters") }
     for i in 0..m.actors.len() {
         if m.actors[i].attach is .Some(j) {
@@ -710,8 +714,13 @@ pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
     let m = p.model
     let w = Work.new(m, Limits {})
     for r in 1..m.rigs.len() { w.losses.add(.Dropped, "/rigs/$r", "a stk file holds one figure") }
+    let index = m.actors.find_index { a => a.rig == 0 }
+    if m.background.is_some() { w.losses.add(.Dropped, "/canvas/background", "a stk file holds no background") }
+    w.layer_losses(m)
     for i in 0..m.actors.len() {
-        if !m.actors[i].channels.is_empty() || !m.actors[i].plays.is_empty() {
+        if index != .Some(i) {
+            w.losses.add(.Dropped, "/actors/$i", "a stk file holds one figure")
+        } else if !m.actors[i].channels.is_empty() || !m.actors[i].plays.is_empty() {
             w.losses.add(.Dropped, "/actors/$i", "a stk file holds no animation")
         }
     }
@@ -724,7 +733,6 @@ pub fn stk(p: bm.eval.Prepared) -> bm.codec.Lowered {
         bm.pivot.Figure.new("", [bm.pivot.Segment { joint: 1, length: 0.0, ink: bm.pivot.Ink { transparency: 255 } }])
     } else {
         let rig = m.rigs[0]
-        let index = m.actors.find_index { a => a.rig == 0 }
         let skins = if index is .Some(i) { m.actors[i].skins } else { std.u32.MAX }
         let palette = if index is .Some(i) { m.actors[i].palette.clone() } else { rig.palette.clone() }
         let slots: Vec<bm.eval.Slot> = []
