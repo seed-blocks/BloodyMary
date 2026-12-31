@@ -680,31 +680,7 @@ In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`,
 
 **It measures defects, not taste.** It does not know whether a pose is strong, a joke lands or the music fits. No fault means that nothing broke, not that it is good.
 
-How often it is right was measured with faults planted in scenes that were not used to set the limits, twenty for each strength:
-
-| Check | weak | clear | gross | false alarms |
-|---|---|---|---|---|
-| `flicker` | 16/20 | 20/20 | 20/20 | 0/20 |
-| `flash` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `blank` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `still` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `threads` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_cut` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_covered` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_small` | 12/20 | 20/20 | 20/20 | 0/20 |
-| `text_contrast` | 20/20 | 20/20 | 20/20 | 0/20 |
-| `text_brief` | 5/20 | 20/20 | 20/20 | 0/20 |
-| `merged` | 2/20 | 20/20 | 20/20 | 0/20 |
-| `clipped` | 20/20 | 20/20 | 20/20 | 0/80 |
-| `dropout` | 0/20 | 20/20 | 20/20 | 0/80 |
-| `click` | 20/20 | 20/20 | 20/20 | 0/80 |
-| `loudness` | 0/20 | 20/20 | 20/20 | 0/80 |
-| `silence` | 0/20 | 20/20 | 20/20 | 0/80 |
-| `masked` | 20/20 | 20/20 | 20/20 | 0/80 |
-| `off_sync` | 5/20 | 20/20 | 20/20 | 0/80 |
-| `unheard` | 20/20 | 20/20 | 20/20 | 0/80 |
-
-These scenes come from the authors of the checks and are simple, so expect less in a crowded film. The rest is not caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
+It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song.
 
 ## Rendering
 
