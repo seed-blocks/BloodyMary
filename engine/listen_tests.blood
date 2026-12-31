@@ -542,3 +542,32 @@ test "small hops belong to their landing" {
         assert codes(p) == says
     }
 }
+
+@timeout(ms: 60000)
+test "a mouth that is not seen is not judged, and the report says so" {
+    // The line runs from 40 to 88. The actor is hidden from `off` up to `on`.
+    for (text, off, on) in [("mmm mmm mmm mmm", 1i64, 120i64), ("we are all there now", 1, 120), ("we are all there now", 1, 66), ("we are all there now", 62, 120)] {
+        let d = Dice.new(5)
+        let s = bm.preset.humanoid()
+        s.duration = 130
+        s.assets = [bm.spec.Asset { id: "v", kind: .Audio, path: "v.wav" }]
+        s.actors[0].actions = []
+        s.actors[0].keys = [
+            bm.spec.Key { t: 0, x: .Some(300.0), y: .Some(330.0) }, bm.spec.Key { t: off, visible: .Some(false) }, bm.spec.Key { t: on, visible: .Some(true) },
+        ]
+        s.actors[0].say = [bm.spec.Say { start: .Some(40), text: .Some(text.clone()), track: .Some("a1"), duration: .Some(48) }]
+        s.audio = .Some(bm.spec.Audio { auto: false, tracks: [bm.spec.AudioTrack { id: "a1", asset: "v", start: 40 }] })
+        let all = bm.check.Assets.none()
+        all.files.insert("v", as_file(talk(mut d, 2.0, 24000.0), 24000))
+        let c = bm.check.compile(s, all)
+        for n in c.notes { if n.level is .Error { let _ = dbg("${n.path} ${n.message}") } }
+        let .Some(m) = move c.model else { assert false; return }
+        let pile = bm.critique.Pile.new(0, 130)
+        let cover = bm.critique.Coverage.new(0, 130, 130)
+        bm.listen.judge(bm.eval.prepare(move m), mut pile, mut cover)
+        for f in pile.items { if f.part == "hero" { let _ = dbg("$text $off:$on ${f.from}:${f.to} ${f.message}") } }
+        assert !pile.items.any({ f => f.part == "hero" })
+        assert cover.skipped.any({ q => q.check == "lips" && q.actor == "hero" && q.from >= std.num.max(off, 38).to_u64() && q.to <= std.num.min(on, 90).to_u64() })
+        assert cover.checks.any({ q => q.check == "lips" && q.judged < q.due })
+    }
+}

@@ -69,31 +69,37 @@ priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, spans: Vec<(u6
 
     // Which mouth is shown at each tick.
     let shown: Vec<Vec<i32>> = [Vec.new() for _ in mouths]
+    // And whether its actor is seen at all. A mouth can also be a jaw without a slot.
+    let there: Vec<Vec<bool>> = [Vec.new() for _ in mouths]
     let out: Vec<bm.eval.Actor> = []
     for t in 0..ticks {
         bm.eval.actors(p, t.to_f64(), mut out)
         for k in 0..mouths.len() {
             let (i, slot) = mouths[k]
             let a = out[i]
-            let seen = a.visible && a.opacity > 0.3 && slot >= 0 && slot.to_u64() < a.slots.len()
-            shown[k].push(if seen { a.slots[slot.to_u64()].part } else { NONE })
+            let l = m.layers[bm.eval.root_layer(m, i.to_u32()).to_u64()]
+            let seen = a.visible && a.opacity > 0.3 && l.visible && l.opacity > 0.3
+            there[k].push(seen)
+            shown[k].push(if seen && slot >= 0 && slot.to_u64() < a.slots.len() { a.slots[slot.to_u64()].part } else { NONE })
         }
     }
     for k in 0..mouths.len() {
         let (i, slot) = mouths[k]
         let actor = m.actors[i]
         let list = shown[k]
+        let seen = there[k]
         let shut = closed_parts(m, i, slot)
         let wide: Vec<bool> = [q != NONE && !shut.contains(q) for q in list]
         // It moves at a tick when its shape changes there, or a jaw is open. From one closed shape to another, as before
         // the first sound of a line and in its pauses, it says nothing.
         let on: Vec<bool> = [t > 0 && list[t] != NONE && list[t - 1] != NONE && list[t] != list[t - 1] && (wide[t] || wide[t - 1]) for t in 0..ticks]
         if actor.speech is .Some(talk) && talk.jaw.is_some() {
-            for t in 0..ticks { if (bm.channel.sample(talk.open, t.to_f64()) ?? 0.0) > 0.12 { on[t] = true } }
+            for t in 0..ticks { if seen[t] && (bm.channel.sample(talk.open, t.to_f64()) ?? 0.0) > 0.12 { on[t] = true } }
         }
+        unseen(s, actor, seen, loud, top, gap, mut cover)
         let runs = stretches(on, gap, least)
-        second_lines(mut s, p, i, list, wide, said, loud, top, spans)
-        let last = shut_lines(mut s, actor, wide, loud, top, spans)
+        second_lines(mut s, p, i, list, wide, seen, said, loud, top, spans)
+        let last = shut_lines(mut s, actor, wide, seen, loud, top, spans)
         for q in runs {
             // A smile that comes and goes is no talk.
             let changes: u64 = 0
@@ -137,13 +143,14 @@ priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, spans: Vec<(u6
                 if moves >= 4 { shared = true }
             }
             let one = 1000.0 / fps
-            let early = head > LATE + one
-            let late = head < -LATE - one && !shared
+            // Where the mouth is not seen between the two, nobody knows when it began or stopped.
+            let early = head > LATE + one && watched(seen, q.a, v.a)
+            let late = head < -LATE - one && !shared && watched(seen, v.a, q.a)
             if early || late {
                 hear(mut s, bm.num.abs(head) > 260.0, .OffSync, actor.id, from, to, head, LATE,
                     "the mouth of `${actor.id}` starts ${short(bm.num.abs(head))} ms ${if early { "before" } else { "after" }} the voice",
                     "start it at tick ${v.a}, where the voice begins: use a `lines` entry with this `actor`, or give `say` and the track the same `start`")
-            } else if bm.num.abs(tail) > 700.0 && !(tail > 0.0 && shared) {
+            } else if bm.num.abs(tail) > 700.0 && !(tail > 0.0 && shared) && watched(seen, std.num.min(b, v.b), std.num.max(b, v.b)) {
                 // The part that does not fit: from the first sound after the lips stop, or from the end of the voice.
                 let (x, y) = if tail > 0.0 { (b, v.b) } else { (v.b, b) }
                 while tail > 0.0 && x + 1 < y && loud[x] <= top - 32.0 { x += 1 }
@@ -156,8 +163,28 @@ priv fn lips(mut s: Sheet, p: bm.eval.Prepared, voices: Vec<f32>, spans: Vec<(u6
     }
 }
 
+/// Whether an actor is seen at every tick from `a` up to `b`.
+priv fn watched(seen: Vec<bool>, a: u64, b: u64) -> bool {
+    for t in a..std.num.min(b, seen.len()) { if !seen[t] { return false } }
+    true
+}
+
+/// Counts the ticks at which an actor speaks and is not seen, which are not judged.
+priv fn unseen(s: Sheet, actor: bm.model.Actor, seen: Vec<bool>, loud: Vec<f64>, top: f64, gap: u64, mut cover: bm.critique.Coverage) {
+    let .Some(talk) = actor.speech else { return }
+    let off: Vec<bool> = [
+        !seen[t] && loud[t] > top - 32.0 && s.out.wants(t, t + 1)
+            && ((bm.channel.sample(talk.names, t.to_f64()) ?? -1.0) >= 0.0 || (bm.channel.sample(talk.open, t.to_f64()) ?? 0.0) > 0.12)
+        for t in 0..seen.len()
+    ]
+    for q in stretches(off, gap, 1) {
+        cover.count("lips", 0, q.b - q.a)
+        cover.skip(bm.critique.Skip { check: "lips", actor: actor.id.clone(), from: q.a, to: q.b, why: "it speaks there and is not seen" })
+    }
+}
+
 /// Lines that an actor is given to say, and through which its lips never part. Returns the last tick of such lines, or 0.
-priv fn shut_lines(mut s: Sheet, actor: bm.model.Actor, wide: Vec<bool>, loud: Vec<f64>, top: f64, spans: Vec<(u64, u64)>) -> u64 {
+priv fn shut_lines(mut s: Sheet, actor: bm.model.Actor, wide: Vec<bool>, seen: Vec<bool>, loud: Vec<f64>, top: f64, spans: Vec<(u64, u64)>) -> u64 {
     let .Some(talk) = actor.speech else { return 0 }
     if talk.slot < 0 { return 0 }
     let last: u64 = 0
@@ -165,7 +192,7 @@ priv fn shut_lines(mut s: Sheet, actor: bm.model.Actor, wide: Vec<bool>, loud: V
         let (x, y) = (tick_at(s, from), tick_at(s, to - 1) + 1)
         let (heard, first, end, open) = (0u64, y, x, false)
         for t in x..y {
-            if loud[t] <= top - 32.0 { continue }
+            if loud[t] <= top - 32.0 || !seen[t] { continue }
             // Somebody else says this, or nobody who is seen.
             if (bm.channel.sample(talk.names, t.to_f64()) ?? -1.0) < 0.0 { continue }
             heard += 1
@@ -186,7 +213,7 @@ priv fn shut_lines(mut s: Sheet, actor: bm.model.Actor, wide: Vec<bool>, loud: V
 /// Lines after the first one of a talk, where the pause between them is too short to part the stretches: the lips
 /// open again with each recording, or too early or too late for it.
 priv fn second_lines(
-    mut s: Sheet, p: bm.eval.Prepared, actor: u64, shown: Vec<i32>, wide: Vec<bool>, said: Vec<Stretch>, loud: Vec<f64>, top: f64, spans: Vec<(u64, u64)>,
+    mut s: Sheet, p: bm.eval.Prepared, actor: u64, shown: Vec<i32>, wide: Vec<bool>, seen: Vec<bool>, said: Vec<Stretch>, loud: Vec<f64>, top: f64, spans: Vec<(u64, u64)>,
 ) {
     let fps = s.fps
     // The shape at rest is the one that is shown the longest while nothing is said.
@@ -236,6 +263,7 @@ priv fn second_lines(
         if bm.num.abs(ms) < 200.0 { continue }
         // Between the two, one of them is silent all along.
         let (x, y) = if d > 0 { (at, at + d.to_u64()) } else { (at - (-d).to_u64(), at) }
+        if !watched(seen, x, y) { continue }
         let clash: u64 = 0
         for t in x..y { if (if d > 0 { speaks[t] } else { loud[t] > top - 32.0 }) { clash += 1 } }
         if clash * 4 > y - x { continue }
