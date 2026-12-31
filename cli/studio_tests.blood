@@ -98,3 +98,21 @@ test "a patch is told of the lines of the file, and what it writes keeps its sho
         assert std.sys.Fs.read_text("/w/s.json")?.contains("\"place\":\"street\"") && std.sys.Fs.read_text("/w/s.json")?.len() < 200
     }
 }
+
+test "a layer that is made for a scene gives way to one that a pack or the scene has" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture } {
+        put("/w/pack.json", "{\"layers\":[{\"id\":\"back\"},{\"id\":\"stage\",\"opacity\":0.5},{\"id\":\"front\"}]}")?
+        for more in ["", ",\"override\":true"] {
+            put("/w/s.json", "{\"use\":[{\"from\":\"./pack.json\"$more}],$HEAD,\"place\":\"meadow\",\"layers\":[{\"id\":\"overlay\"},{\"id\":\"place_front\",\"opacity\":0.25}],\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}]}")?
+            assert std.text.join(told("/w/s.json")?, "; ") == ""
+            let .Some(s) = bmcli.library.open("/w/s.json", .None)?.scene else { assert false; return }
+            // What lies behind a place still does, and the layers of the pack keep their order.
+            let last = [l.id.clone() for l in s.layers][s.layers.len() - 5..].to_vec()
+            assert std.text.join(last, " ") == "back stage front overlay place_front"
+            assert s.layers[s.layers.len() - 4].opacity == 0.5 && s.layers[s.layers.len() - 1].opacity == 0.25
+        }
+        // Notes still find the lines of the file.
+        put("/w/s.json", "{\"use\":[\"./pack.json\"],$HEAD,\"place\":\"meadow\",\"layers\":[{\"id\":\"overlay\",\"opacity\":7}],\"actors\":[{\"id\":\"a\",\"cast\":\"man\"}]}")?
+        assert std.text.join(told("/w/s.json")?, "; ") == "out_of_range /layers/0/opacity"
+    }
+}
