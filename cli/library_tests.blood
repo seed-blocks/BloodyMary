@@ -291,3 +291,47 @@ test "add and rm look at the library only when they have its lock" {
         }
     }
 }
+
+test "only a scene can keep a file from outside its folder" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        put("/far/x", "")?
+        std.sys.Fs.write("/far/p.png", picture(9))?
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.symlink("/far", "/work/linked")?
+        for path in ["../far/p.png", "/far/p.png", "linked/p.png"] {
+            let pack = rig("cat", path)
+            put("/work/pack.json", pack)?
+            let got: Result<(), bmcli.Failure> = try add("/work/pack.json", .None)
+            assert got is .Err(_) && blobs() == 0
+            put("/work/scene.json", "{$REST,${pack[1..]}")?
+            add("/work/scene.json", .None)?
+            assert blobs() == 1
+            std.sys.Fs.remove_tree("/lib")?
+        }
+    }
+}
+
+test "gc keeps what any version names, and stops at what it cannot place" {
+    for moved in ["/lib/items/Hero", "/lib/items/.old", "/lib/old"] {
+        provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+            put("/work/hero.json", rig("hero", "p.png"))?
+            std.sys.Fs.write("/work/p.png", picture(9))?
+            add("/work/hero.json", .None)?
+            std.sys.Fs.rename("/lib/items/hero", moved)?
+            // One that nothing names, so that gc has work to do.
+            let spare = "/lib/blobs/00000000000000000000000000000000000000000000000000000000000000ff"
+            put(spare, "x")?
+            let sweep = bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false }
+            bmcli.shelf.sweep(sweep)?
+            assert blobs() == 1 && !std.sys.Fs.exists(spare)?
+            for (file, text) in [("/lib/items/Odd/@1.json", "{"), ("/lib/items/hero/@1.jso", "{}"), ("/lib/items/.@2.json.tmp", "{}")] {
+                put(spare, "x")?
+                put(file, text)?
+                let got: Result<(), bmcli.Failure> = try bmcli.shelf.sweep(sweep)
+                let .Err(e) = got else { assert false; return }
+                assert e.message.contains(file) && blobs() == 2
+                std.sys.Fs.remove(file)?
+            }
+        }
+    }
+}
