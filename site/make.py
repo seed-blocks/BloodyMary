@@ -102,7 +102,7 @@ def texts():
 
 {first}
 
-There is no public download of `bm` yet. It is free for noncommercial use; commercial use needs a licence from Seed Blocks Pty Ltd (hello@seedblocks.com). `bm check`, `bm critique --full` and `bm render` are the loop:
+There is no public download of `bm` yet. It is free, and the films made with it can be used for anything. A commercial product built on `bm` needs a licence from Seed Blocks Pty Ltd (hello@seedblocks.com). `bm check`, `bm critique --full` and `bm render` are the loop:
 
 ```sh
 {loop}
