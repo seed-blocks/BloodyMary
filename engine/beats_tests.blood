@@ -184,3 +184,83 @@ test "actions and spoken lines can stand on each other, but not share a name" {
     let same = bm.beats.read(text.replace("\"id\":\"ouch\"", "\"id\":\"cut\""))?
     assert same.notes.len() == 1 && same.notes[0].code is .DuplicateId && same.notes[0].path == "/lines/1/id"
 }
+
+@timeout(ms: 30000)
+test "a chain of actions is as long as it likes, over many actors or on one" {
+    let many = bm.spec.Scene { canvas: bm.spec.Canvas { width: 900, height: 400 }, duration: 9000, layers: [bm.spec.Layer { id: "l" }], rigs: [bm.preset.humanoid_rig()] }
+    for i in 0..60u64 { many.actors.push(bm.spec.Actor { id: "a$i", rig: "humanoid", layer: "l", settle: false, keys: [bm.spec.Key { t: 0, x: .Some(i.to_f64()) }] }) }
+    let text = bm.spec.write(many)
+    for i in 0..60u64 {
+        let start = if i == 0 { "0" } else { "\"p${i - 1}.end\"" }
+        text = text.replace("\"id\":\"a$i\",", "\"id\":\"a$i\",\"actions\":[{\"type\":\"punch\",\"id\":\"p$i\",\"start\":$start,\"stop\":2,\"stops\":[\"a${(i + 1) % 60}\"]}],")
+    }
+    let got = bm.beats.read(text)?
+    assert got.notes.is_empty()
+    let .Some(s) = got.scene else { assert false; return }
+    let one = bm.act.Common.of(s.actors[1].actions[0]).start ?? 0
+    // Each blow holds its own actor for 2 ticks, and the next one's clock with it.
+    assert one > 20 && bm.act.Common.of(s.actors[59].actions[0]).start == .Some(one + 58 * (one + 2))
+    // The same on one actor, a thousand times.
+    let list: Vec<str> = ["{\"type\":\"punch\",\"id\":\"q$i\",\"duration\":4,\"start\":${if i == 0 { "0" } else { "\"q${i - 1}.end+1\"" }}}" for i in 0..1000u64]
+    let solo = fight("$PLACE,\"actions\":[${std.text.join(list, ",")}]", PLACE, "")?
+    assert solo.notes.is_empty()
+    let .Some(z) = solo.scene else { assert false; return }
+    assert bm.act.Common.of(z.actors[0].actions[999]).start == .Some(4995)
+}
+
+test "a stated start is known before what comes ahead of it" {
+    let got = fight("$PLACE,\"actions\":[{\"type\":\"punch\",\"start\":\"late.start-40\"},{\"type\":\"kick\",\"id\":\"late\",\"start\":60}]", PLACE, "")?
+    let .Some(s) = got.scene else { assert false; return }
+    assert bm.act.Common.of(s.actors[0].actions[0]).start == .Some(20)
+}
+
+/// A random list of actions on two actors. Some starts stand on moments of either, some are stated, and some left out.
+fn woven(mut t: std.Tape) -> (Vec<Vec<str>>, Vec<(str, str)>) {
+    let lists: Vec<Vec<str>> = [[], []]
+    let refs: Vec<(str, str)> = []
+    let (known, count): (Vec<str>, u64) = ([], 0)
+    for _ in 0..4 + t.pick(8) {
+        let k = t.pick(2)
+        let id = "m$count"
+        count += 1
+        let kinds = ["punch", "slash", "kick", "block", "slam", "crouch", "fall", "idle"]
+        let kind = kinds[t.pick(8)]
+        let start = ""
+        if !known.is_empty() && t.pick(3) > 0 {
+            let sum = "${known[known.len() - 1 - t.pick(std.num.min(known.len(), 3))]}.${["start", "end", "contact"][t.pick(3)]}+${t.pick(40)}"
+            start = ",\"start\":\"$sum\""
+            refs.push((id.clone(), sum))
+        }
+        let stop = if t.pick(2) == 0 && kind != "block" && kind != "crouch" && kind != "fall" && kind != "idle" { ",\"stop\":${1 + t.pick(6)},\"stops\":[\"${["a", "b"][t.pick(2)]}\"]" } else { "" }
+        lists[k].push("{\"id\":\"$id\",\"type\":\"$kind\"$start$stop}")
+        if kind != "idle" { known.push(id) }
+    }
+    (lists, refs)
+}
+
+test "sampled: whatever stands on a moment comes when that moment is on the screen" {
+    verify.property(seed: 51, trials: 150) { mut t =>
+        let (lists, refs) = woven(mut t)
+        let got = fight("$PLACE,\"actions\":[${std.text.join(lists[0], ",")}]", "$PLACE,\"actions\":[${std.text.join(lists[1], ",")}]", "") catch { _ => return false }
+        // A start that comes before the one ahead of it is refused.
+        let .Some(s) = got.scene else { return !got.notes.is_empty() }
+        let c = bm.check.compile(s, bm.check.Assets.none())
+        let .Some(m) = c.model else { return !c.notes.is_empty() }
+        for (id, sum) in refs {
+            let parts = sum.split("+")
+            let (want, start) = (-1i64, -2i64)
+            for x in m.moments {
+                if x.name == parts[0] { want = x.tick + (std.num.parse_i64(parts[1]) ?? 0) }
+            }
+            // Nothing is written of what comes after the end of the scene.
+            if want < 0 { continue }
+            for k in 0..2u64 {
+                for a in s.actors[k].actions {
+                    if bm.act.id_of(a) == .Some(id.clone()) { start = bm.act.Common.of(a).start ?? -3; want = m.actors[k].time(want.to_f64()).round().to_i64() }
+                }
+            }
+            if start != want { let _ = dbg("$id $sum: $start, not $want ${std.text.join(lists[0], ",")} / ${std.text.join(lists[1], ",")}"); return false }
+        }
+        true
+    }
+}
