@@ -2,7 +2,7 @@
 name: bloodymary
 description: Make animated video, motion graphics and animated characters from one JSON scene with the `bm` command (BloodyMary, bloodymary.dev, an engine written in Blood), which checks, criticises, voices and renders its own work without a window. Use it whenever someone wants a finished clip rather than an interface - a promo or launch video, an explainer with a character that talks and gestures, animals that walk or run, kinetic type, an animated chart or counter, a logo that morphs, a fight or action scene, liquids, a sound mix with captions and voice-over, or a transparent overlay (WebM, GIF, APNG, PNG frames) for another video editor - and whenever a `bm` scene file or a character from an earlier video turns up, even if they never name the tool. Not for photoreal footage, real 3D scenes, editing recorded video, or animation inside a web page.
 compatibility: The `bm` binary on the PATH. ffmpeg for MP4, WebM and sounds that are not WAV. Vois Studio for spoken lines (optional).
-license: Modified MIT
+license: PolyForm-Noncommercial-1.0.0
 metadata:
   tags: "blood, blood-lang, animation, motion-graphics, video, ai-agents, agent-skills, mcp, lip-sync, kinetic-typography"
   homepage: "https://bloodymary.dev"
@@ -78,6 +78,10 @@ What made films win: big readable faces, a small story that a child can follow, 
 - `mood` and `hands` are for people; `gaze` and `face` also for dogs, cats, foxes and wolves.
 - Barks and howls make no sound; captions cannot be moved; `--frame` takes a number, and `python3 scripts/moment.py scene.json cut.contact` tells it.
 - Fonts are TrueType, or `lib:round`, `lib:serif`, `lib:sans`, `lib:poster`.
+
+## Licence
+
+`bm` is free for noncommercial use. A film for a business, for a client or for a product that is sold needs a licence from Seed Blocks Pty Ltd, hello@seedblocks.com: tell the person you work for before you start.
 
 ## Other tools
 

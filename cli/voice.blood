@@ -55,11 +55,18 @@ priv fn lock_of(scene: str) -> Lock needs { std.sys.Fs } fails { bmcli.Failure }
     }
 }
 
+priv fn checked(scene: str, v: std.json.Value) -> Vec<bm.voice.Want> fails { bmcli.Failure } {
+    let n = bm.check.Notes { items: [], errors: 0 }
+    let wants = bm.voice.checked(v, mut n)
+    if n.errors > 0 { fail bmcli.command.invalid(scene, n.items) }
+    wants
+}
+
 /// The recordings that lines need and that are here. `text` is the scene as written.
 pub fn takes(scene: str, text: str) -> bm.voice.Takes needs { std.sys.Fs } fails { bmcli.Failure } {
     let out = bm.voice.Takes.none()
     let .Ok(v) = try std.json.Value.parse(text) else { return out }
-    let wants = bm.voice.wants(v)
+    let wants = checked(scene, v)?
     if wants.is_empty() { return out }
     for t in lock_of(scene)?.takes { if t.held is .None { out.seconds.insert(t.key.clone(), t.seconds) } }
     // What the scene holds itself comes first, so that a bundle is the same film in every folder.
@@ -345,7 +352,7 @@ pub fn voice(a: bmcli.Voice) needs { std.sys.Fs, std.sys.Process, std.sys.Env, s
     let bytes = bmcli.command.read(scene)?
     let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { at } => fail bmcli.failure(bmcli.INVALID, "bad_json", "$scene is not UTF-8 at byte $at") }
     let v = std.json.Value.parse(text) catch { e => fail bmcli.failure(bmcli.INVALID, "bad_json", "$scene: ${e.format_in(bytes)}") }
-    let wants = bm.voice.wants(v)
+    let wants = checked(scene, v)?
     let wish = wished(a, wants)?
     let inside = bm.voice.held(v)
     if a.dry_run || wants.is_empty() { tell(a, make(a, scene, wants, wish, inside)?)?; return }
@@ -408,10 +415,6 @@ priv fn make(a: bmcli.Voice, scene: str, wants: Vec<bm.voice.Want>, wish: Set<st
     if a.dry_run { return out }
     for i in todo {
         if wants[i].voice.is_empty() { fail bmcli.failure(bmcli.INVALID, "no_voice", "nobody is named to speak line \"${wants[i].id}\"; set `voice` for the scene or the line (`bm voice --list` prints the ids)") }
-        if wants[i].text.trim().is_empty() { fail bmcli.failure(bmcli.INVALID, "invalid_scene", "line \"${wants[i].id}\" says nothing") }
-        let count: u64 = 0
-        for _ in wants[i].direction.chars() { count += 1 }
-        if count > bm.voice.MAX_DIRECTION || wants[i].take < 1 || wants[i].take > 99 { fail bmcli.failure(bmcli.INVALID, "invalid_scene", "line \"${wants[i].id}\" has a direction of over ${bm.voice.MAX_DIRECTION} characters, or a take that is not from 1 to 99") }
     }
     if todo.is_empty() && doubts.is_empty() { return out }
     let program = program()?

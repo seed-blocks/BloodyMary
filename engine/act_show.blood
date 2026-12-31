@@ -179,7 +179,7 @@ priv fn perform(a: bm.spec.Action, rig: bm.model.Rig, c: Cast) -> Option<Show> {
         .ShakeHead { .. } => shake_head(c),
         .Point { hand, .. } => point(c, hand),
         .Look { .. } => look(c),
-        .Reach { hand, busy, take, .. } => reach(rig, c, hand, busy, take),
+        .Reach { hand, busy, take, give, .. } => reach(rig, c, hand, busy, take, give.is_some()),
         .Read { .. } => read(rig, c),
         .Stare { .. } => stare(c),
         .Shrug { .. } => shrug(c),
@@ -836,9 +836,11 @@ priv fn gasp(rig: bm.model.Rig, c: Cast) -> Show {
     s
 }
 
+priv fn trembling(ticks: Option<f64>) -> f64 { bm.num.max(16.0, (ticks ?? 72.0) - 26.0) }
+
 priv fn tremble(rig: bm.model.Rig, c: Cast) -> Show {
     let s = Show.new()
-    let long = bm.num.max(16.0, (c.ticks ?? 72.0) - 26.0)
+    let long = trembling(c.ticks)
     s.hands(6.0, "fist", "fist")
     s.over(5.0, 12.0 + long)
     s.beat(5.0, c.body(-0.04, -0.03, -2.0, 4.0, 4.0))
@@ -952,12 +954,28 @@ priv fn Cast.laid(c: Cast, rig: bm.model.Rig, near: bool, x: f64, y: f64, p: Pos
     out
 }
 
-priv fn reach(rig: bm.model.Rig, c: Cast, asked: bm.spec.Limb, busy: bool, take: bool) -> Show {
+const ARRIVE: f64 = 15.0
+const RETURN: f64 = 13.0
+const CONTACT: f64 = ARRIVE + 6.0
+
+priv fn grasp(busy: bool) -> f64 { if busy { 48.0 } else { 20.0 } }
+
+priv fn pass_length(busy: bool) -> f64 { ARRIVE + grasp(busy) + RETURN + LAST }
+
+pub fn reach_in(ticks: i64, busy: bool) -> i64 { std.num.max(2, (ticks.to_f64() * pass_length(busy) / CONTACT).round().to_i64()) }
+
+/// Count back from the giver's screen contact, not from their possibly frozen start.
+pub fn transfer_lead(fps: f64, duration: Option<i64>, busy: bool) -> i64 {
+    let pace = if duration is .Some(t) { t.to_f64() / pass_length(busy) } else { fps / 30.0 }
+    (CONTACT * pace).round().to_i64()
+}
+
+priv fn reach(rig: bm.model.Rig, c: Cast, asked: bm.spec.Limb, busy: bool, take: bool, give: bool) -> Show {
     let s = Show.new()
     let g = c.aim ?? Target { x: c.x + c.face * c.b.leg * c.scale, y: c.y - c.b.leg * c.scale, actor: -1 }
     let (x, y) = ((g.x - c.x) * c.face / c.scale, (g.y - c.y) / c.scale)
     // From the front, the arm on the side of the place goes there.
-    let hand: bm.spec.Limb = if !c.b.roles.front { asked } else if x >= c.b.hip.x { .F } else { .B }
+    let hand: bm.spec.Limb = if take || give || !c.b.roles.front { asked } else if x >= c.b.hip.x { .F } else { .B }
     let near = hand is .F
     if near { s.arm_b = false } else { s.arm_f = false }
     let side = if near { HAND_F } else { HAND_B }
@@ -979,11 +997,15 @@ priv fn reach(rig: bm.model.Rig, c: Cast, asked: bm.spec.Limb, busy: bool, take:
     s.whole = !c.seated && (q > 0.1 || step > 0.0)
     s.script.straight = true
     let slow = 1.0 + 0.35 * c.b.roles.stoop
-    let at = (11.0 + 12.0 * q + 14.0 * step) * slow
-    let back = (13.0 + 10.0 * q) * slow
-    let hold = c.hold(if busy { 48.0 } else { 16.0 }, at + back)
-    s.hand(0.3 * at, side, "open")
-    s.hand(at + 3.0, side, "grip")
+    // A transfer has one clock for both bodies, regardless of their heights or stoops.
+    // The three-tick arm lag is over before contact, even rounded to a 5 fps frame.
+    let transfer = take || give
+    let at = if transfer { ARRIVE } else { (11.0 + 12.0 * q + 14.0 * step) * slow }
+    let back = if transfer { RETURN } else { (13.0 + 10.0 * q) * slow }
+    let hold = if transfer { grasp(busy) } else { c.hold(if busy { 48.0 } else { 16.0 }, at + back) }
+    let contact = if transfer { CONTACT } else { at + 3.0 }
+    if !give { s.hand(0.3 * at, side, "open") }
+    s.hand(contact, side, if give { "open" } else { "grip" })
     // First a little the other way, then the hand comes from above and settles on the place.
     s.beat(0.26 * at, c.arm(hand, Pose { hy: c.n.hy - 0.015, chest: c.n.chest - 3.0, head: c.n.head + 4.0, ..c.n }, 14.0, 52.0, 0.0))
     s.beat(0.72 * at, c.laid(rig, near, x - 0.16 * long, y - 0.16 * long, c.bent(0.86 * q, 0.9 * step)))
@@ -1003,7 +1025,7 @@ priv fn reach(rig: bm.model.Rig, c: Cast, asked: bm.spec.Limb, busy: bool, take:
     }
     s.beat(at + hold, there)
     s.beat(at + hold + back, c.n)
-    s.script.contact = at + 3.0
+    s.script.contact = contact
     if !take { s.hand(at + hold + 5.0, side, "") }
     if step > 0.0 {
         s.script.back = walked([(0.2 * at, 0.0, 0.0), (0.8 * at, 0.16 + 1.2 * step, 0.0), (at + hold + 3.0, 0.16 + 1.2 * step, 0.0), (at + hold + back, 0.0, 0.0)])

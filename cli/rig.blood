@@ -6,9 +6,21 @@ namespace bmcli.rig
 @derive(std.Json)
 pub struct Report { ok: bool, points: u64, triangles: u64, notes: Vec<bm.check.Note> }
 
+priv fn too_large(path: str, w: u32, h: u32) -> bmcli.Failure {
+    bmcli.failure(bmcli.INVALID, "out_of_range", "$path is $w by $h; key and rig accept up to ${bm.key.MAX_PIXELS} pixels per picture (4096 by 4096); make it smaller")
+}
+
+priv fn header(path: str, bytes: [u8]) -> image.Header fails { bmcli.Failure } {
+    image.inspect(bytes, image.Caps { max_pixels: bm.check.ALL_PIXELS }) catch {
+        e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e; use at most ${bm.key.MAX_PIXELS} pixels")
+    }
+}
+
 priv fn decoded(path: str) -> image.Image needs { std.sys.Fs } fails { bmcli.Failure } {
     let bytes = bmcli.command.read(path)?
-    image.decode(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
+    let size = header(path, bytes)?
+    if size.w.to_u64() * size.h.to_u64() > bm.key.MAX_PIXELS { fail too_large(path, size.w, size.h) }
+    image.decode(bytes, image.Caps { max_pixels: bm.key.MAX_PIXELS }) catch {
         e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
     }
 }
@@ -17,6 +29,7 @@ priv fn decoded(path: str) -> image.Image needs { std.sys.Fs } fails { bmcli.Fai
 priv fn keyed(path: str, mut img: image.Image) -> Option<(Vec<u8>, str)> fails { bmcli.Failure } {
     let k = match bm.key.clear(img.w.to_u64(), img.h.to_u64(), img.pixels) {
         .Ok(k) => k
+        .Err(.TooLarge) => fail too_large(path, img.w, img.h)
         .Err(.Clear) => return .None
         .Err(.Uneven) => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path has no transparent background, and what lies along its edge is not one flat colour; ask for a transparent picture, or for one flat strong colour that the figure does not have")
         .Err(.Empty) => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path shows nothing but its background")
@@ -27,8 +40,39 @@ priv fn keyed(path: str, mut img: image.Image) -> Option<(Vec<u8>, str)> fails {
     .Some((png, "took the background rgb(${k.ground.0}, ${k.ground.1}, ${k.ground.2}) off $path $from; ${(k.share * 100.0).round()}% of it is left"))
 }
 
+/// An existing output must not name a source, even through a directory link or a hard link.
+priv fn destination(path: str, inputs: Vec<str>) -> bool needs { std.sys.Fs } fails { bmcli.Failure } {
+    let entry = std.sys.Fs.lstat(path) catch {
+        e => {
+            if e.kind is .NotFound { return false }
+            fail bmcli.failure(bmcli.IO, "io", "could not inspect $path: $e")
+        }
+    }
+    let real = std.sys.Fs.resolve(path) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not resolve $path: $e") }
+    let stat = std.sys.Fs.stat(real) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not inspect $path: $e") }
+    let id = stat.file_id()
+    for source in inputs {
+        let from = std.sys.Fs.resolve(source) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not resolve $source: $e") }
+        let file = std.sys.Fs.stat(from) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not inspect $source: $e") }
+        if real == from || id.is_some() && id == file.file_id() {
+            fail bmcli.failure(bmcli.IO, "input_is_output", "cannot write $path: it is the input $source; choose another output")
+        }
+    }
+    if entry.kind is .Dir { fail bmcli.failure(bmcli.IO, "io", "cannot write $path: it is a folder") }
+    true
+}
+
+/// Only the previous scene can give permission to replace a picture beside it.
+priv fn previous(scene: str) -> Vec<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(scene) ?? return []
+    let old = bm.spec.parse(text) ?? return []
+    // We only ever emit bare sibling names. Collapsing link/../ could claim a different file.
+    [asset.path.clone() for asset in old.assets if asset.kind is .Image && !asset.path.contains("/")]
+}
+
 pub fn key(a: bmcli.Key) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failure } {
     let img = decoded(a.picture)?
+    let _ = destination(a.out, [a.picture.clone()])?
     let .Some((png, said)) = keyed(a.picture, mut img)? else {
         fail bmcli.failure(bmcli.INVALID, "bad_asset", "${a.picture} has a transparent background already")
     }
@@ -36,14 +80,59 @@ pub fn key(a: bmcli.Key) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     bmcli.command.say(said)?
 }
 
+priv struct Generated { id: str, path: str, png: Vec<u8> }
+
+/// Canonical decomposition and stable ordering of combining marks (UAX #15, NFD).
+priv fn decompose(c: std.text.Char, mut chars: Vec<std.text.Char>) {
+    if std.text.decompose(c) is .Some(d) {
+        match d {
+            .Single(a) => decompose(a, mut chars),
+            .Pair(a, b) => { decompose(a, mut chars); decompose(b, mut chars) }
+        }
+        return
+    }
+    let rank = std.text.combining_class(c)
+    let i = chars.len()
+    chars.push(c)
+    if rank == 0 { return }
+    while i > 0 && std.text.combining_class(chars[i - 1]) > rank {
+        chars[i] = chars[i - 1]
+        i -= 1
+    }
+    chars[i] = c
+}
+
+priv fn disk_name(path: str) -> str fails { bmcli.Failure } {
+    let leaf = std.path.file_name(path) ?? ""
+    if leaf.len() > 255 { fail bmcli.failure(bmcli.IO, "io", "cannot write $path: the filename exceeds 255 bytes") }
+    let chars: Vec<std.text.Char> = []
+    for c in leaf.chars() { decompose(c, mut chars) }
+    let key = ""
+    for c in chars { std.text.push_char(mut key, std.text.fold_char(c)) }
+    key
+}
+
+/// All generated files are beside the scene. Compare their final names, including on case-insensitive disks.
+priv fn distinct(scene: str, pngs: Vec<Generated>) fails { bmcli.Failure } {
+    let names: Map<str, str> = Map.new()
+    names.insert(disk_name(scene)?, "-o $scene")
+    for p in pngs {
+        let name = disk_name(p.path)?
+        if names.lookup(name) is .Some(other) {
+            fail bmcli.failure(bmcli.INVALID, "duplicate_output", "\"$other\" and \"${p.id}\" would both write ${p.path}; choose different names")
+        }
+        names.insert(name, p.id.clone())
+    }
+}
+
 /// One picture from a file. `out` is the folder that the scene is written to, which its paths count from. One on a
 /// flat colour loses it, and is written beside the scene as `name`.
-priv fn picture(path: str, out: str, name: str, mut made: Vec<(str, Vec<u8>)>, mut said: Vec<str>) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
+priv fn picture(path: str, out: str, name: str, mut made: Vec<Generated>, mut said: Vec<str>) -> bm.figure.Picture needs { std.sys.Fs } fails { bmcli.Failure } {
     let img = decoded(path)?
     let file = std.path.relative(out, path)
     if keyed(path, mut img)? is .Some((png, what)) {
         file = "${name.replace("/", "_")}_clear.png"
-        made.push((std.path.join(out, file), png.clone()))
+        made.push(Generated { id: name.clone(), path: std.path.join(out, file), png: png.clone() })
         said.push(what.clone())
     }
     bm.figure.Picture { file, width: img.w, height: img.h, pixels: img.pixels.clone() }
@@ -52,21 +141,22 @@ priv fn picture(path: str, out: str, name: str, mut made: Vec<(str, Vec<u8>)>, m
 /// Adds up the sizes of the pictures, which takes only the start of each file.
 priv fn room(paths: Vec<str>) needs { std.sys.Fs } fails { bmcli.Failure } {
     let sum: u64 = 0
+    let oversized: Option<bmcli.Failure> = .None
     for path in paths {
-        let bytes = bmcli.command.read(path)?
-        let h = image.inspect(bytes, image.Caps { max_pixels: bm.check.MAX_PIXELS.to_u64() }) catch {
-            e => fail bmcli.failure(bmcli.INVALID, "bad_asset", "$path is not a readable image: $e")
-        }
-        sum += h.w.to_u64() * h.h.to_u64()
+        let h = header(path, bmcli.command.read(path)?)?
+        let count = h.w.to_u64() * h.h.to_u64()
+        sum += count
+        if count > bm.key.MAX_PIXELS && oversized.is_none() { oversized = .Some(too_large(path, h.w, h.h)) }
     }
     if sum > bm.check.ALL_PIXELS { fail bmcli.failure(bmcli.INVALID, "out_of_range", "the ${paths.len()} pictures have $sum pixels together, and a figure can have ${bm.check.ALL_PIXELS}; make them smaller") }
+    if oversized is .Some(e) { fail e.clone() }
 }
 
 /// Keeps a picture that was put back on the whole figure, to be written beside the scene. Gives its name.
-priv fn kept(out: str, name: str, p: bm.figure.Picture, mut pngs: Vec<(str, Vec<u8>)>) -> str fails { bmcli.Failure } {
+priv fn kept(out: str, name: str, p: bm.figure.Picture, mut pngs: Vec<Generated>) -> str fails { bmcli.Failure } {
     let file = "${name.replace("/", "_")}_fit.png"
     let png = image.png_encode(image.Image { w: p.width, h: p.height, pixels: p.pixels.clone() }) catch { e => fail bmcli.failure(bmcli.IO, "io", "could not write $file: $e") }
-    pngs.push((std.path.join(out, file), png))
+    pngs.push(Generated { id: name.clone(), path: std.path.join(out, file), png })
     file
 }
 
@@ -77,6 +167,9 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     }
     let folder = std.path.parent(a.out) ?? ""
     let out = if folder.is_empty() { "." } else { folder }
+    let fixed = 1u64 + j.layers.len() + if j.whole.is_some() { 1u64 } else { 0u64 }
+    let too_many = bmcli.failure(bmcli.INVALID, "out_of_range", "a figure can have ${bm.figure.MAX_PICTURES} pictures including the main picture, alternatives, layers and whole")
+    if fixed > bm.figure.MAX_PICTURES { fail too_many.clone() }
     let paths: Vec<str> = [a.picture.clone()]
     let extra: Vec<(str, str)> = []
     let bones: Vec<str> = []
@@ -84,7 +177,7 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     for b in bones {
         let named: Map<str, str> = j.pictures.lookup(b) ?? Map.new()
         for name in named.keys_view() {
-            if extra.len() >= bm.figure.MAX_PICTURES { fail bmcli.failure(bmcli.INVALID, "out_of_range", "a figure can have ${bm.figure.MAX_PICTURES} more pictures") }
+            if fixed + extra.len() >= bm.figure.MAX_PICTURES { fail too_many.clone() }
             paths.push(std.path.join(std.path.parent(a.joints) ?? "", named.lookup(name) ?? ""))
             extra.push((b.clone(), name.clone()))
         }
@@ -98,10 +191,10 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     if j.whole is .Some(file) { all.push(std.path.join(std.path.parent(a.joints) ?? "", file)) }
     room(all)?
     let (pictures, layers): (Vec<bm.figure.Picture>, Vec<(str, bm.figure.Picture)>) = ([], [])
-    let (pngs, said): (Vec<(str, Vec<u8>)>, Vec<str>) = ([], [])
+    let (pngs, said): (Vec<Generated>, Vec<str>) = ([], [])
     for i in 0..paths.len() {
         if i <= extra.len() {
-            let name = if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }
+            let name = if i == 0 { j.id } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }
             pictures.push(picture(paths[i], out, name, mut pngs, mut said)?)
         } else {
             let slot = own[i - 1 - extra.len()].clone()
@@ -118,9 +211,10 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
         told = f.notes.clone()
         if told.any({ x => x.level is .Error }) { fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "no rig can be made of ${a.picture}", notes: told.clone() } }
         pngs.clear()
-        for i in 0..pictures.len() { pictures[i].file = kept(out, if i == 0 { j.id.clone() } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }, pictures[i], mut pngs)? }
+        for i in 0..pictures.len() { pictures[i].file = kept(out, if i == 0 { j.id } else { bm.figure.asset_of(j, extra[i - 1].0, extra[i - 1].1) }, pictures[i], mut pngs)? }
         for i in 0..layers.len() { layers[i].1.file = kept(out, bm.figure.layer_asset(j, layers[i].0), layers[i].1, mut pngs)? }
     }
+    distinct(a.out, pngs)?
     let made = bm.figure.make(j, pictures, extra, layers)
     for x in made.notes { told.push(x.clone()) }
     made.notes = told
@@ -136,9 +230,21 @@ pub fn rig(a: bmcli.Rig) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.Failu
     if c.model is .None {
         fail bmcli.Failure { exit: bmcli.INVALID, error: "invalid_figure", message: "the rig of ${a.picture} does not pass the check", notes: c.notes.clone() }
     }
+    all.push(a.joints.clone())
+    let exists = destination(a.out, all)?
+    let old: Option<Vec<str>> = .None
+    for p in pngs {
+        let path = p.path
+        if destination(path, all)? && !a.force {
+            if old.is_none() { old = .Some(if exists { previous(a.out) } else { [] }) }
+            if old is .Some(names) && !names.contains(std.path.file_name(path) ?? "") {
+                fail bmcli.failure(bmcli.IO, "changed", "nothing was written: $path is not an asset of ${a.out}; --force replaces it")
+            }
+        }
+    }
     let text = "${bm.spec.write(scene)}\n"
     bmcli.publish.all({ mut b =>
-        for (path, png) in pngs { b.put(path, png)? }
+        for p in pngs { b.put(p.path, p.png)? }
         b.put(a.out, text)?
     })?
     if a.json { return bmcli.command.say(std.json.encode(Report { ok: true, points: made.points, triangles: made.triangles, notes: made.notes.clone() }))? }

@@ -332,6 +332,27 @@ priv fn install(force: bool) needs { std.sys.Fs, std.sys.Stdio } fails { bmcli.F
     bmcli.guide.skill(bmcli.Skill { file: .None, install: .Some("/agent/skills"), force, json: false })?
 }
 
+test "bm skill resolves a linked folder before walking to its parent" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.make_dir_all("/other/sub")?
+        std.sys.Fs.symlink("/other/sub", "/w/link")?
+        let args = bmcli.Skill { file: .None, install: .Some("/w/link/../skills"), force: false, json: false }
+        bmcli.guide.skill(args)?
+        assert !std.sys.Fs.exists("/w/skills")?
+        assert std.sys.Fs.read_text("/other/skills/bloodymary/SKILL.md")?.starts_with("---\nname: bloodymary\n")
+    }
+}
+
+test "bm skill can install below the chosen skills directory when its parent is linked" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/private/home")?
+        std.sys.Fs.symlink("/private/home", "/agent")?
+        install(false)?
+        assert std.sys.Fs.read_text("/private/home/skills/bloodymary/SKILL.md")?.starts_with("---\nname: bloodymary\n")
+    }
+}
+
 test "bm skill writes the skill, and leaves alone what somebody changed" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         install(false)?
@@ -349,14 +370,55 @@ test "bm skill writes the skill, and leaves alone what somebody changed" {
     }
 }
 
+test "bm skill refuses linked install paths before touching any file even with force" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let root = "/agent/skills/bloodymary"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.symlink("/outside", "$root/references")?
+        for force in [false, true] {
+            let .Err(e) = try install(force) else { assert false; return }
+            assert e.error == "linked" && e.message.contains("references")
+            assert std.sys.Fs.list("/outside")?.is_empty() && !std.sys.Fs.exists("$root/SKILL.md")?
+        }
+        std.sys.Fs.remove("$root/references")?
+        std.sys.Fs.symlink("/outside/missing", "$root/.bm-skill.json")?
+        assert (try install(true)) is .Err(_)
+        assert !std.sys.Fs.exists("$root/SKILL.md")?
+    }
+}
+
+test "bm skill protects a foreign or malformed record and files it never installed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let root = "/agent/skills/bloodymary"
+        let record = "$root/.bm-skill.json"
+        std.sys.Fs.make_dir_all(root)?
+        for text in ["private", "{}", r#"{"SKILL.md":"not a digest"}"#, bmcli.guide.record([("elsewhere", "old")])] {
+            std.sys.Fs.write(record, std.bytes.of_str(text))?
+            let .Err(e) = try install(false) else { assert false; return }
+            assert e.message.contains(".bm-skill.json") && e.message.contains("--force")
+            assert std.sys.Fs.read_text(record)? == text && !std.sys.Fs.exists("$root/SKILL.md")?
+        }
+        std.sys.Fs.write(record, [255u8])?
+        assert (try install(false)) is .Err(_)
+        assert std.sys.Fs.read(record)? == [255u8]
+        install(true)?
+        std.sys.Fs.remove(record)?
+        assert (try install(false)) is .Err(_)
+        assert !std.sys.Fs.exists(record)?
+    }
+}
+
 test "bm skill renews the files of an older bm that nobody changed" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         let args = bmcli.Skill { file: .None, install: .Some("/s/bloodymary"), force: false, json: false }
-        bmcli.guide.skill(args)?
+        // This release installed only the one file listed in its record.
+        std.sys.Fs.make_dir_all("/s/bloodymary")?
         std.sys.Fs.write("/s/bloodymary/SKILL.md", std.bytes.of_str("old"))?
         std.sys.Fs.write("/s/bloodymary/.bm-skill.json", std.bytes.of_str(bmcli.guide.record([("SKILL.md", "old")])))?
         bmcli.guide.skill(args)?
         assert std.sys.Fs.read_text("/s/bloodymary/SKILL.md")? != "old"
+        for f in bmcli.book.FILES { assert std.sys.Fs.read_text("/s/bloodymary/${f.path}")? == f.text }
     }
 }
 
