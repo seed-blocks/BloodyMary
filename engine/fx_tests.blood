@@ -1,0 +1,73 @@
+namespace bm.fx_tests
+
+fn near(a: f64, b: f64, tol: f64) -> bool { bm.num.abs(a - b) <= tol }
+
+const STYLES: [(str, str); 14] = [
+    ("explosion", "fireball"), ("explosion", "cartoon"), ("explosion", "electric"), ("explosion", "dust"),
+    ("aura", "fire"), ("aura", "electric"), ("aura", "ice"), ("aura", "shadow"),
+    ("beam", "energy"), ("beam", "laser"), ("beam", "lightning"),
+    ("smoke", "soft"), ("smoke", "cartoon"), ("smoke", "dust"),
+]
+
+/// A walking bone with one preset on it.
+fn staged(kind: str, style: str, seed: u64) -> bm.eval.Prepared fails { std.json.Bad } {
+    let aim = if kind == "beam" { ",\"charge\":4,\"aim\":{\"x\":150,\"y\":30}" } else { "" }
+    let text = "{\"canvas\":{\"width\":160,\"height\":120},\"duration\":60,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":40,\"angle\":-90}],\"skins\":[{\"id\":\"default\"}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":50,\"y\":90},{\"t\":59,\"x\":80}]}],\"effects\":[{\"id\":\"e\",\"duration\":50,\"seed\":$seed,\"layer\":\"l\",\"target\":{\"actor\":\"a\",\"bone\":\"b\"},\"kind\":{\"type\":\"$kind\",\"style\":\"$style\"$aim}}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return staged(kind, style, seed)? }
+    bm.eval.prepare(move m)
+}
+
+fn shot(p: bm.eval.Prepared, t: f64) -> Vec<u8> fails { svg.Error } {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    let items: Vec<bm.draw.Item> = []
+    bm.draw.list(p, f, mut items)
+    let r = bm.raster.Renderer.new(p, 160, 120)?
+    let out: Vec<u8> = []
+    r.render(p, items, mut out)
+    out
+}
+
+fn inked(px: Vec<u8>) -> u64 {
+    let n: u64 = 0
+    for i in 0..px.len() / 4 { if px[i * 4 + 3] > 0 { n += 1 } }
+    n
+}
+
+test "every preset draws, the same alone as after other frames, and by its seed" {
+    for (kind, style) in STYLES {
+        let p = staged(kind, style, 1)?
+        let alone = shot(p, 5.0)?
+        assert inked(alone) > 60
+        for t in [1.0f64, 2.0, 4.0] { let _ = shot(p, t)? }
+        assert shot(p, 5.0)? == alone
+        // A laser is straight, but its sparks still differ.
+        assert shot(staged(kind, style, 2)?, 5.0)? != alone
+    }
+}
+
+test "a weighted strip skins to hand-worked places" {
+    let verts = "[[0,0],[20,5],[20,5],[20,5],[40,0]]"
+    let weights = "[[{\"bone\":\"a\",\"weight\":1}],[{\"bone\":\"a\",\"weight\":1}],[{\"bone\":\"a\",\"weight\":0.5},{\"bone\":\"b\",\"weight\":0.5}],[{\"bone\":\"b\",\"weight\":1}],[{\"bone\":\"b\",\"weight\":1}]]"
+    let text = "{\"canvas\":{\"width\":99,\"height\":99},\"duration\":9,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"a\",\"length\":20},{\"id\":\"b\",\"parent\":\"a\",\"length\":20,\"stretch\":{\"min\":1,\"max\":2}}],\"slots\":[{\"id\":\"s\",\"bone\":\"a\",\"attachment\":\"m\"}],\"skins\":[{\"id\":\"default\",\"parts\":[{\"slot\":\"s\",\"name\":\"m\",\"shape\":{\"type\":\"mesh\",\"fill\":{\"type\":\"solid\",\"color\":\"#000000\"},\"vertices\":$verts,\"triangles\":[[0,1,4]],\"weights\":$weights}}]}]}],\"actors\":[{\"id\":\"x\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":1,\"ease\":\"hold\",\"bones\":{\"b\":{\"angle\":90}}},{\"t\":2,\"bones\":{\"b\":{\"length\":40}}},{\"t\":3,\"flip_x\":true}]}]}"
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let want: Vec<Vec<(f64, f64)>> = [
+        [(0.0, 0.0), (20.0, 5.0), (20.0, 5.0), (20.0, 5.0), (40.0, 0.0)],
+        [(0.0, 0.0), (20.0, 5.0), (17.5, 2.5), (15.0, 0.0), (20.0, 20.0)],
+        [(0.0, 0.0), (20.0, 5.0), (17.5, 2.5), (15.0, 0.0), (20.0, 40.0)],
+        [(0.0, 0.0), (-20.0, 5.0), (-17.5, 2.5), (-15.0, 0.0), (-20.0, 40.0)],
+    ]
+    let f = bm.eval.Frame.new()
+    for t in 0..4u64 {
+        bm.eval.frame(p, t.to_f64(), mut f)
+        if p.model.rigs[0].parts[0].attachment is .Mesh { mesh } {
+            for v in 0..5u64 {
+                let q = bm.eval.mesh_point(p.model.rigs[0], p.rigs[0], f.actors[0], mesh, v)
+                assert near(q.x, want[t][v].0, 0.000001) && near(q.y, want[t][v].1, 0.000001)
+            }
+        } else { assert false }
+    }
+}
