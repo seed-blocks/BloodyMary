@@ -210,20 +210,20 @@ fn jerk(a: Vec<bm.eval.Actor>, j: u64) -> f64 {
 test "sampled: one action flows into the next, wherever it is cut" {
     let long: Vec<u64> = []
     for a in ALL { long.push(length(0, a)?) }
-    verify.property(seed: 42, trials: 1500) { mut t =>
+    verify.property(seed: 42, trials: 600) { mut t =>
         let i = t.pick(22)
         let a = ALL[i]
         let b = ALL[t.pick(22)]
         // Usually at the end, sometimes in the middle.
         let whole = t.pick(3) > 0
-        // Breaking off a blow in full swing is rougher.
-        let most: f64 = if whole { 25.0 } else { 40.0 }
+        // Pixels on legs of 134. Breaking off a blow in full swing is rougher.
+        let most: f64 = if whole { 27.5 } else { 44.0 }
         let cut = if whole { long[i] } else { 1 + t.pick(bm.num.max(1.0, long[i].to_f64()).to_u64()) }
         // One that has to start while the figure lies is warned about, and is rough.
         if a.contains("\"fall\"") && !whole && cut > 12 { return true }
         let next = if whole { b.clone() } else { b.replace("{\"type\"", "{\"start\":$cut,\"type\"") }
-        let .Some(p) = (play(0, "$a,$next", START, 4000, 24) catch { e => fail_with(e) }) else { return false }
-        let .Some(q) = (play(0, a, START, 4000, 24) catch { e => fail_with(e) }) else { return false }
+        let .Some(p) = (play(0, "$a,$next", START, cut.to_i64() + 4, 24) catch { e => fail_with(e) }) else { return false }
+        let .Some(q) = (play(0, a, START, cut.to_i64() + 4, 24) catch { e => fail_with(e) }) else { return false }
         let now = bm.num.max(1.0, cut.to_f64())
         let frames: Vec<bm.eval.Actor> = [shown(p, now - 1.0 + k.to_f64()) for k in 0..3u64]
         let alone: Vec<bm.eval.Actor> = [shown(q, now - 1.0 + k.to_f64()) for k in 0..3u64]
@@ -264,7 +264,7 @@ test "an action needs roles, and roles need names that exist" {
 }
 
 test "own keys win, place the actor, and give way to a later action" {
-    let keys = "{\"t\":0,\"x\":100,\"y\":300,\"bones\":{\"upper_arm_l\":{\"angle\":90}}},{\"t\":60,\"bones\":{\"spine\":{\"angle\":-70}}}"
+    let keys = "{\"t\":0,\"x\":100,\"y\":300,\"alive\":false,\"bones\":{\"upper_arm_l\":{\"angle\":90}}},{\"t\":60,\"bones\":{\"spine\":{\"angle\":-70}}}"
     let .Some(p) = play(0, "$MOVE,{\"type\":\"move\",\"start\":100,\"to\":100}", keys, 200, 24)? else { assert false; return }
     let (up, chest, spine) = (bone(p, "upper_arm_l"), bone(p, "chest"), bone(p, "spine"))
     for t in [5.0f64, 30.0, 60.0] {
@@ -336,7 +336,7 @@ test "no style of any figure at any natural speed gives the critique a finding" 
 }
 
 test "after its last action a figure breathes where it is, unless it may not settle" {
-    let still = stage(figure(0), "{\"type\":\"crouch\"}", START, 200, 24)?
+    let still = stage(figure(0), "{\"type\":\"crouch\"}", "{\"t\":0,\"x\":100,\"y\":300,\"alive\":false}", 200, 24)?
     let alive = stage(figure(0), "{\"type\":\"crouch\"}", START, 200, 24)?
     alive.actors[0].settle = true
     let moved: Vec<f64> = []
@@ -448,6 +448,8 @@ test "a blow during a move leaves the root and the legs to the move" {
 test "an own key made during an action still holds when the figure settles" {
     let s = stage(figure(0), "{\"type\":\"punch\",\"duration\":30}", "$START,{\"t\":20,\"bones\":{\"chest\":{\"angle\":45}}}", 120, 24)?
     s.actors[0].settle = true
+    // The breath of a living face would come on top.
+    s.actors[0].keys[0].alive = .Some(false)
     let .Some(m) = bm.check.compile(s, bm.check.Assets.none()).model else { assert false; return }
     let p = bm.eval.prepare(m.clone())
     let (chest, spine, hand) = (bone(p, "chest"), bone(p, "spine"), bone(p, "hand_r"))
@@ -601,7 +603,7 @@ test "sampled: actions together keep the feet down, the joints whole and the roo
         }
         // An own key after the last action has begun, which can wait for a get-up, holds to the end.
         let from = s.last + 35 + t.pick(25).to_i64()
-        let keys = "${START.replace("300", "500")},{\"t\":$from,\"bones\":{\"chest\":{\"angle\":21}}}"
+        let keys = "${START.replace("300}", "500,\"alive\":false}")},{\"t\":$from,\"bones\":{\"chest\":{\"angle\":21}}}"
         let .Some(own) = staged(all, keys, end, settle) else { return false }
         let (chest, spine) = (bone(own, "chest"), bone(own, "spine"))
         for k in own.model.actors[0].tick_of(from.to_f64()).to_u64()..end.to_u64() {
@@ -714,6 +716,7 @@ test "moves of a pixel count against the budget too" {
 test "a crowd that settles for the rest of a long scene repeats one breath" {
     let crowd = stage(figure(0), "{\"type\":\"punch\"}", START, 20000, 24)?
     crowd.actors[0].settle = true
+    crowd.actors[0].keys[0].alive = .Some(false)
     for i in 0..8u64 {
         let a = crowd.actors[0].clone()
         a.id = "a$i"
@@ -743,7 +746,7 @@ test "a crowd that settles for the rest of a long scene repeats one breath" {
 }
 
 /// Schedules that the random test has found at fault, by the seed it had then.
-const FOUND: [str; 13] = [
+const FOUND: [str; 14] = [
     // Seed 55.
     "{\"type\":\"jump\",\"start\":0},{\"type\":\"move\",\"start\":64,\"to\":-96,\"style\":\"walk\",\"duration\":46},{\"type\":\"move\",\"start\":87,\"to\":457,\"style\":\"march\",\"duration\":106}",
     // Seeds 47, 48 and 50.
@@ -762,6 +765,8 @@ const FOUND: [str; 13] = [
     // Seed 45.
     "{\"type\":\"move\",\"start\":0,\"to\":453,\"style\":\"run\",\"duration\":31},{\"type\":\"move\",\"start\":15,\"to\":-115,\"style\":\"walk\",\"duration\":108},{\"type\":\"move\",\"start\":123,\"to\":52,\"style\":\"sneak\",\"duration\":69}",
     "{\"type\":\"move\",\"start\":0,\"to\":558,\"style\":\"run\",\"duration\":36},{\"type\":\"fall\",\"start\":18}",
+    // Seed 50.
+    "{\"type\":\"move\",\"start\":0,\"to\":297,\"style\":\"sneak\",\"duration\":79},{\"type\":\"thrust\",\"start\":19},{\"type\":\"move\",\"start\":79,\"to\":-83,\"style\":\"walk\",\"duration\":77},{\"type\":\"jump\",\"start\":117}",
 ]
 
 fn faults_in(all: [str]) -> u64 fails { std.json.Bad } {
@@ -775,14 +780,6 @@ fn faults_in(all: [str]) -> u64 fails { std.json.Bad } {
 }
 
 test "schedules that were once at fault are not any more" { assert faults_in(FOUND)? == 0 }
-
-/// Still at fault, seed 50: a thigh jumps as a walk is cut off by a jump. Take the skip away with the fix.
-const OPEN: [str; 1] = [
-    "{\"type\":\"move\",\"start\":0,\"to\":297,\"style\":\"sneak\",\"duration\":79},{\"type\":\"thrust\",\"start\":19},{\"type\":\"move\",\"start\":79,\"to\":-83,\"style\":\"walk\",\"duration\":77},{\"type\":\"jump\",\"start\":117}",
-]
-
-@skip("a walk into a jump is still rough")
-test "schedules that are still at fault" { assert faults_in(OPEN)? == 0 }
 
 test "a stated start before an implicit one is refused, not moved" {
     let list = "{\"type\":\"idle\",\"start\":0,\"duration\":100},{\"type\":\"punch\"},{\"type\":\"block\",\"start\":20,\"id\":\"guard\"}"

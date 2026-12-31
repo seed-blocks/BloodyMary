@@ -48,6 +48,8 @@ priv struct Plan {
     parts: Vec<Part>
     todo: std.VecDeque<u64>
     names: Map<str, u32>
+    /// Where the own keys put each actor. Whoever points at one takes as long wherever it is.
+    placed: Vec<bm.act.Root>
     /// Counts how often something was worked out, so that what never settles ends.
     turns: u64
     spent: f64
@@ -145,7 +147,7 @@ priv fn Plan.act(mut p: Plan, k: u64, s: bm.spec.Scene, m: bm.model.Model) {
         p.parts[k].spent = spent
     } else {
         if p.parts[k].scribe.is_none() {
-            p.parts[k].scribe = bm.act.Scribe.new(s.canvas, s.duration.to_f64(), a, rig, false, 0.0)
+            p.parts[k].scribe = bm.act.Scribe.new(s.canvas, s.duration.to_f64(), a, rig, false, 0.0, p.placed, p.names, 0)
             p.parts[k].read = 0
             p.parts[k].judged = 0
         }
@@ -306,9 +308,11 @@ priv fn Plan.settle(mut p: Plan, i: u64, v: std.json.Value, mut s: bm.spec.Scene
     }
 }
 
-/// Whether a key can change where an actor is or how it stands.
+priv fn roots(m: bm.model.Model) -> Vec<bm.act.Root> { [bm.act.Root.of(a, a.channels, m.rigs[a.rig.to_u64()]) for a in m.actors] }
+
+/// Whether a key can change where an actor is or how it stands and goes.
 priv fn moves(k: bm.spec.Key) -> bool {
-    k.x.is_some() || k.y.is_some() || k.rotation.is_some() || k.scale.is_some() || k.flip_x.is_some() || k.flip_y.is_some() ||
+    k.mood.is_some() || k.x.is_some() || k.y.is_some() || k.rotation.is_some() || k.scale.is_some() || k.flip_x.is_some() || k.flip_y.is_some() ||
         k.pose.is_some() || k.path.is_some() || !k.bones.is_empty() || !k.ik.is_empty()
 }
 
@@ -331,7 +335,7 @@ priv fn plan(v: std.json.Value, takes: bm.voice.Takes) -> Option<Moments> {
     let .Some(m) = bm.check.skeleton(s) else { return .Some(faulty) }
     let b = Beats { names: bm.check.Names.new(), values: [], screen: [], clocks: [[] for _ in s.actors] }
     let p = Plan {
-        b, wakes: [], owner: [], own: [], thaw: [], nodes: [], queue: std.VecDeque.new(), parts: [], todo: std.VecDeque.new(), names: Map.new(), turns: 0, spent: 0.0,
+        b, wakes: [], owner: [], own: [], thaw: [], nodes: [], queue: std.VecDeque.new(), parts: [], todo: std.VecDeque.new(), names: Map.new(), placed: roots(m), turns: 0, spent: 0.0,
     }
     for k in 0..s.actors.len() {
         p.names.insert(s.actors[k].id.clone(), k.to_u32())
@@ -386,6 +390,7 @@ priv fn plan(v: std.json.Value, takes: bm.voice.Takes) -> Option<Moments> {
         // Keys that move an actor change what its actions build on. They are read together.
         let .Some(next) = bm.check.skeleton(s) else { return .Some(p.told(moments, false, true)) }
         m = next
+        p.placed = roots(m)
         for k in 0..p.parts.len() {
             if !p.parts[k].keyed { continue }
             p.parts[k].keyed = false

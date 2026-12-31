@@ -25,8 +25,9 @@ pub fn id_of(a: bm.spec.Action) -> Option<str> {
     match a {
         .Move { id, .. } | .Dash { id, .. } | .Jump { id, .. } | .Idle { id, .. } | .Land { id, .. } | .Crouch { id, .. } | .Draw { id, .. } |
             .Sheathe { id, .. } | .Slash { id, .. } | .Thrust { id, .. } | .Block { id, .. } | .Punch { id, .. } | .Kick { id, .. } |
-            .Slam { id, .. } | .Hit { id, .. } | .Fall { id, .. } | .GetUp { id, .. } | .Freeze { id, .. } | .Look { id, .. } | .Sit { id, .. } | .Lie { id, .. } | .Pounce { id, .. } | .Shake { id, .. } | .Sniff { id, .. } |
+            .Slam { id, .. } | .Hit { id, .. } | .Fall { id, .. } | .GetUp { id, .. } | .Freeze { id, .. } | .Lie { id, .. } | .Pounce { id, .. } | .Shake { id, .. } | .Sniff { id, .. } |
             .Bark { id, .. } | .Howl { id, .. } | .Scratch { id, .. } | .Eat { id, .. } | .Stretch { id, .. } | .Peck { id, .. } | .Fly { id, .. } => id.clone(),
+        _ => gesture_id(a),
     }
 }
 
@@ -38,8 +39,11 @@ pub fn phases(a: bm.spec.Action) -> Vec<str> {
             .Howl { .. } | .Scratch { .. } | .Eat { .. } | .Stretch { .. } | .Peck { .. } | .Fly { .. } => ["start", "end"],
         .Jump { .. } => ["start", "wind", "takeoff", "apex", "land", "contact", "settle", "end"],
         .Dash { .. } => ["start", "wind", "takeoff", "land", "contact", "settle", "end"],
-        .Crouch { .. } | .Block { .. } | .Hit { .. } | .GetUp { .. } | .Land { .. } => ["start", "contact", "settle", "end"],
-        _ => ["start", "wind", "contact", "settle", "end"],
+        .Crouch { .. } | .Block { .. } | .Hit { .. } | .GetUp { .. } | .Land { .. } | .Throw { .. } | .Catch { .. } => ["start", "contact", "settle", "end"],
+        .Draw { .. } | .Sheathe { .. } | .Slash { .. } | .Thrust { .. } | .Punch { .. } | .Kick { .. } | .Slam { .. } | .Fall { .. } =>
+            ["start", "wind", "contact", "settle", "end"],
+        // A gesture lands on nothing.
+        _ => ["start", "settle", "end"],
     }
 }
 
@@ -72,6 +76,7 @@ pub fn Common.of(a: bm.spec.Action) -> Common {
             .Slam { start, duration, intensity, .. } | .Hit { start, duration, intensity, .. } |
             .Fall { start, duration, intensity, .. } | .GetUp { start, duration, intensity, .. } =>
             Common { start, duration, intensity },
+        _ => gesture_common(a),
     }
 }
 
@@ -85,13 +90,13 @@ priv fn rest_frames(rig: bm.model.Rig) -> Vec<bm.pose.Frame> {
 // ---- the body ----
 
 @derive(Copy)
-priv struct Arm { upper: u64, fore: i32, hand: i32, ik: u32, base: f64, x: f64, y: f64 }
+pub struct Arm { upper: u64, fore: i32, hand: i32, ik: u32, base: f64, x: f64, y: f64 }
 
 @derive(Copy)
-priv struct Leg { ik: u32, thigh: u64, base: f64, joint: bm.num.Vec2, ankle: bm.num.Vec2, foot: i32, flat: f64 }
+pub struct Leg { ik: u32, thigh: u64, base: f64, joint: bm.num.Vec2, ankle: bm.num.Vec2, foot: i32, flat: f64 }
 
 /// The measures of a rig, from its rest pose. Angles in degrees, lengths in the rig's own pixels.
-priv struct Body {
+pub struct Body {
     roles: bm.model.Roles
     rest: Vec<bm.model.BoneRest>
     /// The heading that the hip's own offset counts from.
@@ -134,7 +139,7 @@ priv fn leg(rig: bm.model.Rig, f: Vec<bm.pose.Frame>, ik: u32) -> Leg {
     }
 }
 
-priv fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
+pub fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
     let f = rest_frames(rig)
     let a = leg(rig, f, r.foot_f)
     let b = leg(rig, f, r.foot_b)
@@ -156,7 +161,7 @@ priv fn Body.of(rig: bm.model.Rig, r: bm.model.Roles) -> Body {
     }
 }
 
-priv fn Body.turn(b: Body, bone: u64) -> f64 { bm.num.deg(0.0 + b.rest[bone].angle) }
+pub fn Body.turn(b: Body, bone: u64) -> f64 { bm.num.deg(0.0 + b.rest[bone].angle) }
 
 /// A step in the actor's space as an offset in the frame of a parent that heads `base` degrees.
 priv fn within(x: f64, y: f64, base: f64) -> bm.num.Vec2 {
@@ -171,7 +176,7 @@ priv fn within(x: f64, y: f64, base: f64) -> bm.num.Vec2 {
 pub struct Foot { x: f64, y: f64, lift: f64, pitch: f64 }
 
 /// The ankle of a foot with this pitch: ahead of the flat one and above the ground.
-priv fn Body.roll(b: Body, pitch: f64) -> bm.num.Vec2 {
+pub fn Body.roll(b: Body, pitch: f64) -> bm.num.Vec2 {
     // Without a foot bone there is nothing to roll over.
     if b.toe <= 0.0 { return bm.num.vec2(0.0, b.sole) }
     let a = bm.num.rad(pitch)
@@ -318,6 +323,16 @@ priv struct Stage {
     past: Shown
     face: f64
     armed: bool
+    /// A pose that was gone into to stay, such as sitting, until something moves the feet again.
+    kept: Option<Pose>
+    shows: Vec<Played>
+    /// Where a gesture bends the body on purpose.
+    bent: Vec<bm.model.Span>
+    index: Map<str, u32>
+    placed: Vec<Root>
+    /// How strong each mood is when an action starts.
+    moods: [f64; 8]
+    seed: u32
     /// The tick for which the actor was read and placed before its actions began.
     ready: f64
     /// How far the legs held the hips down in the last tick.
@@ -513,8 +528,20 @@ priv fn wants(a: bm.spec.Action) -> (Vec<bool>, bool) {
         .Dash { .. } | .Jump { .. } => (all(true), false),
         .Idle { .. } | .Draw { .. } | .Sheathe { .. } | .Slash { .. } | .Thrust { .. } | .Block { .. } | .Punch { .. } |
             .Hit { .. } => (c, true),
-        _ => (c, false),
+        .Land { .. } | .Crouch { .. } | .Kick { .. } | .Slam { .. } | .Fall { .. } | .GetUp { .. } => (c, false),
+        // A gesture says itself what it needs.
+        _ => (c, true),
     }
+}
+
+/// Whether the actor's own keys take it somewhere in the next moment.
+priv fn Stage.carried(s: Stage, t: f64) -> bool {
+    for c in s.own {
+        if c.prop is .X && bm.channel.sample(c, t) is .Some(x) && bm.channel.sample(c, t + 0.4 * s.fps) is .Some(y) {
+            return bm.num.abs(y - x) > 0.05 * s.reach()
+        }
+    }
+    false
 }
 
 priv fn Stage.trip_now(s: Stage, t: f64) -> i64 {
@@ -593,7 +620,7 @@ priv fn Stage.keep(mut s: Stage, move r: Run, mut n: bm.check.Notes, at: str) ->
 
 /// Starts action `a` at tick `t` and answers the tick it ends at. `next` is the action after it, which a trip can run on into
 /// if that one need not begin after `wait`.
-priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action>, wait: f64, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
+priv fn Stage.begin(mut s: Stage, rig: bm.model.Rig, a: bm.spec.Action, next: Option<bm.spec.Action>, wait: f64, t: f64, mut n: bm.check.Notes, at: str) -> f64 {
     let c = Common.of(a)
     let trip = s.trip_now(t)
     let (claims, light) = wants(a)
@@ -650,7 +677,11 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         trip: Trip.none(), x0: s.now.x + v, y0: s.now.y, x1: s.now.x + v, y1: s.now.y, v0: v, launch: 0.0, pull: 0.0, lift: 0.0, face: s.face,
         front: [], back: [], still, armed, amount: c.intensity,
     }
-    if a is .Move { to, style, speed, lean, energy, path, .. } {
+    // Getting up, turning and going all end a pose that was to stay.
+    if !light { release(mut s, t) }
+    if a is .Move { to, style: asked, speed: pace, lean: bent, energy: swing, path, .. } {
+        let style = gait_of(s.moods, asked)
+        let (speed, lean, energy) = moody(s.moods, pace, bent, swing)
         run.kind = .Trip
         run.rank = 0
         // One trip runs on into the next when that starts where this one ends, the same way.
@@ -732,7 +763,7 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
             if ticks > 6000.0 { n.err(.OutOfRange, at.clone(), "this jump is ${ticks.round()} ticks in the air", "jump less high"); return t }
             run.launch = v_up * unit
             run.pull = pull * unit
-            run.script = jump(still, air, ticks, going)
+            run.script = jump(still, air, ticks, going, s.face * (s.now.front.x - s.now.back.x) < 0.0)
             run.x1 = to_x ?? (s.now.x + (if going { v * run.pace * (ticks + 4.0) } else { 0.0 }))
         }
         .Land { .. } => { run.script = land(still) }
@@ -758,7 +789,32 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
             if bm.num.abs(v) > 0.03 * s.reach() { run.pace *= 1.4 }
         }
         .GetUp { .. } => { run.script = get_up(still, s.lying()) }
-        _ => {}
+        _ => {
+            // On the move by a trip, or by a clip and the own keys.
+            let afoot = trip >= 0 || s.carried(t)
+            let .Some(show) = cast_of(s, rig, a, run, c, afoot) else {
+                if a is .Pose { name, .. } { unknown_pose(mut n, name, at) }
+                return t
+            }
+            run.script = show.script.clone()
+            run.amount = 1.0
+            if show.whole && trip >= 0 { s.runs[trip.to_u64()].end = t }
+            run.claims = if show.whole { all(true) } else if afoot { upper(all(true)) } else { all(true) }
+            run.claims[ROOT_X] = false
+            run.claims[ROOT_Y] = false
+            if trip >= 0 && !show.whole {
+                run.claims[ARM_F] = show.arm_f
+                run.claims[ARM_B] = show.arm_b
+            }
+            if s.kept.is_some() && !show.whole { for g in [HIP, LEG_F, LEG_B] { run.claims[g] = false } }
+            if show.stay {
+                release(mut s, t)
+                let last = show.script.beats[show.script.beats.len() - 1].p
+                s.kept = .Some(last)
+            } else if show.whole { release(mut s, t) }
+            let look = if aim_of(a) is .Some(w) { target_of(s, w, t).actor } else { -1 }
+            s.shows.push(Played { start: t, end: 0.0, pace: 0.0, show, look })
+        }
     }
     if c.duration is .Some(d) { run.pace = d.to_f64() / run.script.end() }
     if run.script.flight is .None {
@@ -769,6 +825,15 @@ priv fn Stage.begin(mut s: Stage, a: bm.spec.Action, next: Option<bm.spec.Action
         if v != 0.0 && run.claims[LEG_F] { run.claims[ROOT_X] = true }
     }
     run.end = t + bm.num.max(1.0, (run.script.end() * run.pace).round())
+    let shown = s.shows.len()
+    if shown > 0 && s.shows[shown - 1].pace == 0.0 {
+        // Over a walk the trunk and the legs are not the gesture's, so nothing there is meant.
+        if run.claims[HIP] && stoops(a) && bending(run.script, run.still) is .Some((from, to)) {
+            s.bent.push(bm.model.Span { start: t + from * run.pace, end: if s.shows[shown - 1].show.stay { 1.0e9 } else { t + to * run.pace }, why: .Stoop })
+        }
+        s.shows[shown - 1].pace = run.pace
+        s.shows[shown - 1].end = run.end
+    }
     if run.end > MAX_TICKS { n.err(.OutOfRange, at.clone(), "this action ends after tick $MAX_TICKS, the most that one actor can act"); return t }
     if run.claims[LEG_F] {
         run.front = stands(s, run, true)
@@ -1176,6 +1241,8 @@ priv fn Stage.hand_over(mut s: Stage, a: bm.model.Actor, rig: bm.model.Rig, t: f
 
 priv fn Stage.foot(s: Stage, r: Run, front: bool, t: f64, shown: Shown) -> Foot {
     if r.kind is .Trip { return r.trip.foot(if front { 0 } else { 1 }, t, r.y0 + s.body.ground * s.scale) }
+    // A foot that belongs to a pose that is kept stays as the pose has it.
+    if r.kind is .Idle && s.kept.is_some() { return if front { s.now.front } else { s.now.back } }
     if r.kind is .Idle {
         let f = if front { s.now.front } else { s.now.back }
         // A rest leaves the feet of someone who lies as they are.
@@ -1275,7 +1342,7 @@ priv fn Stage.emit(mut s: Stage, t: f64) {
     for (m, up, elbow, wrist) in [(b.front_arm, p.up_f, p.elbow_f, p.wrist_f), (b.back_arm, p.up_b, p.elbow_b, p.wrist_b)] {
         let carried = if b.rest[m.upper].inherit { m.base + body } else { 0.0 }
         v.push(bm.num.rad(90.0 - up - carried))
-        v.push(-bm.num.rad(bm.num.clamp(elbow, 0.0, 150.0)))
+        v.push(-bm.num.rad(bm.num.clamp(elbow, -150.0, 150.0)))
         v.push(if m.hand >= 0 { bm.num.rad(b.turn(m.hand.to_u64()) - wrist) } else { 0.0 })
     }
     v.push(if r.weapon >= 0 { bm.num.rad(b.turn(r.weapon.to_u64()) - p.blade) } else { 0.0 })
@@ -1368,14 +1435,17 @@ pub struct Scribe {
     over: bool = false
 }
 
-pub fn Scribe.new(scene: bm.spec.Canvas, duration: f64, a: bm.model.Actor, rig: bm.model.Rig, settle: bool, before: f64) -> Option<Scribe> {
+/// `placed` is where every actor goes, for whoever points or looks at one, and `index` finds them by name.
+pub fn Scribe.new(
+    scene: bm.spec.Canvas, duration: f64, a: bm.model.Actor, rig: bm.model.Rig, settle: bool, before: f64, placed: Vec<Root>, index: Map<str, u32>, seed: u32,
+) -> Option<Scribe> {
     let .Some(roles) = rig.roles else { return .None }
     let body = Body.of(rig, roles)
     let still = Foot { x: 0.0, y: 0.0, lift: 0.0, pitch: 0.0 }
     let first = Shown { x: 0.0, y: 0.0, pose: Pose {}.list(), front: still, back: still }
     let s = Stage {
         outs: outputs(body, a.channels), grips: [grip(body.front_arm, ARM_F, a.channels), grip(body.back_arm, ARM_B, a.channels)], body, fps: scene.fps.to_f64(), scale: 1.0, hung: a.attach.is_some(), own: a.channels.clone(),
-        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, ready: -1.0, sag: 0.0, planned: 0.0, before, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
+        runs: [], holder: Vec.filled(GROUPS, -1), moved: all(false), now: first, past: first, face: 1.0, armed: false, kept: .None, shows: [], bent: [], index: index.clone(), placed: placed.clone(), moods: [0.0; 8], seed, ready: -1.0, sag: 0.0, planned: 0.0, before, began: Vec.filled(GROUPS, 1.0e9), x_in: Ease {},
         y_in: Ease {}, pose_in: Vec.filled(POSE, Ease {}), feet_in: Vec.filled(8, Ease {}),
     }
     let out = Written { channels: [], freezes: [], sneaks: [], stops: [], moments: [], breath: .None }
@@ -1433,7 +1503,7 @@ priv fn Scribe.one(mut w: Scribe, i: u64, mut n: bm.check.Notes, a: bm.model.Act
             w.t = w.s.go_on(a, rig, w.t, bm.num.min(from, last + 1.0), settle)
             if w.t < from { w.over = true; return false }
             w.s.open(a, rig, w.t)
-            w.ends = bm.num.max(w.ends, w.s.begin(bm.spec.Action.GetUp { duration: .Some(take.to_i64()) }, .None, 0.0, w.t, mut n, "$at/$i"))
+            w.ends = bm.num.max(w.ends, w.s.begin(rig, bm.spec.Action.GetUp { duration: .Some(take.to_i64()) }, .None, 0.0, w.t, mut n, "$at/$i"))
             if n.errors > before { return false }
         }
     }
@@ -1467,7 +1537,8 @@ priv fn Scribe.one(mut w: Scribe, i: u64, mut n: bm.check.Notes, a: bm.model.Act
     let follow = if next < list.len() { Option.Some(list[next].clone()) } else { Option<bm.spec.Action>.None }
     // Who stands has nothing to get up from.
     if list[i] is .GetUp { .. } && !w.s.lying() && w.s.now.pose[1] > 0.85 { w.ends = w.t; moments(list[i], i, [], w.t, w.t, mut w.out.moments); return true }
-    w.ends = w.s.begin(list[i], follow, wait, w.t, mut n, "$at/$i")
+    for m in 0..8u64 { w.s.moods[m] = below(a, rig, .Mood, m.to_u32(), w.t, 0.0) ?? 0.0 }
+    w.ends = w.s.begin(rig, list[i], follow, wait, w.t, mut n, "$at/$i")
     if n.errors > before { return false }
     moments(list[i], i, w.s.runs, w.t, w.ends, mut w.out.moments)
     if w.s.runs.is_empty() { return true }
@@ -1497,15 +1568,15 @@ priv fn Scribe.one(mut w: Scribe, i: u64, mut n: bm.check.Notes, a: bm.model.Act
             }
         }
     }
-    if list[i] is .Move { style, .. } && style is .Sneak { w.out.sneaks.push(bm.model.Span { start: w.t, end: w.ends }) }
+    if list[i] is .Move { style, .. } && gait_of(w.s.moods, style) is .Sneak { w.out.sneaks.push(bm.model.Span { start: w.t, end: w.ends }) }
     true
 }
 
 /// Writes the keys of one actor's actions. Values are checked already.
 pub fn write(
-    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, at: str,
+    mut n: bm.check.Notes, scene: bm.spec.Scene, a: bm.model.Actor, rig: bm.model.Rig, list: Vec<bm.spec.Action>, settle: bool, mut planned: f64, placed: Vec<Root>, index: Map<str, u32>, seed: u32, at: str,
 ) -> Written {
-    let .Some(w) = Scribe.new(scene.canvas, scene.duration.to_f64(), a, rig, settle, planned) else {
+    let .Some(w) = Scribe.new(scene.canvas, scene.duration.to_f64(), a, rig, settle, planned, placed, index, seed) else {
         return Written { channels: [], freezes: [], sneaks: [], stops: [], moments: [], breath: .None }
     }
     // Freezes stop the actor's own clock, so nothing else here needs to know of them.
@@ -1548,6 +1619,8 @@ pub fn write(
         if s.outs[i].keys.is_empty() { continue }
         out.channels.push(bm.model.Channel { prop: s.outs[i].prop, target: s.outs[i].target.to_u32(), keys: s.outs[i].keys.clone() })
     }
+    out.sneaks.append_copy(s.bent)
+    cue_channels(s.shows, s.body, a, rig, mut out.channels)
     out
 }
 

@@ -254,6 +254,8 @@ pub struct Slot {
     tint: u32
     blend: bm.spec.Blend
     views: Vec<View>
+    /// By yaw, from the least up.
+    turns: Vec<TurnTo> = []
     repeat: Vec<Copy> = []
     matte: Option<Matte> = .None
     /// It is the matte of another, and is seen only as that.
@@ -267,6 +269,9 @@ pub struct Matte { by: u32, mode: bm.spec.MatteMode }
 /// One copy of a repeated thing: its place about the thing's origin, and the ticks it trails.
 @derive(Copy)
 pub struct Copy { tf: svg.Transform, scale: f64, opacity: f64, delay: f64 }
+
+@derive(Copy)
+pub struct TurnTo { yaw: bm.num.Rad, name: u32 }
 
 /// `parts` maps `slot << 32 | attachment name` to an index into `Rig.parts`.
 pub struct Skin { parts: Map<u64, u32> }
@@ -319,6 +324,10 @@ pub enum Prop {
     BoneAngle, BoneLength, BoneBend, BoneX, BoneY, BoneZ, BoneYaw, BonePitch,
     SlotName, SlotZ, SlotOpacity, SlotTint, SlotWidth, SlotTrimFrom, SlotTrimTo, SlotTrimOffset, SlotDash, SlotMorph, SlotMorphAt,
     IkX, IkY, IkRotation, IkMix, IkSpace,
+    /// The target is the feeling, or the mood.
+    Feeling, Mood,
+    /// Nothing, a place, an actor or the viewer, by the numbers of `GAZE_*`.
+    Gaze, GazeX, GazeY, GazeHead, Alive,
     CameraX, CameraY, CameraSpan, CameraAngle
 }
 
@@ -329,7 +338,8 @@ pub fn Prop.kind(p: Prop) -> Kind {
     match p {
         .Rotation | .BoneAngle | .BoneBend | .BoneYaw | .BonePitch | .IkRotation | .CameraAngle => .Angle,
         .Tint | .SlotTint => .Color,
-        .FlipX | .FlipY | .Visible | .Skins | .Expression | .Path | .PathOrient | .SlotName | .SlotMorph | .IkSpace => .Step,
+        .FlipX | .FlipY | .Visible | .Skins | .Expression | .Path | .PathOrient | .SlotName | .SlotMorph | .IkSpace | .Gaze |
+            .GazeX | .GazeY | .GazeHead | .Alive => .Step,
         _ => .Number,
     }
 }
@@ -381,8 +391,28 @@ pub struct Rig {
     distance: bm.num.Len
     /// What `actions` move. Absent on a rig that names no roles.
     roles: Option<Roles> = .None
+    face: Option<Features> = .None
+    /// The slots of the front and the back hand, or -1.
+    hands: [i32; 2] = [-1, -1]
     /// The same for a rig that does not go on two legs with arms.
     beast: Option<Beast> = .None
+}
+
+pub const GAZE_NONE: f64 = 0.0
+pub const GAZE_PLACE: f64 = 1.0
+/// `GazeX` is the actor's index.
+pub const GAZE_ACTOR: f64 = 2.0
+pub const GAZE_CAMERA: f64 = 3.0
+
+/// The slots of a face by `bm.face.Part`, or -1.
+@derive(Copy)
+pub struct Features {
+    bone: u32
+    slots: [i32; 15]
+    /// The height of an eye, which the way of a brow is counted in.
+    unit: f64
+    /// The names of the forms: eight feelings, then `closed`.
+    names: [u32; 9]
 }
 
 @derive(Copy, std.Eq)
@@ -471,6 +501,8 @@ pub struct Actor {
     freezes: Vec<Freeze> = []
     /// Where it sneaks, in its own time: there it is meant to be bent.
     sneaks: Vec<Span> = []
+    /// Where its mood bends the back on purpose. The legs of a walk have no such excuse.
+    leans: Vec<Span> = []
     /// By their starts.
     contacts: Vec<Contact>
     speech: Option<Speech> = .None
@@ -491,13 +523,24 @@ pub fn freeze(mut clock: Vec<Freeze>, start: f64, ticks: f64) {
     clock.push(Freeze { start: bm.num.Coord.check(start) ?? 0.0, ticks: bm.num.Coord.check(ticks) ?? 0.0, late: bm.num.Coord.check(late) ?? 0.0 })
 }
 
+/// What bends a body on purpose: a sneaking walk, a gesture such as a bow, or a mood.
+@derive(Copy, std.Eq)
+pub enum Bent { Sneak, Stoop, Mood }
+
 @derive(Copy)
-pub struct Span { start: f64, end: f64 }
+pub struct Span { start: f64, end: f64, why: Bent = .Sneak }
 
 pub fn Actor.sneaking(a: Actor, tick: f64) -> bool {
     let t = a.time(tick)
     for s in a.sneaks { if t >= s.start && t <= s.end { return true } }
     false
+}
+
+/// Whether the back is meant to be bent at a tick.
+pub fn Actor.leaning(a: Actor, tick: f64) -> bool {
+    let t = a.time(tick)
+    for s in a.leans { if t >= s.start && t <= s.end { return true } }
+    a.sneaking(tick)
 }
 
 /// The scene tick at which a clock with these freezes first comes to `own`.

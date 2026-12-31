@@ -1,0 +1,168 @@
+/// Checks faces, hands and the forms of turning heads, and the keys that move them.
+namespace bm.check
+
+const FEELING_NAMES: [str; 9] = ["joy", "sad", "anger", "fear", "surprise", "disgust", "smirk", "focus", "closed"]
+
+/// The forms of a slot by yaw. They must be drawn alike, or there is nothing between them.
+priv fn turn_forms(mut n: Notes, s: bm.spec.Slot, rn: RigNames, mut rig: bm.model.Rig, slot: u64, at: str) {
+    for k in 0..s.turns.len() {
+        let there = "$at/turns/$k"
+        let v = s.turns[k]
+        let name = n.attachment(rig, rn, slot.to_u32(), v.attachment, there, "attachment")
+        let yaw = n.range(v.yaw, 0.0, 180.0, there, "yaw")
+        if k > 0 && !(v.yaw > s.turns[k - 1].yaw) { n.err(.KeyOrder, "$there/yaw", "yaw must grow from one form to the next") }
+        rig.slots[slot].turns.push(bm.model.TurnTo { yaw: bm.num.Rad.check(bm.num.rad(yaw)) ?? 0.0, name })
+    }
+    if n.errors > 0 { return }
+    for skin in rig.skins {
+        for k in 1..rig.slots[slot].turns.len() {
+            let a = skin.parts.lookup(part_key(slot.to_u32(), rig.slots[slot].turns[k - 1].name))
+            let b = skin.parts.lookup(part_key(slot.to_u32(), rig.slots[slot].turns[k].name))
+            if a is .Some(p) && b is .Some(q) && !bm.face.alike(rig.parts[p.to_u64()].attachment, rig.parts[q.to_u64()].attachment) {
+                n.err(.BadPath, "$at/turns/$k/attachment", "\"${s.turns[k].attachment}\" is not drawn with the same path commands as \"${s.turns[k - 1].attachment}\"",
+                    "forms that turn into each other are shapes with the same parts and commands")
+            }
+        }
+    }
+}
+
+/// The height of an eye, or a part of the brow's own size.
+priv fn face_unit(rig: bm.model.Rig, f: bm.model.Features) -> f64 {
+    for (i, k) in [(2u64, 1.0f64), (3, 1.0), (4, 1.6), (5, 1.6), (0, 2.0), (1, 2.0)] {
+        if f.slots[i] < 0 { continue }
+        let part = bm.eval.lookup(rig, 4294967295, f.slots[i].to_u32(), rig.slots[f.slots[i].to_u64()].name)
+        if part < 0 { continue }
+        let b = bm.eval.part_box(rig.parts[part.to_u64()].attachment)
+        if b.valid { return k * (b.y1 - b.y0) }
+    }
+    0.0
+}
+
+priv fn face(mut n: Notes, r: bm.spec.Rig, x: bm.spec.Face, rn: RigNames, rig: bm.model.Rig, at: str) -> Option<bm.model.Features> {
+    let bone: u32 = 0
+    if x.head is .Some(id) { bone = n.find(rn.bones, id, "bone", at, "head") ?? 0 }
+        else if rig.roles is .Some(k) { bone = k.head }
+        else { n.err(.UnknownRef, "$at/head", "without roles the face has to name the bone of the head") }
+    let l = x.lid_l.clone() ?? bm.spec.Lids {}
+    let m = x.lid_r.clone() ?? bm.spec.Lids {}
+    let list: [(Option<str>, str); 15] = [
+        (x.brow_l.clone(), "brow_l"), (x.brow_r.clone(), "brow_r"), (x.eye_l.clone(), "eye_l"), (x.eye_r.clone(), "eye_r"),
+        (x.pupil_l.clone(), "pupil_l"), (x.pupil_r.clone(), "pupil_r"), (l.upper.clone(), "lid_l/upper"), (m.upper.clone(), "lid_r/upper"),
+        (l.lower.clone(), "lid_l/lower"), (m.lower.clone(), "lid_r/lower"), (x.mouth.clone(), "mouth"), (x.jaw.clone(), "jaw"),
+        (x.nose.clone(), "nose"), (x.cheek_l.clone(), "cheek_l"), (x.cheek_r.clone(), "cheek_r"),
+    ]
+    let out = bm.model.Features { bone, slots: [-1; 15], unit: 0.0, names: [0; 9] }
+    for i in 0..15u64 {
+        let (id, field) = list[i]
+        if id is .Some(name) { out.slots[i] = (n.find(rn.slots, name, "slot", at, field) ?? 0).to_i32() }
+    }
+    if n.errors > 0 { return .Some(out) }
+    for i in 0..9u64 { if rn.attachments.index.lookup(FEELING_NAMES[i]) is .Some(k) { out.names[i] = k } }
+    out.unit = face_unit(rig, out)
+    // A form that cannot be reached would simply never show.
+    for i in 0..15u64 {
+        if out.slots[i] < 0 { continue }
+        let slot = out.slots[i].to_u64()
+        let rest = bm.eval.lookup(rig, 4294967295, slot.to_u32(), rig.slots[slot].name)
+        if rest < 0 { continue }
+        for k in 0..9u64 {
+            let to = bm.eval.lookup(rig, 4294967295, slot.to_u32(), out.names[k])
+            if to >= 0 && !bm.face.alike(rig.parts[rest.to_u64()].attachment, rig.parts[to.to_u64()].attachment) {
+                n.warn(.BadPath, "$at/${list[i].1}", "part \"${FEELING_NAMES[k]}\" of slot \"${rn.slots.list[slot]}\" does not have the path commands of the default part, so the face cannot move to it",
+                    "draw both with the same parts and commands, or give it another name")
+            }
+        }
+    }
+    .Some(out)
+}
+
+priv fn hands(mut n: Notes, h: bm.spec.Hands, rn: RigNames, at: str) -> [i32; 2] {
+    [(n.find(rn.slots, h.f, "slot", at, "f") ?? 0).to_i32(), (n.find(rn.slots, h.b, "slot", at, "b") ?? 0).to_i32()]
+}
+
+/// The parts of a key that act: feelings, gaze, mood, life and hands.
+pub fn Track.acted(mut k: Track, mut n: Notes, key: bm.spec.Key, scope: Scope, rn: RigNames, rig: bm.model.Rig, w: Timing, at: str) {
+    if key.face is .Some(f) {
+        let list = [(f.joy, "joy"), (f.sad, "sad"), (f.anger, "anger"), (f.fear, "fear"), (f.surprise, "surprise"), (f.disgust, "disgust"), (f.smirk, "smirk"), (f.focus, "focus"), (f.closed, "closed")]
+        for i in 0..9u64 { k.opt(mut n, .Feeling, i.to_u32(), w, list[i].0, .One, "$at/face", list[i].1) }
+    }
+    if key.mood is .Some(m) {
+        let amount: f64 = n.unit(m.amount, "$at/mood", "amount")
+        let now = match m.kind { .Proud => 0u32, .Tired => 1, .Sad => 2, .Happy => 3, .Angry => 4, .Scared => 5, .Sneaky => 6, .Drunk => 7 }
+        // One mood gives way to the next.
+        for i in 0..8u32 { k.put(mut n, .Mood, i, w, if i == now { amount } else { 0.0 }, "$at/mood", "type") }
+    }
+    if (key.face.is_some() || key.gaze.is_some() || key.alive.is_some()) && rig.face.is_none() {
+        n.err(.UnknownRef, if key.face.is_some() { "$at/face" } else if key.gaze.is_some() { "$at/gaze" } else { "$at/alive" },
+            "rig \"${rig.id}\" has no face", "give the rig \"face\": {\"brow_l\", \"eye_l\", \"pupil_l\", \"mouth\" and so on: slots}")
+        return
+    }
+    if key.mood.is_some() && rig.roles.is_none() { n.err(.UnknownRef, "$at/mood", "rig \"${rig.id}\" has no roles, so a mood cannot tell its limbs apart", ROLES_HINT.clone()) }
+    k.flag(mut n, .Alive, w, key.alive, at, "alive")
+    if key.gaze is .Some(g) {
+        let here = "$at/gaze"
+        let (kind, x, y) = (bm.model.GAZE_NONE, 0.0f64, 0.0f64)
+        let ways: i64 = (if g.actor.is_some() { 1 } else { 0 }) + (if g.x.is_some() || g.y.is_some() { 1 } else { 0 }) + (if g.camera { 1 } else { 0 })
+        if ways > 1 { n.err(.OutOfRange, here.clone(), "look at an actor, at x and y, or at the camera, and only one of them") }
+        if g.camera { kind = bm.model.GAZE_CAMERA }
+        if g.actor is .Some(id) {
+            kind = bm.model.GAZE_ACTOR
+            x = (n.find(scope.actors, id, "actor", here, "actor") ?? 0).to_f64()
+        } else if g.x.is_some() || g.y.is_some() {
+            kind = bm.model.GAZE_PLACE
+            if g.x.is_none() || g.y.is_none() { n.err(.OutOfRange, here.clone(), "a place has x and y") }
+            x = 0.0 + n.coord(g.x ?? 0.0, here, "x")
+            y = 0.0 + n.coord(g.y ?? 0.0, here, "y")
+        }
+        k.put(mut n, .Gaze, 0, w, kind, here, "actor")
+        k.put(mut n, .GazeX, 0, w, x, here, "x")
+        k.put(mut n, .GazeY, 0, w, y, here, "y")
+        let head = n.unit(g.head, here, "head")
+        k.put(mut n, .GazeHead, 0, w, head, here, "head")
+    }
+    if key.hands is .Some(h) {
+        for (id, i, field) in [(h.f.clone(), 0u64, "f"), (h.b.clone(), 1, "b")] {
+            let .Some(name) = id else { continue }
+            if rig.hands[i] < 0 { n.err(.UnknownRef, "$at/hands", "rig \"${rig.id}\" does not say which slots its hands are", "give the rig \"hands\": {\"f\": slot, \"b\": slot}"); return }
+            let part = n.attachment(rig, rn, rig.hands[i].to_u32(), name, "$at/hands", field)
+            k.put(mut n, .SlotName, rig.hands[i].to_u32(), w, part.to_f64(), "$at/hands", field)
+        }
+    }
+}
+
+/// Lays a stance of the library under the bones that the key itself states.
+pub fn Track.stand(mut k: Track, mut n: Notes, key: bm.spec.Key, rn: RigNames, rig: bm.model.Rig, w: Timing, at: str) {
+    let id = (key.pose.clone() ?? "@")[1..].clone()
+    let .Some(roles) = rig.roles else {
+        n.err(.UnknownRef, "$at/pose", "rig \"${rig.id}\" has no roles, so it cannot take a pose of the library", ROLES_HINT.clone())
+        return
+    }
+    if n.errors > 0 { return }
+    let .Some(q) = bm.act.pose_of(id, key.mirror ?? false, rig, roles) else {
+        let known = Names.new()
+        for s in bm.act.STANCES { let _ = known.intern(s) }
+        let near = known.near(id)
+        n.err(.UnknownRef, "$at/pose", "the library has no pose \"$id\"", if near.is_empty() { "it has ${std.text.join(known.list, ", ")}" } else { near })
+        return
+    }
+    for (bone, p) in q.bones {
+        let own = key.bones.lookup(rn.bones.list[bone.to_u64()]) ?? bm.spec.BonePose {}
+        // The key's own value is laid after this one.
+        k.bone(mut n, rig, bone, w, bm.spec.BonePose {
+            angle: if own.angle.is_some() { .None } else { p.angle }, x: if own.x.is_some() { .None } else { p.x }, y: if own.y.is_some() { .None } else { p.y },
+        }, "$at/pose")
+    }
+    for (slot, z) in q.z {
+        if key.slots.lookup(rn.slots.list[slot.to_u64()]) is .Some(own) && own.z.is_some() { continue }
+        k.put(mut n, .SlotZ, slot, w, z, "$at/pose", "z")
+    }
+    for (i, name) in [(0u64, q.hand_f.clone()), (1, q.hand_b.clone())] {
+        let stated = if key.hands is .Some(h) { (if i == 0 { h.f.is_some() } else { h.b.is_some() }) } else { false }
+        if stated || rig.hands[i] < 0 { continue }
+        let slot = rig.hands[i].to_u32()
+        if key.slots.lookup(rn.slots.list[slot.to_u64()]) is .Some(own) && own.attachment.is_some() { continue }
+        if rn.attachments.index.lookup(name) is .Some(part) && skin_has(rig, rig.default_skin, slot, part) {
+            k.put(mut n, .SlotName, slot, w, part.to_f64(), "$at/pose", "hands")
+        }
+    }
+}

@@ -343,6 +343,11 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
         for i in 0..p.phase.len() { p.phase[i] = begin + (p.phase[i] - begin) * k }
         end = stop
     }
+    // Where the near hip is well behind the far one, the feet come to rest that way too, or they would hide each other.
+    // A runner has no time for it.
+    let gap = s.home_front - s.home_back
+    let calm = g.pace < 2.4
+    let apart = if calm && gap < 0.06 * s.leg { bm.num.min(0.0, -0.13 * s.leg - gap) / 2.0 } else { 0.0 }
     for side in 0..2u64 {
         let list: Vec<Plant> = []
         let offset: f64 = if side == 0 { 0.0 } else { 0.5 }
@@ -375,7 +380,7 @@ priv fn plan(s: Setting, to: f64, ticks: Option<i64>, g: Gait, speed: f64, lean:
             // The last landing of each foot is where it stands afterwards.
             let down = on
             if !flows && on > end - 0.75 {
-                x = to + s.face * home
+                x = to + s.face * (home + apart * (if side == 0 { 1.0 } else { -1.0 }))
                 // It stays in the air until the body is near enough to stand over it.
                 down = bm.num.clamp(p.at_phase(p.nears(x, 0.47 * s.leg)), on, end)
             }
@@ -490,8 +495,15 @@ pub fn Trip.pose(p: Trip, t: f64, still: Pose, armed: bool) -> Pose {
         up_f = still.up_f + 0.4 * stretched(g.arm, ph, e)
         elbow_f = bm.num.lerp(still.elbow_f, elbow_f, 0.4)
     }
+    // Little energy takes the drop out of a walk and not the rise, which straightens the leg that carries.
+    let height = stretched(g.hip, ph, e)
+    if g.stance > 0.5 && e < 1.0 {
+        let top = 0.0
+        for v in g.hip { top = bm.num.max(top, v) }
+        height = top + (cycle(g.hip, ph) - top) * (0.5 + 0.5 * e)
+    }
     let full = Pose {
-        hx: 0.0, hy: stretched(g.hip, ph, e), tilt: 0.0, turn, spine, chest, twist: -turn,
+        hx: 0.0, hy: height, tilt: 0.0, turn, spine, chest, twist: -turn,
         head: stretched(g.head, ph, e) - 0.7 * lean, up_f, elbow_f, wrist_f: still.wrist_f, up_b,
         elbow_b: stretched(g.elbow, ph + 0.5, e), wrist_b: still.wrist_b, blade: still.blade,
     }
