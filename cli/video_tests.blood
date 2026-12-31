@@ -35,11 +35,11 @@ test "the file appears only after success, wherever the encoder fails" {
         provide { std.sys.MemFs, std.sys.SystemProcess, Encoder.Recording(fail_at, 3) } {
             // Somebody else's file, which must live through every outcome.
             std.sys.Fs.write("/a.mp4.part", [7])?
-            let r = try export(job(), 3, { i, mut out => out.clear(); out.push(i.to_u8()) })
+            let r = try export(job(), .Some([5]), 3, { i, mut out => out.clear(); out.push(i.to_u8()) })
             assert r.is_ok() == (fail_at == 5)
             assert std.sys.Fs.exists("/a.mp4")? == (fail_at == 5)
             assert std.sys.Fs.read("/a.mp4.part")? == [7]
-            assert !std.sys.Fs.exists("/a.mp4.1.part")?
+            assert std.sys.Fs.list("/")?.len() == (if fail_at == 5 { 2 } else { 1 })
         }
     }
 }
@@ -63,4 +63,40 @@ test "arguments carry the size, rate and quality" {
     let a = std.text.join(arguments(Job { quality: .Some(30), ..job() }), " ")
     assert a.contains("setparams=color_primaries=bt709:color_trc=bt709")
     assert a.contains("-s 1x1 -r 24 -i -") && a.contains("-crf 30") && a.ends_with("-f mp4 /a.mp4")
+}
+
+/// Refuses a name that ffmpeg could take for something else.
+layer Encoder.Careful: Encoder needs { std.sys.Fs, std.sys.Process } {
+    fn begin(job: Job) -> Stream fails { EncodeError } {
+        // Files in memory have no working folder, so there the start of an absolute path is a dot.
+        let sound = if job.audio is .Some(a) { a.clone() } else { "" }
+        for path in [job.path.clone(), sound] { if !path.starts_with("/") && !path.starts_with("./") { fail broken() } }
+        std.sys.Fs.write(job.path, [1]) catch { _ => fail broken() }
+        Stream.Memory
+    }
+    fn frame(move s: Stream, _rgba: [u8]) -> Stream fails { EncodeError } { s }
+    fn finish(move s: Stream) -> () fails { EncodeError } { put_away(move s) }
+}
+
+test "an encoder gets absolute paths, and the file has the name that was asked for" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, Encoder.Careful } {
+        for name in ["file:movie.mp4", "-y.mp4", "a.mp4"] {
+            export(Job { path: name.clone(), ..job() }, .Some([5]), 1, { _, mut out => out.clear(); out.push(0) })?
+            assert std.sys.Fs.read(name)? == [1]
+        }
+    }
+}
+
+test "a place that cannot be written is no fault of the encoder" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Empty, std.sys.Stdio.Capture, std.tasks.PoolTasks } {
+        std.sys.Fs.write("/s.json", std.bytes.of_str("{\"canvas\":{\"width\":8,\"height\":8},\"duration\":1}"))?
+        std.sys.Fs.make_dir_all("/taken.mp4")?
+        for (out, exit, error) in [("/no/a.mp4", bmcli.IO, "io"), ("/taken.mp4", bmcli.IO, "io"), ("/a.mp4", bmcli.ENCODER, "no_ffmpeg")] {
+            let .Render(r) = cli.parse<bmcli.Command>(["render", "/s.json", "-o", out.clone()])? else { assert false; return }
+            let got: Result<(), bmcli.Failure> = try bmcli.render.render(r)
+            let .Err(e) = got else { assert false; return }
+            assert e.exit == exit && e.error == error
+        }
+        assert std.sys.Fs.list("/")?.len() == 2
+    }
 }

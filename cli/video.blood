@@ -9,7 +9,7 @@ pub struct Job {
     width: u32
     height: u32
     fps: u32
-    /// The file to write. A `.part` name until it is published.
+    /// The file to write. What an encoder gets is an absolute path, under a name for the time being.
     path: str
     /// Replaces the usual CRF of 18.
     quality: Option<u32>
@@ -135,59 +135,40 @@ priv fn step(mut p: Phase, e: Event) {
     p = n ?? .Failed
 }
 
-/// Removes a `.part` file. There is none when the encoder never started.
-priv fn discard(part: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(part) }
-
-/// Makes an empty file beside `path` under a name that nobody has, and answers the name. The
-/// system refuses to make a file that exists, so two exports can never share one.
-pub fn reserve(path: str) -> str needs { std.sys.Fs } fails { EncodeError } {
-    for n in 0..1000u64 {
-        let name = if n == 0 { "$path.part" } else { "$path.$n.part" }
-        match (try std.sys.Fs.open(name, .ReadWriteCreateNew)) {
-            .Ok(fd) => {
-                std.sys.Fs.close(move fd) catch {
-                    e => {
-                        discard(name)
-                        fail EncodeError { message: "could not write $name: $e", missing: false }
-                    }
-                }
-                return name
-            }
-            .Err(e) => if !(e.kind is .Exists) { fail EncodeError { message: "could not write $name: $e", missing: false } },
-        }
-    }
-    fail EncodeError { message: "$path has 1000 .part files beside it already", missing: false }
-}
-
-/// Encodes `count` frames, each filled in by `draw`, and then gives the file its name.
-/// On any failure `path` is not touched and no `.part` file is left behind.
-pub fn export(job: Job, count: u64, draw: (u64, mut Vec<u8>) -> ()) needs { Encoder, std.sys.Fs } fails { EncodeError } {
-    let path = job.path.clone()
-    let part = reserve(path)?
+/// Encodes `count` frames, each filled in by `draw`, and then gives the file its name. `sound` is a WAV
+/// file of the same length. On any failure `path` is not touched and nothing is left beside it.
+pub fn export(
+    job: Job, sound: Option<Vec<u8>>, count: u64, draw: (u64, mut Vec<u8>) -> (),
+) needs { Encoder, std.sys.Fs } fails { bmcli.Failure } {
     let phase: Phase = .Idle
-    let work = Job { path: part.clone(), ..job.clone() }
     try {
-        let s = Encoder.begin(work)?
-        step(mut phase, .Begin)
-        let pixels: Vec<u8> = []
-        for i in 0..count {
-            draw(i, mut pixels)
-            step(mut phase, .Frame)
-            s = Encoder.frame(move s, pixels)?
-        }
-        Encoder.finish(move s)?
-        step(mut phase, .Finish)
-        std.sys.Fs.rename(part, path) catch {
-            e => fail EncodeError { message: "could not name the finished file: $e", missing: false }
-        }
+        bmcli.publish.all({ mut files =>
+            let work = Job { path: files.reserve(job.path)?, ..job.clone() }
+            if sound is .Some(w) { work.audio = .Some(files.scratch(job.path, w)?) }
+            encode(work, count, mut phase, draw) catch {
+                e => fail bmcli.failure(bmcli.ENCODER, if e.missing { "no_ffmpeg" } else { "encoder" }, e.message)
+            }
+        })?
         step(mut phase, .Publish)
     } catch {
         e => {
             step(mut phase, .Fail)
-            discard(part)
             fail e
         }
     }
+}
+
+priv fn encode(work: Job, count: u64, mut phase: Phase, draw: (u64, mut Vec<u8>) -> ()) needs { Encoder } fails { EncodeError } {
+    let s = Encoder.begin(work)?
+    step(mut phase, .Begin)
+    let pixels: Vec<u8> = []
+    for i in 0..count {
+        draw(i, mut pixels)
+        step(mut phase, .Frame)
+        s = Encoder.frame(move s, pixels)?
+    }
+    Encoder.finish(move s)?
+    step(mut phase, .Finish)
 }
 
 /// Mattes over black and pads to even sides, for H.264 in 4:2:0. The answer is the padded size.
