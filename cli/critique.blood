@@ -9,6 +9,23 @@ priv fn line(f: bm.critique.Finding) -> str {
 
 priv fn count(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
 
+/// The skips that are printed as text. JSON has them all.
+const SHOWN: u64 = 12
+
+/// What was judged, and what was not: never left out, because a clean report says nothing without it.
+priv fn say_coverage(c: bm.critique.Coverage) needs { std.sys.Stdio } fails { bmcli.Failure } {
+    let parts: Vec<str> = []
+    for q in c.checks { if q.due > 0 { parts.push("${q.check} ${q.judged * 100 / q.due}%") } }
+    if !parts.is_empty() { bmcli.command.say("judged, of the ticks each check was due for: ${std.text.join(parts, ", ")}")? }
+    for i in 0..std.num.min(c.skipped.len(), SHOWN) {
+        let s = c.skipped[i]
+        bmcli.command.say("not judged: ${s.check}${if s.actor.is_empty() { "" } else { " of ${s.actor}" }} ${s.from}:${s.to}: ${s.why}")?
+    }
+    let more = c.more + (if c.skipped.len() > SHOWN { c.skipped.len() - SHOWN } else { 0 })
+    if more > 0 { bmcli.command.say("not judged: $more more, listed with --json")? }
+    for id in c.weak { bmcli.command.say(if id.is_empty() { "low coverage: there were no ticks to judge" } else { "low coverage: `$id` moves, and most of its motion was not judged" })? }
+}
+
 pub fn critique(a: bmcli.Critique) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } fails { bmcli.Failure } {
     let p = bmcli.command.load(a.scene, a.lib)?
     let last = p.model.duration.to_u64()
@@ -29,11 +46,12 @@ pub fn critique(a: bmcli.Critique) needs { std.sys.Fs, std.sys.Process, std.sys.
     let r = bm.critique.watch(p, from, to, only)
     if a.json { bmcli.command.say(std.json.encode(r))? } else {
         for f in r.findings { bmcli.command.say(line(f))? }
+        say_coverage(r.coverage)?
         let faults = r.faults()
         let more = if r.dropped > 0 { ", and ${r.dropped} more that are not listed" } else { "" }
-        bmcli.command.say("ticks ${r.from}:${r.to}: ${count(faults, "fault")}, ${count(r.findings.len() - faults, "warning")}$more")?
+        bmcli.command.say("ticks ${r.from}:${r.to}: ${count(faults, "fault")}, ${count(r.findings.len() - faults, "warning")}$more${if r.covers() { "" } else { ", low coverage" }}")?
         if r.to < to { bmcli.command.say("the scene is too large to watch at once: go on with --frames ${r.to}:$to")? }
     }
     // The report has said it all, so main must not print more.
-    if a.strict && r.faults() > 0 { fail bmcli.Failure { exit: bmcli.INVALID, error: "", message: "" } }
+    if a.strict && (r.faults() > 0 || !r.covers()) { fail bmcli.Failure { exit: bmcli.INVALID, error: "", message: "" } }
 }
