@@ -165,7 +165,7 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `shape` | SVG paths with fills, gradients and strokes |
 | `sprite` | an image or a `region` of one, with a pivot |
 | `span` | an image with two of its pixels pinned to the bone's ends |
-| `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
+| `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose. `"skin": "volume"` keeps a bent elbow or knee as wide as it is at rest; without it, a joint past 90 degrees gets thin |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
 | `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
