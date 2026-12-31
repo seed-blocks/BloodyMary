@@ -1,5 +1,5 @@
 /// The scene at a tick. A frame depends only on the model and the tick, so any frame can be made
-/// alone. Camera follow is the one thing with a memory, and `prepare` walks it once.
+/// alone. Springs and camera follow have a memory, and `prepare` walks them once.
 namespace bm.eval
 
 pub struct RigData {
@@ -17,7 +17,15 @@ pub struct Prepared {
     rigs: Vec<RigData>
     paths: Vec<bm.path.Table>
     follows: Vec<Vec<bm.camera.Step>>
+    /// The walked springs of each actor.
+    tracks: Vec<Vec<bm.spring.Track>>
 }
+
+/// What walks through the ticks in `prepare`: the springs of each actor, and their tracks so far.
+/// `on` is false for a look at a single tick, which reads the finished tracks.
+priv struct Walk { on: bool, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>> }
+
+priv fn Walk.none() -> Walk { Walk { on: false, chains: [], tracks: [] } }
 
 @derive(Copy)
 pub struct Slot {
@@ -139,7 +147,8 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
         rigs.push(RigData { held, rest, boxes, iks })
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
-    let p = Prepared { model: m, rigs, paths, follows: [] }
+    let p = Prepared { model: m, rigs, paths, follows: [], tracks: [] }
+    walk(mut p)
     // Each follow sees the keyed camera and the actors, never the other follows.
     let steps: Vec<Vec<bm.camera.Step>> = []
     let scratch: Vec<Actor> = []
@@ -375,7 +384,9 @@ priv fn local_place(rig: bm.model.Rig, actor: Actor, bone: i32, slot: i32, name:
     svg.tf_identity()
 }
 
-priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch: bm.pose.Scratch) -> Actor {
+priv fn evaluate(
+    p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch: bm.pose.Scratch, mut w: Walk,
+) -> Actor {
     let a = p.model.actors[index]
     let rig = p.model.rigs[a.rig.to_u64()]
     let data = p.rigs[a.rig.to_u64()]
@@ -464,6 +475,7 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
         bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
     }
     bm.pose.connect(rig, data.held, s.bones, world, mut frames)
+    if !rig.springs.is_empty() { swing(p, index, t, world, basis, s.visible >= 0.5, mut s.bones, mut frames, mut w) }
     for i in 0..s.iks.len() {
         let g = s.iks[i]
         if !(g.pull() > 0.0) { continue }
@@ -493,6 +505,86 @@ priv fn evaluate(p: Prepared, index: u64, t: f64, done: Vec<Actor>, mut scratch:
     }
     out.bounds = bounds(rig, data, out, p.model.images)
     out
+}
+
+// ---- springs ----
+
+/// Goes through every tick once, for the actors with springs and those they hang on.
+priv fn walk(mut p: Prepared) {
+    let n = p.model.actors.len()
+    let needed = Vec.filled(n, false)
+    let any = false
+    for i in 0..n {
+        if p.model.rigs[p.model.actors[i].rig.to_u64()].springs.is_empty() { continue }
+        any = true
+        needed[i] = true
+        let at = i
+        while p.model.actors[at].attach is .Some(a) { at = a.actor.to_u64(); needed[at] = true }
+    }
+    if !any { return }
+    let w = Walk { on: true, chains: [], tracks: [] }
+    for a in p.model.actors {
+        let springs = p.model.rigs[a.rig.to_u64()].springs
+        w.chains.push([bm.spring.Chain.new() for _ in springs])
+        w.tracks.push([bm.spring.Track.new(s.chain.len()) for s in springs])
+    }
+    let scratch = bm.pose.Scratch.new()
+    let done: Vec<Actor> = [blank() for _ in 0..n]
+    for t in 0..=p.model.duration.to_u64() {
+        for i in p.model.order {
+            if !needed[i.to_u64()] { continue }
+            let a = evaluate(p, i.to_u64(), t.to_f64(), done, mut scratch, mut w)
+            done[i.to_u64()] = move a
+        }
+    }
+    p.tracks = w.tracks
+}
+
+/// Whether a key puts the actor, or one it hangs on, somewhere else at `t` without a way there.
+priv fn leaps(m: bm.model.Model, index: u64, t: f64) -> bool {
+    let i = index
+    while true {
+        for c in m.actors[i].channels {
+            if !(c.prop is .X | .Y | .Path | .PathAt) { continue }
+            let k = bm.channel.upto(c.keys, t)
+            if k < 2 || c.keys[k - 1].t != t { continue }
+            let (a, b) = (c.keys[k - 2], c.keys[k - 1])
+            if a.v != b.v && (a.ease is .Hold || c.prop is .Path) { return true }
+        }
+        let .Some(a) = m.actors[i].attach else { break }
+        i = a.actor.to_u64()
+    }
+    false
+}
+
+/// Sets the springs of an actor to the place their tracks have for `t`, or walks them on to `t`.
+priv fn swing(
+    p: Prepared, index: u64, t: f64, world: svg.Transform, basis: svg.Transform, shown: bool,
+    mut values: Vec<bm.pose.Bone>, mut frames: Vec<bm.pose.Frame>, mut w: Walk,
+) {
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let held = p.rigs[p.model.actors[index].rig.to_u64()].held
+    let turns: Vec<f64> = []
+    let leapt = w.on && leaps(p.model, index, t)
+    let far = (p.model.width + p.model.height).to_f64() / 4.0
+    for i in 0..rig.springs.len() {
+        let s = rig.springs[i]
+        if w.on {
+            let k = bm.spring.keyed(rig, s, world, basis, frames, shown, leapt, far)
+            let gravity: f64 = s.gravity
+            let push = Vec.filled(s.chain.len(), bm.num.vec2(0.0, gravity))
+            let cut = w.chains[index][i].step(s, k, push)
+            w.chains[index][i].turns(mut turns)
+            w.tracks[index][i].add(turns, cut)
+        } else {
+            if p.tracks.is_empty() { return }
+            p.tracks[index][i].at(t, mut turns)
+        }
+        bm.spring.apply(rig, held, s, turns, world, basis, mut values, mut frames)
+        if w.on && s.limited { w.chains[index][i].obey(rig, s, world, frames) }
+        // A connector may end on the chain.
+        bm.pose.connect(rig, held, values, world, mut frames)
+    }
 }
 
 priv fn order_of(a: f64, b: f64) -> Ordering {
@@ -625,6 +717,7 @@ pub fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mes
 /// One actor at `t` and those it hangs on. The other entries of `out` hold nothing of use.
 pub fn one(p: Prepared, actor: u64, t: f64, mut out: Vec<Actor>) {
     let scratch = bm.pose.Scratch.new()
+    let look = Walk.none()
     if out.len() != p.model.actors.len() {
         out.clear()
         for _ in p.model.actors { out.push(blank()) }
@@ -634,7 +727,7 @@ pub fn one(p: Prepared, actor: u64, t: f64, mut out: Vec<Actor>) {
     while !chain.is_empty() {
         let i = chain[chain.len() - 1]
         chain.truncate(chain.len() - 1)
-        let a = evaluate(p, i, t, out, mut scratch)
+        let a = evaluate(p, i, t, out, mut scratch, mut look)
         out[i] = move a
     }
 }
@@ -642,12 +735,13 @@ pub fn one(p: Prepared, actor: u64, t: f64, mut out: Vec<Actor>) {
 /// Every actor at `t`, by index, before the camera.
 pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
     let scratch = bm.pose.Scratch.new()
+    let look = Walk.none()
     if out.len() != p.model.actors.len() {
         out.clear()
         for _ in p.model.actors { out.push(blank()) }
     }
     for i in p.model.order {
-        let a = evaluate(p, i.to_u64(), t, out, mut scratch)
+        let a = evaluate(p, i.to_u64(), t, out, mut scratch, mut look)
         out[i.to_u64()] = move a
     }
 }

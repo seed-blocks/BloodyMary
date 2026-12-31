@@ -1,0 +1,152 @@
+/// Springs: what a viewer would see go wrong.
+namespace bm.spring_tests
+
+/// A rope of `n` links of 10 pixels that hangs from a post 20 pixels up, on actors as given.
+fn scene(n: u64, spring: str, bone: str, actors: str) -> str {
+    let bones = "{\"id\":\"post\",\"length\":20,\"angle\":-90}"
+    let ids = ""
+    for i in 0..n {
+        let parent = if i == 0 { "post" } else { "r${i - 1}" }
+        let angle: u64 = if i == 0 { 180 } else { 0 }
+        bones.push(",{\"id\":\"r$i\",\"parent\":\"$parent\",\"length\":10,\"angle\":$angle$bone}")
+        ids.push(if i == 0 { "\"r0\"" } else { ",\"r$i\"" })
+    }
+    "{\"canvas\":{\"width\":640,\"height\":480},\"duration\":200,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[$bones],\"skins\":[{\"id\":\"default\"}],\"springs\":[{\"id\":\"rope\",\"bones\":[$ids]$spring}]}],\"actors\":[$actors]}"
+}
+
+fn actor(rest: str) -> str { "{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\"$rest}" }
+
+fn notes(text: str) -> Vec<bm.check.Note> fails { std.json.Bad } {
+    bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none()).notes
+}
+
+fn ready(text: str) -> bm.eval.Prepared fails { std.json.Bad } {
+    let c = bm.check.compile(bm.spec.parse(text)?, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return ready(text)? }
+    bm.eval.prepare(move m)
+}
+
+fn shot(p: bm.eval.Prepared, t: f64) -> bm.eval.Frame {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    f
+}
+
+/// The canvas place of a bone's tip, or of the post's for bone 0, where the rope starts.
+fn tip(p: bm.eval.Prepared, f: bm.eval.Frame, a: u64, bone: u64) -> bm.num.Vec2 {
+    bm.eval.corner(p.model.rigs[p.model.actors[a].rig.to_u64()], f.actors[a], bone.to_i32())
+}
+
+/// How far the end of an eight-link rope is to the right of its start.
+fn gap(p: bm.eval.Prepared, t: f64) -> f64 {
+    let f = shot(p, t)
+    tip(p, f, 0, 8).x - tip(p, f, 0, 0).x
+}
+
+test "a rope trails a moving anchor and then settles under it" {
+    let keys = ",\"keys\":[{\"t\":0,\"x\":100,\"y\":100},{\"t\":10,\"x\":100},{\"t\":20,\"x\":300}]"
+    let p = ready(scene(8, "", "", actor(keys)))?
+    assert bm.num.abs(gap(p, 0.0)) < 0.01
+    assert gap(p, 14.0) < -30.0
+    let most: f64 = 0.0
+    for t in 21..60 { most = bm.num.max(most, gap(p, t.to_f64())) }
+    assert most > 5.0
+    for t in 150..200 { assert bm.num.abs(gap(p, t.to_f64())) < 0.5 }
+}
+
+test "a free rope hangs straight down from any actor" {
+    let free = ",\"stiffness\":0,\"bend\":0"
+    let kinds = [
+        "", ",\"rotation\":70", ",\"flip_x\":true", ",\"flip_y\":true,\"rotation\":-20", ",\"scale\":3,\"flip_x\":true",
+        ",\"bones\":{\"post\":{\"yaw\":130}}",
+    ]
+    for bone in ["", ",\"inherit_angle\":false", ",\"x\":4,\"y\":3", ",\"bend\":30"] {
+        for k in kinds {
+            let post = actor(",\"keys\":[{\"t\":0,\"x\":200,\"y\":100$k}]")
+            let hung = "{\"id\":\"b\",\"rig\":\"r\",\"layer\":\"l\",\"attach\":{\"actor\":\"a\",\"bone\":\"post\"},\"keys\":[{\"t\":0,\"x\":5,\"flip_x\":true}]}"
+            let p = ready(scene(6, free, bone, "$post,$hung"))?
+            let f = shot(p, 0.0)
+            for a in 0..2u64 {
+                let rig = p.model.rigs[0]
+                let q = bm.pose.project(rig, f.actors[a].bones[1].start)
+                let from = f.actors[a].world.apply(q.x, q.y)
+                let to = tip(p, f, a, 6)
+                assert to.y > from.y + 30.0
+                assert bm.num.abs(to.x - from.x) < 0.2
+            }
+        }
+    }
+}
+
+test "the links keep their lengths, and a frame alone is the frame in a run" {
+    let keys = ",\"keys\":[{\"t\":0,\"x\":100,\"y\":100},{\"t\":9,\"x\":300,\"rotation\":300,\"flip_x\":true},{\"t\":17,\"x\":90,\"y\":200}]"
+    let p = ready(scene(12, "", "", actor(keys)))?
+    let run = bm.eval.Frame.new()
+    for i in 0..120 {
+        let t = i.to_f64() / 4.0
+        bm.eval.frame(p, t, mut run)
+        let alone = shot(p, t)
+        for b in 1..13u64 {
+            let (s, e) = (tip(p, run, 0, b - 1), tip(p, run, 0, b))
+            assert bm.num.abs(s.dist(e) - 10.0) < 0.000001
+            assert tip(p, alone, 0, b) == e
+        }
+    }
+}
+
+test "a rope lies on its ground" {
+    let p = ready(scene(12, ",\"stiffness\":0,\"ground\":150", "", actor(",\"keys\":[{\"t\":0,\"x\":100,\"y\":100},{\"t\":50,\"x\":400,\"y\":140}]")))?
+    let low: f64 = 0.0
+    for t in 0..100 {
+        let f = shot(p, t.to_f64())
+        for b in 1..13u64 {
+            let y = tip(p, f, 0, b).y
+            assert y < 150.000001
+            low = bm.num.max(low, y)
+        }
+    }
+    assert low > 149.9
+}
+
+test "a cut carries the rope along and does not whip it" {
+    let places = [
+        // A held key, a move too far for one tick, a turn about, and a move that nobody sees.
+        ",\"keys\":[{\"t\":0,\"x\":100,\"y\":100,\"ease\":\"hold\"},{\"t\":30,\"x\":250}]",
+        ",\"keys\":[{\"t\":29,\"x\":0,\"y\":100},{\"t\":30,\"x\":600}]",
+        ",\"keys\":[{\"t\":0,\"x\":100,\"y\":100,\"flip_x\":false},{\"t\":30,\"flip_x\":true}]",
+        ",\"keys\":[{\"t\":0,\"x\":100,\"y\":100,\"visible\":true},{\"t\":28,\"x\":100,\"visible\":false},{\"t\":29,\"x\":220},{\"t\":30,\"x\":220,\"visible\":true}]",
+    ]
+    for keys in places {
+        let p = ready(scene(8, "", "", actor(keys)))?
+        for t in 30..60 {
+            assert bm.num.abs(gap(p, t.to_f64())) < 0.5
+        }
+    }
+}
+
+test "a rigid spring is the keyed pose, and limits hold" {
+    let keys = ",\"keys\":[{\"t\":0,\"x\":100,\"y\":100,\"bones\":{\"r0\":{\"angle\":90}}},{\"t\":6,\"x\":180,\"bones\":{\"r0\":{\"angle\":120}}}]"
+    let p = ready(scene(5, ",\"stiffness\":1", "", actor(keys)))?
+    let f = shot(p, 3.0)
+    assert bm.num.abs(f.actors[0].bones[1].m.heading() - bm.num.rad(15.0)) < 0.000001
+    let q = ready(scene(5, ",\"stiffness\":0", ",\"limit\":{\"min\":-20,\"max\":20}", actor(",\"keys\":[{\"t\":0,\"rotation\":0},{\"t\":9,\"rotation\":180}]")))?
+    for t in 0..40 {
+        let g = shot(q, t.to_f64())
+        for b in 2..6u64 {
+            assert bm.num.abs(bm.num.shortest(g.actors[0].bones[b - 1].m.heading(), g.actors[0].bones[b].m.heading())) < bm.num.rad(20.001)
+        }
+    }
+}
+
+test "wrong springs are named" {
+    let shared = scene(3, "},{\"id\":\"two\",\"bones\":[\"r2\"]", "", actor(""))
+    assert notes(shared)?[0].code is .SpringOverlap
+    assert notes(shared)?[0].path == "/rigs/0/springs/1/bones/0"
+    let gap = scene(3, "},{\"id\":\"two\",\"bones\":[\"post\",\"r1\"]", "", actor(""))
+    assert notes(gap)?[0].path == "/rigs/0/springs/1/bones/1"
+    let long = scene(3, "", "", actor("")).replace("\"duration\":200", "\"duration\":1000000")
+    assert notes(long)?.is_empty()
+    let crowd = actor("")
+    for i in 0..9 { crowd.push(",{\"id\":\"c$i\",\"rig\":\"r\",\"layer\":\"l\"}") }
+    assert notes(scene(9, "", "", crowd).replace("\"duration\":200", "\"duration\":1000000"))?[0].path == "/duration"
+}

@@ -1,0 +1,68 @@
+namespace bm.check
+
+/// The most bone ticks that the springs of a scene can take.
+const MAX_SPRING_WORK: f64 = 100000000.0
+
+priv fn springs(mut n: Notes, r: bm.spec.Rig, rn: RigNames, rig: bm.model.Rig, at: str) -> Vec<bm.model.Spring> {
+    let out: Vec<bm.model.Spring> = []
+    // What else moves each bone.
+    let owner: Vec<str> = Vec.filled(rig.bones.len(), "")
+    for i in 0..rig.iks.len() {
+        for b in rig.iks[i].chain { owner[b.to_u64()] = "ik chain \"${r.ik[i].id}\"" }
+        if rig.iks[i].foot >= 0 { owner[rig.iks[i].foot.to_u64()] = "ik chain \"${r.ik[i].id}\"" }
+    }
+    for l in rig.locks { owner[l.bone.to_u64()] = "a lock" }
+    for c in rig.connectors { owner[c.bone.to_u64()] = "a connector" }
+    let ids = Names.new()
+    for i in 0..r.springs.len() {
+        let s = r.springs[i]
+        let here = "$at/springs/$i"
+        let _ = ids.add(s.id, mut n, here)
+        if s.bones.is_empty() || s.bones.len() > MAX_CHAIN {
+            n.err(.OutOfRange, "$here/bones", "a spring has 1 to $MAX_CHAIN bones, not ${s.bones.len()}")
+        }
+        let chain: Vec<u32> = []
+        let limited = false
+        for k in 0..s.bones.len() {
+            let .Some(b) = n.find(rn.bones, s.bones[k], "bone", "$here/bones", "$k") else { continue }
+            let b64 = b.to_u64()
+            // Without the bone before it, which is an error of its own, there is no chain to test.
+            if chain.len() == k && k > 0 && rig.bones[b64].parent != chain[k - 1].to_i32() {
+                n.err(.OutOfRange, "$here/bones/$k", "bone \"${s.bones[k]}\" is not a child of \"${s.bones[k - 1]}\"",
+                    "list the bones from the root of the chain to its tip")
+            }
+            if owner[b64].is_empty() { owner[b64] = "spring \"${s.id}\"" } else {
+                n.err(.SpringOverlap, "$here/bones/$k", "bone \"${s.bones[k]}\" already moves with ${owner[b64]}")
+            }
+            limited = limited || rig.bones[b64].max_angle - rig.bones[b64].min_angle < bm.num.TAU
+            chain.push(b)
+        }
+        let ground: Option<bm.num.Coord> = .None
+        if s.ground is .Some(y) { ground = .Some(n.coord(y, here, "ground")) }
+        out.push(bm.model.Spring {
+            chain, stiffness: n.unit(s.stiffness, here, "stiffness"), bend: n.unit(s.bend, here, "bend"),
+            drag: n.unit(s.drag, here, "drag"),
+            gravity: bm.num.Gain.check(n.range(s.gravity, -100.0, 100.0, here, "gravity")) ?? 0.0, ground, limited,
+        })
+    }
+    // The ones nearest the root first, as the others hang from them.
+    if n.errors == 0 { out.sort_by { a, b => a.chain[0].cmp(b.chain[0]) } }
+    out
+}
+
+/// Refuses scenes whose springs would take too long to walk.
+priv fn check_springs(mut n: Notes, s: bm.spec.Scene, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>) {
+    let work: f64 = 0.0
+    for a in actors {
+        let rig = rigs[a.rig.to_u64()]
+        if rig.springs.is_empty() { continue }
+        let links: u64 = 0
+        for k in rig.springs { links += k.chain.len() }
+        work += (rig.bones.len() + 8 * links).to_f64()
+    }
+    work *= s.duration.to_f64()
+    if work > MAX_SPRING_WORK {
+        n.err(.OutOfRange, "/duration", "the springs of this scene take $work steps, over $MAX_SPRING_WORK",
+            "use fewer actors with springs, shorter chains or a shorter scene")
+    }
+}
