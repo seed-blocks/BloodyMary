@@ -1,202 +1,229 @@
-# What `check` and `critique` say, and what to do first
+# Error codes, warnings and findings
 
-Read it when `bm check` or `bm critique` found something, when a command failed, or when you want to know how far the critic can be trusted.
+Read this when `bm check` or `bm critique` reports something, when a command fails, or when you want to know how far to trust the critic.
 
-Contents: [Decide](#decide) · [Notes from `bm check`](#notes-from-bm-check) · [When a command fails](#when-a-command-fails) · [Notes from `bm critique`](#notes-from-bm-critique) · [Looking and listening: `--full`](#looking-and-listening---full)
+Contents: [Where to start](#where-to-start) · [Errors and warnings from `bm check`](#errors-and-warnings-from-bm-check) · [Command errors](#command-errors) · [Findings from `bm critique`](#findings-from-bm-critique) · [Full critique: `--full`](#full-critique---full)
 
-## Decide
+## Where to start
 
-1. `bm check` until it is silent. A field or word that the format does not have stops it at once (`bad_json`), one at a time; after that it lists all errors in one go. `no_voice` is not an error.
-2. `bm critique scene.json --full --strips look`. Repair every `fault`; read every `warning` and decide.
-3. Open a sheet, then the strips, then one full-size still for each text and each contact. The critic measures defects, not taste: only your eyes tell whether a frame is empty, a pose weak or a joke flat.
-4. Change, and go back to 1. Two or three rounds are normal. Stop when a round changes nothing that a viewer would see.
+1. Run `bm check` until it reports nothing. An unknown field or word stops it at once (`bad_json`), so those come one at a time; after that it lists every error in one run. `no_voice` is only a warning.
+2. Run `bm critique scene.json --full --strips look`. Fix every `fault`. Read every `warning` and decide.
+3. Look at a contact sheet, then at the strips, then at one full-size still for each text and each contact. The critic measures defects, not taste: only your eyes can tell whether a frame is empty, a pose is weak or a joke falls flat.
+4. Change the scene and start again at 1. Two or three rounds are normal. Stop when a round changes nothing a viewer would see.
 
-The first repair to try, for what comes up most:
+The most common findings, and the first fix to try:
 
-| Finding | It usually means | First repair |
+| Finding | Usual cause | First fix |
 |---|---|---|
-| `foot_slide` | keys for `x` under a walking clip | a `move` action |
-| `pop` | two things want the same limb at once, or a key right after an action | start the second one later by 4 to 8 ticks; take out the key |
-| `overreach` | a hand or foot target too far away | move the actor nearer; `contacts` only for what is in reach |
-| `float` | a `y` key on a figure that acts | take the `y` out; `jump` |
-| `backward_joint`, `stiff_legs`, `bent_knees` | bone keys on legs | actions, or keys on `ik` feet |
-| `frozen`, `still` | a held pose or card | a camera push to 1.05, `idle` |
-| `text_brief` | the entry of the letters ate the time | an earlier `start`, fewer words |
-| `text_cut` | the camera zooms, or the line is too long | `"space": "screen"`, a smaller size, `width` to wrap |
-| `text_covered` | a figure or card lies over it | a layer of its own at the end of `layers` |
-| `text_contrast` | light on light | a darker colour, or a plain shape behind it |
-| `merged` | figure and ground have one colour | another `palette`, or an `outline` |
-| `flicker`, `flash` | two keys one or two ticks apart, or a one-frame flash that is meant | hold it for 4 ticks; keep it when it is the frame of an impact |
-| `blank` | nothing at the start or between two scenes | begin earlier, overlap by 4 ticks |
-| `masked` | music too loud | `music.volume` 0.3 |
-| `off_sync` | a sound at a number | bind it: `"start": "jab.contact"` |
-| `loudness`, `silence` | no sound bed | `music`, or `auto` |
+| `foot_slide` | `x` keys under a walking clip | use a `move` action |
+| `pop` | two things move the same limb at once, or a key follows directly after an action | start the second one 4 to 8 ticks later, or remove the key |
+| `overreach` | the target of a hand or foot is too far away | move the actor closer; use `contacts` only for things within reach |
+| `float` | a `y` key on a figure that acts | remove the `y`; use `jump` |
+| `backward_joint`, `stiff_legs`, `bent_knees` | bone keys on the legs | use actions, or keys on the `ik` feet |
+| `frozen`, `still` | a held pose or title card | push the camera in to 1.05, or add `idle` |
+| `text_brief` | the entrance animation uses up the reading time | start earlier, or use fewer words |
+| `text_cut` | the camera zooms in, or the line is too long | `"space": "screen"`, a smaller size, or `width` to wrap the text |
+| `text_covered` | a figure or card is in front of the text | put the text on its own layer at the end of `layers` |
+| `text_contrast` | light text on a light background | a darker colour, or a plain shape behind the text |
+| `merged` | figure and background have the same colour | another `palette`, or an `outline` |
+| `flicker`, `flash` | two keys one or two ticks apart, or an intended one-frame flash | hold it for 4 ticks; keep it if it is the frame of an impact |
+| `blank` | nothing on screen at the start or between two scenes | start earlier, or overlap by 4 ticks |
+| `masked` | the music is too loud | `music.volume` 0.3 |
+| `off_sync` | a sound starts at a fixed tick | tie it to the moment: `"start": "jab.contact"` |
+| `loudness`, `silence` | there is no background sound | add `music`, or `auto` |
 
-A `pop` or `unread` of something that is wholly transparent or behind other things at that tick (a bubble that goes back to the bottom) is harmless: hide it there with `"visible": false` and it is silent. `foot_slide` of somebody who hangs in the air is too.
+Three findings you can ignore or silence:
 
-A rig made entirely of solids without `roles` or `beast` is a prop. `bm critique` checks its motion, not its edges for sliding feet or its controls for overreaching limbs.
+- A `pop` or `unread` on something fully transparent or hidden at that tick is harmless. Set `"visible": false` there to silence it. The same goes for `foot_slide` on a figure that hangs in the air.
+- `low coverage` means that most of a movement was too short to judge. This is normal in fights: look at the strips there.
+- A shadow or outline copy that you put behind a text is reported as `text_covered`, because it sits behind its own letters.
 
-`low coverage` means that most of a motion was too short to judge, in fights usually: look at the strips there. A shadow or outline copy that you put behind a text is reported as `text_covered`: it lies behind its own letters.
+A rig made entirely of solids, without `roles` or `beast`, counts as a prop. `bm critique` checks its motion, but not its edges for sliding feet or its controls for overreaching limbs.
 
-Judge movement in stills:
+To judge movement from stills:
 
 ```sh
 bm render scene.json -o p.png --frame 52                                  # one still at full size
 bm render scene.json -o sheet.png --sheet 6x4                             # 24 moments
 bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail ana/hand_l # an arc and its spacing
-bm pose scene.json --frame 52 --actor ana                                 # numbers: bones, bounds, what is drawn over what
+bm pose scene.json --frame 52 --actor ana                                 # numbers: bones, bounds, drawing order
 ```
 
-`--frame` takes a number. `python3 scripts/moment.py scene.json jab.contact` tells the tick of a name.
+`--frame` takes a number. `python3 scripts/moment.py scene.json jab.contact` prints the tick of a named moment.
 
-## Notes from `bm check`
+## Errors and warnings from `bm check`
 
-Every note has a `level`, a `code`, a `path` (a JSON pointer to the place, such as `/actors/0/keys/3/bones/arm_l`), a `message` and often a `hint`. An error stops the render; a warning does not.
+Each entry has a `level`, a `code`, a `path` (a JSON pointer such as `/actors/0/keys/3/bones/arm_l`), a `message` and often a `hint`. Errors block rendering; warnings do not.
 
-| Code | Meaning | What to do |
+| Code | Meaning | Fix |
 |---|---|---|
-| `unknown_ref` | a name that nothing has; for `actions`, a rig without `roles` | take the name from the hint, which gives the nearest one; declare the layer, rig, beat or asset that is missing |
-| `duplicate_id` | a name used twice, also by two packs | rename one; for packs use `as` or `override` |
-| `cycle` | something that hangs on, uses or extends itself, holds what moves with it, or comes at another tick because of what it sets off | break the ring at the place that `path` names: give one of the two a tick, or another parent |
-| `out_of_range` | a number outside its limits, or fields that do not fit together, or more pictures or sound than one scene can hold: 268 million pixels and an hour of stereo at 48 kHz (345.6 million samples), with 1 GiB of files. What several assets have in common counts once, by its content, but no more than 2 GiB are read to find that out | take a value from the range in the message; `bm features PART.FIELD` prints it. Make pictures as large as they are shown, not larger |
-| `missing_attachment` | a name that neither the `default` skin nor every worn list of skins has | add a part of that name for the slot to the skin `default`, or correct the name |
-| `bad_path` | path data that is no SVG path; the message has the byte offset | mend the data at that byte: a command letter first, then its numbers |
-| `bad_color` | a colour that is neither `#rrggbb`, `#rrggbbaa` nor a `$name` of the palette | write all six or eight digits; names such as `red` and the short `#f00` are refused |
-| `bad_weights` | mesh weights that do not add to 1 | divide the weights of that vertex by their sum |
-| `bad_limit` | a minimum above its maximum | swap the two |
-| `ik_chain_too_long` | more bones than lead to the tip | lower `length` to the count of bones from the base to `tip` |
-| `ik_overlap` | two chains on one bone | shorten one chain, or take one out |
-| `spring_overlap` | a spring on a bone that another spring, an IK chain, a lock or a connector already moves | leave that bone out of `bones` of the spring |
-| `key_order` | keys not sorted by `t` | put them in the order of time |
-| `duplicate_key` | one property keyed twice at a tick | merge the two keys, or move one by a tick |
-| `bad_asset` | a file that cannot be read, is not what its `type` says or lies outside the folder of its pack | correct `path`, which counts from the scene file |
-| `unsupported_font` | a font without TrueType outlines | take a `.ttf`, or `lib:round`, `lib:serif`, `lib:sans`, `lib:poster` |
-| `empty_scene` | a warning: there is nothing to see | add an actor, `words` or an effect |
-| `no_voice` | a warning: a line has no recording, so it is silent and may have another length | `bm voice scene.json`; without Vois it can stay |
-| `dropped` | a warning: something is written that has no effect here, or that a file of another program cannot hold | take it out, or accept the loss |
-| `rasterized` | in an export: a shape or a brush stroke became a picture | nothing, if a picture will do; `--allow-lossy` writes the file |
-| `heavy` | a warning: some frame paints so much area that it takes over 2 seconds to draw at the size of the scene. An estimate from a few ticks | make the actor or effect smaller that the hint names, or draw fewer of it |
+| `unknown_ref` | unknown reference: nothing in the scene has this name. On `actions`, the rig has no `roles` | use the name in the hint, which is the closest match, or define the missing layer, rig, beat or asset |
+| `duplicate_id` | duplicate id: two things share a name, possibly across two packs | rename one; for packs, use `as` or `override` |
+| `cycle` | circular dependency: something is attached to itself, uses or extends itself, or has a start time that depends on itself | break the loop at `path`: give one of the two a fixed tick or another parent |
+| `out_of_range` | a number is outside its limits, two fields contradict each other, or the scene needs too much memory: 268 million pixels of pictures, an hour of stereo sound at 48 kHz (345.6 million samples) or 1 GiB of files. Assets with the same content count once, as long as no more than 2 GiB have to be read to compare them | use a value within the range in the message; `bm features PART.FIELD` prints it. Do not make pictures larger than they appear on screen |
+| `missing_attachment` | the name is not in the `default` skin, nor in every list of skins that an actor wears | add a part with that name for the slot to the `default` skin, or correct the name |
+| `bad_path` | invalid SVG path data; the message gives the byte offset | correct the data at that byte: a command letter first, then its numbers |
+| `bad_color` | invalid colour: not `#rrggbb`, `#rrggbbaa` or a `$name` from the palette | write all six or eight digits; names such as `red` and short forms such as `#f00` are not accepted |
+| `bad_weights` | the mesh weights of a vertex do not add up to 1 | divide each weight by their sum |
+| `bad_limit` | the minimum is greater than the maximum | swap them |
+| `ik_chain_too_long` | `length` is greater than the number of bones that lead to `tip` | reduce `length` |
+| `ik_overlap` | two IK chains share a bone | shorten or remove one of them |
+| `spring_overlap` | a spring uses a bone that another spring, an IK chain, a lock or a connector already moves | remove that bone from the spring's `bones` |
+| `key_order` | the keys are not in order of `t` | sort them by time |
+| `duplicate_key` | one property has two keys at the same tick | merge the keys, or move one by a tick |
+| `bad_asset` | the file cannot be read, does not match its `type`, or lies outside the folder of its pack | correct `path`, which is relative to the scene file |
+| `unsupported_font` | the font has no TrueType outlines | use a `.ttf` file, or `lib:round`, `lib:serif`, `lib:sans` or `lib:poster` |
+| `empty_scene` | warning: the scene has nothing to show | add an actor, `words` or an effect |
+| `no_voice` | warning: a line has no recording yet, so it is silent and its length is an estimate | run `bm voice scene.json`; without Vois you can leave it |
+| `dropped` | warning: a setting has no effect here, or a file of another program cannot hold it | remove it, or accept the loss |
+| `rasterized` | in an export: a shape or brush stroke was turned into a picture | nothing, if a picture will do; `--allow-lossy` writes the file |
+| `heavy` | warning: a frame paints so much area that it is expected to take over 2 seconds to draw at full size. The estimate is based on a few ticks | make the actor or effect named in the hint smaller, or draw fewer of them |
 
-## When a command fails
+## Command errors
 
-The exit code says what kind of failure it was. With `--json`, it is one JSON object on the standard output, with a word in `error` and a `message`; for a scene, `notes` too.
+The exit code tells you what kind of failure it was. With `--json`, the command prints one JSON object to standard output: a word in `error`, a `message`, and for scenes the list in `notes`.
 
-| Exit code | Meaning | Who can mend it |
+| Exit code | Meaning | Who can fix it |
 |---|---|---|
-| `0` | done; warnings are still possible | |
-| `1` | an invalid scene or file, or a fault or low coverage under `critique --strict` | you: read the notes, change the scene |
-| `2` | wrong usage: a flag, a format or a path that the command does not take | you: `bm COMMAND --help` |
+| `0` | success; there may still be warnings | |
+| `1` | invalid scene or file; with `critique --strict`, also a fault or low coverage | you: read `notes` and change the scene |
+| `2` | wrong usage: an unknown flag, format or path | you: run `bm COMMAND --help` |
 | `3` | reading or writing failed | you, or whoever owns the folder |
-| `4` | the encoder: `ffmpeg` is missing or stopped | whoever installs `ffmpeg`; stills, GIF and APNG go without it |
-| `5` | an export that would lose something | you: accept it with `--allow-lossy`, or change the scene |
-| `6` | the voice service | the owner of the Vois account, in most cases |
+| `4` | the video encoder failed: `ffmpeg` is missing or stopped | whoever can install `ffmpeg`; stills, GIF and APNG work without it |
+| `5` | the export would lose something | you: accept it with `--allow-lossy`, or change the scene |
+| `6` | the voice service failed | usually the owner of the Vois account |
 
-| `error` | Exit | Meaning | What to do |
+A command writes all of its files or none. If it fails, existing files stay as they were and nothing is left behind. The exception is `bm voice`, which keeps the recordings it already has, because they may have cost money.
+
+| `error` | Exit | Meaning | Fix |
 |---|---|---|---|
-| `invalid_scene` | 1 | the scene has errors | `notes` lists them all: mend them in one go |
-| `invalid_figure` | 1 | `bm rig` can make no rig of the picture | compare `joints` with the picture; `notes` names the joint |
-| `bad_json` | 1 | the file is not JSON, or holds a field or a word that the format does not have, such as `"ease": "springy"`. It stops at the first one and has not looked at the rest yet | the message names the field and its place. A comma too many, or a word: the page of [every field](fields.md) lists the words that a field takes. Then check again |
-| `bad_file` | 1 | a file of another program cannot be read, for one of the [reasons below](#why-a-file-of-another-program-is-refused) | save it again in that program |
-| `bad_patch` | 1 | a step of a patch does not fit | compare its `path` with the scene; nothing was changed |
-| `bad_id` | 1 | a name that no item of the library can have | rename it, or add the file as one item with `--name` |
-| `bad_lock` | 1 | `lock.json` of the voices is damaged | mend it by hand; deleting it forgets what was paid for |
-| `no_audio` | 1 | a `.wav` was asked for, but nothing sounds | add `"audio": {"auto": true}` |
-| `not_found` | 1 | `bm features` knows no such word | take one of the words that it offers |
-| `nothing` | 1 | a file without a rig, motion, path or asset to keep | add another file |
-| `in_doubt` | 1 | the library holds something that cannot be read, so `gc` removed nothing | repair that item or take it out |
-| `duplicate_output` | 1 | two things that `bm rig` writes would go into one file | give them different ids |
-| `usage` | 2 | an argument is missing, unknown or wrong | the message says which |
-| `gif_fps` | 2 | GIF holds 50 frames a second at most | render `.apng` or `.webm`, or lower `fps` |
-| `outside_root` | 2 | a path outside the folder of `bm mcp --root` | keep all files of the scene in that folder |
-| `too_long` | 2 | an answer that would be too large | ask for fewer ticks, or for one `actor` |
-| `io` | 3 | a file or folder could not be read or written | check the path and the rights; `bm` makes no folders for you |
-| `input_is_output` | 3 | the output would write over a file that the command reads | choose another output |
-| `changed` | 3 | somebody changed the files that `bm skill --install` would replace | `--force` writes over them |
-| `linked` | 3 | a folder of the library is a link | use the real folder |
-| `mcp` | 3 | the MCP server lost its input or output | start it again |
-| `encoder` | 4 | `ffmpeg` is missing or refused | read its words in the message; `ffmpeg -version` shows whether it is there |
-| `png` | 4 | a picture could not be encoded | render a smaller size |
-| `lossy` | 5 | the other format cannot hold everything | `notes` lists the losses; `--allow-lossy` accepts them |
-| `no_vois` | 6 | Vois Studio was not found | install it, name its program in `$BM_VOIS`, or work [without it](sound.md#without-vois) |
-| `vois` | 6 | Vois Studio answered with an error | its words stand in the message |
-| `bad_take` | 6 | a recording came back that is no WAV | ask again with `--again ID` |
-| `held` | 6 | a line was asked for before and may have been charged for | the owner decides; `--again ID` asks once more |
-| `unsettled` | 6 | a charge at Vois is open | wait until it is settled, then `--settled` |
+| `invalid_scene` | 1 | the scene has errors | `notes` lists all of them: fix them in one go |
+| `invalid_figure` | 1 | `bm rig` cannot build a rig from the picture | compare `joints` with the picture; `notes` names the joint |
+| `bad_json` | 1 | the file is not valid JSON, or it contains an unknown field or word, such as `"ease": "springy"`. `bm` stops at the first one, so there may be more | the message gives the field and its position. Look for an extra comma, or look up the words that the field accepts in [every field](fields.md). Then check again |
+| `bad_file` | 1 | a file from another program cannot be read, for one of [these reasons](#import-errors) | save it again in that program |
+| `bad_patch` | 1 | a step of the patch does not match the scene | compare its `path` with the scene; nothing was changed |
+| `bad_id` | 1 | the name is not allowed for a library item | rename it, or add the whole file as one item with `--name` |
+| `bad_lock` | 1 | `lock.json` in the voice folder is damaged | repair it by hand; deleting it loses the record of what was paid for |
+| `duplicate_output` | 1 | `bm rig` would write two things to the same file | give them different ids |
+| `no_audio` | 1 | you asked for a `.wav`, but the scene has no sound | add `"audio": {"auto": true}` |
+| `not_found` | 1 | `bm features` found nothing for the word | try one of the words that it suggests |
+| `nothing` | 1 | the file contains no rig, motion, path or asset to add to the library | add another file |
+| `in_doubt` | 1 | the library contains something unreadable, so `bm lib gc` removed nothing | repair or remove that item |
+| `usage` | 2 | an argument is missing, unknown or wrong | the message says which one |
+| `gif_fps` | 2 | the scene has more than 50 frames a second, which GIF does not support | render `.apng` or `.webm`, or lower `fps` |
+| `outside_root` | 2 | the path is outside the folder given to `bm mcp --root` | keep all files of the scene in that folder |
+| `too_long` | 2 | the answer would be too large | ask for fewer ticks, or for one `actor` |
+| `io` | 3 | a file or folder could not be read or written | check the path and the permissions; `bm` does not create folders |
+| `input_is_output` | 3 | the output would overwrite a file that the command reads | choose another output |
+| `changed` | 3 | `bm skill --install` found files that somebody has edited | `--force` overwrites them |
+| `linked` | 3 | a library folder is a symbolic link | use the real folder |
+| `mcp` | 3 | the MCP server lost its input or output | restart it |
+| `encoder` | 4 | `ffmpeg` is missing or reported an error | read its output in the message; `ffmpeg -version` shows whether it is installed |
+| `png` | 4 | a picture could not be encoded | render at a smaller size |
+| `lossy` | 5 | the target format cannot hold everything in the scene | `notes` lists the losses; `--allow-lossy` accepts them |
+| `no_vois` | 6 | Vois Studio was not found | install it, set `$BM_VOIS` to its program, or work [without it](sound.md#without-vois) |
+| `vois` | 6 | Vois Studio returned an error | the message contains it |
+| `bad_take` | 6 | the recording that came back is not a WAV file | request it again with `--again ID` |
+| `held` | 6 | the line was requested before and may already have been charged | let the user decide; `--again ID` requests it once more |
+| `unsettled` | 6 | a charge at Vois is still open | wait until it is settled, then use `--settled` |
 
-### Why a file of another program is refused
+### Import errors
 
-`bm import` names one of these, with the byte where it showed: `truncated` (it ends too early), `too_large`, `bad_magic` (not that kind of file), `unsupported` (a version that `bm` does not know), `bad_value`, `count_limit` (more parts than a file may have), `cycle` and `bad_reference` (parts that hang on themselves or on nothing), `trailing_bytes`, `bad_compression`, `bad_checksum` (damaged on the way). Save it again in its own program, or ask for another version.
+When `bm import` cannot read a file, it gives one of these reasons and the byte offset: `truncated` (the file ends too early), `too_large`, `bad_magic` (wrong file type), `unsupported` (unknown version), `bad_value`, `count_limit` (too many parts), `cycle` and `bad_reference` (parts that refer to themselves or to nothing), `trailing_bytes`, `bad_compression` and `bad_checksum` (damaged file). Save the file again in its own program, or ask for another copy.
 
-A command writes all its files or none. When it fails, the files that were there are as they were, and nothing is left beside them. Only `bm voice` keeps what it has, because a recording may have been paid for.
+## Findings from `bm critique`
 
-## Notes from `bm critique`
+`bm critique scene.json` checks the motion at every tick. Each finding names the actor, the part and the ticks (`to` is exclusive) and gives a hint. There are three levels:
 
-`bm critique scene.json` watches the motion of every tick. Each finding names the actor, the part, the ticks (`to` is not included) and a hint. A `fault` is an error that a viewer sees; a `warning` can be a choice of style; a `note` says what was seen and is probably meant, such as a held title card, a sign that blinks again and again, or a foot that shifts between two poses. Legs, spine and head are found from the shape of the rig, never from bone names: draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
+- `fault`: an error that a viewer will see;
+- `warning`: possibly a choice of style;
+- `note`: something that is probably intended, such as a held title card, a sign that keeps blinking, or a foot that shifts between two poses.
 
-| Code | Meaning | What to do |
+`bm` finds legs, spine and head from the shape of the rig, never from bone names. Draw the rest pose standing, and give each leg an `ik` entry with its `foot`.
+
+| Code | Meaning | Fix |
 |---|---|---|
-| `foot_slide` | a foot moves along the ground, or along the support its contact names | move the actor at the clip's speed, or pin the foot with `contacts` |
-| `pop` | a part, or a thing without a skeleton, jumps, turns or changes its size in one tick, or the body sinks and is back within a quarter of a second, and no `hold` key, swap or camera cut asks for it | spread the change over 3 ticks, fade the clip, or key it with `hold` |
-| `overreach` | an IK target is further away than the limb is long | bring the target or the body closer |
-| `float` | no foot is down for longer than the jump explains | put a foot down, shorten it, or jump higher |
-| `slouch` | the line from hip to head leans over 20 degrees in a walk, nearly all the time that the figure stands, or by 22 to 48 degrees for 1.6 s while it stands; a deeper lean counts as a bow | bring the spine angles closer to upright |
-| `bent_knees`, `stiff_legs` | the standing knee never gets straighter than 12 degrees, or both stay bent by 45 while the figure stands with its feet together; no knee bends in the swing | raise the hip over the standing foot; lift the foot that swings. For a `cast` figure that is old, sad or sneaking the bend is meant: leave the warning |
-| `no_flight` | the speed of a run, but one foot is always down | shorten the time each foot is down, or slow the actor |
-| `frozen` | a large figure does not move for 24 ticks; a thing stops in the middle of its way while the rest goes on, or in the middle of a turn | loop a clip that breathes, or add a blink; give the thing its next key |
-| `linear` | a long turn at one speed with a dead stop | give its first key an `ease` |
-| `off_screen`, `tiny` | the camera misses the figure, its head or its feet, or a thing rests partly outside, or a close shot ends at the neck (a shot from the waist up is fine); it stays under 3% of the frame's height | move the camera or the actor, zoom in, or hide it |
-| `unread` | an attachment, expression or skin shows for under 3 ticks, or an eighth of a second below 24 fps | hold it longer |
-| `backward_joint` | a joint of a leg bends against the way of its rest pose | set the `bend` of the leg's `ik`, or give its bones a `limit` |
-| `footfall` | an animal with four legs walks with its feet landing out of order, such as two hind feet in a row or a hind foot and then the fore one across | land a hind foot, the fore foot of its side, then the other two, a quarter of the cycle apart; or use `move` |
-| `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add leg `ik`, or ignore it for a figure without legs |
+| `foot_slide` | a planted foot slides along the ground, or along the surface that its contact names | move the actor at the speed of the clip, or pin the foot with `contacts` |
+| `pop` | something jumps, turns or changes size within one tick, or the body drops and recovers within a quarter of a second, without a `hold` key, a swap or a camera cut to explain it | spread the change over 3 ticks, fade the clip, or use a `hold` key |
+| `overreach` | an IK target is farther away than the limb is long | move the target or the body closer |
+| `float` | no foot touches the ground for longer than a jump would explain | put a foot down, shorten the gap, or jump higher |
+| `slouch` | the figure leans too far: over 20 degrees from hip to head for a whole walk or nearly all the time it stands, or 22 to 48 degrees for 1.6 s while standing. A deeper lean counts as a bow | bring the spine closer to upright |
+| `bent_knees` | the supporting knee never gets straighter than 12 degrees, or both knees stay bent by 45 degrees while the figure stands with its feet together | raise the hip over the supporting foot. If a `cast` figure is old, sad or sneaking, the bend is intended: ignore the warning |
+| `stiff_legs` | no knee bends while the leg swings forward | lift the swinging foot |
+| `no_flight` | the figure moves at running speed, but one foot is always on the ground | shorten the time each foot is down, or slow the actor |
+| `frozen` | a large figure does not move for 24 ticks, or something stops halfway or mid-turn while the rest goes on | loop a breathing clip or add a blink; give the thing its next key |
+| `linear` | a long turn at constant speed that stops dead | put an `ease` on its first key |
+| `off_screen` | the camera misses the figure, its head or its feet, a thing comes to rest partly outside the frame, or a close shot cuts at the neck. A shot from the waist up is fine | move the camera or the actor |
+| `tiny` | the figure stays below 3% of the frame's height | zoom in, or hide it |
+| `unread` | an attachment, expression or skin is visible for less than 3 ticks, or less than an eighth of a second below 24 fps | hold it longer |
+| `backward_joint` | a leg joint bends the wrong way compared with its rest pose | set `bend` on the leg's `ik`, or give its bones a `limit` |
+| `footfall` | a four-legged animal puts its feet down in the wrong order, such as both hind feet in a row | land a hind foot, then the front foot of the same side, then the other two, a quarter of the cycle apart; or use `move` |
+| `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add `ik` for the legs, or ignore it if the figure has none |
 
-`--strict` exits with 1 when there is a fault or low coverage, `--actor ID` reports on one actor, and `--frames A:B` watches a part. At most 200 findings are listed, the worst first; `dropped` counts the rest. Only what `--actor` and `--frames` ask for takes a place among them. A walk on the spot over a moving background counts as `foot_slide`.
+`--strict` exits with 1 on a fault or low coverage. `--actor ID` limits the report to one actor, `--frames A:B` to a range of ticks. The report lists at most 200 findings, the worst first; `dropped` counts the rest. Walking on the spot over a moving background is reported as `foot_slide`.
 
-`--json` adds `metrics` for each character. Lengths are in leg lengths, so rigs compare, and a number that the scene does not show is null.
+`--json` adds `metrics` for each character. Lengths are measured in leg lengths, so you can compare rigs. A value that the scene does not show is null.
 
 | Field | Meaning |
 |---|---|
-| `legs`, `leg_length` | how many were found, and their length in pixels |
-| `stride`, `cadence` | landing to landing of one foot, and steps a minute |
-| `contact` | share of the time that a foot is down while the actor travels; about 0.6 in a walk, under 0.5 in a run |
-| `mean_speed`, `top_speed` | leg lengths a second |
-| `hip_rise` | how far the hip goes up and down within a step |
-| `lean` | mean degrees from hip to head off the vertical, positive to the right |
-| `in_frame` | share of its visible ticks that the actor is on screen |
+| `legs`, `leg_length` | the number of legs found, and their length in pixels |
+| `stride`, `cadence` | the distance between two landings of one foot, and the steps per minute |
+| `contact` | the share of time that a foot is down while the actor travels: about 0.6 in a walk, below 0.5 in a run |
+| `mean_speed`, `top_speed` | leg lengths per second |
+| `hip_rise` | how far the hip moves up and down within a step |
+| `lean` | the average angle from hip to head off the vertical, positive to the right |
+| `in_frame` | the share of its visible ticks that the actor is on screen |
 
-### What was not judged
+### Coverage
 
-A report without faults is worth as much as was looked at, so every report ends with its `coverage`: for each check the ticks it judged of those it was due for, and each stretch that it passed over, with the reason. Plain `critique` says there that it did not look or listen. When most of what a moving actor does was not judged, the report says `low coverage`, and `--strict` fails. Reasons that the scene gives itself, such as a sneaking walk, are listed but do not count against it.
+A report without faults only tells you about what was checked. Every report therefore ends with its `coverage`: for each check, how many ticks it judged out of those it should have, and which stretches it skipped and why. Without `--full`, it states that picture and sound were not checked. If most of an actor's movement was not judged, the report says `low coverage`, and `--strict` fails. Skips with a reason in the scene, such as a sneaking walk, are listed but do not count.
 
-In JSON, `coverage` has `checks` (`check`, `judged`, `due`), `skipped` (`check`, `actor`, `from`, `to`, `why`), `more` (how many are not listed) and `weak` (the actors).
+In JSON, `coverage` contains `checks` (`check`, `judged`, `due`), `skipped` (`check`, `actor`, `from`, `to`, `why`), `more` (how many skips are not listed) and `weak` (the actors with low coverage).
 
-## Looking and listening: `--full`
+## Full critique: `--full`
 
-`bm critique scene.json --full` draws every frame small, draws texts and figures again with and without them, and listens to the finished mix. It needs no other program. Findings have the same form, with a `place` in canvas pixels where there is one.
+`bm critique scene.json --full` also draws every frame at a small size, draws texts and figures again with and without them, and listens to the finished mix. It needs no other program. The findings have the same form, plus a `place` in canvas pixels where that applies.
 
-| Code | Meaning | What to do |
+| Code | Meaning | Fix |
 |---|---|---|
-| `flicker`, `flash` | a part of the picture, or most of it, changes and is back after 1 to 3 ticks; the camera cuts away and back | remove the key that the hint names, or hold it for 4 ticks |
-| `blank`, `still` | only the background shows; not one pixel changes for 2 s | bring something in, keep something alive, or cut the time |
-| `threads` | drops of a liquid that lie apart hang together for a moment | lower `smoothing` or raise `threshold` |
-| `text_cut`, `text_covered` | a text is partly or never in the frame; it lies behind something, or on another text | move it, or raise its layer or `z` |
-| `text_small`, `text_contrast` | letters under 1.6% of the frame's height; less than 3 to 1 against what is really behind them | enlarge it; change a colour, or put a plain shape between |
-| `caption_lost` | a spoken line has no text, or its text leaves over half a second before the voice, though other lines have one | show the text as long as the line, or set `captions: true` |
-| `text_brief` | shorter than 0.25 s plus 1 s for each 25 characters; a caption that another one keeps from the screen | hold it, or use fewer words |
-| `merged` | over 60% of a figure has the colour of what is behind it | change the palette, or add an `outline` or `glow` |
-| `clipped`, `dropout`, `click` | a recording with flat peaks; a hole in it; a wave that breaks off at a start, an end, a loop or inside. `part` names the track, also under other sounds | export the file again; add a short fade |
-| `loudness`, `silence` | the mix is far from -14 LUFS; nothing is heard for 3 s | raise `volume`; let something run on |
-| `masked` | words, in a line or in any track that sounds like a voice, less than 6 dB over the other sounds in the band of speech | `duck` under `lines`, or lower the music |
-| `off_sync` | a written sound or a voice more than 45 ms before or 90 ms after its blow, footfall, bounce or landing; a mouth that opens before or after its voice, or stays shut through a line. Closed lips before a line and in its pauses are no speech | move it by the ticks in the hint, or bind it to a beat |
-| `unheard` | a blow, an explosion, a bounce or most footfalls without any sound; a mouth that moves while nobody speaks | set `auto`, or add a sound there |
+| `flicker` | part of the picture changes and changes back within 1 to 3 ticks | remove the key named in the hint, or hold it for 4 ticks |
+| `flash` | most of the picture, or the camera, changes and changes back within 1 to 3 ticks | remove the key named in the hint, or hold it for 4 ticks |
+| `blank` | only the background is visible | bring something in earlier, or shorten the gap |
+| `still` | not a single pixel changes for 2 s | keep something moving, or shorten the hold |
+| `threads` | separate drops of a liquid are briefly joined by threads | lower `smoothing`, or raise `threshold` |
+| `text_cut` | a text is partly or never inside the frame | move it, make it smaller, or wrap it |
+| `text_covered` | a text is behind something, or overlaps another text | move it, or raise its layer or `z` |
+| `text_small` | the letters are smaller than 1.6% of the frame's height | enlarge them |
+| `text_contrast` | the contrast between the letters and what is really behind them is below 3 to 1 | change a colour, or put a plain shape between them |
+| `caption_lost` | a spoken line has no text on screen, or its text disappears more than half a second before the voice ends, although other lines have one | show the text as long as the line lasts, or set `captions: true` |
+| `text_brief` | a text is on screen for less than 0.25 s plus 1 s for every 25 characters, or a caption is pushed off by the next one | hold it longer, or use fewer words |
+| `merged` | over 60% of a figure has the same colour as what is behind it | change the palette, or add an `outline` or `glow` |
+| `clipped` | a recording is distorted: its peaks are cut flat. `part` names the track | export the file again at a lower level |
+| `dropout` | a recording has a gap | export the file again |
+| `click` | a sound starts, ends, loops or breaks off abruptly and clicks | add a short fade |
+| `loudness` | the mix is far from -14 LUFS | raise `volume` |
+| `silence` | nothing is heard for 3 s | let a sound or the music continue |
+| `masked` | speech is less than 6 dB above the other sounds in the frequency range of the voice | use `duck` under `lines`, or lower the music |
+| `off_sync` | a sound or voice comes more than 45 ms before or 90 ms after its blow, footfall, bounce or landing, or the mouth does not open and close with the voice | move it by the ticks in the hint, or tie it to a beat |
+| `unheard` | a blow, an explosion, a bounce or most footfalls have no sound, or a mouth moves while nobody speaks | set `auto`, or add a sound there |
 
-`--strips DIR` writes up to 6 pictures of 12 consecutive frames, cut around the worst findings and the fastest moments. The report names each one with its ticks. **Look at them**: they show what a still for every second misses. The MCP tool `critique` takes `"full": true` and answers with the same JSON and the pictures themselves. For programs, `bm.critique.watch`, `bm.look` and `bm.listen` are the same judges as functions.
+`--strips DIR` writes up to 6 pictures, each with 12 consecutive frames around the worst findings and the fastest movements. The report names each file with its ticks. **Look at them**: they show what one still per second misses. The MCP tool `critique` takes `"full": true` and returns the same JSON together with the pictures. In Blood, the same checks are available as `bm.critique.watch`, `bm.look` and `bm.listen`.
 
-**It measures defects, not taste.** It does not know whether a pose is strong, a joke lands or the music fits. No fault means that nothing broke, not that it is good.
+### What the critic misses
 
-It misses faults, so a report without any does not replace a look at the strips. Known not to be caught: a flicker behind something that moves there as well, unless an actor's own `visible`, `opacity`, `tint` or `z` makes it; flicker under sparks, puffs, bolts and beams; flicker of small things, thin lines or fine patterns while the camera moves. Where it goes more than about 1/300 of the frame's width in a tick (1/180 in an upright 9:16 frame), larger things that blink are still found, but `coverage` does not call the tick judged. In a slower move, things under about 3% of the width (6% in an upright frame) may be missed, and stripes 3 px wide with gaps of 1 px can be called a flicker, even as a fault, that is none; something of less than 0.1% of the picture is not looked for at all; props that melt into the background; a hole under other sounds; a sound that belongs to nothing the scene knows, such as a hit in a song; a mouth that is not a slot called `mouth` or the one of `speech`; two texts that share an actor and lie on each other; threads that are drawn as shapes, not by a `liquid`, and short thin ones between drops, while a splash that parts can be told as `threads` without need; a blade or a hand that strikes something by keys, without a sound; a thing that changes only by `trim` for a tick, which is told as `flicker`; a slump under 1.6 s; two lips or sounds out of step by less than about 200 ms.
+**It measures defects, not taste.** It cannot tell whether a pose is strong, a joke lands or the music fits. It also misses defects, so a clean report does not replace a look at the strips.
 
-**How much it catches.** Another agent planted faults in scenes that the author of these checks never saw, and the build of 31 December 2026 (`2e7d95b`) was graded on them once. It caught 26 of 57 clear faults and 12 of 30 borderline ones, and said nothing about 27 of 30 clean scenes. So "0 faults" means that none of the faults it knows was found, not that the film is good.
+In one test, another agent planted faults in scenes unknown to the author of these checks (build `2e7d95b`, 31 December 2026). `bm critique` found 26 of 57 clear faults and 12 of 30 borderline ones, and reported nothing on 27 of 30 clean scenes. "0 faults" means that it found none of the faults it knows, not that the film is good.
 
-- **Mostly caught:** sliding feet, bent knees, slouching, flicker, flashes, blank frames, small, faint and brief texts, lost captions, clicks, gaps, clipping, a voice under music, mouths out of step.
-- **Mostly missed:** sounds that come early, late or not at all, liquid drops that hang on threads, jumps of single parts, text partly covered, a figure that floats above the ground, a prop that leaves the hand, juddering motion, a jerking camera, jumps in loudness, a voice that is cut off, a caption with other words than the voice.
+- **Mostly found:** sliding feet, bent knees, slouching, flicker, flashes, blank frames, small, faint or brief texts, missing captions, clicks, gaps, clipping, a voice drowned by music, mouths out of sync.
+- **Mostly missed:** sounds that come early, late or not at all; threads between liquid drops; single parts that jump; partly covered text; a figure that floats above the ground; a prop that leaves the hand; juddering motion; a jerky camera; jumps in loudness; a voice that is cut off; a caption that differs from the spoken words.
+
+Known limits:
+
+- **Flicker** is not found behind something that moves there too, unless the actor's own `visible`, `opacity`, `tint` or `z` causes it, nor under sparks, puffs, bolts and beams, nor below 0.1% of the picture.
+- **Flicker during camera moves:** small things, thin lines and fine patterns are missed. When the camera moves faster than about 1/300 of the frame's width per tick (1/180 in a 9:16 frame), larger things that blink are still found, but the tick does not count as judged. In slower moves, things narrower than about 3% of the width (6% in 9:16) may be missed, and stripes 3 px wide with 1 px gaps can be reported as flicker by mistake. A thing that changes only by `trim` for one tick is also reported as `flicker`.
+- **Figures and props:** a prop that blends into the background, and a slump shorter than 1.6 s, are not reported.
+- **Sound:** a gap under other sounds, a sound that belongs to nothing in the scene (such as a hit within a song), a blade or hand that strikes by keys without a sound, and two mouths or sounds that are less than about 200 ms out of sync are not reported.
+- **Mouths** are only checked in a slot called `mouth` or the one named in `speech`.
+- **Texts** of the same actor that overlap each other are not reported.
+- **Threads** are only checked in a `liquid`, and short thin ones are missed. A splash that breaks up can be reported as `threads` by mistake.

@@ -1,10 +1,10 @@
-# Voice, sound, music, captions, mouths
+# Voices, sound, music and lip sync
 
-Read it when the film should be heard: voices, captions, music, sounds and mouths.
+Read this when the film needs voices, captions, music, sound effects or lip sync.
 
-Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](#mouths)
+Contents: [Where to start](#where-to-start) · [Sound](#sound) · [Voices](#voices) · [Lip sync](#lip-sync)
 
-## Decide
+## Where to start
 
 - **Voice:** Vois Studio, by `lines` and `bm voice`. Voice before polish: real lengths move the ticks.
 - **How much text:** English runs at about 2.5 words a second: 10 s hold 20 to 22 words, 30 s about 65. Short sentences, one thought each, numbers as they are said.
@@ -18,7 +18,7 @@ Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](
 - **There is no splash, bark, creak or voice of a crowd.** Water is a short `rain` with two or three `pop`s of different `pitch`; the rest needs a file. `length` of a sound is in ticks. Let `rain`, `wind` and `fire` run on 2 s after the film ends, because they fade out at their end.
 - **Captions:** on, for anything that runs on a phone. Keep the lowest 15% free of feet, faces and words. Their place cannot be changed; when they would lie on somebody, leave them out and write each line as `words` with `start` and `end`.
 
-### Which sound
+### Which sound to use
 
 | Sound | For |
 |---|---|
@@ -105,7 +105,7 @@ Writing recordings needs a paid Vois plan or export credits. `bm voice` finds th
 
 `captions` shows each line as a subtitle over the picture, in the first `font` of `assets`.
 
-## Mouths
+## Lip sync
 
 A line with an `actor` moves its mouth, also while it has no recording yet. Without `lines`, for a `track` of your own or a mouth that only seems to speak, say it on the actor:
 

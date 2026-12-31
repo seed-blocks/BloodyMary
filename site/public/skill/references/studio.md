@@ -1,10 +1,10 @@
-# Look, cast, place, shots, words: the short way
+# Look, cast, place, shots and words
 
-Read it for every film with figures: `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` in one line each, with all their names.
+Read this for every film with characters. `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` take one line each; here are all their options.
 
-Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) · [Decide](#decide) · [How to write them](#how-to-write-them)
+Contents: [Layers, bones and slots](#layers-bones-and-slots) · [Where to start](#where-to-start) · [Reference](#reference)
 
-## Decide
+## Where to start
 
 - **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
 - **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anybody who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
@@ -18,7 +18,7 @@ Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) 
 - **Size:** whole figures 0.45 to 0.65 of the frame's height, so 500 to 700 px at 1080. Below 3% critique says `tiny`; at 1 to 2 of 10 the face cannot be read. Somebody alone who talks to us is framed close by itself when you leave `size` and `shots` out: do that.
 - **Words beside a speaker** go to the free side by themselves. At most 3 short lines, out before the next ones come in.
 
-## How to write them
+## Reference
 
 One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
 
@@ -79,7 +79,7 @@ The looks, on one and the same figure:
 
 `examples/studio` has eight films made this way, each in fewer than 60 lines.
 
-## Inside a place and a cast figure
+## Layers, bones and slots
 
 For the moment when you add to what the short way draws, or change it. `bm pose scene.json --frame 0` prints the same for your own scene: every actor with its bones, slots and bounds.
 

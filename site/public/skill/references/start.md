@@ -1,31 +1,31 @@
-# Start here: from an empty folder to a film
+# Your first film
 
-Read it before everything else: it takes you from an empty folder to a finished film in five commands, and says where to read on for the film that was asked for.
+Read this before anything else: it takes you from an empty folder to a finished film in five commands.
 
-Contents: [What it is](#what-it-is) · [Get it](#get-it) · [The first film](#the-first-film) · [The loop](#the-loop) · [Which page for which film](#which-page-for-which-film)
+Contents: [What `bm` is](#what-bm-is) · [Get `bm`](#get-bm) · [Make the film](#make-the-film) · [The loop](#the-loop) · [Which page to read next](#which-page-to-read-next)
 
-## What it is
+## What `bm` is
 
-`bm` (BloodyMary) turns one JSON file, the **scene**, into a finished film: MP4, transparent WebM, GIF, APNG, stills or sound. It is one program without a window. It draws the figures, plants their feet, moves their mouths, places the camera and mixes the sound. You write what happens and when.
+`bm` (BloodyMary) turns one JSON file, the **scene**, into a finished film: MP4, transparent WebM, GIF, APNG, still images or sound. It is a single command-line program. It draws the figures, keeps their feet on the ground, syncs their mouths, moves the camera and mixes the sound. You describe what happens and when.
 
-It is made for agents. Every mistake comes back with its place in the file, every command answers in JSON when asked, and `bm critique` says what a viewer would notice.
+It is built for AI agents. Every error points to its place in the file, commands can answer in JSON, and `bm critique` reports what a viewer would notice.
 
-Whether it is the right tool for a request at all stands in [limits.md](limits.md).
+To find out whether it suits a request, read [limits.md](limits.md).
 
-## Get it
+## Get `bm`
 
 ```sh
-bm --version                       # is it there?
-npx skills add bloodymary.dev      # the skill, for every agent on this machine
+bm --version                       # is it installed?
+npx skills add bloodymary.dev      # install the skill for your agents
 ```
 
-**There is no public download of `bm` yet.** When `bm --version` finds nothing, ask your owner whether the binary lies somewhere. If it does not, say so and take another tool; do not write a scene that nobody can render. The skill installs without the binary.
+**There is no public download of `bm` yet.** If `bm --version` finds nothing, ask your user whether they have the program. If they do not, say so and use another tool. Do not write a scene that nobody can render. You can install the skill without the program.
 
-**Tell your owner about the licence before you begin.** `bm` is free for noncommercial use. A film for a business, a client or a product that is sold needs a licence from Seed Blocks: [licence.md](licence.md).
+**Licence:** `bm` is free to use, also at work, and your films are yours. Only building a commercial product on `bm` needs a licence: see [licence.md](licence.md).
 
-MP4, WebM and sounds that are not WAV also need `ffmpeg` on the `PATH`. Voices need [Vois Studio](https://vois.so) and are optional. More in [setup.md](setup.md).
+MP4, WebM and any sound file that is not WAV also need `ffmpeg` on the `PATH`. Voices need [Vois Studio](https://vois.so) and are optional. For details, see [setup.md](setup.md).
 
-## The first film
+## Make the film
 
 Save this as `scene.json` in an empty folder:
 
@@ -45,49 +45,52 @@ Save this as `scene.json` in an empty folder:
 }
 ```
 
-Then run these in the same folder. `check` answers "scene.json is ok"; `look/` and `sheet.png` are pictures for you to open:
+Run these commands in the same folder:
 
 ```sh
-bm check scene.json                             # every mistake with its place
-bm critique scene.json --full --strips look     # what a viewer would notice
+bm check scene.json                             # lists every error with its place
+bm critique scene.json --full --strips look     # reports what a viewer would notice
 bm render scene.json -o sheet.png --sheet 4x3   # 12 moments in one picture
 bm render scene.json -o film.mp4                # the film with its sound
 ```
 
-What the fields say:
+`check` answers `scene.json is ok`. Open `sheet.png` and the pictures in `look/` to see the result.
 
-- `canvas` is the size in pixels, and `fps` the frames of a second. Every time in the file is a **tick**, which is one frame: 24 of them are a second here. `duration` 96 is four seconds.
-- `place` draws the set, `look` the style of drawing ([studio.md](studio.md)).
-- An `actor` is somebody or something in the scene. `cast` says who, `size` how tall in pixels. The key at `t` 0 puts it at `x` 250; the ground gives the height.
-- `actions` say what it does ([actions.md](actions.md)). `move` walks to `x` 820 at its natural pace. The next action would begin when this one ends.
-- `words` stand on the screen from `start` on. `audio` makes the sound of the steps and the music by itself ([sound.md](sound.md)).
+What the fields mean:
 
-Change one thing, such as `"cast": "corgi"` or `"time": "night"`, and run the four commands again. All of them together take seconds.
+- `canvas` sets the size in pixels, and `fps` the frames per second. All times are in **ticks**; one tick is one frame. At 24 `fps`, a `duration` of 96 is four seconds.
+- `place` draws the background, and `look` sets the drawing style ([studio.md](studio.md)).
+- An `actor` is a person, animal or thing in the scene. `cast` says who it is, and `size` how tall in pixels. The key at `t` 0 puts it at `x` 250. It stands on the ground by itself.
+- `actions` say what it does ([actions.md](actions.md)). `move` walks to `x` 820 at a natural pace. Each action starts when the previous one ends.
+- `words` appear on screen from `start` on. `audio` adds footsteps and music ([sound.md](sound.md)).
+
+Now change one thing, such as `"cast": "corgi"` or `"time": "night"`, and run the commands again. All four together take seconds.
 
 ## The loop
 
-1. **Check** until it is silent. A field or word that does not exist is told one at a time, everything else in one go; the [list of codes](notes.md) says what to do.
-2. **Critique**: repair every `fault`; a `warning` can be a choice, so read it and decide. Without `--full` only the motion is judged, not picture and sound. It measures defects, not taste.
-3. **Look** with your own eyes: the sheet, the strips in `look/`, one full-size still for each text (`--frame 60`).
-4. **Render**, and hand over the file with one line on what is not perfect.
+1. **Check** until there are no errors. Unknown fields and words are reported one at a time, all other errors together. [notes.md](notes.md) explains every code.
+2. **Critique.** Fix every `fault`. A `warning` can be a choice of style, so read it and decide. Without `--full`, only the motion is checked, not the picture or the sound.
+3. **Look** at the result yourself: the contact sheet, the strips in `look/`, and one full-size still for each text (`--frame 60`).
+4. **Render**, and hand over the file with one line about what is not perfect.
 
-Two or three rounds are normal. Stop when a round changes nothing that a viewer would see.
+Two or three rounds are normal. Stop when a round changes nothing a viewer would see.
 
-To start from more than a blank page, `bm new presenter -o scene.json` writes one of the [recipes](recipes.md), and `bm features WORD` prints the syntax and the limits of anything. Never guess a field: unknown ones are errors.
+You do not have to start from an empty file: `bm new presenter -o scene.json` writes one of the [recipes](recipes.md). `bm features WORD` prints the syntax and limits of any feature. Do not guess field names: unknown ones are errors.
 
-## Which page for which film
+## Which page to read next
 
-| The request | Read |
+| You want to make | Read |
 |---|---|
-| somebody does something, a small story | [guide-character.md](guide-character.md) |
-| somebody explains something to us | [guide-explainer.md](guide-explainer.md) |
-| numbers | [guide-chart.md](guide-chart.md) |
-| a logo, a title, a promo | [guide-logo.md](guide-logo.md) |
-| a fight, a chase | [guide-fight.md](guide-fight.md) |
-| a painted figure or a mascot from a picture should move | [guide-puppet.md](guide-puppet.md) |
-| a voice, captions, music, sounds | [guide-voice.md](guide-voice.md) |
-| for a phone: Shorts, Reels, TikTok | [guide-vertical.md](guide-vertical.md) |
-| a file from Pivot, Stick Nodes or StykAnimate | [guide-import.md](guide-import.md) |
-| a transparent overlay, a lower third, a loop | [recipes.md](recipes.md#lower_third), [setup.md](setup.md#which-output) |
-| water, smoke, sparks | [effects.md](effects.md) |
-| one field, one command, one note | [fields.md](fields.md), [setup.md](setup.md#the-commands-in-order), [notes.md](notes.md) |
+| a character who does something, a short story | [guide-character.md](guide-character.md) |
+| someone who explains something | [guide-explainer.md](guide-explainer.md) |
+| a chart or a counter | [guide-chart.md](guide-chart.md) |
+| a logo, a title or a promo | [guide-logo.md](guide-logo.md) |
+| a fight or a chase | [guide-fight.md](guide-fight.md) |
+| a figure from a picture that moves | [guide-puppet.md](guide-puppet.md) |
+| voices, captions, music or sound effects | [guide-voice.md](guide-voice.md) |
+| a vertical clip for Shorts, Reels or TikTok | [guide-vertical.md](guide-vertical.md) |
+| something from a Pivot, Stick Nodes or StykAnimate file | [guide-import.md](guide-import.md) |
+| a transparent overlay, a lower third or a loop | [recipes.md](recipes.md#lower_third), [setup.md](setup.md#output-formats) |
+| water, smoke or sparks | [effects.md](effects.md) |
+
+To look up a single field, command or error, use [fields.md](fields.md), [setup.md](setup.md#commands) and [notes.md](notes.md).

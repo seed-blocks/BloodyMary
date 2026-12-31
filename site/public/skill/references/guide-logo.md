@@ -1,8 +1,8 @@
-# Bring in a logo or a title
+# Animate a logo or title
 
-Read it when a mark, a name or a title should arrive: a logo sting, the end of a promo, an opening.
+Read this when a logo, a name or a title should appear: a logo sting, an opening, or the end of a promo.
 
-Contents: [The scene](#the-scene) · [How it is built](#how-it-is-built) · [Change it](#change-it) · [What goes wrong](#what-goes-wrong)
+Contents: [The scene](#the-scene) · [How it works](#how-it-works) · [Change it](#change-it) · [Troubleshooting](#troubleshooting)
 
 ## The scene
 
@@ -29,25 +29,25 @@ Contents: [The scene](#the-scene) · [How it is built](#how-it-is-built) · [Cha
 }
 ```
 
-## How it is built
+## How it works
 
-- **A graphic is a small rig:** one bone, one slot, one `shape`. Paste the path data (`d`) of the owner's SVG file; keep its colours. The bone is the origin of the path, so centre the path on 0, 0.
-- **A line draws itself** when `trim` goes from `{"to": 0}` to `{"to": 1}`. Filled marks have no line to draw: let them grow with `scale`, or `morph` from a simple form ([graphics.md](graphics.md#shapes-that-turn-into-others), recipe [logo](recipes.md#logo)).
-- **The name** rises by letters behind its own edge: `animate` with `by` `char` and `mask`. It starts at the beat `name`, and so does the sound.
-- **The hold:** the finished logo stands for 1.5 to 2 seconds. The push to 1.05 keeps it alive.
+- **A graphic is a small rig** with one bone, one slot and one `shape`. Paste the path data (`d`) from the SVG file of the logo and keep its colours. The bone is the origin of the path, so centre the path on 0, 0.
+- **A line draws itself** when `trim` goes from `{"to": 0}` to `{"to": 1}`. A filled logo has no line to draw: let it grow with `scale`, or `morph` it from a simple shape. See [graphics.md](graphics.md#morphing-shapes) and the recipe [logo](recipes.md#logo).
+- **The name rises letter by letter** from behind an edge: `animate` with `"by": "char"` and `mask`. It starts at the beat `name`, and so do its sounds.
+- **The finished logo stays on screen** for 1.5 to 2 seconds. A slow camera push to 1.05 keeps the picture alive.
 
 ## Change it
 
-- The owner's font: `{"id": "font", "type": "font", "path": "brand.ttf"}`. TrueType only.
-- On another film: leave out `background` and render `logo.webm`, which is transparent.
-- A whole promo around it: the recipes [promo](recipes.md#promo) and [product](recipes.md#product).
-- Depth: a `solid` with `form` `prism` ([graphics.md](graphics.md#solids)).
+- **Your font:** `{"id": "font", "type": "font", "path": "brand.ttf"}`. It has to be TrueType.
+- **An overlay for another video:** remove `background` and render `logo.webm`, which is transparent.
+- **A full promo:** see the recipes [promo](recipes.md#promo) and [product](recipes.md#product).
+- **A 3D look:** use a `solid` with the form `prism` ([graphics.md](graphics.md#solids)).
 
-## What goes wrong
+## Troubleshooting
 
-| You see | Do |
+| Problem | Fix |
 |---|---|
-| the mark sits off the middle | the path is not centred on 0, 0: move it with `x`, `y` of the shape |
-| `unsupported_font` | an `.otf` with CFF outlines: ask for the `.ttf` |
-| the name is written wrongly | copy it from the owner, capitals too |
-| letters jolt | `each` 1 to 1.5, `duration` 14 to 16, `ease` `expo` |
+| the logo is off-centre | the path is not centred on 0, 0: move it with `x` and `y` of the shape |
+| `unsupported_font` | the font is an `.otf` with CFF outlines: ask for the `.ttf` |
+| the name is spelled wrong | copy it exactly from the user, including capitals |
+| the letters move unevenly | `each` 1 to 1.5, `duration` 14 to 16, `ease` `expo` |

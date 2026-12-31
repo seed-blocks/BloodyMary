@@ -1,6 +1,6 @@
-# Original image prompts
+# Tested image prompts
 
-Read it when you want the exact text of a prompt that worked, to copy it.
+Read this when you want to copy the exact text of a prompt that worked.
 
 [Recipes, results and repairs](prompts.md) · [Model adaptations](prompt-models.md)
 

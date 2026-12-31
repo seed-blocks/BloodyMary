@@ -1,12 +1,12 @@
 # Make a chart film
 
-Read it when numbers should tell something: bars that grow, a line that draws itself, a large number that counts up.
+Read this when numbers should tell a story: growing bars, a line that draws itself, or a counter.
 
-Contents: [The scene](#the-scene) · [A counter with a bar](#a-counter-with-a-bar) · [Which way](#which-way) · [Change it](#change-it) · [What goes wrong](#what-goes-wrong)
+Contents: [Bars](#bars) · [A counter with a progress bar](#a-counter-with-a-progress-bar) · [Which method to use](#which-method-to-use) · [Change it](#change-it) · [Troubleshooting](#troubleshooting)
 
-Write the sentence that the numbers prove, and make it the title: *We bake three times as many loaves as on Monday.*
+First write down the point that the numbers make, and use it as the headline: *We bake three times as many loaves as on Monday.*
 
-## The scene
+## Bars
 
 <!-- clip: Four bars grow one after the other on a light card, from 120 to 410. The last value is larger and coloured. -->
 ```json
@@ -20,9 +20,11 @@ Write the sentence that the numbers prove, and make it the title: *We bake three
 }
 ```
 
-## A counter with a bar
+`start` is the tick of the first bar, and `each` the delay between bars. `x`, `y`, `width` and `height` place the card. Without them it stands on the right and leaves room for a speaker on the left. For every field, see [fields.md](fields.md#chart).
 
-A number that runs is a text with `count` in place of `text`; the bar is a thick line that draws itself by `trim`. Both have the same start, length and ease, so they arrive together. Here the bar fills to 0.8, because the goal is 60,250.
+## A counter with a progress bar
+
+The counter is a text with `count` instead of `text`. The bar is a thick line that draws itself with `trim`. Both use the same start, length and ease, so they finish together. Here the bar fills to 0.8, because the goal is 60,250.
 
 <!-- clip: Under the headline RAISED SO FAR a number runs up to €48,200 while a red bar below it fills to four fifths. -->
 ```json
@@ -50,28 +52,26 @@ A number that runs is a text with `count` in place of `text`; the bar is a thick
 }
 ```
 
-## Which way
+## Which method to use
 
-| You need | Take |
+| You need | Use |
 |---|---|
-| 3 to 8 bars, quickly | `chart` on the scene, as above |
-| each number on its bar, one bar in another colour, gridlines, a line | strokes with `trim`: the recipe [chart_bars](recipes.md#chart_bars) |
-| one large number that runs, a bar for progress | [a counter with a bar](#a-counter-with-a-bar) |
-| somebody who explains the chart | an actor with `lines` beside it; the actor is framed so that the chart has room |
-
-`start` is the tick of the first bar and `each` the distance to the next. `x`, `y`, `width` and `height` place the card; without them it stands on the right, with room for a speaker on the left. Every field: [fields.md](fields.md#chart).
+| 3 to 8 bars, quickly | `chart` on the scene, as shown first |
+| a number on every bar, one bar in another colour, gridlines or a line chart | strokes with `trim`, as in the recipe [chart_bars](recipes.md#chart_bars) |
+| one large running number, or progress towards a goal | [a counter with a progress bar](#a-counter-with-a-progress-bar) |
+| someone who explains the chart | an actor with `lines`; the framing leaves room for the chart |
 
 ## Change it
 
-- Units: `"prefix": "$"`. With a `base` a counter shows the sum, and each bar names its gain.
-- A turn in the story: a `beat`, and everything about that turn bound to it.
-- An own look: colours and type by hand, from [chart_bars](recipes.md#chart_bars).
+- **Units:** `"prefix": "$"`. With a `base`, a counter shows the total and each bar shows its gain.
+- **A turning point:** define a `beat` and tie everything about the turn to it.
+- **Your own design:** set colours and type by hand, starting from [chart_bars](recipes.md#chart_bars).
 
-## What goes wrong
+## Troubleshooting
 
-| You see | Do |
+| Problem | Fix |
 |---|---|
-| a counter shows false values on its way | let the number fade in when the bar has landed |
-| the camera cuts off the labels | no push beyond `"zoom": 1.05` |
-| `still` in the report | right for a card that is read; otherwise a push to 1.04 |
-| two bars do not fit their numbers | one scale from zero for all; check two bars by hand |
+| a counter shows wrong values while its bar grows | fade the final number in once the bar has stopped |
+| the camera cuts off the labels | keep `zoom` at 1.05 or less |
+| `still`: nothing moves | acceptable for a chart that has to be read; otherwise push the camera in to 1.04 |
+| bars do not match their numbers | use one scale for all bars, starting at zero, and check two bars by hand |

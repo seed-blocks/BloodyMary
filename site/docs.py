@@ -38,23 +38,41 @@ MEDIA = PUBLIC / "media"
 
 # The order of the pages and their names in the sidebar. A chapter of the skill that is missing here stops the build.
 SECTIONS = [
-    ("Start here", {"start": "From nothing to a film", "setup": "Install, commands, outputs", "licence": "Licence", "limits": "Limits, and when not to use it"}),
+    ("Start here", {"start": "Your first film", "setup": "Installation, commands and output", "licence": "Licence", "limits": "Limits and alternatives"}),
     ("Guides", {"guide-character": "A character film", "guide-explainer": "An explainer", "guide-chart": "A chart", "guide-logo": "A logo or title", "guide-fight": "A fight",
-                "guide-puppet": "A picture to a puppet", "guide-voice": "Voice, sound, music", "guide-vertical": "A vertical clip", "guide-import": "Files of other programs"}),
-    ("Chapters", {"studio": "Look, cast, place, words", "basics": "Scene, time, keys", "characters": "People", "animals": "Animals", "actions": "Actions and moments", "camera": "Camera and depth",
-                  "graphics": "Type, charts, shapes", "effects": "Effects and liquids", "sound": "Voice, sound, mouths", "rigs": "Rigs and the library", "sprites": "Figures from pictures",
-                  "prompts": "Briefs for picture models", "prompt-originals": "Prompts that worked", "prompt-models": "Picture models"}),
+                "guide-puppet": "A figure from a picture", "guide-voice": "Voice, sound and music", "guide-vertical": "A vertical clip", "guide-import": "Import from other programs"}),
+    ("Chapters", {"studio": "Look, cast, place and words", "basics": "Scene, time and keys", "characters": "People", "animals": "Animals", "actions": "Actions", "camera": "Camera and depth",
+                  "graphics": "Text, charts and shapes", "effects": "Effects and liquids", "sound": "Sound and lip sync", "rigs": "Rigs and the library", "sprites": "Characters from pictures",
+                  "prompts": "Image prompts", "prompt-originals": "Tested image prompts", "prompt-models": "Image models"}),
     ("Recipes", {"recipes": "All recipes"}),
-    ("Reference", {"features": "Every feature, one line each", "fields": "Every field", "codes": "Notes and errors", "notes": "Check and critique", "commands": "Commands", "tools": "MCP tools"}),
-    ("About", {"evidence": "What was measured", "changelog": "Changelog"}),
+    ("Reference", {"features": "All features", "fields": "All fields", "codes": "Error codes", "notes": "Check and critique", "commands": "Commands", "tools": "MCP tools"}),
+    ("About", {"evidence": "Test report", "changelog": "Changelog"}),
 ]
 WHEN = {  # the pages that are not a chapter of the skill
-    "commands": "Read it when you need a flag: every command with its arguments and options, as `--help` prints them.",
-    "tools": "Read it when `bm` runs as an MCP server: every tool with its input.",
-    "codes": "Read it when `bm` answered with a code: what it means and what to do, one entry for each.",
-    "evidence": "Read it when you want to know how the claims about `bm` were measured, and where it lost.",
-    "changelog": "Read it after an update: what is new and what changed.",
+    "commands": "Read this to look up a command: its arguments and options, as `--help` prints them.",
+    "tools": "Read this when you run `bm` as an MCP server: every tool with its input.",
+    "codes": "Read this to look up an error code, warning or finding: what it means and how to fix it.",
+    "evidence": "Read this to see how `bm` was tested against films made without it, and what the tests cannot show.",
+    "changelog": "Read this after an update to see what changed.",
 }
+HOME = {  # the wall of guides on the first page: a picture, and one line each
+    "guide-character": ("guide-character-1", "Someone walks in, finds something, reacts"),
+    "guide-explainer": ("guide-explainer-1", "A speaker, a voice and a few words"),
+    "guide-chart": ("guide-chart-1", "Growing bars, a counter, a progress bar"),
+    "guide-logo": ("guide-logo-1", "A mark draws itself, the name follows"),
+    "guide-fight": ("guide-fight-1", "Blows, blocks and a knockout"),
+    "guide-puppet": ("painted", "A still picture walks and grabs things"),
+    "guide-voice": ("guide-voice-1", "Speech, captions, music and effects"),
+    "guide-vertical": ("guide-vertical-1", "9:16 for Shorts, Reels and TikTok"),
+    "guide-import": ("stick", "Pivot, Stick Nodes, StykAnimate"),
+    "recipes": ("dog", "Fourteen finished scenes to change"),
+}
+COMMANDS = """npx skills add bloodymary.dev
+bm new dog -o scene.json
+bm check scene.json
+bm critique scene.json --full --strips look
+bm render scene.json -o sheet.png --sheet 4x3
+bm render scene.json -o film.mp4"""
 
 
 def slug(title):
@@ -130,7 +148,7 @@ def inline(text):
 def block(code, lang, caption="", scene=""):
     """A piece of code as HTML. It holds no empty line, because that would end it in Markdown."""
     body = "\n".join(line or "<span></span>" for line in paint(code, lang).split("\n"))
-    foot = "".join([f"<span>{inline(caption)}</span>" if caption else "", f'<a href="{scene}">The whole scene around it</a>' if scene else ""])
+    foot = "".join([f"<span>{inline(caption)}</span>" if caption else "", f'<a href="{scene}">Complete scene</a>' if scene else ""])
     return f'<figure class="code" data-lang="{lang}"><pre tabindex="0"><code>{body}</code></pre>' + (f"<figcaption>{foot}</figcaption>" if foot else "") + "</figure>"
 
 
@@ -152,9 +170,9 @@ RECIPES = sorted(p.stem for p in (SKILL / "recipes").glob("*.json"))
 LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} | {name: f"the recipe {name}" for name in RECIPES}
 
 
-RUN = """bm check scene.json                             # every mistake with its place
-bm critique scene.json --full --strips look     # what a viewer would notice; look at the pictures
-bm render scene.json -o still.png --frame 48    # one moment as a picture
+RUN = """bm check scene.json                             # lists every error with its place
+bm critique scene.json --full --strips look     # reports what a viewer would notice
+bm render scene.json -o still.png --frame 48    # one frame as a picture
 bm render scene.json -o {film}               # {why}"""
 
 
@@ -167,7 +185,7 @@ class Chapter:
         lines = text.rstrip("\n").split("\n")
         self.title = lines[0].lstrip("# ").strip()
         self.when = next(l for l in lines[1:] if l.strip())
-        assert self.when.startswith("Read it"), f"{name}: the first line under the title says when to read it"
+        assert self.when.startswith("Read this"), f"{name}: the first line under the title says when to read it"
         page, twin = [], []
         attempt = why = clip = None
         i = 1
@@ -208,13 +226,13 @@ class Chapter:
                             caption = next((label for form, label in LABELS if re.fullmatch(form, at)), "")
                             scene = self.scene(str(len(self.scenes) + 1), whole)
                         else:
-                            caption = "A whole scene. Save it as `scene.json`."
+                            caption = "A complete scene. Save it as `scene.json`."
                             if not self.ran:  # once on a page: what to do with it
                                 self.ran = True
                                 clear = "place" not in json.loads(code) and "background" not in json.loads(code)["canvas"]
-                                after = RUN.format(film="film.webm" if clear else "film.mp4", why="the film; WebM keeps it transparent" if clear else "the film with its sound")
+                                after = RUN.format(film="film.webm" if clear else "film.mp4", why="the film; WebM keeps the transparency" if clear else "the film with its sound")
                 page.append(block(code, lang, caption, scene))
-                twin += [f"```{lang}", code, "```"] + ([f"({caption or 'Part of a scene.'} The whole scene around it: {URL}{scene})"] if scene else [])
+                twin += [f"```{lang}", code, "```"] + ([f"({caption or 'Part of a scene'} Complete scene: {URL}{scene})"] if scene else [])
                 if clip:
                     page.append("")
                     twin.append("")
@@ -313,7 +331,7 @@ def fields_page(text):
             opened = False
             continue
         if part is None:
-            if line.startswith("Read it") or line.startswith("Written by"):
+            if line.startswith("Read this") or line.startswith("Written by"):
                 continue
             if line.startswith("Parts: "):
                 names = re.findall(r"`([^`]+)`", line)
@@ -371,26 +389,26 @@ def codes_page(text):
                 for n in names:
                     repair[n] = (row[1], row[2])
             elif head[0] in ("Code", "`error`"):
-                group = {"Notes from `bm check`": "Notes of `bm check`", "When a command fails": "Errors of a command"}.get(heading, "Findings of `bm critique`")
+                group = {"Errors and warnings from `bm check`": "Errors and warnings from `bm check`", "Command errors": "Command errors"}.get(heading, "Findings from `bm critique`")
                 for n in names:
                     groups.setdefault(group, {})[n] = (names, row)
         if head[0] == "Exit code":
             exits = "\n".join(["| " + " | ".join(r) + " |" for r in [head, ["---"] * len(head), *rows]])
-    out = ["Every code has an anchor of its own, such as [`#foot_slide`](#foot_slide). How to read the reports as a whole stands in [notes.md](notes.md).", ""]
+    out = ["Link to any code by its name, such as [`#foot_slide`](#foot_slide). To learn how to work with the reports, read [notes.md](notes.md).", ""]
     entries = []
-    for group in ("Notes of `bm check`", "Findings of `bm critique`", "Errors of a command"):
+    for group in ("Errors and warnings from `bm check`", "Findings from `bm critique`", "Command errors"):
         out += [f"## {group}", ""]
-        if group.startswith("Errors"):
-            out += ["With `--json` a failed command prints one object with `exit`, `error`, `message` and `notes`. An `error` can also be a code of `bm check` from above, such as `out_of_range`.", ""]
+        if group == "Command errors":
+            out += ["With `--json`, a failed command prints one object with `exit`, `error`, `message` and `notes`. `error` can also be one of the `bm check` codes above, such as `out_of_range`.", ""]
         for n, (names, row) in groups[group].items():
-            meaning, cure = (row[2], row[3]) if group.startswith("Errors") else (row[1], row[2])
+            meaning, cure = (row[2], row[3]) if group == "Command errors" else (row[1], row[2])
             out += [f"### {n}", ""]
             if len(names) > 1:
                 others = ", ".join(f"[`{o}`](#{o})" for o in names if o != n)
-                out += [f"Explained together with {others}.", ""]
-            out += [(f"Exit code {row[1]}: " if group.startswith("Errors") else "") + meaning[0].upper() + meaning[1:] + ".", "", "**What to do:** " + cure + ".", ""]
+                out += [f"Related: {others}.", ""]
+            out += [(f"Exit code {row[1]}: " if group == "Command errors" else "") + meaning[0].upper() + meaning[1:] + ".", "", "**Fix:** " + cure + ".", ""]
             if n in repair:
-                out += [f"**It usually means** {repair[n][0]}. First repair: {repair[n][1]}.", ""]
+                out += [f"**Usual cause:** {repair[n][0]}. **First fix to try:** {repair[n][1]}.", ""]
             entries.append((n, meaning, cure, group))
     out += ["## Exit codes", "", exits]
     return "\n".join(out), entries
@@ -432,7 +450,7 @@ def commands(bm):
 
 
 def commands_page(bm, features):
-    out = ["Each entry is what `bm COMMAND --help` prints, with the line of the [map](features.md#commands). `bm --help` alone lists the commands. Exit codes: [codes.md](codes.md#exit-codes).", ""]
+    out = ["`bm --help` lists all commands, and `bm COMMAND --help` prints the entry shown here. For exit codes, see [codes.md](codes.md#exit-codes).", ""]
     entries = []
     said = {tuple(re.match(r"`bm ((?:[a-z]+ ?)+)", row[0])[1].split()): row for _, head, rows in tables(features) if head[0] == "Command" for row in rows if re.match(r"`bm [a-z]", row[0])}
     cell = lambda s: s.replace("|", "\\|")
@@ -441,7 +459,7 @@ def commands_page(bm, features):
         row = said.get(tuple(words))
         out += [f"## {name}", "", about + ".", "", "```sh", usage, "```", ""]
         if row:
-            out += ["**In use:** " + row[0] + ": " + row[1] + ".", ""]
+            out += ["**Example:** " + row[0] + ": " + row[1] + ".", ""]
         if arguments:
             out += ["| Argument | |", "|---|---|", *(f"| `{cell(a)}` | {cell(b)} |" for a, b in arguments), ""]
         if options:
@@ -459,7 +477,7 @@ def ask_tools(bm):
 
 
 def tools_page(bm):
-    out = ["`bm mcp --root DIR` serves these tools over standard input and output by the Model Context Protocol. How to set it up: [setup.md](setup.md#as-tools-of-an-agent). Paths count from the root, and nothing outside of it is read or written.", ""]
+    out = ["`bm mcp --root DIR` offers these tools over the Model Context Protocol, using standard input and output. To set it up, see [setup.md](setup.md#mcp-server). Paths are relative to the root folder; `bm` does not read or write anything outside it.", ""]
     entries = []
     for tool in ask_tools(bm):
         shape = tool["inputSchema"]
@@ -481,7 +499,7 @@ def tools_page(bm):
 def recipe_text(name, section):
     source = (SKILL / f"recipes/{name}.json").read_text().rstrip("\n")
     clip, what, rest = section.strip().split("\n", 2)
-    return f"# Recipe: {name}\n\nRead it to start from this scene. {what}\n\n{clip}\n{rest.strip()}\n\nThe file: [{name}.json]({URL}/skill/recipes/{name}.json), in the skill `recipes/{name}.json`.\n\n## The scene\n\n```json\n{source}\n```\n"
+    return f"# Recipe: {name}\n\nRead this to start from the scene below. {what}\n\n{clip}\n{rest.strip()}\n\nFile: [{name}.json]({URL}/skill/recipes/{name}.json), or `recipes/{name}.json` in the skill.\n\n## The scene\n\n```json\n{source}\n```\n"
 
 
 # ---- all of it
@@ -496,7 +514,7 @@ def build(bm):
     notes = (REFS / "notes.md").read_text()
 
     def add(kind, feature, words, page, anchor="", example=""):
-        index.append({"kind": kind, "feature": feature, "words": " ".join(re.sub(r"[`*]", "", words).split()), "page": f"/docs/{page}/" if page else "/docs/", "anchor": anchor, "example": example})
+        index.append({"kind": kind, "feature": feature, "words": " ".join(re.sub(r"[`*]", "", re.sub(r"\[((?:[^][]|\[\])*)\]\([^)]*\)", r"\1", words)).split()), "page": f"/docs/{page}/" if page else "/docs/", "anchor": anchor, "example": example})
 
     for name in listed:
         if (REFS / f"{name}.md").exists():
@@ -505,7 +523,7 @@ def build(bm):
         title, rest = text.split("\n", 1)
         chapters[name] = Chapter(name, f"{title}\n\n{WHEN[name]}\n{rest}", ROOT)
     codes, code_entries = codes_page(notes)
-    chapters["codes"] = Chapter("codes", f"# Notes and errors, one by one\n\n{WHEN['codes']}\n\n{codes}", SKILL)
+    chapters["codes"] = Chapter("codes", f"# Error code reference\n\n{WHEN['codes']}\n\n{codes}", SKILL)
     help_text, command_entries = commands_page(bm, features)
     chapters["commands"] = Chapter("commands", f"# Commands\n\n{WHEN['commands']}\n\n{help_text}", SKILL)
     tool_text, tool_entries = tools_page(bm)
@@ -533,7 +551,7 @@ def build(bm):
         part, field = key.rsplit(".", 1)
         add("field", key, f"{about} ({re.sub(r'`', '', kind)})" if about != kind else kind, "fields", key, examples.get((part, field), ""))
     for name, meaning, cure, group in code_entries:
-        add("code", name, f"{meaning}. What to do: {cure}", "codes", name)
+        add("code", name, f"{meaning}. Fix: {cure}", "codes", name)
     for name, about, example, anchor in command_entries:
         add("command", name, about, "commands", anchor, example)
     for name, about, example in tool_entries:
@@ -592,21 +610,30 @@ def write(bm):
         save(PUBLIC / f"fields/{part}.md", f"# {part}\n\nPart of {URL}/docs/fields.md, where the signs are explained. Anchors: {URL}/docs/fields/#{part}.FIELD\n\n" + "\n".join(lines).strip() + "\n")
 
     for name, meaning, cure, group in codes_page((REFS / "notes.md").read_text())[1]:
-        save(PUBLIC / f"codes/{name}.md", f"# {name}\n\nOne of the {group[0].lower() + group[1:]}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**What to do:** {links(cure, TWIN)}.\n")
+        save(PUBLIC / f"codes/{name}.md", f"# {name}\n\n{group}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**Fix:** {links(cure, TWIN)}.\n")
 
-    front = ["# Documentation of BloodyMary (`bm`)", "", "Read it first to find the page you need: every page of the documentation, with one line on when to read it.", "",
-             "`bm` turns one JSON scene into a film. New here? Begin with [start.md](start.md). There is no public download of the program yet, and that page says what to do then.", ""]
+    sentence = "`bm` turns one JSON file into a finished film, with characters, text, camera and sound. It is a command-line program for AI agents."
+    honest = "There is no public download of `bm` yet: [start.md](start.md#get-bm) explains what to do without it. It is free to use, and your films are yours. Building a commercial product on it needs a [licence](licence.md)."
+    rest = []
     for title, names in SECTIONS:
-        front += [f"## {title}", ""] + [f"- [{label}]({n}.md): {brief(chapters[n].when)}" for n, label in names.items()]
-        front += [f"  - [{r}](recipes.md#{r}): {brief_recipe(index, r)}" for r in RECIPES] if title == "Recipes" else []
-        front.append("")
-    front += ["## For machines", "", f"- Every page is also Markdown: the same address with `.md` instead of the last `/`, or ask for `Accept: text/markdown`.",
-              f"- [index.json]({URL}/docs/index.json): {len(index)} entries, one for each page, feature, field, code, command, tool and recipe, with `feature`, `words`, `page`, `anchor` and `example`.",
-              f"- One small file for each part of a scene, such as [Key]({URL}/docs/fields/Key.md), and for each code, such as [text_brief]({URL}/docs/codes/text_brief.md).",
-              f"- [llms.txt]({URL}/llms.txt), [everything in one file]({URL}/llms-full.txt), [JSON Schema]({URL}/schema.json).", ""]
-    home = Chapter("index", "\n".join(front), SKILL)
-    save(PAGES / "index.md", f"---\ntitle: Documentation\ndescription: \"How to make a film with bm: every page, with one line on when to read it.\"\n---\n\n{home.body}\n")
-    save(PUBLIC.parent / "docs.md", f"# {home.title}\n\nPage: {URL}/docs/\n\n{home.twin}\n")
+        if title not in ("Guides", "Recipes"):
+            rest += [f"## {title}", ""] + [f"- [{label}]({n}.md): {brief(chapters[n].when)}" for n, label in names.items()] + [""]
+    rest += ["## For machines", "", "- Every page is also available as Markdown: replace the last `/` of its address with `.md`, or send `Accept: text/markdown`.",
+             f"- [index.json]({URL}/docs/index.json) lists all {len(index)} pages, features, fields, codes, commands, tools and recipes, each with `feature`, `words`, `page`, `anchor` and `example`.",
+             f"- There is one small file for each part of a scene, such as [Key]({URL}/docs/fields/Key.md), and for each code, such as [text_brief]({URL}/docs/codes/text_brief.md).",
+             f"- [llms.txt]({URL}/llms.txt), [everything in one file]({URL}/llms-full.txt), [JSON Schema]({URL}/schema.json)."]
+    tile = lambda n, key, line: f'<li><a href="/docs/{n}/"><img src="/docs/media/{key}.webp" width="{sizes[key][0]}" height="{sizes[key][1]}" alt="" decoding="async"><b>{LABEL[n]}</b><span>{line}</span></a></li>'
+    sizes = {key: shown(p[1]["canvas"], 720 if p[0] == "clip" else 320) for key, p in pictures(chapters).items()}
+    wide, high = sizes["start-1"]
+    wall = "".join(tile(n, *HOME[n]) for n in HOME)
+    after = Chapter("index", "\n".join(["# Documentation", "", "Read this first to find the page you need.", "", *rest]), SKILL)
+    page = [f'<div class="hello"><div><p class="when">{inline(sentence)}</p>', block(COMMANDS, "sh", "Install the skill, write a starter scene, check it, review it, look at 12 frames, render the film."), f'<p>{inline(links(honest, HTML))}</p></div>',
+            f'<figure class="clip"><video src="/docs/media/start-1.mp4" poster="/docs/media/start-1.webp" width="{wide}" height="{high}" muted loop playsinline controls preload="none" aria-label="A fox trots across a sunny meadow and stops. The words Hello, fox. rise above it."></video><figcaption><a href="/docs/start/">Made from 14 lines of JSON</a></figcaption></figure></div>', "",
+            "## What do you want to make?", "", f'<ul class="wall">{wall}</ul>', "", after.body]
+    save(PAGES / "index.md", "---\ntitle: Documentation\ndescription: \"Make films with bm: what it is, how to start, and a guide for each kind of film.\"\ntableOfContents: false\n---\n\n" + "\n".join(page) + "\n")
+    twin = ["# Documentation of BloodyMary (`bm`)", "", sentence, "", links(honest, TWIN), "", f"Page: {URL}/docs/", "", "## Start", "", "```sh", COMMANDS, "```", "", "`bm features WORD` looks up any feature.", "",
+            "## What do you want to make?", "", *(f"- [{LABEL[n]}]({URL}/docs/{n}.md): {brief(chapters[n].when)}" for n in HOME), *(f"  - [{r}]({URL}/docs/recipes/{r}.md): {brief_recipe(index, r)}" for r in RECIPES), "", after.twin]
+    save(PUBLIC.parent / "docs.md", "\n".join(twin) + "\n")
     save(PUBLIC / "index.json", json.dumps({"about": "Everything the documentation of BloodyMary (bm) has a place for. `page` + '#' + `anchor` is the address; the page as Markdown is `page` without its last '/', and '.md'.", "url": URL, "entries": index}, ensure_ascii=False, separators=(",", ":")) + "\n")
     bar = [{"label": title, "items": [{"label": label, "link": f"/docs/{n}/"} for n, label in names.items()] + ([{"label": r, "link": f"/docs/recipes/{r}/"} for r in RECIPES] if title == "Recipes" else [])} for title, names in SECTIONS]
     save(ROOT / "site/src/data/sidebar.json", json.dumps(bar, indent=1, ensure_ascii=False) + "\n")
@@ -618,7 +645,7 @@ def write(bm):
 
 def brief(when):
     """The line of a page without its first words, for lists."""
-    return when.removeprefix("Read it ")
+    return when.removeprefix("Read this ")
 
 
 def brief_recipe(index, name):
@@ -768,6 +795,10 @@ def prove(folder, bm):
     need("field", {f"{n}.{f}" for n in schema.names if n not in whole for f, s in schema.parts[n].get("properties", {}).items()
                    if not (f == "type" and "const" in s) and not (n.startswith("Action.") and n != "Action.move" and f in shared)})
     page = lambda n: "/docs/" + n + "/"
+    lines = "\n".join(l for l in (REFS / "features.md").read_text().split("\n") if l.startswith("| "))
+    for part in ("Scene", "Key", "Actor", "Rig", "Slot", "Layer", "Bone"):
+        plain = {"id", "bm", "t"} | ({"rig", "layer"} if part == "Actor" else set())  # they name things and do nothing
+        wrong += [f"features.md has no line that shows {part}.{f}" for f in schema.parts[part]["properties"] if f not in plain and f'"{f}"' not in lines and f"`{f}`" not in lines]
     ids = sites[page("fields")][0]
     wrong += [f"the docs do not have the part {n}" for n in schema.names if n not in whole and slug(n) not in ids]
     need("command", {"bm " + " ".join(c[0]) for c in commands(bm)})
