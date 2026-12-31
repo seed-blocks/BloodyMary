@@ -39,3 +39,30 @@ test "copies cannot fill the memory" {
     for _ in 0..40 { steps.push(r#"{"op":"copy","from":"/a","path":"/a/-"}"#) }
     assert after("{\"a\":[1,2]}", "[${std.text.join(steps, ",")}]").contains("grows beyond")
 }
+
+test "copies of one long text cannot fill the memory" {
+    let long = "x"
+    for _ in 0..20 { long = "$long$long" }
+    let steps: Vec<str> = []
+    for i in 0..140 { steps.push("{\"op\":\"copy\",\"from\":\"/a\",\"path\":\"/b$i\"}") }
+    steps.push(r#"{"op":"replace","path":"","value":1}"#)
+    let got = after("{\"a\":\"$long\"}", "[${std.text.join(steps, ",")}]")
+    assert got[..std.num.min(got.len(), 200)].contains("bytes")
+}
+
+fn holds(a: str, b: str) -> bool {
+    after("{\"a\":$a}", "[{\"op\":\"test\",\"path\":\"/a\",\"value\":$b}]").starts_with("{")
+}
+
+test "a test tells numbers apart that one float cannot, and not two ways to write one" {
+    assert !holds("9007199254740992", "9007199254740993") && !holds("0.1", "0.10000000000000000001") && !holds("1", "-1")
+    assert !holds("1e400", "1e401") && !holds("1e99999999999999999999", "2e99999999999999999999")
+    for (a, b) in [("1", "1.0"), ("100", "1e2"), ("0.012", "12E-3"), ("0", "-0.0"), ("0", "0e9"), ("1.50e+1", "15"), ("1e400", "10e399")] { assert holds(a, b) }
+}
+
+test "a pointer with ~ before anything but 0 and 1 is refused" {
+    for path in ["/foo~2bar", "/foo~", "/~", "/a~1b/~x"] {
+        assert after("{}", "[{\"op\":\"add\",\"path\":\"$path\",\"value\":1}]").starts_with("0: ")
+    }
+    assert after("{}", r#"[{"op":"add","path":"/~01","value":1}]"#) == "{\"~1\":1}"
+}

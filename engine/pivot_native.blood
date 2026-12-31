@@ -12,6 +12,8 @@ priv struct Native {
     kinds: Map<u64, u64>
     media: u64
     posed: u64
+    /// Corners of all polygons, which can share one array in the file.
+    corners: u64
 }
 
 /// Field `name` of `v`, or `.None` when it is missing or null.
@@ -198,7 +200,8 @@ priv fn Native.figure(mut n: Native, v: std.json.Value) -> (Figure, Map<u16, u32
         let a = areas[i]
         n.skim("polygon", a, ["polyfill_id", "segment_ids", "color_rgb", "alpha_raw", "color_alpha", "z_order"])
         let p = Polygon { ink: Ink { rgb: n.rgb(a, "color_rgb")?, transparency: clearness(a, "alpha_raw")? }, joints: [] }
-        let ends: Vec<f64> = if field(a, "segment_ids") is .Some(x) { n.file.numbers(x)? ?? [] } else { [] }
+        let ends: Vec<f64> = if field(a, "segment_ids") is .Some(x) { n.file.numbers(x, MAX_POSED - n.corners)? ?? [] } else { [] }
+        n.corners += ends.len()
         for e in ends {
             let j = whole(e, 0.0, 65535.0)?.to_u16()
             if j != 0 && !joints.contains(j) { fail stop(.BadReference, 0) }
@@ -219,7 +222,7 @@ priv fn Native.figure(mut n: Native, v: std.json.Value) -> (Figure, Map<u16, u32
 priv fn Native.each(n: Native, v: std.json.Value, flag: str, name: str, count: u64) -> Vec<f64> fails { bm.codec.CodecError } {
     if !flag.is_empty() && !yes(v, flag)? { return [] }
     let .Some(x) = field(v, name) else { return [] }
-    let .Some(out) = n.file.numbers(x)? else { fail stop(.BadValue, 0) }
+    let .Some(out) = n.file.numbers(x, count)? else { fail stop(.BadValue, 0) }
     if out.len() != count { fail stop(.BadValue, 0) }
     out
 }
@@ -274,7 +277,8 @@ priv fn Native.key(
     check_joins(d, joints, k.objects, 0)?
     // An order that is not one of all slots is passed over, as the program does it.
     let seen = Vec.filled(k.objects.len(), false)
-    let order: Vec<f64> = if field(v, "object_draw_order") is .Some(x) { n.file.numbers(x)? ?? [] } else { [] }
+    let order: Vec<f64> = []
+    if field(v, "object_draw_order") is .Some(x) && bm.native.count(x) == .Some(seen.len()) { order = n.file.numbers(x, seen.len())? ?? [] }
     if order.len() == seen.len() {
         for x in order {
             if !(x >= 0.0 && x < seen.len().to_f64()) || seen[x.to_u64()] { k.order.clear(); break }
@@ -312,13 +316,19 @@ priv fn Native.source(n: Native, v: std.json.Value) fails { bm.codec.CodecError 
     if sum.as_str() is .Some(t) && std.text.ascii_lower_str(t) != hex { fail stop(.BadChecksum, 0) }
 }
 
-/// A figure or a clip is one figure in one key; anything more is not such a file.
+/// A figure file holds figures and one key with objects; a clip file one movieclip. Others are not such files.
 priv fn check_kind(kind: bm.native.Kind, v: std.json.Value, d: Document) fails { bm.codec.CodecError } {
     if kind is .Project { return }
     let more = field(v, "_styk")
     let sheet = if more is .Some(m) { field(m, "layerSheet").is_some() || field(m, "animation").is_some() } else { false }
     if d.keys.len() != 1 || d.keys[0].objects.is_empty() || !list(v, "backgrounds")?.is_empty() || sheet { fail stop(.BadValue, 0) }
-    if kind is .Clip && (d.keys[0].objects.len() != 1 || d.keys[0].objects[0].join.is_some()) { fail stop(.BadValue, 0) }
+    let figures = list(v, "figure_types")?
+    if figures.is_empty() { fail stop(.BadValue, 0) }
+    if !(kind is .Clip) { return }
+    // One movieclip, once, that hangs on nothing. The built-in figure comes before it.
+    if figures.len() != 1 || d.keys[0].objects.len() != 1 { fail stop(.BadValue, 0) }
+    let marked = if field(figures[0], "_styk") is .Some(m) { field(m, "movieclip").is_some() } else { false }
+    if !marked || d.keys[0].objects[0].figure != 2 || d.keys[0].objects[0].join.is_some() { fail stop(.BadValue, 0) }
 }
 
 /// The document with a note for everything that has no place in it.
@@ -327,7 +337,7 @@ priv fn from_native(move file: bm.native.File) -> (Document, Vec<bm.check.Note>)
     let kind = file.kind
     if !v.is_object() { fail stop(.BadValue, 0) }
     let n = Native {
-        file: move file, notes: bm.check.Notes { items: [], errors: 0 }, unread: [], kinds: Map.new(), media: 0, posed: 0,
+        file: move file, notes: bm.check.Notes { items: [], errors: 0 }, unread: [], kinds: Map.new(), media: 0, posed: 0, corners: 0,
     }
     n.source(v)?
     let version = whole(number(v, "version", 5.0)?, 2.0, 5.0)?

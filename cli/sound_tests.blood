@@ -61,3 +61,22 @@ test "a playlist in place of a sound opens no other file" {
         }
     }
 }
+
+test "a sound that is no WAV is read below the folder that a server keeps to" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("bm-root")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.sys.Fs.resolve(dir.path())?
+        let s = bm.wav.Stereo.new(4800)
+        for i in 0..4800u64 { s.l[i] = 0.5f32 }
+        std.sys.Fs.write("$root/a.wav", bm.wav.write(s, 48000, 0, 4800))?
+        let ffmpeg = std.sys.which("ffmpeg", .BinaryOnly)
+        // Without ffmpeg the file is handed on, and refused with a hint when the scene is checked.
+        if ffmpeg is .Some(program) { let _ = run(program, ["-loglevel", "error", "-i", "$root/a.wav", "-c:a", "flac", "$root/a.flac"])? }
+        else { std.sys.Fs.write("$root/a.flac", std.bytes.of_str("fLaC"))? }
+        provide { bmcli.rooted.Rooted(root) } {
+            let made = bmcli.sound.as_wav("a.flac", std.sys.Fs.read("a.flac")?)
+            assert bm.wav.is_wav(made) == ffmpeg.is_some()
+        }
+    }
+}
