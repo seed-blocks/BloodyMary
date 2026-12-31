@@ -643,34 +643,49 @@ priv fn backgrounds(mut b: Build, d: Document, cues: Vec<Cue>) {
             b.scene.actors.push(bm.spec.Actor { id: id.clone(), rig: id, layer: "background" })
         }
     }
+    let acts: Vec<Act> = [Act { keys: [], last: .None } for _ in 0..rigs.len()]
+    // A key changes only what it or the key before it uses.
     for k in rigs.keys_view() {
-        let keys: Vec<bm.spec.Key> = []
-        // Visible, on top, and how strong at the last key.
-        let last: Option<(bool, bool, f64)> = .None
-        for c in 0..cues.len() {
-            let s = plan[c]
-            let over = s.over == k && s.under != k && (s.mix > 0.0 || s.to > 0.0)
-            let (from, to) = if over { (s.mix / 255.0, s.to / 255.0) } else { (1.0f64, 1.0f64) }
-            let state = (over || s.under == k, over, from)
-            let t = cues[c].start
-            if last != .Some(state) {
-                keys.push(bm.spec.Key {
-                    t, ease: .Hold, visible: .Some(state.0), z: .Some(if over { 1.0 } else { 0.0 }),
-                })
-                keys.push(bm.spec.Key { t, ease: if from == to { .Hold } else { .Linear }, opacity: .Some(from) })
-            } else if from != to {
-                keys.push(bm.spec.Key { t, opacity: .Some(from) })
-            }
-            last = .Some(state)
-            if from != to {
-                // The ramp ends one tick early, because the next key starts afresh.
-                let n = d.keys[cues[c].key].duration.to_f64()
-                let end = from + (to - from) * (n - 1.0) / n
-                keys.push(bm.spec.Key { t: t + n.to_i64() - 1, ease: .Hold, opacity: .Some(end) })
-                last = .Some((state.0, state.1, end))
-            }
+        if k != plan[0].under && k != plan[0].over {
+            acts[(rigs.lookup(k) ?? 0)].cue(plan[0], k, 0, 1)
         }
-        b.scene.actors[(rigs.lookup(k) ?? 0)].keys = move keys
+    }
+    let before = plan[0]
+    for c in 0..cues.len() {
+        let s = plan[c]
+        let touched = [s.under, s.over, before.under, before.over]
+        for i in 0..4 {
+            let k = touched[i]
+            let again = false
+            for j in 0..i { again = again || touched[j] == k }
+            if !again { acts[(rigs.lookup(k) ?? 0)].cue(s, k, cues[c].start, d.keys[cues[c].key].duration) }
+        }
+        before = s
+    }
+    for i in 0..acts.len() { b.scene.actors[i].keys = acts[i].keys.clone() }
+}
+
+/// The keys of one background, and what the last of them shows: visible, on top, and how strong.
+priv struct Act { keys: Vec<bm.spec.Key>, last: Option<(bool, bool, f64)> }
+
+/// Adds what background `k` needs for a key at `t` that lasts `ticks`.
+priv fn Act.cue(mut a: Act, s: Backing, k: u16, t: i64, ticks: u16) {
+    let over = s.over == k && s.under != k && (s.mix > 0.0 || s.to > 0.0)
+    let (from, to) = if over { (s.mix / 255.0, s.to / 255.0) } else { (1.0f64, 1.0f64) }
+    let state = (over || s.under == k, over, from)
+    if a.last != .Some(state) {
+        a.keys.push(bm.spec.Key { t, ease: .Hold, visible: .Some(state.0), z: .Some(if over { 1.0 } else { 0.0 }) })
+        a.keys.push(bm.spec.Key { t, ease: if from == to { .Hold } else { .Linear }, opacity: .Some(from) })
+    } else if from != to {
+        a.keys.push(bm.spec.Key { t, opacity: .Some(from) })
+    }
+    a.last = .Some(state)
+    if from != to {
+        // The ramp ends one tick early, because the next key starts afresh.
+        let n = ticks.to_f64()
+        let end = from + (to - from) * (n - 1.0) / n
+        a.keys.push(bm.spec.Key { t: t + n.to_i64() - 1, ease: .Hold, opacity: .Some(end) })
+        a.last = .Some((state.0, state.1, end))
     }
 }
 
