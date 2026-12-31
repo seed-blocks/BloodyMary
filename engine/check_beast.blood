@@ -91,5 +91,49 @@ priv fn beast(mut n: Notes, r: bm.spec.Roles, rn: RigNames, rig: bm.model.Rig, a
         neck = way
         if !neck.is_empty() { neck.truncate(neck.len() - 1) }
     }
-    .Some(bm.model.Beast { build, hip, chest, spine, neck, head, jaw, tail: lists[0].clone(), ears: lists[1].clone(), wings, legs, sole })
+    let b = bm.model.Beast { build, hip, chest, spine, neck, head, jaw, tail: lists[0].clone(), ears: lists[1].clone(), wings, legs, sole }
+    n.driven(b, r, rn, rig, at)
+    if n.errors > before { return .None }
+    .Some(b)
+}
+
+/// Holds every bone that acting turns to one role, and the parts of the body to the places they hang from.
+priv fn Notes.driven(mut n: Notes, b: bm.model.Beast, r: bm.spec.Roles, rn: RigNames, rig: bm.model.Rig, at: str) {
+    let of: Map<u32, str> = Map.new()
+    let list: Vec<(u32, str)> = [(b.hip, "hip")]
+    for x in b.spine { list.push((x, if x == b.chest { "chest" } else { "the back" })) }
+    for x in b.neck { list.push((x, "neck")) }
+    if b.head >= 0 { list.push((b.head.to_u32(), "head")) }
+    if b.jaw >= 0 { list.push((b.jaw.to_u32(), "jaw")) }
+    for i in 0..b.tail.len() { list.push((b.tail[i], "tail/$i")) }
+    for i in 0..b.ears.len() { list.push((b.ears[i], "ears/$i")) }
+    for i in 0..b.wings.len() { for x in b.wings[i] { list.push((x, "wings/$i")) } }
+    for i in 0..b.legs.len() {
+        let field = match b.build {
+            .Four => ["foot_fl", "foot_fr", "foot_bl", "foot_br"][i].clone(),
+            .Bird => ["foot_f", "foot_b"][i].clone(),
+            .Many => "legs/$i",
+        }
+        let k = rig.iks[b.legs[i].to_u64()]
+        for x in k.chain { list.push((x, field.clone())) }
+        if k.foot >= 0 { list.push((k.foot.to_u32(), field.clone())) }
+        if b.build is .Four {
+            let (top, name) = if i < 2 { (b.chest, "chest") } else { (b.hip, "hip") }
+            let joint = rig.bones[k.chain[0].to_u64()].parent
+            if joint < 0 || way_down(rig.bones, top, joint.to_u32()) is .None || (i >= 2 && way_down(rig.bones, b.chest, joint.to_u32()) is .Some(_)) {
+                n.err(.OutOfRange, "$at/$field", "this leg does not hang from the $name", "fore legs hang from the withers and hind legs from the croup")
+            }
+        }
+    }
+    if b.build is .Four && b.spine.is_empty() { n.err(.OutOfRange, "$at/chest", "the withers and the croup are the same bone", "name the bone between the shoulders") }
+    for (x, field) in list {
+        if of.lookup(x) is .Some(had) {
+            n.err(.OutOfRange, "$at/$field", "bone \"${rn.bones.list[x.to_u64()]}\" already is part of `$had`, and one bone has one role")
+        } else { of.insert(x, field.clone()) }
+    }
+    for i in 1..std.num.max(b.tail.len(), 1) {
+        if way_down(rig.bones, b.tail[i - 1], b.tail[i]) is .None {
+            n.err(.OutOfRange, "$at/tail/$i", "bone \"${r.tail[i]}\" does not hang from \"${r.tail[i - 1]}\"", "list the tail from root to tip")
+        }
+    }
 }
