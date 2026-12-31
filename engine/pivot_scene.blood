@@ -1,0 +1,752 @@
+/// A Pivot document as a scene. A figure type becomes a rig with one bone and one slot for each
+/// segment, and a figure id becomes an actor for each type and joint it is seen with.
+namespace bm.pivot
+
+/// Angles that a file may key in all. More than this would not fit in memory as a scene.
+const MAX_POSED: u64 = 8000000
+const MAX_ACTORS: u64 = 65535
+/// Bytes of glyph outlines in one scene.
+const MAX_OUTLINES: u64 = 8000000
+
+priv struct Build {
+    scene: bm.spec.Scene
+    files: Map<str, Vec<u8>>
+    notes: bm.check.Notes
+    /// A value was outside what a scene can hold.
+    cut: bool
+    pixels: u64
+    outlines: u64
+}
+
+/// A segment as a scene has it: the length is never negative and the angle counts from the parent.
+@derive(Copy)
+priv struct Pose { angle: f64, length: f64, bend: f64 }
+
+/// What the poses of one figure type need beyond its rest pose.
+priv struct Rigged {
+    up: Vec<i32>
+    rest: Vec<Pose>
+    keyed_angle: Vec<bool>
+    keyed_length: Vec<bool>
+    keyed_bend: Vec<bool>
+    mirrored: bool
+    used: bool
+    pictures: bool
+}
+
+priv fn Build.fit(mut b: Build, x: f64, lo: f64, hi: f64) -> f64 {
+    if x >= lo && x <= hi { return x }
+    b.cut = true
+    bm.num.clamp(x, lo, hi)
+}
+
+priv fn hex2(mut s: str, v: u32) { s.push(std.text.fmt_hex_u64((v & 255).to_u64(), 2)) }
+
+priv fn web(rgb: u32) -> str {
+    let s = "#"
+    for shift in [16u32, 8u32, 0u32] { hex2(mut s, rgb >> shift) }
+    s
+}
+
+/// `0xKKBBGGRR` as `#rrggbbkk`.
+priv fn tint_of(c: u32) -> str {
+    let s = "#"
+    for shift in [0u32, 8u32, 16u32, 24u32] { hex2(mut s, c >> shift) }
+    s
+}
+
+priv fn seen(transparency: u8) -> f64 { 1.0 - transparency.to_f64() / 255.0 }
+
+priv fn tinted(c: u32) -> bool { c >> 24 != 0 }
+
+// ---- images ----
+
+@derive(Copy)
+priv struct Loaded { width: f64, height: f64 }
+
+/// Adds an image file as an asset and answers its size. Pivot's bitmaps become PNG, and an image
+/// that cannot be read becomes one clear pixel.
+priv fn Build.image(mut b: Build, id: str, bytes: Vec<u8>) -> Loaded {
+    let kept: Vec<u8> = []
+    let ext = "png"
+    let (w, h) = (1.0f64, 1.0f64)
+    let limit = bm.check.MAX_PIXELS.to_u64()
+    let left = std.num.min(limit, 4 * limit - std.num.min(4 * limit, b.pixels))
+    if left > 0 && (try image.decode(bytes, image.Caps { max_pixels: left })) is .Ok(img) {
+        b.pixels += img.w.to_u64() * img.h.to_u64()
+        w = img.w.to_f64()
+        h = img.h.to_f64()
+        if bytes[0] == 0x89 {
+            kept = bytes.clone()
+        } else if bytes[0] == 0xff {
+            kept = bytes.clone()
+            ext = "jpg"
+        } else {
+            kept = image.png_encode(img) ?? []
+        }
+    }
+    if kept.is_empty() {
+        b.notes.warn(.BadAsset, "/assets/${b.scene.assets.len()}", "the image is missing or cannot be read, so it is clear")
+        w = 1.0
+        h = 1.0
+        kept = image.png_encode(image.Image { w: 1, h: 1, pixels: Vec.filled(4, 0) }) ?? []
+    }
+    b.files.insert(id.clone(), move kept)
+    b.scene.assets.push(bm.spec.Asset { id: id.clone(), kind: .Image, path: "$id.$ext" })
+    Loaded { width: w, height: h }
+}
+
+priv fn span(mut b: Build, id: str, p: Picture, size: Loaded, reverse: bool, mirror: bool) -> bm.spec.Attachment {
+    let ax = b.fit(p.ax.to_f64(), -1000000.0, 1000000.0)
+    let ay = b.fit(p.ay.to_f64(), -1000000.0, 1000000.0)
+    let bx = b.fit(p.bx.to_f64(), -1000000.0, 1000000.0)
+    let by = b.fit(p.by.to_f64(), -1000000.0, 1000000.0)
+    if ax == bx && ay == by {
+        // Without two points Pivot uses the bottom corners.
+        ax = 0.0
+        ay = size.height
+        bx = size.width
+        by = size.height
+    }
+    if reverse { return .Span { asset: id.clone(), ax: bx, ay: by, bx: ax, by: ay, mirror } }
+    .Span { asset: id.clone(), ax, ay, bx, by, mirror }
+}
+
+// ---- text ----
+
+/// A glyph as path data moved by `(x, y)`, or `.None` when it is not a path.
+priv fn glyph_path(g: Glyph, x: f64, y: f64) -> Option<str> {
+    if g.ops.len() > 20000 { return .None }
+    let d = ""
+    let at: u64 = 0
+    for op in g.ops {
+        d.push(match op { 0 => "M", 1 => "L", 2 => "C", 3 => "Z", 4 => "V", _ => "H" })
+        let n: u64 = match op { 0 | 1 => 2, 2 => 6, 3 => 0, _ => 1 }
+        for i in 0..n {
+            let down = op == 4 || (op != 5 && i % 2 == 1)
+            d.push(" ${g.points[at + i].to_f64() + (if down { y } else { x })}")
+        }
+        at += n
+    }
+    if bm.path.first_error(d).is_some() { return .None }
+    .Some(d)
+}
+
+/// Text as outlines. Its lower edge lies on the segment, as an image's does.
+priv fn words(
+    mut b: Build, t: Text, ink: Ink, length: f64, reverse: bool, mirror: bool, at: str,
+) -> bm.spec.Attachment {
+    let known = alphabet(t.content)
+    let parts: Vec<bm.spec.ShapePart> = []
+    let (x0, x1, y1) = (1000000.0f64, -1000000.0f64, -1000000.0f64)
+    let place: u64 = 0
+    let lost = false
+    for u in t.content {
+        let g = t.glyphs[(known.lookup(u) ?? 0).to_u64()]
+        if g.ops.is_empty() { continue }
+        let (px, py) = (t.places[place].to_f64(), t.places[place + 1].to_f64())
+        place += 2
+        if b.outlines > MAX_OUTLINES { lost = true; continue }
+        let .Some(d) = glyph_path(g, px, py) else { lost = true; continue }
+        b.outlines += d.len()
+        let n: u64 = 0
+        for op in g.ops {
+            let pairs: u64 = match op { 0 | 1 => 1, 2 => 3, _ => 0 }
+            for i in 0..pairs {
+                let x = g.points[n + 2 * i].to_f64() + px
+                x0 = bm.num.min(x0, x)
+                x1 = bm.num.max(x1, x)
+                y1 = bm.num.max(y1, g.points[n + 2 * i + 1].to_f64() + py)
+            }
+            n += pairs * 2
+            if op == 4 { y1 = bm.num.max(y1, g.points[n].to_f64() + py) }
+            if op == 5 {
+                x0 = bm.num.min(x0, g.points[n].to_f64() + px)
+                x1 = bm.num.max(x1, g.points[n].to_f64() + px)
+            }
+            if op == 4 || op == 5 { n += 1 }
+        }
+        parts.push(bm.spec.ShapePart { d, fill: .Some(.Solid { color: web(ink.rgb) }) })
+    }
+    if lost { b.notes.warn(.Dropped, at.clone(), "some glyphs have no outline that can be drawn") }
+    if t.style & 12 != 0 { b.notes.warn(.Dropped, at.clone(), "text is not underlined or struck out") }
+    if parts.is_empty() { return .Shape { parts } }
+    let k = bm.num.clamp(bm.num.div_or(length, x1 - x0, 1.0), 0.0, 1000.0)
+    if k == 0.0 { k = 1.0 }
+    let sx = if reverse { -k } else { k }
+    let sy = if reverse != mirror { -k } else { k }
+    let x = b.fit((if reverse { length } else { 0.0 }) - sx * x0, -1000000.0, 1000000.0)
+    let y = b.fit(-sy * y1, -1000000.0, 1000000.0)
+    .Shape { x, y, scale_x: sx, scale_y: sy, parts }
+}
+
+// ---- figures ----
+
+priv const MAIN: str = "main"
+priv const MIRROR: str = "mirror"
+
+/// Every segment's own values, with angles that count from the parent's end.
+priv fn Build.pose(
+    mut b: Build, f: Figure, up: Vec<i32>, angles: Vec<f64>, lengths: Vec<f32>, bends: Vec<f64>, back: bool,
+    mut out: Vec<Pose>,
+) {
+    out.clear()
+    let n = f.segments.len()
+    for i in 0..n {
+        let s = f.segments[i]
+        let length = if lengths.is_empty() { s.length.to_f64() } else { lengths[i].to_f64() }
+        let bend = if bends.is_empty() { s.bend } else { bends[i] }
+        let angle = if angles.is_empty() { s.angle } else { angles[i] }
+        // A negative length or scale points the other way.
+        if (length < 0.0) != back { angle += bm.num.PI }
+        out.push(Pose {
+            angle, length: b.fit(bm.num.abs(length), 0.0, 100000.0), bend: b.fit(bend, -10000.0, 10000.0),
+        })
+    }
+    // From the end, no parent has to be before its children.
+    let local: Vec<f64> = []
+    for i in 0..n {
+        let from = if up[i] < 0 { 0.0 } else { out[up[i].to_u64()].angle + out[up[i].to_u64()].bend }
+        local.push(bm.num.wrap_pi(out[i].angle - from))
+    }
+    for i in 0..n { out[i].angle = local[i] }
+}
+
+/// Looks at every pose of the file, so that only what changes gets keys.
+priv fn Build.survey(mut b: Build, d: Document) -> Vec<Rigged> {
+    let out: Vec<Rigged> = []
+    let longest: Vec<Vec<f64>> = []
+    for f in d.figures {
+        let n = f.segments.len()
+        let up = parents_of(f)
+        let rest: Vec<Pose> = []
+        b.pose(f, up, [], [], [], false, mut rest)
+        longest.push([p.length for p in rest])
+        out.push(Rigged {
+            up, rest, keyed_angle: Vec.filled(n, false), keyed_length: Vec.filled(n, false),
+            keyed_bend: Vec.filled(n, false), mirrored: false, used: false, pictures: !f.images.is_empty(),
+        })
+    }
+    let now: Vec<Pose> = []
+    for k in d.keys {
+        if k.duration == 0 { continue }
+        for o in k.objects {
+            let t = o.figure.to_u64() - 1
+            let up = out[t].up.clone()
+            b.pose(d.figures[t], up, o.angles, o.lengths, o.bends, o.scale < 0.0, mut now)
+            out[t].used = true
+            out[t].mirrored = out[t].mirrored || o.mirror
+            for i in 0..now.len() {
+                if now[i].angle != out[t].rest[i].angle { out[t].keyed_angle[i] = true }
+                if now[i].length != out[t].rest[i].length { out[t].keyed_length[i] = true }
+                if now[i].bend != out[t].rest[i].bend { out[t].keyed_bend[i] = true }
+                longest[t][i] = bm.num.max(longest[t][i], now[i].length)
+            }
+        }
+    }
+    // A bone stretches to ten times its rest length at most, so a short one rests at its longest.
+    for t in 0..out.len() {
+        for i in 0..longest[t].len() {
+            if longest[t][i] > out[t].rest[i].length * 10.0 { out[t].rest[i].length = longest[t][i] }
+        }
+    }
+    out
+}
+
+/// The rig of type `t + 1`.
+priv fn Build.rig(mut b: Build, f: Figure, t: u64, g: Rigged) {
+    let id = "figure_type_${t + 1}"
+    let rig = bm.spec.Rig { id: id.clone() }
+    let at = "/rigs/${b.scene.rigs.len()}"
+    let sizes: Vec<Loaded> = []
+    for i in 0..f.images.len() { sizes.push(b.image("${id}_image_${i + 1}", f.images[i].bytes)) }
+    let n = f.segments.len()
+    let items: Vec<(bm.spec.Slot, Vec<bm.spec.Part>)> = []
+    let shaded = false
+    for i in 0..n {
+        let s = f.segments[i]
+        let p = g.rest[i]
+        rig.bones.push(bm.spec.Bone {
+            id: "b${s.joint}", parent: if s.parent == 0 { .None } else { .Some("b${s.parent}") }, length: p.length,
+            angle: bm.num.deg(p.angle), bend: bm.num.deg(p.bend), fixed: s.aux & 1 == 1,
+            stretch: if g.keyed_length[i] { .Some(bm.spec.Range { min: 0.0, max: 10.0 }) } else { .None },
+        })
+        shaded = shaded || s.second.is_some()
+        let width = b.fit(s.thickness.to_f64(), 0.0, 100000.0)
+        let color = web(s.ink.rgb)
+        let shapes: Vec<bm.spec.Attachment> = []
+        // Media has a second attachment for keys that mirror the whole figure.
+        for side in 0..(if s.primitive is .Image | .Text && g.mirrored { 2u64 } else { 1u64 }) {
+            let mirror = s.mirror != (side == 1)
+            let media = s.media.to_u64()
+            shapes.push(match s.primitive {
+                .Line => .Capsule { width, color: color.clone() },
+                .SquareLine => .Capsule { width, color: color.clone(), cap: .Square },
+                .WhiteCircle => .Disc { mode: .White, width, color: color.clone() },
+                .FilledCircle => .Disc { mode: .Fill, width, color: color.clone() },
+                .Ring => .Disc { mode: .Ring, width, color: color.clone() },
+                .Image => span(mut b, "${id}_image_${media + 1}", f.images[media], sizes[media], s.reverse, mirror),
+                .Text => words(mut b, f.texts[media], s.ink, p.length, s.reverse, mirror, "$at/bones/$i"),
+            })
+        }
+        let slot = "s${s.joint}"
+        let parts: Vec<bm.spec.Part> = []
+        for shape in move shapes {
+            let name = if parts.is_empty() { MAIN } else { MIRROR }
+            parts.push(bm.spec.Part { slot: slot.clone(), name: name.clone(), shape: move shape })
+        }
+        items.push((bm.spec.Slot {
+            id: slot, bone: "b${s.joint}", attachment: .Some(MAIN.clone()), opacity: seen(s.ink.transparency),
+        }, move parts))
+    }
+    if shaded { b.notes.warn(.Dropped, "$at/slots", "segments with two colours show only the first") }
+    let bent = false
+    for i in 0..f.polygons.len() {
+        let p = f.polygons[i]
+        let joints: Vec<str> = [if j == 0 { "root" } else { "b$j" } for j in p.joints]
+        for j in p.joints {
+            for k in 0..n {
+                if j != 0 && f.segments[k].joint == j { bent = bent || g.rest[k].bend != 0.0 || g.keyed_bend[k] }
+            }
+        }
+        let slot = "p${i + 1}"
+        let part = bm.spec.Part {
+            slot: slot.clone(), name: MAIN.clone(),
+            shape: .Polygon { bones: joints, fill: .Solid { color: web(p.ink.rgb) } },
+        }
+        items.push((bm.spec.Slot {
+            id: slot, bone: "b${f.segments[0].joint}", attachment: .Some(MAIN.clone()),
+            opacity: seen(p.ink.transparency),
+        }, [move part]))
+    }
+    if bent { b.notes.warn(.Dropped, "$at/slots", "polygon edges are straight, also along a bent segment") }
+    let from: Vec<u64> = Vec.filled(items.len(), 0)
+    for i in 0..items.len() { from[f.ranks[i].to_u64()] = i }
+    let skin = bm.spec.Skin { id: "default" }
+    for i in from {
+        rig.slots.push(items[i].0.clone())
+        for p in items[i].1 { skin.parts.push(p.clone()) }
+    }
+    rig.skins.push(move skin)
+    b.scene.rigs.push(move rig)
+}
+
+// ---- actors ----
+
+/// A figure id with one type, and the visible keys that have it.
+priv struct Track { id: u32, figure: u16, keys: Vec<u32>, slots: Vec<u32> }
+
+/// A track while it hangs from one joint. `shown` lists the visible keys it is drawn in.
+priv struct Cast { track: u32, name: str, holder: i32, joint: u16, shown: Vec<u32>, ranks: Vec<u32> }
+
+@derive(Copy, std.Eq, std.Hash)
+priv struct CastId { track: u32, holder: i32, joint: u16 }
+
+@derive(Copy)
+priv struct Cue { key: u64, start: i64 }
+
+priv fn figures(
+    mut b: Build, d: Document, cues: Vec<Cue>, rigs: Vec<Rigged>,
+) fails { bm.codec.CodecError } {
+    let tracks: Vec<Track> = []
+    let track_of: Map<u64, u32> = Map.new()
+    let casts: Vec<Cast> = []
+    let cast_of: Map<CastId, u32> = Map.new()
+    let variants: Map<u32, u32> = Map.new()
+    for c in 0..cues.len() {
+        let k = d.keys[cues[c].key]
+        let rank: Vec<u32> = Vec.filled(k.objects.len(), 0)
+        for r in 0..k.order.len() { rank[k.order[r].to_u64()] = r.to_u32() }
+        let now: Vec<i32> = Vec.filled(k.objects.len(), -1)
+        // A holder comes first, so that its cast is known to what hangs from it.
+        for slot in bm.check.parents_first(holders(k.objects)).ok() ?? [] {
+            let o = k.objects[slot.to_u64()]
+            let id = o.id.to_u64() << 16 | o.figure.to_u64()
+            let t = track_of.lookup(id) ?? tracks.len().to_u32()
+            if t.to_u64() == tracks.len() {
+                track_of.insert(id, t)
+                tracks.push(Track { id: o.id, figure: o.figure, keys: [], slots: [] })
+            }
+            tracks[t.to_u64()].keys.push(c.to_u32())
+            tracks[t.to_u64()].slots.push(slot)
+            let holder = if o.join is .Some(j) { now[j.slot.to_u64()] } else { -1 }
+            let joint: u16 = if o.join is .Some(j) { j.joint } else { 0 }
+            let which = CastId { track: t, holder, joint }
+            let a = cast_of.lookup(which) ?? casts.len().to_u32()
+            if a.to_u64() == casts.len() {
+                if casts.len() >= MAX_ACTORS { fail stop(.CountLimit, 0) }
+                cast_of.insert(which, a)
+                let n = (variants.lookup(o.id) ?? 0) + 1
+                variants.insert(o.id, n)
+                let name = if n == 1 { "figure_${o.id}" } else { "figure_${o.id}_$n" }
+                casts.push(Cast { track: t, name, holder, joint, shown: [], ranks: [] })
+            }
+            casts[a.to_u64()].shown.push(c.to_u32())
+            casts[a.to_u64()].ranks.push(rank[slot.to_u64()])
+            now[slot.to_u64()] = a.to_i32()
+        }
+    }
+    let total = b.scene.duration
+    for c in casts {
+        let t = tracks[c.track.to_u64()]
+        let f = d.figures[t.figure.to_u64() - 1]
+        let attach: Option<bm.spec.Attach> = .None
+        if c.holder >= 0 {
+            attach = .Some(bm.spec.Attach {
+                actor: casts[c.holder.to_u64()].name.clone(), inherit_rotation: false, inherit_scale: false,
+                bone: if c.joint == 0 { .None } else { .Some("b${c.joint}") },
+            })
+        }
+        b.scene.actors.push(bm.spec.Actor {
+            id: c.name.clone(), rig: "figure_type_${t.figure}", layer: "figures", attach,
+            keys: keys_of(mut b, d, cues, rigs[t.figure.to_u64() - 1], t, c),
+        })
+        if f.outline is .Some(o) {
+            let width = b.fit(o.thickness.to_f64(), 0.0, 64.0)
+            b.scene.effects.push(bm.spec.Effect {
+                id: "outline_${c.name}", duration: total, target: bm.spec.Target { actor: .Some(c.name.clone()) },
+                layer: "figures",
+                kind: .Filter { filter: .Outline { color: web(o.ink.rgb), width, opacity: seen(o.ink.transparency) } },
+            })
+        }
+    }
+}
+
+/// The index in `list`, which is sorted, of `v`.
+priv fn index_in(list: Vec<u32>, v: u32) -> Option<u64> {
+    let (lo, hi) = (0u64, list.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if list[mid] < v { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < list.len() && list[lo] == v { .Some(lo) } else { .None }
+}
+
+priv fn keys_of(mut b: Build, d: Document, cues: Vec<Cue>, g: Rigged, t: Track, c: Cast) -> Vec<bm.spec.Key> {
+    let out: Vec<bm.spec.Key> = []
+    // A shown interval needs the poses at its two ends, and Pivot's curve looks at one more each way.
+    let near: Vec<u64> = []
+    for s in c.shown {
+        let at = index_in(t.keys, s) ?? 0
+        for i in (if at == 0 { 0 } else { at - 1 })..std.num.min(at + 3, t.keys.len()) {
+            if t.keys[i] + 1 < s || t.keys[i] > s + 2 { continue }
+            if near.is_empty() || near[near.len() - 1] < i { near.push(i) }
+        }
+    }
+    let f = d.figures[t.figure.to_u64() - 1]
+    let covered = false
+    let clear = false
+    let scaled = false
+    for i in near {
+        let o = d.keys[cues[t.keys[i].to_u64()].key].objects[t.slots[i].to_u64()]
+        covered = covered || tinted(o.color)
+        clear = clear || o.transparency != 0
+        scaled = scaled || o.scale != 1.0
+    }
+    let pose: Vec<Pose> = []
+    for n in 0..near.len() {
+        let i = near[n]
+        let cue = cues[t.keys[i].to_u64()]
+        let o = d.keys[cue.key].objects[t.slots[i].to_u64()]
+        b.pose(f, g.up, o.angles, o.lengths, o.bends, o.scale < 0.0, mut pose)
+        // Without the figure in the next key, the pose stays until then.
+        let joined = n + 1 < near.len() && t.keys[near[n + 1]] == t.keys[i] + 1
+        let after = n > 0 && t.keys[near[n - 1]] + 1 == t.keys[i]
+        let ease: bm.spec.Ease = if d.held || !joined { .Hold } else if d.easing { .Pivot } else { .Linear }
+        let key = bm.spec.Key { t: cue.start, ease }
+        if c.holder < 0 {
+            key.x = .Some(b.fit(o.x.to_f64(), -1000000.0, 1000000.0))
+            key.y = .Some(b.fit(o.y.to_f64(), -1000000.0, 1000000.0))
+        }
+        if scaled { key.scale = .Some(b.fit(bm.num.abs(o.scale.to_f64()), 0.0, 1000.0)) }
+        if clear { key.opacity = .Some(seen(o.transparency)) }
+        if covered {
+            if g.pictures {
+                // Pivot colours the segments and leaves images as they are.
+                for s in f.segments {
+                    if s.primitive is .Image { continue }
+                    key.slots.insert("s${s.joint}", bm.spec.SlotPose { tint: .Some(tint_of(o.color)) })
+                }
+                for p in 0..f.polygons.len() {
+                    key.slots.insert("p${p + 1}", bm.spec.SlotPose { tint: .Some(tint_of(o.color)) })
+                }
+            } else {
+                key.tint = .Some(tint_of(o.color))
+            }
+        }
+        // Bends turn as plain numbers, not the short way round.
+        let bends = bm.spec.Key { t: cue.start, ease, turn: .Exact }
+        for s in 0..pose.len() {
+            let p = bm.spec.BonePose {}
+            if g.keyed_angle[s] { p.angle = .Some(bm.num.deg(pose[s].angle)) }
+            if g.keyed_length[s] { p.length = .Some(pose[s].length) }
+            if p.angle.is_some() || p.length.is_some() { key.bones.insert("b${f.segments[s].joint}", p) }
+            if g.keyed_bend[s] {
+                bends.bones.insert("b${f.segments[s].joint}", bm.spec.BonePose { bend: .Some(bm.num.deg(pose[s].bend)) })
+            }
+        }
+        if d.easing && !d.held {
+            // Pivot's curve ignores a neighbour one tick away. A copy there keeps it from
+            // looking across a gap at a pose that Pivot does not see.
+            if n > 0 && !after && out[out.len() - 1].t < cue.start - 1 { echo(mut out, key, bends, cue.start - 1) }
+            let next = if n + 1 < near.len() { cues[t.keys[near[n + 1]].to_u64()].start } else { cue.start }
+            out.push(key.clone())
+            if !bends.bones.is_empty() { out.push(bends.clone()) }
+            if !joined && next > cue.start + 1 { echo(mut out, key, bends, cue.start + 1) }
+        } else {
+            out.push(move key)
+            if !bends.bones.is_empty() { out.push(move bends) }
+        }
+    }
+    steps(d, cues, g, t, c, mut out)
+    out.sort_by { x, y => x.t.cmp(y.t) }
+    out
+}
+
+/// A pair of keys again at another tick, held.
+priv fn echo(mut out: Vec<bm.spec.Key>, key: bm.spec.Key, bends: bm.spec.Key, t: i64) {
+    out.push(bm.spec.Key { t, ease: .Hold, ..key.clone() })
+    if !bends.bones.is_empty() { out.push(bm.spec.Key { t, ease: .Hold, ..bends.clone() }) }
+}
+
+/// The values that never tween: when the figure is there, its place in the draw order, and
+/// which way its images face.
+priv fn steps(d: Document, cues: Vec<Cue>, g: Rigged, t: Track, c: Cast, mut out: Vec<bm.spec.Key>) {
+    let f = d.figures[t.figure.to_u64() - 1]
+    if c.shown[0] > 0 { out.push(bm.spec.Key { t: 0, ease: .Hold, visible: .Some(false) }) }
+    let (rank, mirror) = (0u32, false)
+    for i in 0..c.shown.len() {
+        let s = c.shown[i].to_u64()
+        let key = bm.spec.Key { t: cues[s].start, ease: .Hold }
+        if s > 0 && (i == 0 || c.shown[i - 1].to_u64() + 1 != s) { key.visible = .Some(true) }
+        if c.ranks[i] != rank {
+            rank = c.ranks[i]
+            key.z = .Some(rank.to_f64())
+        }
+        let at = index_in(t.keys, c.shown[i]) ?? 0
+        let o = d.keys[cues[s].key].objects[t.slots[at].to_u64()]
+        if g.mirrored && o.mirror != mirror {
+            mirror = o.mirror
+            for q in f.segments {
+                if !(q.primitive is .Image | .Text) { continue }
+                let name = if mirror { MIRROR } else { MAIN }
+                key.slots.insert("s${q.joint}", bm.spec.SlotPose { attachment: .Some(name.clone()) })
+            }
+        }
+        if key.visible.is_some() || key.z.is_some() || !key.slots.is_empty() { out.push(move key) }
+        let gone = i + 1 == c.shown.len() || c.shown[i + 1].to_u64() != s + 1
+        if gone && s + 1 < cues.len() {
+            out.push(bm.spec.Key { t: cues[s + 1].start, ease: .Hold, visible: .Some(false) })
+        }
+    }
+}
+
+// ---- backgrounds ----
+
+/// Background `over` on `under` with a strength from 0 to 255, which moves to `to` by the next key.
+@derive(Copy, std.Eq)
+priv struct Backing { under: u16, over: u16, mix: f64, to: f64 }
+
+/// How one key's background becomes the next (`docs/spec/timeline.md` 2.11).
+priv fn backing(a: Keyframe, next: Option<view Keyframe>) -> Backing {
+    let m = a.mix.to_f64()
+    let still = Backing { under: a.background, over: a.second, mix: m, to: m }
+    let .Some(n) = next else { return still }
+    if a.duration <= 1 || (a.background == n.background && a.second == n.second && a.mix == n.mix) { return still }
+    let (c, d, w) = (n.background, n.second, n.mix.to_f64())
+    if a.mix != 0 && n.mix != 0 {
+        if a.background == c && a.second == d { return Backing { to: w, ..still } }
+        if a.background == d && a.second == c { return Backing { to: 255.0 - w, ..still } }
+    } else if a.mix != 0 {
+        if c == a.background { return Backing { to: 0.0, ..still } }
+        if c == a.second { return Backing { to: 255.0, ..still } }
+    } else if n.mix != 0 {
+        if a.background == c { return Backing { under: c, over: d, mix: 0.0, to: w } }
+        if a.background == d { return Backing { under: c, over: d, mix: 255.0, to: w } }
+    }
+    let p = if a.mix >= 128 { a.second } else { a.background }
+    let q = if n.mix >= 128 { d } else { c }
+    if p == q { return Backing { under: p, over: p, mix: 0.0, to: 0.0 } }
+    Backing { under: p, over: q, mix: 0.0, to: 255.0 }
+}
+
+priv fn Build.paint(mut b: Build, f: Fill) -> Option<bm.spec.Paint> {
+    match f {
+        .Image { .. } => .None,
+        .Solid { color } => .Some(.Solid { color: web(color) }),
+        .Gradient { radial, from_color, to_color, x1, y1, x2, y2 } => {
+            let (w, h) = (b.scene.canvas.width.to_f64(), b.scene.canvas.height.to_f64())
+            let ax = b.fit(x1.to_f64() * w, -1000000.0, 1000000.0)
+            let ay = b.fit(y1.to_f64() * h, -1000000.0, 1000000.0)
+            let bx = b.fit(x2.to_f64() * w, -1000000.0, 1000000.0)
+            let by = b.fit(y2.to_f64() * h, -1000000.0, 1000000.0)
+            let stops: Vec<bm.spec.Stop> = [
+                bm.spec.Stop { at: 0.0, color: web(from_color) }, bm.spec.Stop { at: 1.0, color: web(to_color) },
+            ]
+            if !radial { return .Some(.Linear { x1: ax, y1: ay, x2: bx, y2: by, stops }) }
+            let r = b.fit(bm.num.hypot(bx - ax, by - ay), 0.0, 100000.0)
+            .Some(.Radial { cx: ax, cy: ay, r, stops })
+        }
+    }
+}
+
+priv fn white() -> bm.spec.Paint { .Solid { color: "#ffffff" } }
+
+priv fn backgrounds(mut b: Build, d: Document, cues: Vec<Cue>) {
+    b.scene.canvas.background = .Some(white())
+    if cues.is_empty() { return }
+    let plan: Vec<Backing> = []
+    let one = true
+    for c in 0..cues.len() {
+        let next: Option<view Keyframe> = if c + 1 < cues.len() && !d.held { d.keys.get_view(cues[c + 1].key) } else { .None }
+        let s = backing(d.keys[cues[c].key], next)
+        one = one && s.mix == 0.0 && s.to == 0.0 && s.under == d.keys[cues[0].key].background
+        plan.push(s)
+    }
+    if one {
+        let k = plan[0].under
+        if k == 0 { return }
+        if b.paint(d.backgrounds[k.to_u64() - 1].fill) is .Some(p) {
+            b.scene.canvas.background = .Some(p.clone())
+            return
+        }
+    }
+    b.scene.layers = [bm.spec.Layer { id: "background" }, bm.spec.Layer { id: "figures" }]
+    let rigs: Map<u16, u64> = Map.new()
+    let (w, h) = (d.width.to_f64(), d.height.to_f64())
+    for s in plan {
+        for k in [s.under, s.over] {
+            if rigs.contains(k) { continue }
+            rigs.insert(k, b.scene.actors.len())
+            let id = "background_$k"
+            let fill = if k == 0 { Option.Some(white()) } else { b.paint(d.backgrounds[k.to_u64() - 1].fill) }
+            let shape: bm.spec.Attachment = if fill is .Some(p) {
+                .Shape { parts: [bm.spec.ShapePart { d: "M0 0H${w}V${h}H0Z", fill: .Some(p.clone()) }] }
+            } else {
+                let bytes: Vec<u8> = if d.backgrounds[k.to_u64() - 1].fill is .Image { bytes } { bytes.clone() } else { [] }
+                let size = b.image(id, bytes)
+                let sx = b.fit(w / size.width, 0.0, 1000.0)
+                .Sprite {
+                    asset: id.clone(), pivot_x: 0.0, pivot_y: 0.0, scale_x: sx,
+                    scale_y: b.fit(h / size.height, 0.0, 1000.0),
+                }
+            }
+            b.scene.rigs.push(bm.spec.Rig {
+                id: id.clone(), bones: [bm.spec.Bone { id: "base" }],
+                slots: [bm.spec.Slot { id: "art", bone: "base", attachment: .Some(MAIN.clone()) }],
+                skins: [bm.spec.Skin {
+                    id: "default", parts: [bm.spec.Part { slot: "art", name: MAIN.clone(), shape: move shape }],
+                }],
+            })
+            b.scene.actors.push(bm.spec.Actor { id: id.clone(), rig: id, layer: "background" })
+        }
+    }
+    for k in rigs.keys_view() {
+        let keys: Vec<bm.spec.Key> = []
+        // Visible, on top, and how strong at the last key.
+        let last: Option<(bool, bool, f64)> = .None
+        for c in 0..cues.len() {
+            let s = plan[c]
+            let over = s.over == k && s.under != k && (s.mix > 0.0 || s.to > 0.0)
+            let (from, to) = if over { (s.mix / 255.0, s.to / 255.0) } else { (1.0f64, 1.0f64) }
+            let state = (over || s.under == k, over, from)
+            let t = cues[c].start
+            if last != .Some(state) {
+                keys.push(bm.spec.Key {
+                    t, ease: .Hold, visible: .Some(state.0), z: .Some(if over { 1.0 } else { 0.0 }),
+                })
+                keys.push(bm.spec.Key { t, ease: if from == to { .Hold } else { .Linear }, opacity: .Some(from) })
+            } else if from != to {
+                keys.push(bm.spec.Key { t, opacity: .Some(from) })
+            }
+            last = .Some(state)
+            if from != to {
+                // The ramp ends one tick early, because the next key starts afresh.
+                let n = d.keys[cues[c].key].duration.to_f64()
+                let end = from + (to - from) * (n - 1.0) / n
+                keys.push(bm.spec.Key { t: t + n.to_i64() - 1, ease: .Hold, opacity: .Some(end) })
+                last = .Some((state.0, state.1, end))
+            }
+        }
+        b.scene.actors[(rigs.lookup(k) ?? 0)].keys = move keys
+    }
+}
+
+// ---- the scene ----
+
+priv fn camera(mut b: Build, d: Document, cues: Vec<Cue>) {
+    let any = false
+    for c in cues { any = any || d.keys[c.key].camera.is_some() }
+    if !any { return }
+    let ease: bm.spec.Ease = if d.held { .Hold } else if d.easing { .Pivot } else { .Linear }
+    let out = bm.spec.Camera {}
+    for c in cues {
+        let v = d.keys[c.key].camera ?? Camera { x: 0.0, y: 0.0, angle: 0.0, scale: 1.0 }
+        out.keys.push(bm.spec.CameraKey {
+            t: c.start, ease, x: .Some(b.fit(d.width.to_f64() / 2.0 + v.x.to_f64(), -1000000.0, 1000000.0)),
+            y: .Some(b.fit(d.height.to_f64() / 2.0 + v.y.to_f64(), -1000000.0, 1000000.0)),
+            zoom: .Some(1.0 / b.fit(v.scale.to_f64(), 0.001, 100.0)), angle: .Some(bm.num.deg(bm.num.wrap_pi(v.angle))),
+        })
+    }
+    b.scene.camera = .Some(out)
+}
+
+/// The document as a scene that compiles. Documents beyond a scene's limits are refused.
+pub fn to_scene(d: Document) -> bm.codec.Imported fails { bm.codec.CodecError } {
+    let (w, h) = (d.width.to_i64(), d.height.to_i64())
+    if w > bm.check.MAX_SIDE || h > bm.check.MAX_SIDE || w * h > bm.check.MAX_PIXELS { fail stop(.TooLarge, 0) }
+    let cues: Vec<Cue> = []
+    let (at, posed) = (0i64, 0u64)
+    for i in 0..d.keys.len() {
+        let k = d.keys[i]
+        // Pivot does not show a key that lasts no time.
+        if k.duration == 0 { continue }
+        cues.push(Cue { key: i, start: at })
+        at += k.duration.to_i64()
+        for o in k.objects { posed += o.angles.len() }
+    }
+    // From version 5 on, the last key is one tick long.
+    if !d.held && !cues.is_empty() { at = cues[cues.len() - 1].start + 1 }
+    if at.to_f64() > bm.check.MAX_TICKS || posed > MAX_POSED { fail stop(.CountLimit, 0) }
+    let b = Build {
+        scene: bm.spec.Scene {
+            canvas: bm.spec.Canvas { width: w, height: h, fps: std.num.min(d.fps, 240).to_i64() },
+            duration: std.num.max(at, 1), layers: [bm.spec.Layer { id: "figures" }],
+        },
+        files: Map.new(), notes: bm.check.Notes { items: [], errors: 0 }, cut: false, pixels: 0, outlines: 0,
+    }
+    if d.fps > 240 { b.notes.warn(.OutOfRange, "/canvas/fps", "${d.fps} frames a second become 240") }
+    backgrounds(mut b, d, cues)
+    let rigs = b.survey(d)
+    for t in 0..d.figures.len() {
+        // The built-in figure is only there when something uses it.
+        if t == 0 && !rigs[t].used { continue }
+        if d.figures[t].segments.len() > bm.check.MAX_BONES {
+            if rigs[t].used { fail stop(.CountLimit, 0) }
+            b.notes.warn(.Dropped, "/rigs", "figure type ${t + 1} has more than ${bm.check.MAX_BONES} segments")
+            continue
+        }
+        b.rig(d.figures[t], t, rigs[t])
+    }
+    figures(mut b, d, cues, rigs)?
+    camera(mut b, d, cues)
+    if b.cut { b.notes.warn(.OutOfRange, "", "numbers beyond what a scene can hold were cut to fit") }
+    bm.codec.Imported { scene: b.scene, assets: bm.check.Assets { files: b.files }, notes: b.notes.items }
+}
+
+/// Reads any Pivot file as a scene. `name` names a figure that comes without one.
+pub fn decode(bytes: [u8], name: str) -> bm.codec.Imported fails { bm.codec.CodecError } {
+    // A first byte of 1 to 5 can also be the segment count of an old `.stk`.
+    let first = match (try read(bytes)) {
+        .Ok(doc) => return to_scene(doc)?,
+        .Err(e) => e,
+    }
+    let f = read_figure(bytes, name) catch {
+        bm.codec.CodecError { code, offset } => {
+            let project_like = !bytes.is_empty() && !(first.code is .BadMagic)
+            fail (if project_like { first } else { stop(code, offset) })
+        }
+    }
+    let doc = figure_document(f)
+    to_scene(doc)?
+}

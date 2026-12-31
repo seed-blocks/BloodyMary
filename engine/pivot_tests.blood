@@ -381,11 +381,9 @@ test "files that are not right are refused with a reason" {
     assert figure_code("BF 0100 0000 $one 0000 0000 00") == .Some(.TrailingBytes)
 }
 
-/// Reads the bytes every way. An answer or a refusal is fine; only a trap fails the test.
+/// A refusal is fine. A scene must compile, and a trap fails the test.
 fn survives(bytes: Vec<u8>) -> bool {
-    let _ = code(bytes)
-    let _ = (try bm.pivot.read_figure(bytes, "x")).is_ok()
-    true
+    match (try bm.pivot.decode(bytes, "x")) { .Ok(got) => compiled(got).is_some(), .Err(_) => true }
 }
 
 test "random bytes never trap" {
@@ -422,5 +420,249 @@ test "damaged files never trap" {
             }
         }
         survives(std.compress.deflate.deflate_zlib(bytes)) && survives(bytes)
+    }
+}
+
+// ---- scenes ----
+
+fn compiled(got: bm.codec.Imported) -> Option<bm.eval.Prepared> {
+    let c = bm.check.compile(got.scene, got.assets)
+    for n in c.notes { if n.level is .Error { dbg("${n.path}: ${n.message}") } }
+    match move c.model { .Some(m) => .Some(bm.eval.prepare(m)), .None => .None }
+}
+
+fn play(bytes: Vec<u8>) -> bm.eval.Prepared fails { bm.codec.CodecError } {
+    let got = bm.pivot.decode(bytes, "x")?
+    let .Some(p) = compiled(got) else { fail bm.codec.CodecError { code: .BadValue, offset: 0 } }
+    p
+}
+
+fn played(d: bm.pivot.Document) -> bm.eval.Prepared fails { bm.codec.CodecError } { play(bm.pivot.write(d))? }
+
+fn at(p: bm.eval.Prepared, t: f64) -> bm.eval.Frame {
+    let f = bm.eval.Frame.new()
+    bm.eval.frame(p, t, mut f)
+    f
+}
+
+fn actor(p: bm.eval.Prepared, id: str) -> u64 { p.model.actors.find_index { a => a.id == id } ?? 99999 }
+
+fn tip(p: bm.eval.Prepared, f: bm.eval.Frame, a: u64, bone: str) -> bm.num.Vec2 {
+    let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
+    bm.eval.corner(rig, f.actors[a], (rig.bone_names.find_index { n => n == bone } ?? 99999).to_i32())
+}
+
+/// Where Pivot puts a joint, straight from the file's own numbers.
+fn joint(d: bm.pivot.Document, k: bm.pivot.Keyframe, slot: u64, id: u16) -> bm.num.Vec2 {
+    let o = k.objects[slot]
+    if id == 0 {
+        if o.join is .Some(j) { return joint(d, k, j.slot.to_u64(), j.joint) }
+        return bm.num.vec2(o.x.to_f64(), o.y.to_f64())
+    }
+    let f = d.figures[o.figure.to_u64() - 1]
+    let i = f.segments.find_index { s => s.joint == id } ?? 99999
+    let from = joint(d, k, slot, f.segments[i].parent)
+    let length = (if o.lengths.is_empty() { f.segments[i].length } else { o.lengths[i] }).to_f64() * o.scale.to_f64()
+    let bend = if o.bends.is_empty() { f.segments[i].bend } else { o.bends[i] }
+    let a = o.angles[i]
+    if bm.num.abs(bend) < 0.0000001 {
+        return bm.num.vec2(from.x + length * std.f64.cos(a), from.y + length * std.f64.sin(a))
+    }
+    let r = length / bend
+    bm.num.vec2(
+        from.x + r * (std.f64.sin(a + bend) - std.f64.sin(a)), from.y + r * (std.f64.cos(a) - std.f64.cos(a + bend)),
+    )
+}
+
+test "a scene has every joint of every key where Pivot has it" {
+    verify.property(seed: 14, trials: 200) { mut t =>
+        let d = document(mut t)
+        let ok = true
+        match (try played(d)) {
+            .Err(_) => { ok = false }
+            .Ok(p) => {
+                let tick: f64 = 0.0
+                for k in d.keys {
+                    if k.duration == 0 { continue }
+                    let f = at(p, tick)
+                    tick += k.duration.to_f64()
+                    // Exactly one actor of the figure is there, whichever type and joint it has.
+                    let there: u64 = 0
+                    for i in 0..p.model.actors.len() {
+                        if !f.actors[i].visible || !p.model.actors[i].id.starts_with("figure") { continue }
+                        there += 1
+                        let digits = p.model.actors[i].id.split("_")[1].clone()
+                        let slot = k.objects.find_index { o => "${o.id}" == digits } ?? 99999
+                        let o = k.objects[slot]
+                        ok = ok && k.order[f.actors[i].z.to_u64()].to_u64() == slot
+                        for s in d.figures[o.figure.to_u64() - 1].segments {
+                            let (a, b) = (tip(p, f, i, "b${s.joint}"), joint(d, k, slot, s.joint))
+                            ok = ok && a.dist(b) < 0.0001
+                        }
+                    }
+                    ok = ok && there == k.objects.len()
+                }
+            }
+        }
+        ok
+    }
+}
+
+/// One segment to the right from (100, 100), 50 long.
+fn stick() -> bm.pivot.Figure {
+    bm.pivot.Figure.new("stick", [bm.pivot.Segment { joint: 1, length: 50.0, thickness: 4.0 }])
+}
+
+fn posed(id: u32, x: f32) -> bm.pivot.Object { bm.pivot.Object { id, figure: 2, angles: [0.0], x, y: 100.0 } }
+
+/// A document of one stick with these keys: ticks and x, where a negative x leaves the figure out.
+fn walk(easing: bool, rows: [(u16, f32)]) -> bm.pivot.Document {
+    let d = bm.pivot.Document.new(640, 480)
+    d.easing = easing
+    d.figures.push(stick())
+    for (duration, x) in rows {
+        if x < 0.0 { d.keys.push(bm.pivot.Keyframe { duration }) } else {
+            d.keys.push(bm.pivot.Keyframe { duration, objects: [posed(1, x)], order: [0] })
+        }
+    }
+    d
+}
+
+test "poses tween, hidden keys are skipped and the last key is one tick" {
+    let p = played(walk(false, [(10, 0.0), (0, 500.0), (7, 100.0)]))?
+    assert p.model.duration == 11
+    assert near(at(p, 5.0).actors[0].world.e, 50.0, 0.000001) && at(p, 10.0).actors[0].world.e == 100.0
+}
+
+test "a figure that leaves keeps its pose until then" {
+    let p = played(walk(false, [(10, 0.0), (4, -1.0), (6, 100.0), (1, 200.0)]))?
+    assert at(p, 9.0).actors[0].world.e == 0.0 && at(p, 9.0).actors[0].visible
+    assert !at(p, 10.0).actors[0].visible && !at(p, 13.0).actors[0].visible
+    assert at(p, 14.0).actors[0].visible && at(p, 14.0).actors[0].world.e == 100.0
+    assert near(at(p, 17.0).actors[0].world.e, 150.0, 0.000001)
+}
+
+test "Pivot's curve does not look across a gap" {
+    // Between the second and third key there is nothing on either side that counts, so it is a line.
+    let p = played(walk(true, [(4, 0.0), (4, -1.0), (8, 100.0), (4, 200.0), (4, -1.0), (4, 900.0), (1, 0.0)]))?
+    for i in 0..=8 {
+        assert near(at(p, 8.0 + i.to_f64()).actors[0].world.e, 100.0 + 12.5 * i.to_f64(), 0.000001)
+    }
+    // With neighbours it is not.
+    let q = played(walk(true, [(4, 0.0), (8, 100.0), (4, 200.0), (4, 900.0), (1, 0.0)]))?
+    let want = bm.ease.pivot(
+        100.0, 200.0, 8.0, 0.25, .Some(bm.ease.Near { v: 0.0, ticks: 4.0 }), .Some(bm.ease.Near { v: 900.0, ticks: 4.0 }),
+    )
+    assert near(at(q, 6.0).actors[0].world.e, want, 0.000001) && !near(want, 125.0, 0.01)
+}
+
+test "old files hold their poses to the end" {
+    let p = play(old4())?
+    assert p.model.duration == 3 && p.model.fps == 24 && p.model.actors.len() == 2
+    let child = actor(p, "figure_6")
+    let parent = actor(p, "figure_5")
+    let f = at(p, 2.0)
+    let root = bm.num.vec2(f.actors[child].world.e, f.actors[child].world.f)
+    assert tip(p, f, parent, "b2").dist(root) < 0.000001
+}
+
+test "a new type or a new joint is a new actor, and the pose still tweens" {
+    let d = walk(false, [(10, 0.0), (10, 100.0), (1, 200.0)])
+    let other = posed(2, 300.0)
+    for k in mut d.keys { k.objects.push(other.clone()); k.order = [1, 0] }
+    d.keys[1].objects[0].join = .Some(bm.pivot.Join { slot: 1, joint: 1 })
+    d.keys[2].objects[0].figure = 1
+    d.keys[2].objects[0].angles = Vec.filled(12, 0.0)
+    let p = played(d)?
+    let (a, b, c) = (actor(p, "figure_1"), actor(p, "figure_1_2"), actor(p, "figure_1_3"))
+    let f = at(p, 5.0)
+    assert f.actors[a].visible && !f.actors[b].visible && near(f.actors[a].world.e, 50.0, 0.000001)
+    let g = at(p, 12.0)
+    assert !g.actors[a].visible && g.actors[b].visible && near(g.actors[b].world.e, 350.0, 0.000001)
+    let h = at(p, 20.0)
+    assert h.actors[c].visible && !h.actors[b].visible && h.actors[c].world.e == 200.0
+    assert h.actors[c].z == 1.0 && h.actors[actor(p, "figure_2")].z == 0.0
+}
+
+test "colour, transparency, outline and camera" {
+    let d = walk(false, [(1, 0.0)])
+    d.figures[1].outline = .Some(bm.pivot.Outline { thickness: 3.0, ink: bm.pivot.Ink { rgb: 0x112233 } })
+    d.keys[0].objects[0].color = 0x80302010
+    d.keys[0].objects[0].transparency = 51
+    d.keys[0].camera = .Some(bm.pivot.Camera { x: 10.0, y: -20.0, angle: 0.5, scale: 2.0 })
+    let p = played(d)?
+    let f = at(p, 0.0)
+    assert f.actors[0].tint == 0x10203080 && near(f.actors[0].opacity, 0.8, 0.000001)
+    assert f.view.x == 330.0 && f.view.y == 220.0 && near(f.view.span, 2.0, 0.000001) && near(f.view.angle, 0.5, 0.000001)
+    assert p.model.effects.len() == 1 && p.model.effects[0].filter is .Some(.Outline { .. })
+}
+
+test "a figure with images keeps their colours and can face the other way" {
+    let d = walk(false, [(5, 0.0), (1, 0.0)])
+    d.figures[1].segments.push(bm.pivot.Segment { joint: 2, length: 20.0, primitive: .Image })
+    d.figures[1].images = [bm.pivot.Picture { ax: 0, ay: 2, bx: 2, by: 2, bytes: png() }]
+    d.figures[1].ranks = [1, 0]
+    for k in mut d.keys { k.objects[0].angles = [0.0, 1.0]; k.objects[0].color = 0xff0000ff }
+    d.keys[1].objects[0].mirror = true
+    let p = played(d)?
+    let (f, g) = (at(p, 0.0), at(p, 5.0))
+    let rig = p.model.rigs[0]
+    assert rig.slot_names == ["s2", "s1"] && f.actors[0].slots[1].tint == 0xff0000ff
+    assert f.actors[0].slots[0].tint & 255 == 0 && f.actors[0].tint & 255 == 0
+    let faces = [false, false].to_vec()
+    for (i, frame) in [(0u64, f), (1u64, g)] {
+        if rig.parts[frame.actors[0].slots[0].part.to_u64()].attachment is .Span { mirror, .. } { faces[i] = mirror }
+    }
+    assert faces == [false, true]
+    assert p.model.images[0].file == png()
+}
+
+test "backgrounds: one for all, or one after another with a fade" {
+    let d = walk(false, [(4, 0.0), (1, 0.0)])
+    d.backgrounds = [
+        bm.pivot.Background { name: "", fill: .Solid { color: 0xff102030 } },
+        bm.pivot.Background { name: "", fill: .Image { bytes: [] } },
+    ]
+    for k in mut d.keys { k.background = 1 }
+    let p = played(d)?
+    assert p.model.background is .Some(.Solid { .. }) && p.model.actors.len() == 1
+    d.keys[1].background = 2
+    let q = played(d)?
+    let (a, b) = (actor(q, "background_1"), actor(q, "background_2"))
+    let f = at(q, 1.0)
+    assert f.actors[a].visible && f.actors[a].opacity == 1.0 && near(f.actors[b].opacity, 0.25, 0.000001)
+    assert f.actors[b].z > f.actors[a].z && q.model.actors[a].layer == 0 && q.model.actors[actor(q, "figure_1")].layer == 1
+    let g = at(q, 4.0)
+    assert !g.actors[a].visible && g.actors[b].visible && g.actors[b].opacity == 1.0
+}
+
+test "a stk becomes a scene with room around the figure" {
+    let f = stick()
+    let got = bm.pivot.decode(bm.pivot.write_figure(f), "hand")?
+    assert got.scene.canvas.width == 640 && got.scene.canvas.height == 480 && got.scene.actors.len() == 1
+    let .Some(p) = compiled(got) else { assert false; return }
+    let frame = at(p, 0.0)
+    assert frame.actors[0].world.e == 295.0 && tip(p, frame, 0, "b1").x == 345.0
+}
+
+test "text becomes outlines with their lower edge on the segment" {
+    let f = stick()
+    f.segments[0].primitive = .Text
+    // A square 10 wide whose lower left corner is at (3, 7) + (1, 1).
+    let g = bm.pivot.Glyph { ops: [0, 5, 4, 5, 3], points: [3.0, 7.0, 13.0, -3.0, 3.0] }
+    f.texts = [bm.pivot.Text { font: [], style: 0, align: 0, content: [65], glyphs: [g], places: [1.0, 1.0] }]
+    for (reverse, mirror, x, y) in [
+        (false, false, 50.0f64, -50.0f64), (true, false, 0.0, 50.0), (false, true, 50.0, 50.0), (true, true, 0.0, -50.0),
+    ] {
+        f.segments[0].reverse = reverse
+        f.segments[0].mirror = mirror
+        let p = play(bm.pivot.write_figure(f))?
+        let .Shape { tf, parts } = p.model.rigs[0].parts[0].attachment else { assert false; return }
+        assert parts.len() == 1
+        // The far upper corner of the square, and the corner that starts the text.
+        let far = tf.apply(14.0, -2.0)
+        assert near(far.x, x, 0.0001) && near(far.y, y, 0.0001)
+        let start = tf.apply(4.0, 8.0)
+        assert near(start.x, 50.0 - x, 0.0001) && near(start.y, 0.0, 0.0001)
     }
 }
