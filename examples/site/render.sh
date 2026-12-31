@@ -8,8 +8,7 @@ LAUNCH="${LAUNCH:-examples/launch}"
 OUT=out/site
 rm -rf "$OUT"
 mkdir -p "$OUT/frames" site/media
-"$BM" new cat -o "$OUT/cat_rig.json"
-python3 examples/site/pictures.py "$LAUNCH" "$OUT"
+python3 -B examples/site/pictures.py "$LAUNCH" "$OUT"
 
 # scene, name, size, frames a second, compression, frame of the still
 picture() {

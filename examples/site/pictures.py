@@ -64,7 +64,7 @@ def fight():
              "actions": [{"type": "idle", "start": 0, "duration": 11}, {"type": "punch", "start": 12, "hand": "f", "intensity": 1.4}, {"type": "hit", "start": "blow.contact", "from": "front", "force": 2}]}
     mary = {"id": "mary", "rig": "mary", "layer": "stage",
             "keys": [{"t": 0, "x": 720, "y": Y, "scale": 1.6, "flip_x": True, "face": {"anger": .9}, "gaze": {"actor": "shade"}}, {"t": 52, "face": {"anger": .9, "joy": 0}}, {"t": 58, "face": {"anger": 0, "joy": .9}}],
-            "actions": [{"type": "idle", "start": 0, "duration": 14}, {"type": "crouch", "start": 15, "duration": 13, "intensity": 1.4}, {"type": "punch", "id": "blow", "start": 26, "hand": "f", "intensity": 1.9, "duration": 34, "stop": 6, "stops": ["shade"]}]}
+            "actions": [{"type": "idle", "start": 0, "duration": 14}, {"type": "crouch", "start": 15, "duration": 13, "intensity": 1.4}, {"type": "punch", "id": "blow", "start": 26, "hand": "f", "intensity": 1.9, "duration": 44, "stop": 6, "stops": ["shade"]}]}
     burst = {"id": "burst", "start": "blow.contact+7", "duration": 44, "target": {"x": 420, "y": Y - 290}, "layer": "stage",
              "kind": {"type": "liquid", "fill": solid(INK), "smoothing": .5, "rim": {"width": 7, "angle": -50, "color": MOON}, "emitters": [{"burst": 46, "speed": [6, 30], "direction": -150, "spread": 210, "gravity": 1.5, "life": [20, 38], "size": [92, 18]}]}}
     crack = {"id": "crack", "start": "blow.contact", "duration": 20, "target": {"actor": "shade", "bone": "neck", "x": 10}, "layer": "stage", "place": "behind",
@@ -74,11 +74,10 @@ def fight():
 
 
 def cat():
-    rigs = json.loads((OUT / "cat_rig.json").read_text())["rigs"]
-    rigs.append({"id": "tom", "extends": "cat", "palette": {"coat": "#3b1a4f", "dark": "#260f36", "light": "#8a4a96", "ear": "#3b1a4f", "eye": GOLD}})
-    tom = {"id": "tom", "rig": "tom", "layer": "stage", "keys": [{"t": 0, "x": -60, "y": Y, "scale": 3.4}],
+    palette = {"coat": "#3b1a4f", "dark": "#260f36", "light": "#8a4a96", "ear": "#3b1a4f", "eye": GOLD}
+    tom = {"id": "tom", "cast": {"as": "cat", "seed": 1, "palette": palette}, "layer": "stage", "keys": [{"t": 0, "x": -60, "y": Y, "scale": 3.4}],
            "actions": [{"type": "move", "start": 0, "to": 640, "style": "walk", "duration": 48}, {"type": "sit", "id": "sit"}, {"type": "look", "start": "sit.end+2", "at": {"x": 1130, "y": 330}, "duration": 34}]}
-    return night(116, [tom], (1130, 330), rigs=rigs, effects=[film.rim("tom", 0, 116, 5, 4)])
+    return night(116, [tom], (1130, 330), effects=[film.rim("tom", 0, 116, 5, 4)])
 
 
 def chart():
