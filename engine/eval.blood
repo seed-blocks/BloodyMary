@@ -54,6 +54,12 @@ priv fn Walk.none() -> Walk { Walk { on: false, chains: [], tracks: [] } }
 pub struct Slot {
     /// Index into the rig's parts, or -1 for nothing.
     part: i32
+    mirror: bool = false
+    other_mirror: bool = false
+    blend_ink: bool = false
+    slide_x: f64 = 0.0
+    slide_y: f64 = 0.0
+    rank: i32 = -1
     /// The part came from a view, so its art already faces the viewer.
     faced: bool
     z: f64
@@ -84,6 +90,9 @@ pub struct Ik {
     first: bool
     /// Some key has stated the mix.
     mixed: bool
+    /// Author's coordinates and active pins do not take a procedural step.
+    given_x: bool = false
+    given_y: bool = false
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
@@ -103,6 +112,7 @@ priv fn shaped(rig: bm.model.Rig, part: i32) -> bool { part < 0 || rig.parts[par
 pub fn Ik.pull(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_x, k.hold_y) }
 
 pub struct Actor {
+    direction: bm.face.Direction = bm.face.Direction {}
     visible: bool
     opacity: f64
     tint: u32
@@ -389,6 +399,7 @@ priv fn view_at(channels: Vec<bm.model.Channel>, m: bm.model.Model, t: f64) -> b
 
 /// The values of an actor's own channels, before anything is solved.
 priv struct State {
+    turn: f64 = 0.0
     x: f64
     y: f64
     rotation: f64
@@ -412,13 +423,14 @@ priv struct State {
 
 priv fn put(mut x: f64, kind: bm.model.Kind, v: f64, w: f64) { x = bm.channel.blend(kind, x, v, w) }
 
-priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64) {
+priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64, goal: bool) {
     let i = target.to_u64()
     let k = prop.kind()
     match prop {
         .X => put(mut s.x, k, v, w),
         .Y => put(mut s.y, k, v, w),
         .Rotation => put(mut s.rotation, k, v, w),
+        .Turn => put(mut s.turn, k, v, w),
         .Scale => put(mut s.scale, k, v, w),
         .FlipX => put(mut s.flip_x, k, v, w),
         .FlipY => put(mut s.flip_y, k, v, w),
@@ -452,10 +464,12 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
         .SlotTint => { s.slots[i].tint = bm.channel.blend(k, s.slots[i].tint.to_f64(), v, w).to_u32() }
         // There is no rest target to blend from, so the first one counts whole and is held by its weight.
         .IkX => {
+            s.iks[i].given_x = goal
             put(mut s.iks[i].x, k, v, if s.iks[i].hold_x > 0.0 { w } else { 1.0 })
             s.iks[i].hold_x += (1.0 - s.iks[i].hold_x) * w
         }
         .IkY => {
+            s.iks[i].given_y = goal
             put(mut s.iks[i].y, k, v, if s.iks[i].hold_y > 0.0 { w } else { 1.0 })
             s.iks[i].hold_y += (1.0 - s.iks[i].hold_y) * w
         }
@@ -495,22 +509,26 @@ pub fn play_at(p: bm.model.Play, duration: f64, t: f64) -> Option<(f64, f64)> {
     .Some((at, w))
 }
 
+/// Choosing the default picture explicitly is not a release to automatic views.
+@derive(Copy)
+pub enum Selection { Explicit, Yaw, Default }
+
 /// The attachment a slot shows: its own key, else the expression, else a view, else the default.
 pub fn choose(
     keyed: u32, slot: bm.model.Slot, index: u32, expression: Option<view bm.model.Expression>, yaw: f64,
-) -> (u32, bool) {
-    if keyed != bm.model.NAME_AUTO { return (keyed, false) }
+) -> (u32, Selection) {
+    if keyed != bm.model.NAME_AUTO { return (keyed, .Explicit) }
     if expression is .Some(e) {
-        for s in e.slots { if s.slot == index { return (s.name, false) } }
+        for s in e.slots { if s.slot == index { return (s.name, .Explicit) } }
     }
     if !slot.views.is_empty() {
         let y = bm.num.wrap_pi(yaw)
         for v in slot.views {
             let inside = if v.lo <= v.hi { y >= v.lo && y < v.hi } else { y >= v.lo || y < v.hi }
-            if inside { return (v.name, true) }
+            if inside { return (v.name, .Yaw) }
         }
     }
-    (slot.name, false)
+    (slot.name, .Default)
 }
 
 /// The part a name stands for: the actor's skins from last to first, then `default`.
@@ -644,6 +662,11 @@ priv fn evaluate(
             first: false, mixed: false, error: 0.0,
         }),
     }
+    let walking = false
+    if a.travel is .Some(trip) && bm.channel.sample(trip.heading, t) is .Some(heading) {
+        s.turn = heading
+        walking = t < trip.release
+    }
     for play in a.plays {
         let clip = rig.clips[play.clip.to_u64()]
         let .Some((at, w)) = play_at(play, clip.duration, t) else { continue }
@@ -653,11 +676,11 @@ priv fn evaluate(
             if c.prop is .IkX && c.keys[0].t <= at { s.iks[c.target.to_u64()].first = s.iks[c.target.to_u64()].hold_x == 0.0 }
         }
         for c in clip.channels {
-            if bm.channel.sample(c, at) is .Some(v) { s.set(c.prop, c.target, v, w) }
+            if bm.channel.sampled(c, at) is .Some((v, goal)) { s.set(c.prop, c.target, v, w, goal) }
         }
     }
     for c in a.channels {
-        if bm.channel.sample(c, t) is .Some(v) { s.set(c.prop, c.target, v, 1.0) }
+        if bm.channel.sampled(c, t) is .Some((v, goal)) { s.set(c.prop, c.target, v, 1.0, goal) }
     }
     if a.speech is .Some(q) { speak(q, tick, mut s) }
     babble(a, t, mut s)
@@ -709,10 +732,47 @@ priv fn evaluate(
     let fps = p.model.fps.to_f64()
     let mind = bm.face.mind(a, rig, index, t, fps)
     if mind is .Some(m) { bm.face.bear(rig, m, t, fps, mut s.bones) }
+    // While a turn is frozen, the target stays where the actor last
+    // saw it. The first scene tick of this local instant is that sample.
+    let look_at = if rig.turn_head.is_some() && !a.freezes.is_empty() { a.tick_of(t) } else { tick }
+    let direction = bm.face.direction(p, a, rig, data.rest, s.turn, world, t, look_at, w.bare)
+    if rig.turnaround && direction.start == direction.end {
+        if a.travel is .Some(trip) { bm.turn.crossing(trip.heading, t, mut direction) }
+        for c in a.channels {
+            if c.prop is .Turn && c.keys[0].t <= t {
+                direction.start = direction.feet
+                direction.end = direction.feet
+                bm.turn.crossing(c, t, mut direction)
+            }
+        }
+    }
+    let stance = if rig.turnaround { bm.turn.stance(a, t, direction) } else { 0.0 }
+    if rig.turnaround { bm.turn.joints(rig, data.rest, direction, walking, mut s.bones) }
+    let view = bm.turn.between(rig, direction.chest)
+    let head_view = if rig.turn_head.is_some() { bm.turn.between(rig, direction.head) } else { view }
+    let pupils = if rig.turn_head is .Some(h) { 0.0 + h.eye_travel } else { 0.0 }
+    let eyes_view = if pupils > 0.0 { head_view } else if rig.turn_head.is_some() { bm.turn.between(rig, direction.eyes) } else { view }
+    // Separate irises slide behind apertures in the head drawing. Keep the
+    // head mesh and its iris grid in the same view, even during a saccade.
+    let glance = if pupils > 0.0 {
+        let delta = bm.num.shortest(direction.head, direction.eyes)
+        pupils * bm.num.clamp(delta / bm.num.rad(35.0), -1.0, 1.0) * std.f64.cos(direction.head)
+    } else { 0.0 }
+    if rig.atlas is .Some(atlas) { bm.turn.adjust(atlas, view, mut s.bones) }
+    if stance > 0.0 && rig.roles is .Some(body) {
+        let hip = body.hip.to_u64()
+        let thigh = rig.iks[body.foot_f.to_u64()].chain[0].to_u64()
+        let step = if bm.num.abs(direction.end - direction.start) >= bm.num.rad(45.0) {
+            std.f64.sin(bm.num.PI * direction.progress)
+        } else { 0.0 }
+        let dip = data.rest[thigh].length * step * 0.058
+        s.bones[hip].y = bm.num.lerp(s.bones[hip].y, rig.bones[hip].y + dip, stance)
+        s.bones[hip].x = bm.num.lerp(s.bones[hip].x, rig.bones[hip].x, stance)
+    }
     bm.pose.forward(rig, data.held, s.bones, world, mut frames)
     if !w.bare && mind.is_some() && bm.face.gazes(a, rig) {
         if w.aim {
-            w.turn = bm.face.aim(p, a, rig, t, tick, world, frames, s.bones)
+            w.turn = bm.face.aim(p, a, rig, t, look_at, world, frames, s.bones)
             return blank()
         }
         bm.face.follow(p.turns[index], rig, tick, mut s.bones)
@@ -723,7 +783,16 @@ priv fn evaluate(
     for k in data.iks {
         let i = k.to_u64()
         let g = s.iks[i]
-        if !(g.pull() > 0.0) { continue }
+        let placed = g.given_x || g.given_y
+        let stepping = !placed && stance > 0.0 && rig.roles is .Some(role) && (k == role.foot_f || k == role.foot_b)
+        if !(g.pull() > 0.0) {
+            if !stepping || g.mixed { continue }
+            g.local = true
+            g.hold_x = 1.0
+            g.hold_y = 1.0
+            g.hold_turn = 1.0
+            s.iks[i] = g
+        }
         let (x, y, turn) = (g.x, g.y, g.rotation)
         if !g.local {
             let .Some(inv) = back else { continue }
@@ -731,6 +800,37 @@ priv fn evaluate(
             x = q.x
             y = q.y
             turn = bm.pose.heading_in(world, turn)
+        }
+        if rig.turnaround && !placed && rig.roles is .Some(body) && (body.front || walking || stepping) && (k == body.foot_f || k == body.foot_b) {
+            let c = std.f64.cos(direction.feet)
+            if body.front && !walking { x *= c } else {
+                let side = bm.num.abs(std.f64.sin(direction.feet))
+                let stride = x
+                let thigh = rig.iks[i].chain[0].to_u64()
+                let reach = data.rest[thigh].length
+                let chain = rig.iks[i].chain
+                let ground = data.rest[chain[chain.len() - 1].to_u64()].tip.y
+                // Project the swing but keep a planted world goal fixed,
+                // even as the chest goes through the front on a reversal.
+                let swing = if g.local { 1.0 } else { bm.num.smooth(bm.num.div_or(ground - y, 0.12 * reach, 0.0)) }
+                x = bm.num.lerp(stride, stride * (0.22 + 0.78 * side) + data.rest[thigh].start.x * c, swing)
+                if k == body.foot_b { y -= reach * bm.num.abs(c) * side * 0.045 }
+                y -= bm.num.max(0.0, stride) * (1.0 - side) * 0.18 * swing
+            }
+            if walking && bm.num.abs(turn) > 0.5 * bm.num.PI { turn = bm.num.wrap_pi(turn - bm.num.PI) }
+            if stepping {
+                let chain = rig.iks[i].chain
+                let thigh = data.rest[chain[0].to_u64()]
+                let ankle = data.rest[chain[chain.len() - 1].to_u64()]
+                let at = bm.turn.planted(direction, k == body.foot_f, thigh, ankle, thigh.length + ankle.length)
+                x = bm.num.lerp(x, at.x, stance)
+                y = bm.num.lerp(y, at.y, stance)
+                let foot = rig.iks[i].foot
+                if foot >= 0 { turn = bm.num.lerp(turn, data.rest[foot.to_u64()].m.heading(), stance) }
+            }
+            let target = if g.local { svg.Pt { x, y } } else { world.apply(x, y) }
+            s.iks[i].x = target.x
+            s.iks[i].y = target.y
         }
         // The target is where the tip should show, so take the tip's perspective off it.
         let chain = rig.iks[i].chain
@@ -760,13 +860,16 @@ priv fn evaluate(
             rig.expressions.get_view(face.to_u64())
         } else { .None }
         let yaw = s.bones[rig.slots[i].bone.to_u64()].yaw
-        let (name, faced) = choose(s.names[i].to_u32(), rig.slots[i], i.to_u32(), expression, yaw)
+        let (name, source) = choose(s.names[i].to_u32(), rig.slots[i], i.to_u32(), expression, yaw)
         s.slots[i].part = lookup(rig, skins, i.to_u32(), name)
         // A faint clip can bring a share without the shape that it is a share of.
         if s.slots[i].other < 0 { s.slots[i].mix = 0.0 }
-        if s.slots[i].mix != 0.0 { s.slots[i].turn_into(rig, lookup(rig, skins, i.to_u32(), s.slots[i].other.to_u32())) }
-        s.slots[i].faced = faced
-        if !rig.slots[i].turns.is_empty() && name == rig.slots[i].name {
+        // `other` is an attachment name until resolved here. Only a
+        // nonzero mix may leave a second part for the display list.
+        if s.slots[i].mix == 0.0 { s.slots[i].other = -1 }
+        else { s.slots[i].turn_into(rig, lookup(rig, skins, i.to_u32(), s.slots[i].other.to_u32())) }
+        s.slots[i].faced = source is .Yaw
+        if !rig.slots[i].turns.is_empty() && name == rig.slots[i].name && (rig.atlas.is_none() || source is .Default) {
             // What sits on a face turns with it.
             let around = yaw + carried_yaw(rig, s.bones, rig.slots[i].bone)
             let (from, to, k) = bm.face.between(rig.slots[i], around)
@@ -778,15 +881,27 @@ priv fn evaluate(
             let mix: Vec<bm.face.Share> = if k > 0.0 && part >= 0 && next >= 0 { [bm.face.Share { base: part.to_u32(), to: next.to_u32(), w: k }] } else { [] }
             marks.push(bm.face.Mark { slot: i.to_u32(), tf, mix })
         }
+        if rig.atlas is .Some(atlas) {
+            let free = source is .Default && s.slots[i].mix == 0.0
+            let group = if rig.turn_head is .Some(h) { h.slots[i] } else { 0 }
+            let which = if group == 1 { head_view } else if group == 2 { eyes_view } else { view }
+            bm.turn.select(atlas, which, view, skins.to_u64() * rig.slots.len() + i, i, free, mut s.slots[i])
+            if free && group == 2 && glance != 0.0 && rig.turn_head is .Some(h) {
+                let head = h.bone.to_u64()
+                let tilt = frames[head].flat.heading() - data.rest[head].flat.heading()
+                s.slots[i].slide_x += std.f64.cos(tilt) * glance
+                s.slots[i].slide_y += std.f64.sin(tilt) * glance
+            }
+        }
         let side = rig.slots[i].facing
         if !(side is .Both) && (frames[rig.slots[i].bone.to_u64()].m.z.z >= 0.0) != (side is .Front) { s.slots[i].part = -1 }
     }
-    if mind is .Some(m) && !w.bare { bm.face.express(p, a, rig, data.boxes, m, skins, t, tick, world, frames, s.slots, mut marks) }
+    if mind is .Some(m) && !w.bare { bm.face.express(p, a, rig, data.boxes, m, skins, t, look_at, world, frames, s.slots, mut marks) }
     let order: Vec<u32> = [i.to_u32() for i in 0..rig.slots.len()]
     let slots = s.slots
     order.sort_by { x, y => before(rig, slots, frames, x.to_u64(), y.to_u64()) }
     let out = Actor {
-        visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
+        direction, visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
         expression: face, bones: frames, slots, iks: s.iks, order, marks, bounds: bm.camera.Box.empty(),
     }
     out.bounds = bounds(rig, data, out, p.model.images)
@@ -875,6 +990,7 @@ priv fn pin(
         iks[c.ik.to_u64()] = Ik {
             x: bm.num.lerp(x, to.x, w / mix), y: bm.num.lerp(y, to.y, w / mix), rotation: turn, mix, local: false,
             hold_x: 1.0, hold_y: 1.0, hold_turn: bm.num.unit(keyed_turn / mix), first: false, mixed: true, error: 0.0,
+            given_x: true, given_y: true,
         }
     }
 }
@@ -1037,6 +1153,7 @@ priv fn order_of(a: f64, b: f64) -> Ordering {
 }
 
 priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, a: u64, b: u64) -> Ordering {
+    if slots[a].rank >= 0 { return slots[a].rank.cmp(slots[b].rank) }
     let by_z = order_of(slots[a].z, slots[b].z)
     if !(by_z is .Equal) { return by_z }
     if rig.by_depth {
@@ -1166,7 +1283,7 @@ priv fn slot_bounds(
             }
             .Mesh { mesh, .. } => {
                 let points: Vec<bm.num.Vec2> = Vec.with_capacity(rig.meshes[mesh.to_u64()].vertices.len())
-                mesh_points(rig, data, a, mesh.to_u64(), mut points)
+                view_points(rig, data, a, i, mesh.to_u64(), mut points)
                 for q in points { out = out.add(q.x, q.y, 0.0) }
                 continue
             }
@@ -1205,9 +1322,14 @@ pub fn Actor.mark(a: Actor, slot: u64) -> Option<u64> { a.marks.find_index { m =
 
 /// The plane of a slot with its mark on it.
 pub fn Actor.marked(a: Actor, slot: u64, plane: svg.Transform) -> svg.Transform {
+    let s = a.slots[slot]
+    let tf = svg.Transform {
+        a: if s.mirror { -plane.a } else { plane.a }, c: if s.mirror { -plane.c } else { plane.c },
+        e: plane.e + s.slide_x, f: plane.f + s.slide_y, ..plane
+    }
     match a.mark(slot) {
-        .Some(k) => svg.tf_mul(plane, a.marks[k].tf),
-        .None => plane,
+        .Some(k) => svg.tf_mul(tf, a.marks[k].tf),
+        .None => tf,
     }
 }
 
@@ -1254,6 +1376,25 @@ pub fn corner(rig: bm.model.Rig, a: Actor, bone: i32) -> bm.num.Vec2 {
     bm.num.vec2(c.x, c.y)
 }
 
+/// Keyed deformation, in the spirit of Rivers, Igarashi and Durand (2010).
+/// Skin both drawings on the very same pose, then interpolate their corners.
+pub fn view_points(rig: bm.model.Rig, data: RigData, a: Actor, slot: u64, n: u64, mut out: Vec<bm.num.Vec2>) {
+    let s = a.slots[slot]
+    if !s.mirror && s.mix == 0.0 && s.slide_x == 0.0 && s.slide_y == 0.0 {
+        mesh_points(rig, data, a, n, mut out)
+        return
+    }
+    let next = n
+    if s.other >= 0 && rig.parts[s.other.to_u64()].attachment is .Mesh { mesh, .. } { next = mesh.to_u64() }
+    let dx = a.world.a * s.slide_x + a.world.c * s.slide_y
+    let dy = a.world.b * s.slide_x + a.world.d * s.slide_y
+    for v in 0..rig.meshes[n].vertices.len() {
+        let q = mesh_point(rig, data, a, rig.meshes[n], v, s.mirror)
+        if s.mix > 0.0 { q = q.lerp(mesh_point(rig, data, a, rig.meshes[next], v, s.other_mirror), s.mix) }
+        out.push(bm.num.vec2(q.x + dx, q.y + dy))
+    }
+}
+
 /// Every vertex of mesh `n`, blended over its bones, in canvas space.
 pub fn mesh_points(rig: bm.model.Rig, data: RigData, a: Actor, n: u64, mut out: Vec<bm.num.Vec2>) {
     let mesh = rig.meshes[n]
@@ -1271,12 +1412,19 @@ pub fn mesh_points(rig: bm.model.Rig, data: RigData, a: Actor, n: u64, mut out: 
 }
 
 /// Vertex `v` of a mesh by plain blending of its places, in canvas space.
-priv fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64) -> bm.num.Vec2 {
+priv fn mesh_point(rig: bm.model.Rig, data: RigData, a: Actor, mesh: bm.model.Mesh, v: u64, mirror: bool = false) -> bm.num.Vec2 {
     let sum = bm.pose.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     for k in mesh.first[v].to_u64()..mesh.first[v + 1].to_u64() {
         let w = mesh.influences[k]
         let b = w.bone.to_u64()
-        let q = bm.pose.skin(data.rest[b], a.bones[b], mesh.vertices[v])
+        let at = mesh.vertices[v]
+        if mirror && rig.atlas is .Some(atlas) {
+            let other = atlas.opposite[b].to_u64()
+            at.x = data.rest[other].start.x - (at.x - data.rest[b].start.x)
+            at.y += data.rest[other].start.y - data.rest[b].start.y
+            b = other
+        }
+        let q = bm.pose.skin(data.rest[b], a.bones[b], at)
         sum = bm.pose.Vec3 { x: sum.x + q.x * w.weight, y: sum.y + q.y * w.weight, z: sum.z + q.z * w.weight }
     }
     let q = bm.pose.project(rig, sum)

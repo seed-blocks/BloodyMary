@@ -100,10 +100,15 @@ priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) 
         }
         .Image { image, x, y, w, h, tf, nearest, tone, blend } =>
             r.image(p.model.images[image.to_u64()], image, x, y, w, h, svg.tf_mul(r.fit, tf), nearest, tone, blend),
-        .Mesh { rig, part, points, paint, tone, blend, texels } => {
+        .Mesh { rig, part, points, paint, tone, blend, texels, other, mix, other_texels } => {
             match p.model.rigs[rig.to_u64()].parts[part.to_u64()].attachment {
                 .Mesh { mesh, image, kx, ky, .. } => {
-                    r.mesh(p, p.model.rigs[rig.to_u64()].meshes[mesh.to_u64()], Skin { image, x: kx, y: ky }, points, paint, tone, blend, texels)
+                    let on = Skin { image, x: kx, y: ky }
+                    let parts = p.model.rigs[rig.to_u64()].parts
+                    if mix > 0.0 && other >= 0 && parts[other.to_u64()].attachment is .Mesh { mesh: next, image: img, kx: x, ky: y, .. } {
+                        on = Skin { atlas: rig, next, second: img, sx: x, sy: y, mix: (mix * 65536.0).round().to_u32(), texels: other_texels, ..on }
+                    }
+                    r.mesh(p, p.model.rigs[rig.to_u64()].meshes[mesh.to_u64()], on, points, paint, tone, blend, texels)
                 },
                 .Solid { solid } => if solid.picture is .Some(mesh) { r.mesh(p, mesh, Skin { image: mesh.image, x: 1.0, y: 1.0 }, points, paint, tone, blend, texels) },
                 _ => {}
@@ -521,7 +526,30 @@ priv fn owns(a: bm.num.Vec2, b: bm.num.Vec2) -> bool { (a.y == b.y && b.x > a.x)
 
 /// The picture on a mesh, and what its texture coordinates are multiplied by to be pixels of it.
 @derive(Copy)
-priv struct Skin { image: i32, x: f64, y: f64 }
+priv struct Skin {
+    image: i32, x: f64, y: f64
+    atlas: u32 = 0, next: u32 = 0, second: i32 = -1, sx: f64 = 1.0, sy: f64 = 1.0, mix: u32 = 0
+    texels: f64 = 0.0
+}
+
+@inline
+priv fn share_of(a: u32, b: u32, mix: u32) -> u32 { (a * (65536 - mix) + b * mix + 32768) >> 16 }
+
+priv fn Renderer.picture_level(mut r: Renderer, p: bm.eval.Prepared, image: i32, span: f64) -> (Cut, Level, f64, f64, f64, f64) {
+    let cut = Cut { image: 0, x: 0, y: 0, w: 1, h: 1, across: 0, down: 0 }
+    if span > 1.0 && image >= 0 {
+        let img = p.model.images[image.to_u64()]
+        cut = Cut { image: image.to_u32(), w: img.width, h: img.height, across: halvings(img.width, span), down: halvings(img.height, span), ..cut }
+    }
+    let l = Level { w: 0, h: 0, px: [] }
+    if cut.across > 0 || cut.down > 0 {
+        l = r.levels.remove(cut) ?? Level { w: 0, h: 0, px: [] }
+        r.kept -= l.px.len()
+        if l.px.is_empty() { l = reduced(p.model.images[cut.image.to_u64()], cut) }
+    }
+    let (kx, ky) = (1.0 / (1u64 << cut.across).to_f64(), 1.0 / (1u64 << cut.down).to_f64())
+    (cut, move l, kx, ky, bm.num.max(0.0, (span * kx - 1.0) / 2.0), bm.num.max(0.0, (span * ky - 1.0) / 2.0))
+}
 
 priv fn Renderer.mesh(
     mut r: Renderer, p: bm.eval.Prepared, mesh: bm.model.Mesh, on: Skin, points: Vec<bm.num.Vec2>, paint: Option<bm.draw.Paint>,
@@ -587,18 +615,11 @@ priv fn Renderer.mesh(
     }
     let shade = if paint is .Some(q) { shade_of(q, svg.tf_identity()) } else { Shade.Flat(CLEAR) }
     // A picture that is drawn much smaller than it is gets smaller first, or it would glitter as it moves.
-    let span = if paint is .None { texels / bm.draw.scale_of(r.fit) } else { 1.0 }
-    let cut = Cut { image: 0, x: 0, y: 0, w: 1, h: 1, across: 0, down: 0 }
-    if span > 1.0 {
-        let img = p.model.images[on.image.to_u64()]
-        cut = Cut { image: on.image.to_u32(), w: img.width, h: img.height, across: halvings(img.width, span), down: halvings(img.height, span), ..cut }
-    }
-    let small = cut.across > 0 || cut.down > 0
-    let held = r.levels.remove(cut) ?? Level { w: 0, h: 0, px: [] }
-    r.kept -= held.px.len()
-    let source = if !small || held.px.len() > 0 { move held } else { reduced(p.model.images[cut.image.to_u64()], cut) }
-    let (kx, ky) = (1.0 / (1u64 << cut.across).to_f64(), 1.0 / (1u64 << cut.down).to_f64())
-    let (du, dv) = (bm.num.max(0.0, (span * kx - 1.0) / 2.0), bm.num.max(0.0, (span * ky - 1.0) / 2.0))
+    let scale = bm.draw.scale_of(r.fit)
+    let span = if paint is .None { texels / scale } else { 1.0 }
+    let (cut, source, kx, ky, du, dv) = r.picture_level(p, on.image, span)
+    let small = source.w > 0
+    let (cut2, source2, kx2, ky2, du2, dv2) = r.picture_level(p, on.second, on.texels / scale)
     let top = r.sheets.len() - 1
     for y in at.y0..at.y1 {
         for x in at.x0..at.x1 {
@@ -626,10 +647,27 @@ priv fn Renderer.mesh(
                     toned(spread(source.px, source.w, window(0.0, 0.0, source.w.to_f64(), source.h.to_f64(), source.w, source.h), tx * on.x * kx, ty * on.y * ky, du, dv, false), tone)
                 } else { toned(spread(img.pixels, iw, window(0.0, 0.0, iw.to_f64(), ih.to_f64(), iw, ih), tx * on.x, ty * on.y, du, dv, false), tone) }
             } else { shade.local(tx, ty) }
+            if on.second >= 0 {
+                // Sample both sets of UVs with the same barycentric weights.
+                // Compositing the drawings separately would punch a hole at 50%.
+                let uv = p.model.rigs[on.atlas.to_u64()].meshes[on.next.to_u64()].uvs
+                let u = (uv[ia].x * wa + uv[ib].x * wb + uv[ic].x * wc) * on.sx / sum
+                let v2 = (uv[ia].y * wa + uv[ib].y * wb + uv[ic].y * wc) * on.sy / sum
+                let img = p.model.images[on.second.to_u64()]
+                let (iw, ih) = (img.width.to_u64(), img.height.to_u64())
+                let other = if source2.w > 0 {
+                    toned(spread(source2.px, source2.w, window(0.0, 0.0, source2.w.to_f64(), source2.h.to_f64(), source2.w, source2.h), u * kx2, v2 * ky2, du2, dv2, false), tone)
+                } else { toned(spread(img.pixels, iw, window(0.0, 0.0, iw.to_f64(), ih.to_f64(), iw, ih), u, v2, du2, dv2, false), tone) }
+                s = Px {
+                    r: share_of(s.r, other.r, on.mix), g: share_of(s.g, other.g, on.mix),
+                    b: share_of(s.b, other.b, on.mix), a: share_of(s.a, other.a, on.mix),
+                }
+            }
             put(mut r.sheets[top].canvas.pixels, i, s.times(share), blend)
         }
     }
     if small { r.keep_level(cut, move source) }
+    if source2.w > 0 { r.keep_level(cut2, move source2) }
     wipe(mut r.mask, at)
 }
 

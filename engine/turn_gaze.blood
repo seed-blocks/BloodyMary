@@ -1,0 +1,72 @@
+/// The three clocks of a turn. Only the last few gaze changes contribute,
+/// even on a clipped, repeated or independently evaluated frame.
+namespace bm.face
+
+@derive(Copy, std.Eq)
+pub struct Direction {
+    chest: f64 = 0.0, head: f64 = 0.0, eyes: f64 = 0.0, feet: f64 = 0.0
+    start: f64 = 0.0, end: f64 = 0.0, progress: f64 = 1.0
+    led_until: f64 = 0.0
+}
+
+/// Keep the initial look and its target inside the same unwrapped arc.
+/// On a longer authored turn let the gaze go as that arc turns out of
+/// sight, then pick it up on the next lap. The two copies meet at the body
+/// direction, with zero pull, so neither crossing the seam nor seeking a
+/// single frame can choose the wrong side of the neck.
+priv fn held_direction(start: f64, target: f64, body: f64) -> f64 {
+    let across = bm.num.shortest(start, target)
+    let middle = start + 0.5 * across
+    let lap = ((body - middle) / bm.num.TAU).round() * bm.num.TAU
+    let distance = bm.num.abs(body - middle - lap)
+    // Allow a small movement either side of the original look before
+    // yielding to a spin. The arc itself is at most half a circle.
+    let extent = 0.5 * bm.num.abs(across) + bm.num.rad(25.0)
+    let keep = bm.num.smooth((bm.num.PI - distance) / (bm.num.PI - extent))
+    bm.num.lerp(body, start + across + lap, keep)
+}
+
+pub fn direction(
+    p: bm.eval.Prepared, a: bm.model.Actor, rig: bm.model.Rig, rest: Vec<bm.pose.Frame>, body: f64,
+    world: svg.Transform, t: f64, now: f64, bare: bool,
+) -> Direction {
+    let d = Direction { chest: body, head: body, eyes: body, feet: body, start: body, end: body }
+    let .Some(head) = rig.turn_head else { return d }
+    if bare { return d }
+    let pivot = rest[head.bone.to_u64()].start
+    let here = world.apply(pivot.x, pivot.y)
+    let limit: f64 = head.range
+    for from in looks(a, rig, t) {
+        let kind = reads(a, rig, .Gaze, from)
+        let target = body
+        if kind == bm.model.GAZE_TURN { target = reads(a, rig, .GazeX, from) }
+        else if kind == bm.model.GAZE_CAMERA { target = 0.0 }
+        else if kind != bm.model.GAZE_NONE {
+            let l = goal(p, a, rig, from, now)
+            if l.to is .Some(to) { target = std.f64.atan2((to.x - here.x) * world.a, bm.num.max(0.001, 0.2 * bm.num.abs(to.y - here.y))) }
+        }
+        let since = if from <= 0.0 { 1000.0 } else { (t - from) * 24.0 / p.model.fps.to_f64() }
+        let to = body
+        if kind != bm.model.GAZE_NONE {
+            let walking = if a.travel is .Some(trip) { bm.channel.sample(trip.heading, from) ?? 0.0 } else { 0.0 }
+            let start = bm.act.below(a, rig, .Turn, 0, from, walking) ?? walking
+            to = held_direction(start, target, body)
+            // A body key that began during this step must not restart it
+            // when the chest eventually catches up with the gaze.
+            if bm.num.abs(bm.num.shortest(start, target)) * reads(a, rig, .GazeHead, from) > limit && from > 0.0 {
+                d.led_until = from + 22.0 * p.model.fps.to_f64() / 24.0
+            }
+        }
+        let look = bm.num.lerp(body, to, reads(a, rig, .GazeHead, from))
+        let extra = look - body - bm.num.clamp(look - body, -limit, limit)
+        d.eyes = bm.num.lerp(d.eyes, to, bm.num.smooth(since / 2.0))
+        d.chest = bm.num.lerp(d.chest, body + extra, bm.num.smooth((since - 5.0) / 12.0))
+        let facing = bm.num.lerp(d.head, look, bm.num.smooth((since - 2.0) / 8.0))
+        d.head = bm.num.clamp(facing, d.chest - limit, d.chest + limit)
+        d.start = d.feet
+        d.end = body + extra
+        d.progress = bm.num.unit((since - 8.0) / 14.0)
+        d.feet = bm.num.lerp(d.start, d.end, bm.num.smooth(d.progress))
+    }
+    d
+}
