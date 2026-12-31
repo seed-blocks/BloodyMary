@@ -59,14 +59,26 @@ priv fn springs(mut n: Notes, r: bm.spec.Rig, rn: RigNames, rig: bm.model.Rig, a
 }
 
 /// Refuses scenes whose springs would take too long to walk.
-priv fn check_springs(mut n: Notes, s: bm.spec.Scene, actors: Vec<bm.model.Actor>, rigs: Vec<bm.model.Rig>) {
+priv fn check_springs(
+    mut n: Notes, s: bm.spec.Scene, actors: Vec<bm.model.Actor>, order: Vec<u32>, rigs: Vec<bm.model.Rig>,
+) {
     let work: f64 = 0.0
-    for a in actors {
+    // An actor with springs is walked with all that it hangs on or holds, which come before it.
+    let walked = Vec.filled(actors.len(), false)
+    let k = order.len()
+    while k > 0 {
+        k -= 1
+        let i = order[k].to_u64()
+        let a = actors[i]
         let rig = rigs[a.rig.to_u64()]
-        if rig.springs.is_empty() { continue }
+        if !walked[i] && rig.springs.is_empty() { continue }
+        walked[i] = true
+        if a.attach is .Some(j) { walked[j.actor.to_u64()] = true }
+        for c in a.contacts { if c.place is .Some(to) && to.actor >= 0 { walked[to.actor.to_u64()] = true } }
         let links: u64 = 0
-        for k in rig.springs { links += k.chain.len() }
-        work += (rig.bones.len() + 8 * links).to_f64()
+        for q in rig.springs { links += q.chain.len() }
+        // Each ik chain places the bones after it again.
+        work += (rig.bones.len() * (1 + rig.iks.len()) + rig.connectors.len() + 8 * links).to_f64()
     }
     work *= s.duration.to_f64()
     if work > MAX_SPRING_WORK {

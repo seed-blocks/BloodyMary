@@ -221,3 +221,40 @@ test "wrong springs are named" {
     for i in 0..9 { crowd.push(",{\"id\":\"c$i\",\"rig\":\"r\",\"layer\":\"l\"}") }
     assert notes(scene(9, "", "", crowd).replace("\"duration\":200", "\"duration\":1000000"))?[0].path == "/duration"
 }
+
+/// `n` ropes of one link, and `n` connectors from each rope to the next, before or after the ropes.
+fn net(n: u64, first: bool) -> str {
+    let (ropes, spans) = ("", "")
+    let (springs, connectors) = ("", "")
+    for i in 0..n {
+        ropes.push(",{\"id\":\"r$i\",\"parent\":\"post\",\"x\":$i,\"length\":10}")
+        spans.push(",{\"id\":\"c$i\",\"length\":1},{\"id\":\"d$i\",\"parent\":\"c$i\",\"length\":5}")
+        let comma = if i == 0 { "" } else { "," }
+        springs.push("$comma{\"id\":\"s$i\",\"bones\":[\"r$i\"],\"stiffness\":0.1}")
+        connectors.push("$comma{\"bone\":\"c$i\",\"from\":\"r$i\",\"to\":\"r${(i + 1) % n}\"}")
+    }
+    let bones = if first { "$spans$ropes" } else { "$ropes$spans" }
+    "{\"canvas\":{\"width\":640,\"height\":480},\"duration\":100,\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"post\",\"length\":20}$bones],\"skins\":[{\"id\":\"default\"}],\"springs\":[$springs],\"connectors\":[$connectors]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\",\"keys\":[{\"t\":0,\"x\":0},{\"t\":20,\"x\":200}]}]}"
+}
+
+fn same(a: bm.pose.Vec3, b: bm.pose.Vec3) -> bool { a.x == b.x && a.y == b.y && a.z == b.z }
+
+@timeout(ms: 20000)
+test "connectors span springs, however many there are" {
+    for first in [true, false] {
+        let p = ready(net(4, first))?
+        let f = shot(p, 15.0)
+        let names = p.model.rigs[0].bone_names
+        for c in p.model.rigs[0].connectors {
+            let b = f.actors[0].bones
+            assert same(b[c.bone.to_u64()].start, b[c.from_bone.to_u64()].tip)
+            assert same(b[c.bone.to_u64()].tip, b[c.to_bone.to_u64()].tip)
+            let id = names[c.bone.to_u64()].replace("c", "d")
+            let hung = names.find_index { q => q == id } ?? 0
+            assert same(b[hung].start, b[c.bone.to_u64()].tip)
+        }
+    }
+    // Placing the whole rig again for each spring and connector would take minutes here.
+    let p = ready(net(340, true))?
+    assert p.tracks[0].len() == 340
+}
