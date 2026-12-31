@@ -256,13 +256,16 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     }
     let paths: Vec<bm.path.Table> = [bm.path.flatten(p.path, 0.1) for p in m.paths]
     let tucked: Vec<Vec<u32>> = [[] for _ in m.actors]
+    let transfers = false
     for i in 0..m.actors.len() {
         if m.actors[i].attach is .Some(j) && j.under >= 0 { tucked[j.actor.to_u64()].push(i.to_u32()) }
+        if m.actors[i].attach is .Some(j) && j.transfer.is_some() { transfers = true }
     }
     let p = Prepared { model: m, rigs, paths, follows: [], tracks: [], holds: [], framed: [], turns: [], tucked }
     let turns: Vec<bm.face.Turns> = [gaze_turns(p, i) for i in 0..p.model.actors.len()]
     p.turns = turns
     walk(mut p)
+    if transfers { handovers(mut p) }
     // Each follow sees the keyed camera and the actors, never the other follows.
     let steps: Vec<Vec<bm.camera.Step>> = []
     let scratch: Vec<Actor> = []
@@ -526,6 +529,29 @@ pub fn lookup(rig: bm.model.Rig, set: u32, slot: u32, name: u32) -> i32 {
     -1
 }
 
+/// Capture the two actual poses at screen time, after the actors' clocks, IK and springs.
+priv fn handovers(mut p: Prepared) {
+    let seen: Vec<Actor> = []
+    for index in p.model.order {
+        let i = index.to_u64()
+        let .Some(j) = p.model.actors[i].attach else { continue }
+        let .Some(x) = j.transfer else { continue }
+        let from = x.source.to_u64()
+        let marks = Vec.filled(p.model.actors.len(), false)
+        mark(p.model, from, mut marks)
+        mark(p.model, i, mut marks)
+        some(p, x.t, marks, mut seen)
+        let (a, b) = (seen[from].world, seen[i].world)
+        let fixed = !p.model.actors[i].channels.any({ c => c.prop is .Scale })
+        let delta = bm.model.Transfer {
+            offset: bm.num.vec2(a.e - b.e, a.f - b.f),
+            turn: bm.num.shortest(std.f64.atan2(b.b, b.a), std.f64.atan2(a.b, a.a)),
+            scale: if fixed { seen[from].scale } else { -1.0 }, ..x
+        }
+        p.model.actors[i].attach = .Some(bm.model.Attach { transfer: .Some(delta), ..j })
+    }
+}
+
 /// The transform that attached art starts from: a place on the parent, with the turn, mirror and
 /// scale the attachment inherits.
 priv fn socket(p: Prepared, a: bm.model.Attach, parents: Vec<Actor>) -> svg.Transform {
@@ -667,6 +693,14 @@ priv fn evaluate(
         world = svg.tf_mul(from, world)
         if j.rotation { basis = svg.tf_mul(turn_only(p, j, done), basis) }
         if j.scale { scale *= done[j.actor.to_u64()].scale }
+        if j.transfer is .Some(x) {
+            let u = bm.num.unit((tick - x.t) * 5.0 / p.model.fps.to_f64())
+            let w = 1.0 - u * u * (3.0 - 2.0 * u)
+            if x.scale >= 0.0 { scale = x.scale }
+            basis = svg.tf_mul(svg.tf_rotate_deg(bm.num.deg(w * x.turn)), basis)
+            world = svg.Transform { a: basis.a * scale, b: basis.b * scale, c: basis.c * scale, d: basis.d * scale,
+                e: world.e + w * x.offset.x, f: world.f + w * x.offset.y }
+        }
     }
 
     let frames: Vec<bm.pose.Frame> = Vec.with_capacity(rig.bones.len())

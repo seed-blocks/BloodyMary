@@ -509,6 +509,7 @@ A chain of bones, from parent to child, that follows through behind the pose.
 - **point** text [name]: a `point` part of that actor
 - **inherit_rotation** true/false `= true` [yes/no]: turns with it
 - **inherit_scale** true/false `= true` [yes/no]: grows with it
+- **transfer** object: `{"from": "gift", "t": 18}` takes the other actor's world transform at contact
 - **under** text [name]: the slot that lies over it, such as the fingers
 
 ## Key

@@ -271,6 +271,7 @@ pub fn expand(v: std.json.Value) -> Expanded {
 }
 
 /// A transfer chooses once, before either the arm or the thing on it is made.
+@derive(Copy)
 priv struct Grip { back: bool }
 
 priv fn Stage.grip(s: Stage, actor: std.json.Value, action: std.json.Value, x: f64) -> Grip {
@@ -290,6 +291,11 @@ priv fn Grip.reach(g: Grip, action: std.json.Value) -> std.json.Value {
 priv fn Grip.attach(g: Grip, actor: str) -> std.json.Value {
     let side = if g.back { "r" } else { "l" }
     json("{'actor':${quoted(actor)},'point':'hand_$side','under':'fingers_$side'}")
+}
+
+priv fn Grip.carry(g: Grip, who: str, source: str, name: str) -> std.json.Value {
+    let attach = with(with(g.attach(who), "inherit_rotation", .Bool(false)), "inherit_scale", .Bool(false))
+    with(attach, "transfer", json("{'from':${quoted(source)},'t':${quoted("$name.contact")}}"))
 }
 
 /// Whoever gives something away reaches out with it, and the other one reaches for it at the same moment.
@@ -329,15 +335,17 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         theirs.insert(slot, receive) ?? ()
         s.acts[k].insert(std.num.min(slot, s.acts[k].len()), Mark { at: at.clone() }) ?? ()
         actors[k] = with(actors[k], "actions", list_from(theirs))
-        let mine = with(json(s.actors[j]), "attach", offer.attach(who))
-        let double = with(with(mine, "id", .Str("${to}_got_$i")), "attach", get.attach(to))
+        // A gift stays upright and keeps the giver's scale rather than inheriting the recipient's.
+        let mine = with(json(s.actors[j]), "attach", with(offer.attach(who), "inherit_rotation", .Bool(false)))
+        let double = with(with(mine, "id", .Str("${to}_got_$i")), "attach", get.carry(to, text_of(mine, "id"), name))
         if offer.back && !s.marks[index].is_empty() && s.marks[index][0].start {
             let keys = list_of(actors[index], "keys")
             keys[0] = with(keys[0], "hands", json("{'b':'grip'}"))
             actors[index] = with(actors[index], "keys", list_from(keys))
         }
-        double = with(double, "keys", json("[{'t':0,'visible':false},{'t':'$name.contact','visible':true}]"))
+        double = with(double, "keys", json("[{'t':0,'visible':false,'rotation':-90},{'t':'$name.contact','visible':true}]"))
         let keys = list_of(mine, "keys")
+        keys[0] = with(keys[0], "rotation", json("-90"))
         keys.push(json("{'t':'$name.contact','visible':false}"))
         s.actors[j] = with(mine, "keys", list_from(keys)).encode().replace("'", "\\u0027")
         s.actors.push(double.encode().replace("'", "\\u0027"))
