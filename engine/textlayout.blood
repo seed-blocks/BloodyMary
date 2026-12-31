@@ -1,4 +1,4 @@
-/// Text as filled outlines: one path for the whole block, baseline of line one at y = 0.
+/// Text as outlines, with the baseline of line one at y = 0.
 namespace bm.textlayout
 
 @derive(Copy, std.Eq, std.Show)
@@ -39,41 +39,156 @@ impl text.font.OutlineSink for Pen {
     fn close(mut sink: Pen) { sink.path.close() }
 }
 
-priv fn width(face: text.font.Face, line: str, scale: f64) -> f64 {
-    let w: f64 = 0.0
-    let last: Option<text.font.GlyphId> = .None
-    for c in line.chars() {
-        let scalar: u32 = c
-        let g = face.glyph_id(scalar) ?? text.font.GlyphId.NOTDEF
-        if last is .Some(l) { w += face.kern_advance(l, g).to_f64() * scale }
-        w += face.advance_width(g).to_f64() * scale
-        last = .Some(g)
-    }
-    w
+/// A font by its place in the list, and how much larger than the block it is set.
+@derive(Copy, std.Eq)
+pub struct Look { font: u32, scale: f64 }
+
+pub struct Glyph {
+    char: u32
+    look: u32
+    line: u32
+    /// The pen before the character, and how far it moves.
+    x: f64
+    y: f64
+    width: f64
+    /// Its outline in the space of the block.
+    path: svg.PathBuf
 }
 
-/// Lays out `text`, with `\n` between lines, at `size` pixels per em.
-pub fn layout(font: [u8], content: str, size: f64, align: bm.spec.Align) -> svg.PathBuf fails { Error } {
-    let face = text.font.Face.from_bytes(font) catch { _ => fail .BadFont }
-    if !(face.outline_format() is .TrueType) { fail .UnsupportedFont }
-    let metrics = face.line_metrics(size.to_f32()) catch { _ => fail .BadFont }
-    let scale = size / face.metrics().units_per_em.to_f64()
-    let step = (metrics.ascent - metrics.descent + metrics.line_gap).to_f64()
-    let pen = Pen { path: svg.path_buf_new(64), scale, x: 0.0, y: 0.0 }
-    let scratch = text.font.Scratch.new()
-    for line in content.split("\n") {
-        let w = width(face, line, scale)
-        pen.x = match align { .Left => 0.0, .Center => -w / 2.0, .Right => -w }
+pub struct Setting {
+    size: f64
+    align: bm.spec.Align = .Left
+    tracking: f64 = 0.0
+    leading: f64 = 1.0
+    /// Where lines wrap, or 0.
+    width: f64 = 0.0
+}
+
+/// A block of text. `lines` holds the baselines.
+pub struct Block { glyphs: Vec<Glyph>, lines: Vec<f64>, ascent: f64, descent: f64 }
+
+priv fn is_space(c: u32) -> bool { c == 32 || c == 9 }
+
+const NEWLINE: u32 = 10
+
+/// The first character of each line, and a last entry past the end.
+priv fn wrap(chars: Vec<u32>, steps: Vec<f64>, limit: f64) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let run: f64 = 0.0
+    // The character after the last space of this line, and how far the pen was then.
+    let (word, before): (u64, f64) = (0, 0.0)
+    for i in 0..chars.len() {
+        if chars[i] == NEWLINE {
+            starts.push(i + 1)
+            run = 0.0
+            word = i + 1
+            continue
+        }
+        let line = starts[starts.len() - 1]
+        if limit > 0.0 && !is_space(chars[i]) && run + steps[i] > limit && word > line {
+            starts.push(word)
+            run -= before
+        }
+        run += steps[i]
+        if is_space(chars[i]) { word = i + 1; before = run }
+    }
+    starts.push(chars.len() + 1)
+    starts
+}
+
+/// Lays out `chars`, with a new line at each `\n`. `of` gives the look of each character.
+pub fn block(
+    fonts: Vec<Vec<u8>>, chars: Vec<u32>, looks: Vec<Look>, of: Vec<u32>, s: Setting,
+) -> Block fails { Error } {
+    let n = chars.len()
+    let glyphs: Vec<Glyph> = Vec.with_capacity(n)
+    for i in 0..n {
+        glyphs.push(Glyph { char: chars[i], look: of[i], line: 0, x: 0.0, y: 0.0, width: 0.0, path: svg.path_buf_new(0) })
+    }
+    let kern: Vec<f64> = Vec.filled(n, 0.0)
+    let (step, ascent, descent) = (0.0f64, 0.0f64, 0.0f64)
+    for k in 0..looks.len() {
+        let face = text.font.Face.from_bytes(fonts[looks[k].font.to_u64()]) catch { _ => fail .BadFont }
+        if !(face.outline_format() is .TrueType) { fail .UnsupportedFont }
+        if k == 0 {
+            let m = face.line_metrics(s.size.to_f32()) catch { _ => fail .BadFont }
+            step = (m.ascent - m.descent + m.line_gap).to_f64()
+            ascent = m.ascent.to_f64()
+            descent = bm.num.abs(m.descent.to_f64())
+        }
+        let scale = s.size * looks[k].scale / face.metrics().units_per_em.to_f64()
         let last: Option<text.font.GlyphId> = .None
-        for c in line.chars() {
-            let scalar: u32 = c
-            let g = face.glyph_id(scalar) ?? text.font.GlyphId.NOTDEF
-            if last is .Some(l) { pen.x += face.kern_advance(l, g).to_f64() * scale }
-            face.outline_into(g, mut scratch, mut pen) catch { _ => fail .BadFont }
-            pen.x += face.advance_width(g).to_f64() * scale
+        for i in 0..n {
+            if of[i] != k.to_u32() || chars[i] == NEWLINE { last = .None; continue }
+            let g = face.glyph_id(chars[i]) ?? text.font.GlyphId.NOTDEF
+            if last is .Some(l) { kern[i] = face.kern_advance(l, g).to_f64() * scale }
+            glyphs[i].width = face.advance_width(g).to_f64() * scale
             last = .Some(g)
         }
-        pen.y += step
     }
-    pen.path
+    let starts = wrap(chars, [kern[i] + glyphs[i].width + s.tracking for i in 0..n], s.width)
+    let lines: Vec<f64> = []
+    let y: f64 = 0.0
+    for l in 0..starts.len() - 1 {
+        let (from, to) = (starts[l], starts[l + 1] - (if l + 2 == starts.len() { 1 } else { 0 }))
+        // What a line ends with takes no room.
+        let end = to
+        while end > from && (chars[end - 1] == NEWLINE || (s.width > 0.0 && is_space(chars[end - 1]))) { end -= 1 }
+        let w: f64 = 0.0
+        let tall: f64 = 1.0
+        for i in from..end {
+            if i > from { w += kern[i] }
+            w += glyphs[i].width
+            if i + 1 < end { w += s.tracking }
+            tall = bm.num.max(tall, looks[of[i].to_u64()].scale)
+        }
+        if l > 0 { y += step * s.leading * tall }
+        lines.push(y)
+        let x = match s.align { .Left => 0.0, .Center => -w / 2.0, .Right => -w }
+        for i in from..to {
+            if i > from { x += kern[i] }
+            glyphs[i].line = l.to_u32()
+            glyphs[i].x = x
+            glyphs[i].y = y
+            if i < end { x += glyphs[i].width + s.tracking }
+        }
+    }
+    let scratch = text.font.Scratch.new()
+    for k in 0..looks.len() {
+        let face = text.font.Face.from_bytes(fonts[looks[k].font.to_u64()]) catch { _ => fail .BadFont }
+        let pen = Pen {
+            path: svg.path_buf_new(0), scale: s.size * looks[k].scale / face.metrics().units_per_em.to_f64(), x: 0.0, y: 0.0,
+        }
+        for i in 0..n {
+            if of[i] != k.to_u32() || chars[i] == NEWLINE { continue }
+            pen.x = glyphs[i].x
+            pen.y = glyphs[i].y
+            let g = face.glyph_id(chars[i]) ?? text.font.GlyphId.NOTDEF
+            face.outline_into(g, mut scratch, mut pen) catch { _ => fail .BadFont }
+            glyphs[i].path = std.mem.replace(mut pen.path, svg.path_buf_new(0))
+        }
+    }
+    Block { glyphs, lines, ascent, descent }
+}
+
+pub fn chars_of(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in s.chars() {
+        let scalar: u32 = c
+        out.push(scalar)
+    }
+    out
+}
+
+/// Adds the outline `from` to `to`, moved by `x, y`.
+pub fn join(mut to: svg.PathBuf, from: svg.PathBuf, x: f64 = 0.0, y: f64 = 0.0) {
+    for c in from.cmds {
+        match c {
+            .Move { x: a, y: b } => to.move_to(a + x, b + y),
+            .Line { x: a, y: b } => to.line_to(a + x, b + y),
+            .Quad { cx, cy, x: a, y: b } => to.quad_to(cx + x, cy + y, a + x, b + y),
+            .Cubic { c1x, c1y, c2x, c2y, x: a, y: b } => to.cubic_to(c1x + x, c1y + y, c2x + x, c2y + y, a + x, b + y),
+            .Close => to.close(),
+        }
+    }
 }

@@ -164,10 +164,85 @@ Local x runs along the bone from its start; y is to its right-hand side as you l
 | `span` | an image with two of its pixels pinned to the bone's ends |
 | `mesh` | an image or paint on triangles, weighted over up to 4 bones a vertex, drawn in the rig's rest pose |
 | `polygon` | a filled outline through bone tips (`"root"` is the actor's origin) |
-| `text` | text from a TrueType font asset |
+| `text` | text from a TrueType font asset, which can also move, count or type itself |
 | `brush` | freehand strokes with pressure: points are `[x, y, pressure, tilt]`, the last two optional. `angle_mode` turns the tip: `fixed`, `direction` of the stroke or `tilt` of the pen in degrees |
+| `solid` | a body in space: box, extruded path or text, cylinder, sphere, turned profile or mesh |
 | `clip` | cuts every slot drawn after it, up to and including `until` |
 | `point` | an invisible, named place to hang things on |
+
+`examples/motion_graphics.json` shows everything from here to the liquids, one after the other.
+
+### Lines that draw themselves
+
+A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
+
+```json
+{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+```
+
+Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
+
+### Shapes that turn into others
+
+A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
+
+```json
+{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+```
+
+`to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
+
+### Solids
+
+A `solid` stands around the start of its bone and turns with the bone's `yaw`, `pitch` and `angle`. Give the rig a `perspective` to see it in depth.
+
+```json
+{"type": "solid", "form": {"type": "prism", "text": "SOLID", "asset": "display", "size": 300, "depth": 90},
+ "fill": {"type": "solid", "color": "#c2410c"}, "front": {"type": "solid", "color": "#ffd166"}, "shine": 0.3}
+```
+
+- **`form`** is `box` (`width, height, depth`), `prism` (a path `d` or a `text` with its font, and a `depth`), `cylinder` (`radius, height`), `sphere` (`radius`), `lathe` (a `profile` of `[distance from the axis, y]`) or `mesh` (`vertices` and `faces`, whose corners run clockwise as seen from outside). Round forms stand upright on the y axis and take `sides`.
+- `fill` paints every face; `front`, `side` and `back` can differ. `picture` lays an image over the front of a box or prism, for phones and cards. `edge` draws the edges.
+- One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up.
+- `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
+
+### Many copies of one thing
+
+`repeat` on an actor or a slot draws it `count` times, without more actors. Each copy is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
+
+```json
+{"id": "dots", "rig": "dot", "layer": "main", "repeat": {
+  "count": 24, "x": 60, "rows": {"count": 12, "y": 60, "delay": 1.5},
+  "center": true, "delay": 1.5, "order": "center"}}
+```
+
+`delay` is the number of ticks by which each copy trails the one before it, so one set of keys becomes a wave; `order` starts it `forward`, `backward`, from the `center` or at `random`. `rotation` and `radius` make a ring. Copies of an actor stand on the canvas, around its own place. Copies of a slot stand along and across its bone, and only what moves the slot itself trails. What hangs on an actor is copied when it is tucked `under` a slot.
+
+### Mattes
+
+`"matte": {"by": "title"}` shows a thing only where another of its kind is, and hides that other. A slot takes a slot of its rig, an actor an actor, and a layer a whole layer: put a moving scene on one layer, a text on another, and the text is filled with the scene. `mode` is `alpha` (where the matte is), `luma` (as bright as it is, for soft wipes with a gradient) or `invert` (where it is not). Whatever moves the matte wipes the picture. A matte cannot have a matte of its own.
+
+### Moving text
+
+`text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
+
+```json
+{"type": "text", "asset": "display", "text": "MOVE EVERY LETTER", "size": 180, "fill": {"type": "solid", "color": "#ffffff"},
+ "spans": [{"match": "EVERY", "fill": {"type": "solid", "color": "#ff5533"}}],
+ "animate": {"by": "char", "mask": true, "start": 10, "end": 90,
+   "in": {"from": {"y": 200}, "ease": "expo", "each": 1.2, "duration": 18},
+   "out": {"to": {"y": -200}, "ease": "expo_in"}}}
+```
+
+- **`animate`** moves a text `by` `char`, `word` or `line`. Each piece sets off `each` ticks after the one before it, in the `order` `forward`, `backward`, `center` or `random`. `from` and `to` say how far away it is: `x, y, rotation, scale, blur` and `opacity`, which is 0 unless you say otherwise. Nothing shows before `start`; from `end` on all of it is gone. `mask` cuts each line at its own height, so that letters rise from behind an edge.
+- **`count`** stands in place of `text`: `{"from": 0, "to": 1284.5, "decimals": 1, "group": ",", "prefix": "$", "suffix": "M", "start": 0, "duration": 60, "ease": "expo"}`.
+- **`type_on`** types a text with a caret: `{"start": 6, "each": 1.5}`. `color` colours the caret, `blink` sets its beat, and `"caret": false` leaves it out.
+
+Their ticks are those of the scene.
 
 ## Keys
 
@@ -180,7 +255,7 @@ One key states only what changes. Each property has its own track, so a key that
  "ik": {"foot_l": {"x": 380, "y": 640, "rotation": 0}}}
 ```
 
-- `ease` shapes the time from this key to the next key **of the same property**: `linear`, `hold`, `in`, `out`, `inout`, `auto`, `pivot`, or `bezier` with `curve`.
+- `ease` shapes the time from this key to the next key **of the same property**: `linear`, `hold`, `in`, `out`, `inout`, `auto`, `pivot`, or `bezier` with `curve`. `back`, `elastic`, `spring`, `bounce` and `expo` land with their character: the first three pass the value and come back to it. Add `_in` to set off that way, or `_inout` for both ends.
 - Angles take the short way round. `"turn": "exact"` turns by the numbers as written, so 0 to 720 is two full turns.
 - `path` moves the actor along a path from `paths`, `at` from 0 to 1 by distance. While it is on, it replaces `x` and `y`; `"id": ""` ends it.
 - `skins`, `expression`, `attachment`, `visible` and flips change at their key and hold.
@@ -282,6 +357,24 @@ A spring lets a chain of bones follow through by itself, so it needs no keys. It
 `camera.keys` set `x, y` (the canvas point at the centre), `zoom` and `angle`. `follow` tracks actors with a `lag`, and `motion` adds `shake`, `handheld`, `wobble`, `impact` or `pulse`. Layers answer camera travel by their `parallax`.
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
+
+### Liquids
+
+An effect of the kind `liquid` lets drops, bodies and a surface run into each other. Everything counts from the target.
+
+```json
+{"id": "sea", "layer": "main", "start": 0, "duration": 120, "target": {"x": 960, "y": 820}, "kind": {
+  "type": "liquid", "fill": {"type": "solid", "color": "#2563ff"}, "smoothing": 0.5, "rim": {"width": 8, "angle": -110},
+  "surface": {"y": 300, "to": 0, "duration": 50,
+    "waves": [{"height": 14, "length": 520, "speed": 5}, {"height": 8, "length": 260, "speed": -3}],
+    "splashes": [{"t": 60, "x": 0, "strength": 120}]},
+  "emitters": [{"burst": 24, "delay": 60, "speed": [10, 24], "spread": 50, "gravity": 0.9, "life": [24, 40], "size": [40, 8]}]}}
+```
+
+- **`emitters`** give drops as wide as their `size`. Their colours and looks do not count.
+- **`bones`** wraps every bone of the target actor in liquid that thick, and **`slots`** makes the shapes or the text of its slots liquid.
+- **`surface`** fills what is below `y`, between `left` and `right` and down to `depth`. It rises to `to`, and adds up its `waves` and `splashes`.
+- `smoothing` is how far things reach for each other, `threshold` makes the whole swell (below 1) or draw back, and `rim` lights the edge that looks toward its `angle`.
 
 Every effect takes `strength` (0 to 1), `fade_in` and `fade_out` (ticks at its two ends).
 

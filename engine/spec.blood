@@ -30,6 +30,8 @@ pub struct Scene {
     effects: Vec<Effect> = []
     @std.Json(omit_empty)
     wind: Option<Wind> = .None
+    @std.Json(omit_empty)
+    light: Option<Light> = .None
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -67,6 +69,17 @@ pub enum Blend { Normal, Add, Multiply, Screen, Overlay }
 @std.Json(deny_unknown_fields)
 pub struct Parallax { x: f64 = 1.0, y: f64 = 1.0 }
 
+/// What counts of a matte: its shape, its brightness, or where it is not.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum MatteMode { Alpha, Luma, Invert }
+
+/// Shows a thing only where another of its kind is: a slot of the same rig, an actor or a layer. The
+/// other is not drawn by itself.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Matte { by: str, mode: MatteMode = .Alpha }
+
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
 pub enum LayerSpace { World, Screen }
@@ -86,6 +99,8 @@ pub struct Layer {
     space: LayerSpace = .World
     /// The share of the camera's zoom that the layer answers: it grows by `zoom ^ depth`.
     depth: f64 = 1.0
+    @std.Json(omit_empty)
+    matte: Option<Matte> = .None
 }
 
 /// A motion path: SVG path data in canvas coordinates.
@@ -214,6 +229,41 @@ pub struct Slot {
     blend: Blend = .Normal
     @std.Json(omit_empty)
     views: Vec<View> = []
+    /// `front` or `back` shows the slot only while its bone turns that side to the viewer.
+    facing: SeenFrom = .Both
+    @std.Json(omit_empty)
+    matte: Option<Matte> = .None
+    /// Copies of what the slot shows, laid out along and across the bone.
+    @std.Json(omit_empty)
+    repeat: Option<Repeat> = .None
+}
+
+/// The rows of a grid. Each is as long as the `count` around it.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Rows { count: i64, x: f64 = 0.0, y: f64 = 0.0, delay: f64 = 0.0 }
+
+/// Copies of one thing, the first of which is the thing itself. Each is `x, y` farther than the one
+/// before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Repeat {
+    count: i64
+    x: f64 = 0.0
+    y: f64 = 0.0
+    rotation: f64 = 0.0
+    /// Pushes each copy out from the middle, the way it is turned. With `rotation` it makes a ring.
+    radius: f64 = 0.0
+    scale: f64 = 1.0
+    opacity: f64 = 1.0
+    @std.Json(omit_empty)
+    rows: Option<Rows> = .None
+    /// Lays the copies out around the place of the thing instead of from it on.
+    center: bool = false
+    /// Ticks that each copy trails the one before it.
+    delay: f64 = 0.0
+    order: Order = .Forward
+    seed: i64 = 1
 }
 
 @derive(std.Json, std.JsonSchema)
@@ -327,6 +377,24 @@ pub struct ShapePart {
     cap: Cap = .Round
     join: Join = .Round
     rule: Rule = .Nonzero
+    /// How much of the stroke shows. A key can move this window by the slot's own `trim`.
+    @std.Json(omit_empty)
+    trim: Option<Trim> = .None
+    /// Lengths of dash, gap, dash, gap. A dash of 0 with round caps is a dot.
+    @std.Json(omit_empty)
+    dash: Vec<f64> = []
+    dash_offset: f64 = 0.0
+}
+
+/// A window on a line, in shares of its length. `offset` moves it along, and over the end back to the start.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Trim {
+    from: f64 = 0.0
+    to: f64 = 1.0
+    offset: f64 = 0.0
+    /// Every subpath at the same time, instead of one after the other.
+    each: bool = false
 }
 
 @derive(Copy, std.Json, std.JsonSchema)
@@ -401,6 +469,167 @@ pub struct Stroke {
     brush: Brush
 }
 
+// ---- solids ----
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(tag: "type", rename_all: "lowercase", deny_unknown_fields)
+pub enum Form {
+    Box { width: f64, height: f64, depth: f64 }
+    /// A path or a text, pushed out of its plane. A text stands around the middle.
+    Prism { d: Option<str> = .None, text: Option<str> = .None, asset: Option<str> = .None, size: f64 = 100.0, depth: f64 }
+    /// Its axis is y, as for all that is round.
+    Cylinder { radius: f64, height: f64, sides: i64 = 48 }
+    Sphere { radius: f64, sides: i64 = 48 }
+    /// A line of points `[distance from the axis, y]`, turned about the axis.
+    Lathe { profile: Vec<Vec<f64>>, sides: i64 = 48 }
+    /// Points `[x, y, z]`, and faces of point numbers that run clockwise as seen from outside.
+    Mesh { vertices: Vec<Vec<f64>>, faces: Vec<Vec<i64>> }
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct SolidEdge { color: str, width: f64 = 2.0 }
+
+/// The light on every solid. At 0, 0 it comes from the viewer; `yaw` moves it to the right and `pitch` up.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Light {
+    yaw: f64 = -30.0
+    pitch: f64 = 35.0
+    color: str = "#ffffff"
+    /// What a face that sees nothing of the light still has.
+    ambient: f64 = 0.5
+}
+
+/// The sides from which a slot is seen.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum SeenFrom { Both, Front, Back }
+
+// ---- moving text ----
+
+/// A style for part of a text: every place that says `match`, or the characters from `from` up to `to`.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct TextSpan {
+    @std.Json(rename: "match", omit_empty)
+    words: Option<str> = .None
+    @std.Json(rename: "from", omit_empty)
+    first: Option<i64> = .None
+    @std.Json(rename: "to", omit_empty)
+    last: Option<i64> = .None
+    @std.Json(omit_empty)
+    fill: Option<Paint> = .None
+    @std.Json(omit_empty)
+    stroke: Option<Paint> = .None
+    /// Another font, such as a heavier one.
+    @std.Json(omit_empty)
+    asset: Option<str> = .None
+    scale: f64 = 1.0
+}
+
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum TextUnit { Char, Word, Line }
+
+/// The order in which things that are alike take their turns.
+@derive(Copy, std.Eq, std.Json, std.JsonSchema)
+@std.Json(rename_all: "lowercase")
+pub enum Order { Forward, Backward, Center, Random }
+
+/// How far a piece of text is from its place. It turns and grows about its own middle.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Away {
+    x: f64 = 0.0
+    y: f64 = 0.0
+    rotation: f64 = 0.0
+    scale: f64 = 1.0
+    opacity: f64 = 0.0
+    blur: f64 = 0.0
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct TextIn {
+    @std.Json(rename: "from")
+    away: Away = Away {}
+    ease: Ease = .Out
+    @std.Json(omit_empty)
+    curve: Vec<f64> = []
+    /// Ticks between one piece and the next.
+    each: f64 = 2.0
+    /// Ticks that each piece takes.
+    duration: i64 = 12
+    order: Order = .Forward
+}
+
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct TextOut {
+    @std.Json(rename: "to")
+    away: Away = Away {}
+    ease: Ease = .In
+    @std.Json(omit_empty)
+    curve: Vec<f64> = []
+    each: f64 = 1.0
+    duration: i64 = 10
+    order: Order = .Forward
+}
+
+/// Text that comes in and goes out piece by piece. Nothing shows before `start`, nor from `end` on.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Animate {
+    by: TextUnit = .Word
+    start: i64 = 0
+    /// The tick at which the last piece is gone.
+    @std.Json(omit_empty)
+    end: Option<i64> = .None
+    @std.Json(rename: "in", omit_empty)
+    enter: Option<TextIn> = .None
+    @std.Json(rename: "out", omit_empty)
+    leave: Option<TextOut> = .None
+    /// Cuts each line at its own height, so that pieces rise from behind an edge.
+    mask: bool = false
+    seed: i64 = 1
+}
+
+/// A number that runs from `from` to `to`, in place of `text`. Its digits are all equally wide.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Count {
+    @std.Json(rename: "from")
+    first: f64 = 0.0
+    @std.Json(rename: "to")
+    last: f64
+    decimals: i64 = 0
+    prefix: str = ""
+    suffix: str = ""
+    /// What stands between thousands, such as ",".
+    group: str = ""
+    start: i64 = 0
+    duration: i64 = 24
+    ease: Ease = .Out
+    @std.Json(omit_empty)
+    curve: Vec<f64> = []
+}
+
+/// Text that is typed, one character after the other.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct TypeOn {
+    start: i64 = 0
+    /// Ticks for each character.
+    each: f64 = 2.0
+    caret: bool = true
+    /// The colour of the caret. Without it, the colour of the text.
+    @std.Json(omit_empty)
+    color: Option<str> = .None
+    /// Ticks between two blinks once the text is there. 0 keeps the caret on.
+    blink: f64 = 12.0
+}
+
 /// What a slot shows. Local x runs along the bone from its start.
 @derive(std.Json, std.JsonSchema)
 @std.Json(tag: "type", rename_all: "lowercase", deny_unknown_fields)
@@ -426,11 +655,35 @@ pub enum Attachment {
     }
     Polygon { bones: Vec<str>, fill: Paint, rule: Rule = .Evenodd }
     Text {
-        asset: str, text: str, size: f64 = 24.0, align: Align = .Left,
+        asset: str, text: str = "", size: f64 = 24.0, align: Align = .Left,
         x: f64 = 0.0, y: f64 = 0.0, rotation: f64 = 0.0,
-        fill: Paint, stroke: Option<Paint> = .None, stroke_width: f64 = 1.0
+        fill: Paint, stroke: Option<Paint> = .None, stroke_width: f64 = 1.0,
+        /// Pixels added after each character.
+        tracking: f64 = 0.0,
+        /// Multiplies the distance between lines.
+        leading: f64 = 1.0,
+        /// Words that would pass this width go to the next line.
+        width: Option<f64> = .None,
+        spans: Vec<TextSpan> = [],
+        animate: Option<Animate> = .None,
+        count: Option<Count> = .None,
+        type_on: Option<TypeOn> = .None
     }
     Brush { strokes: Vec<Stroke> }
+    /// A body with faces around the start of the bone, turned by its `angle`, `yaw` and `pitch`. Its z
+    /// comes out of the picture.
+    Solid {
+        form: Form, x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0,
+        /// The paint of every face that has none of its own.
+        fill: Paint, front: Option<Paint> = .None, side: Option<Paint> = .None, back: Option<Paint> = .None,
+        /// An image over the front of a box or prism.
+        picture: Option<str> = .None,
+        edge: Option<SolidEdge> = .None,
+        /// Shades the shared corners of a mesh as round.
+        smooth: bool = true,
+        /// How bright the light glints on it.
+        shine: f64 = 0.0
+    }
     Clip { d: str, until: str }
     Point { x: f64 = 0.0, y: f64 = 0.0, rotation: f64 = 0.0 }
 }
@@ -439,7 +692,35 @@ pub enum Attachment {
 
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
-pub enum Ease { Linear, Hold, In, Out, InOut, Auto, Pivot, Bezier }
+pub enum Ease {
+    Linear, Hold, In, Out, InOut, Auto, Pivot, Bezier
+    // Each of these lands with its character. `_in` sets off with it, and `_inout` does both.
+    Back
+    @std.Json(rename: "back_in")
+    BackIn
+    @std.Json(rename: "back_inout")
+    BackInOut
+    Elastic
+    @std.Json(rename: "elastic_in")
+    ElasticIn
+    @std.Json(rename: "elastic_inout")
+    ElasticInOut
+    Bounce
+    @std.Json(rename: "bounce_in")
+    BounceIn
+    @std.Json(rename: "bounce_inout")
+    BounceInOut
+    Spring
+    @std.Json(rename: "spring_in")
+    SpringIn
+    @std.Json(rename: "spring_inout")
+    SpringInOut
+    Expo
+    @std.Json(rename: "expo_in")
+    ExpoIn
+    @std.Json(rename: "expo_inout")
+    ExpoInOut
+}
 
 @derive(Copy, std.Eq, std.Json, std.JsonSchema)
 @std.Json(rename_all: "lowercase")
@@ -480,6 +761,37 @@ pub struct SlotPose {
     /// Multiplies the width of a capsule or disc.
     @std.Json(omit_empty)
     width: Option<f64> = .None
+    /// Turns the shape of the slot into another of its shapes.
+    @std.Json(omit_empty)
+    morph: Option<MorphPose> = .None
+    /// Draws the strokes of the slot on and off.
+    @std.Json(omit_empty)
+    trim: Option<TrimPose> = .None
+    /// Pixels that dashes have run along their line.
+    @std.Json(omit_empty)
+    dash_offset: Option<f64> = .None
+}
+
+/// `at` runs from 0, the attachment that the slot shows, to 1, the attachment `to`. A new `to` starts
+/// at 0 again, from where the last one ended.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct MorphPose {
+    @std.Json(omit_empty)
+    to: Option<str> = .None
+    @std.Json(omit_empty)
+    at: Option<f64> = .None
+}
+
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct TrimPose {
+    @std.Json(omit_empty)
+    from: Option<f64> = .None
+    @std.Json(omit_empty)
+    to: Option<f64> = .None
+    @std.Json(omit_empty)
+    offset: Option<f64> = .None
 }
 
 @derive(Copy, std.Json, std.JsonSchema)
@@ -701,6 +1013,11 @@ pub struct Actor {
     settle: bool = true
     @std.Json(omit_empty)
     contacts: Vec<Contact> = []
+    @std.Json(omit_empty)
+    matte: Option<Matte> = .None
+    /// Copies of the actor on the canvas, with what is tucked `under` its slots.
+    @std.Json(omit_empty)
+    repeat: Option<Repeat> = .None
 }
 
 /// Pins the end of an ik chain to a place for a while, whatever the keys say. With an actor in the
@@ -1042,6 +1359,44 @@ pub enum Filter {
     Tint { color: str = "#66ccff", mix: f64 = 0.5, blend: TintBlend = .Normal }
 }
 
+/// `length` pixels from crest to crest, moving `speed` pixels a tick.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Wave { height: f64, length: f64 = 300.0, speed: f64 = 3.0, phase: f64 = 0.0 }
+
+/// Something falls in at `x` at tick `t`, `strength` pixels deep. Its rings run off at `speed`.
+@derive(Copy, std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Splash { t: i64, x: f64 = 0.0, strength: f64 = 60.0, length: f64 = 160.0, speed: f64 = 9.0 }
+
+/// The top of a liquid at rest at `y`. With `to` it rises or falls there in `duration` ticks.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Surface {
+    y: f64
+    @std.Json(omit_empty)
+    to: Option<f64> = .None
+    /// Without it, the length of the effect.
+    @std.Json(omit_empty)
+    duration: Option<i64> = .None
+    ease: Ease = .InOut
+    @std.Json(omit_empty)
+    curve: Vec<f64> = []
+    left: f64 = -100000.0
+    right: f64 = 100000.0
+    /// From `y` down to its floor.
+    depth: f64 = 100000.0
+    @std.Json(omit_empty)
+    waves: Vec<Wave> = []
+    @std.Json(omit_empty)
+    splashes: Vec<Splash> = []
+}
+
+/// Light along the edge of a liquid that looks toward `angle`.
+@derive(std.Json, std.JsonSchema)
+@std.Json(deny_unknown_fields)
+pub struct Rim { color: str = "#ffffff", width: f64 = 6.0, angle: f64 = -110.0 }
+
 @derive(std.Json, std.JsonSchema)
 @std.Json(tag: "type", rename_all: "lowercase", deny_unknown_fields)
 pub enum EffectKind {
@@ -1066,6 +1421,22 @@ pub enum EffectKind {
         spread: f64 = 12.0, growth: f64 = 3.0, turbulence: f64 = 1.0, count: f64 = 0.0
     }
     Emitter { emitters: Vec<Emitter> }
+    /// Drops, bodies and a surface that flow into each other. Everything counts from the target.
+    Liquid {
+        /// Their particles are the drops, as wide as `size`. Colours and looks do not count.
+        emitters: Vec<Emitter> = [],
+        /// Liquid this thick around every bone of the target.
+        bones: f64 = 0.0,
+        /// Slots of the target whose shapes are liquid.
+        slots: Vec<str> = [],
+        surface: Option<Surface> = .None,
+        fill: Paint,
+        /// How far things reach for each other, 0 to 1.
+        smoothing: f64 = 0.5,
+        /// Above 1 the liquid draws back, below 1 it swells.
+        threshold: f64 = 1.0,
+        rim: Option<Rim> = .None
+    }
     /// Earlier poses of the target actor, with all that hangs on it, drawn below it.
     Echo { copies: i64 = 3, every: i64 = 3, tint: Option<str> = .None, opacity: f64 = 0.4, fade: bool = true }
     Filter { filter: Filter }

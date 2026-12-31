@@ -1,0 +1,451 @@
+/// Solids: bodies with faces, turned by their bone in space. Faces that look away are left out, the
+/// rest are drawn from far to near, each lit by the one light of the scene.
+namespace bm.solid
+
+/// Steepest turn between two pieces of a curve that is still shaded as round, as a cosine.
+const ROUND: f64 = 0.75
+/// Pixels by which the faces of a body run under each other, so that no seam shows.
+const LAP: f64 = 0.6
+
+priv fn vec3(x: f64, y: f64, z: f64) -> bm.pose.Vec3 { bm.pose.Vec3 { x, y, z } }
+priv fn dot(a: bm.pose.Vec3, b: bm.pose.Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+priv fn unit(v: bm.pose.Vec3) -> bm.pose.Vec3 {
+    let n = bm.num.sqrt0(dot(v, v))
+    if n < 0.000000001 { return vec3(0.0, 0.0, 1.0) }
+    vec3(v.x / n, v.y / n, v.z / n)
+}
+priv fn sum(a: bm.pose.Vec3, b: bm.pose.Vec3) -> bm.pose.Vec3 { vec3(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+/// The direction that a loop of corners looks to: that of a clock's face when they run as its hands do.
+priv fn faces(points: Vec<bm.pose.Vec3>, corners: Vec<u32>) -> bm.pose.Vec3 {
+    let (x, y, z) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..corners.len() {
+        let (a, b) = (points[corners[i].to_u64()], points[corners[(i + 1) % corners.len()].to_u64()])
+        x += (a.y - b.y) * (a.z + b.z)
+        y += (a.z - b.z) * (a.x + b.x)
+        z += (a.x - b.x) * (a.y + b.y)
+    }
+    unit(vec3(x, y, z))
+}
+
+/// A body from the parts below. Points and normals count from the body's own middle.
+pub fn empty() -> bm.model.Body { bm.model.Body { points: [], normals: [], faces: [] } }
+
+priv fn corner(mut b: bm.model.Body, p: bm.pose.Vec3) -> u32 {
+    b.points.push(p)
+    (b.points.len() - 1).to_u32()
+}
+
+priv fn direction(mut b: bm.model.Body, n: bm.pose.Vec3) -> u32 {
+    b.normals.push(n)
+    (b.normals.len() - 1).to_u32()
+}
+
+/// An outline moved out of its plane both ways. Holes run the other way round.
+pub fn prism(loops: Vec<Vec<bm.num.Vec2>>, depth: f64) -> bm.model.Body {
+    let b = empty()
+    let h = depth / 2.0
+    let (front, back): (Vec<Vec<u32>>, Vec<Vec<u32>>) = ([], [])
+    for l in loops {
+        let n = l.len()
+        if n < 3 { continue }
+        let near: Vec<u32> = []
+        let far: Vec<u32> = []
+        for p in l { near.push(corner(mut b, vec3(p.x, p.y, h))) }
+        for p in l { far.push(corner(mut b, vec3(p.x, p.y, -h))) }
+        // Out of the outline is to the left of the way it runs.
+        let out = [unit(vec3(l[(i + 1) % n].y - l[i].y, l[i].x - l[(i + 1) % n].x, 0.0)) for i in 0..n]
+        if depth > 0.0 {
+            for i in 0..n {
+                let k = (i + 1) % n
+                let (before, after) = (out[(i + n - 1) % n], out[k])
+                let (soft, soft_next) = (dot(before, out[i]) > ROUND, dot(out[i], after) > ROUND)
+                let na = direction(mut b, if soft { unit(sum(before, out[i])) } else { out[i] })
+                let nb = direction(mut b, if soft_next { unit(sum(out[i], after)) } else { out[i] })
+                let edges: Vec<(u32, u32)> = [(near[i], near[k]), (far[i], far[k])]
+                if !soft { edges.push((near[i], far[i])) }
+                if !soft_next { edges.push((near[k], far[k])) }
+                b.faces.push(bm.model.Face {
+                    loops: [[near[i], far[i], far[k], near[k]]], normals: [na, na, nb, nb], look: .Side, edges, lid: false,
+                })
+            }
+        }
+        far.reverse()
+        front.push(move near)
+        back.push(move far)
+    }
+    if front.is_empty() { return b }
+    if depth > 0.0 { lid(mut b, move back, vec3(0.0, 0.0, -1.0), .Back) }
+    lid(mut b, move front, vec3(0.0, 0.0, 1.0), .Front)
+    b
+}
+
+priv fn around(l: Vec<u32>) -> Vec<(u32, u32)> { [(l[i], l[(i + 1) % l.len()]) for i in 0..l.len()] }
+
+priv fn lid(mut b: bm.model.Body, move loops: Vec<Vec<u32>>, n: bm.pose.Vec3, look: bm.model.FaceLook) {
+    let edges: Vec<(u32, u32)> = []
+    for l in loops { for e in around(l) { edges.push(e) } }
+    let normal = direction(mut b, n)
+    b.faces.push(bm.model.Face { loops, normals: [normal], look, edges, lid: true })
+}
+
+/// A line of `[distance from the axis, y]` turned about the y axis, from its top down.
+pub fn lathe(line: Vec<bm.num.Vec2>, sides: u64) -> bm.model.Body {
+    let b = empty()
+    // Run from the bottom up, a line would turn its body inside out.
+    let turned: f64 = 0.0
+    for i in 1..line.len() { turned += (line[i].y - line[i - 1].y) * (line[i].x + line[i - 1].x) * (line[i].x + line[i - 1].x) }
+    let l = if turned < 0.0 { [line[line.len() - 1 - i] for i in 0..line.len()] } else { line.clone() }
+    let steps = l.len() - 1
+    let places = [(std.f64.cos(k.to_f64() * bm.num.TAU / sides.to_f64()), std.f64.sin(k.to_f64() * bm.num.TAU / sides.to_f64())) for k in 0..sides]
+    let rings: Vec<Vec<u32>> = []
+    for p in l {
+        let ring: Vec<u32> = []
+        for (c, s) in places { ring.push(corner(mut b, vec3(p.x * c, p.y, p.x * s))) }
+        rings.push(move ring)
+    }
+    // Which way each piece of the line looks: away from the axis, and down.
+    let out = [unit(vec3(l[i + 1].y - l[i].y, l[i].x - l[i + 1].x, 0.0)) for i in 0..steps]
+    for i in 0..steps {
+        if l[i].dist(l[i + 1]) < 0.000000001 { continue }
+        let soft = i > 0 && dot(out[i - 1], out[i]) > ROUND
+        let soft_next = i + 1 < steps && dot(out[i], out[i + 1]) > ROUND
+        // A flat end is one face.
+        if l[i].y == l[i + 1].y && (l[i].x == 0.0 || l[i + 1].x == 0.0) && !soft && !soft_next {
+            let up = l[i].x == 0.0
+            let ring = rings[if up { i + 1 } else { i }].clone()
+            if !up { ring.reverse() }
+            lid(mut b, [ring], vec3(0.0, if up { -1.0 } else { 1.0 }, 0.0), .Side)
+            continue
+        }
+        let high = if soft { unit(sum(out[i - 1], out[i])) } else { out[i] }
+        let low = if soft_next { unit(sum(out[i], out[i + 1])) } else { out[i] }
+        let (top, bottom): (Vec<u32>, Vec<u32>) = ([], [])
+        for (c, s) in places {
+            top.push(direction(mut b, vec3(high.x * c, high.y, high.x * s)))
+            bottom.push(direction(mut b, vec3(low.x * c, low.y, low.x * s)))
+        }
+        for k in 0..sides {
+            let m = (k + 1) % sides
+            let edges: Vec<(u32, u32)> = []
+            if !soft && l[i].x > 0.0 { edges.push((rings[i][m], rings[i][k])) }
+            if !soft_next && l[i + 1].x > 0.0 { edges.push((rings[i + 1][k], rings[i + 1][m])) }
+            b.faces.push(bm.model.Face {
+                loops: [[rings[i][m], rings[i][k], rings[i + 1][k], rings[i + 1][m]]],
+                normals: [top[m], top[k], bottom[k], bottom[m]], look: .Side, edges, lid: false,
+            })
+        }
+    }
+    b
+}
+
+/// The line that a ball is turned from.
+pub fn arc(radius: f64, sides: u64) -> Vec<bm.num.Vec2> {
+    let n = std.num.max(sides / 2, 2)
+    let out: Vec<bm.num.Vec2> = []
+    for i in 0..=n {
+        let a = i.to_f64() / n.to_f64() * bm.num.PI
+        let r = if i == 0 || i == n { 0.0 } else { radius * std.f64.sin(a) }
+        out.push(bm.num.vec2(r, -radius * std.f64.cos(a)))
+    }
+    out
+}
+
+/// A body from corners and faces, whose corners run clockwise as seen from outside. Shared corners
+/// are round when `smooth`.
+pub fn mesh(points: Vec<bm.pose.Vec3>, loops: Vec<Vec<u32>>, smooth: bool) -> bm.model.Body {
+    let b = bm.model.Body { points: points.clone(), normals: [], faces: [] }
+    let own = [faces(points, l) for l in loops]
+    let shared: Vec<bm.pose.Vec3> = Vec.filled(points.len(), vec3(0.0, 0.0, 0.0))
+    for i in 0..loops.len() { for c in loops[i] { shared[c.to_u64()] = sum(shared[c.to_u64()], own[i]) } }
+    for i in 0..loops.len() {
+        let l = loops[i]
+        let normals: Vec<u32> = []
+        let flat = true
+        for c in l {
+            let n = unit(shared[c.to_u64()])
+            let soft = smooth && dot(n, own[i]) > ROUND
+            flat = flat && !soft
+            normals.push(direction(mut b, if soft { n } else { own[i] }))
+        }
+        b.faces.push(bm.model.Face { loops: [l.clone()], normals, look: .Side, edges: if flat { around(l) } else { [] }, lid: false })
+    }
+    b
+}
+
+// ---- light ----
+
+/// Where the light comes from, seen from the viewer: x to the right, y down and z towards the viewer.
+pub fn toward(l: bm.model.Light) -> bm.pose.Vec3 {
+    let c = std.f64.cos(l.pitch)
+    vec3(std.f64.sin(l.yaw) * c, -std.f64.sin(l.pitch), std.f64.cos(l.yaw) * c)
+}
+
+/// What `rgba` looks like on a face that looks along `n`.
+pub fn lit(rgba: u32, n: bm.pose.Vec3, l: bm.model.Light, shine: f64) -> u32 {
+    let to = toward(l)
+    let ambient: f64 = l.ambient
+    let k = ambient + (1.0 - ambient) * bm.num.max(0.0, dot(n, to))
+    // The viewer is straight in front.
+    let half = unit(vec3(to.x, to.y, to.z + 1.0))
+    let glint = if shine > 0.0 { 255.0 * shine * std.f64.exp(40.0 * (bm.num.max(0.0, dot(n, half)) - 1.0)) } else { 0.0 }
+    let out = rgba & 255
+    for shift in [24u32, 16u32, 8u32] {
+        let light = (l.color >> shift & 255).to_f64() / 255.0
+        out |= bm.num.clamp(((rgba >> shift & 255).to_f64() * k + glint) * light + 0.5, 0.0, 255.0).to_u32() << shift
+    }
+    out
+}
+
+// ---- drawing ----
+
+/// How a solid stands in the picture.
+pub struct Stand {
+    points: Vec<bm.num.Vec2>
+    /// Farther from the viewer is less.
+    near: Vec<f64>
+    normals: Vec<bm.pose.Vec3>
+    /// 1, or -1 when the actor is mirrored, which turns every face round.
+    way: f64
+}
+
+/// Puts a body where its bone is. `turn` is the actor's own turn and mirror, and `tf` leads from the
+/// actor's space to the picture.
+pub fn stand(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, tf: svg.Transform, turn: svg.Transform) -> Stand {
+    let points: Vec<bm.num.Vec2> = Vec.with_capacity(s.body.points.len())
+    let near: Vec<f64> = Vec.with_capacity(s.body.points.len())
+    let eye: f64 = if rig.strength > 0.0 { rig.distance / rig.strength } else { 0.0 }
+    for p in s.body.points {
+        let o = f.m.apply(p.x + s.x, p.y + s.y, p.z + s.z)
+        let q = vec3(f.start.x + o.x, f.start.y + o.y, f.start.z + o.z)
+        let flat = bm.pose.project(rig, q)
+        let c = tf.apply(flat.x, flat.y)
+        points.push(bm.num.vec2(c.x, c.y))
+        near.push(if eye > 0.0 { -bm.num.sqrt0(q.x * q.x + q.y * q.y + (q.z - eye) * (q.z - eye)) } else { q.z })
+    }
+    let normals: Vec<bm.pose.Vec3> = Vec.with_capacity(s.body.normals.len())
+    for n in s.body.normals {
+        let m = f.m.apply(n.x, n.y, n.z)
+        normals.push(vec3(turn.a * m.x + turn.c * m.y, turn.b * m.x + turn.d * m.y, m.z))
+    }
+    Stand { points, near, normals, way: if tf.a * tf.d - tf.b * tf.c < 0.0 { -1.0 } else { 1.0 } }
+}
+
+priv fn area(points: Vec<bm.num.Vec2>, l: Vec<u32>) -> f64 {
+    let sum: f64 = 0.0
+    let o = points[l[0].to_u64()]
+    for i in 1..l.len() - 1 {
+        let (a, b) = (points[l[i].to_u64()], points[l[i + 1].to_u64()])
+        sum += (a.x - o.x) * (b.y - o.y) - (b.x - o.x) * (a.y - o.y)
+    }
+    sum
+}
+
+/// The faces that look at the viewer, the farthest first.
+pub fn visible(s: bm.model.Solid, at: Stand) -> Vec<u32> {
+    let list: Vec<(f64, u32)> = []
+    for i in 0..s.body.faces.len() {
+        let f = s.body.faces[i]
+        let sum: f64 = 0.0
+        for l in f.loops { sum += area(at.points, l) }
+        if !(sum * at.way > 0.000001) { continue }
+        let (near, n) = (0.0f64, 0.0f64)
+        for l in f.loops { for c in l { near += at.near[c.to_u64()]; n += 1.0 } }
+        // A lid in sight is in front of everything that its body has.
+        list.push((if f.lid && s.whole { 1.0e18 } else { near / n }, i.to_u32()))
+    }
+    list.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+    [i for (_, i) in list]
+}
+
+/// The step from `b` to `a`, one pixel long.
+priv fn step(a: bm.num.Vec2, b: bm.num.Vec2) -> bm.num.Vec2 {
+    let far = a.dist(b)
+    if far < 0.000001 { return bm.num.vec2(0.0, 0.0) }
+    bm.num.vec2((a.x - b.x) / far, (a.y - b.y) / far)
+}
+
+/// The loops as a path, seen through `back`, with every corner moved out by `lap` along both of its sides.
+priv fn trace(at: Stand, loops: Vec<Vec<u32>>, back: svg.Transform, lap: f64) -> svg.PathBuf {
+    let path = svg.path_buf_new(16)
+    for l in loops {
+        let n = l.len()
+        for i in 0..n {
+            let p = at.points[l[i].to_u64()]
+            let (u, v) = (step(p, at.points[l[(i + n - 1) % n].to_u64()]), step(p, at.points[l[(i + 1) % n].to_u64()]))
+            let q = back.apply(p.x + (u.x + v.x) * lap, p.y + (u.y + v.y) * lap)
+            if i == 0 { path.move_to(q.x, q.y) } else { path.line_to(q.x, q.y) }
+        }
+        path.close()
+    }
+    path
+}
+
+/// The flat drawing plane that comes nearest to the plane `z` of the body, around `x, y`.
+priv fn plane_at(at: (f64, f64) -> bm.num.Vec2, x: f64, y: f64, size: f64) -> svg.Transform {
+    let h = bm.num.max(size / 2.0, 0.001)
+    let (l, r, t, b, m) = (at(x - h, y), at(x + h, y), at(x, y - h), at(x, y + h), at(x, y))
+    let (a, c) = ((r.x - l.x) / (2.0 * h), (b.x - t.x) / (2.0 * h))
+    let (q, d) = ((r.y - l.y) / (2.0 * h), (b.y - t.y) / (2.0 * h))
+    svg.Transform { a, b: q, c, d, e: m.x - a * x - c * y, f: m.y - q * x - d * y }
+}
+
+priv fn shaded(p: bm.draw.Paint, n: bm.pose.Vec3, l: bm.model.Light, shine: f64) -> bm.draw.Paint {
+    match p {
+        .Solid { rgba } => .Solid(lit(rgba, n, l, shine)),
+        .Linear { x1, y1, x2, y2, stops } =>
+            .Linear { x1, y1, x2, y2, stops: [bm.draw.Stop { at: s.at, rgba: lit(s.rgba, n, l, shine) } for s in stops] },
+        .Radial { cx, cy, r, stops } =>
+            .Radial { cx, cy, r, stops: [bm.draw.Stop { at: s.at, rgba: lit(s.rgba, n, l, shine) } for s in stops] },
+    }
+}
+
+/// The colour that a paint has at a place of its own space.
+priv fn color_at(p: bm.draw.Paint, x: f64, y: f64) -> u32 {
+    match p {
+        .Solid { rgba } => rgba,
+        .Linear { x1, y1, x2, y2, stops } => {
+            let run = (x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1)
+            bm.morph.color_at(stops, bm.num.unit(bm.num.div_or((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1), run, 1.0)))
+        }
+        .Radial { cx, cy, r, stops } => bm.morph.color_at(stops, bm.num.unit(bm.num.div_or(bm.num.hypot(x - cx, y - cy), r, 1.0))),
+    }
+}
+
+/// One paint for a face whose corners have colours of their own: the straight gradient that comes
+/// nearest to them. Neighbours share corners, so they meet without a step.
+priv fn across(at: Vec<bm.num.Vec2>, colors: Vec<u32>) -> bm.draw.Paint {
+    let same = for c in colors { if c != colors[0] { break false } } else { true }
+    if same { return .Solid(colors[0]) }
+    let n = at.len().to_f64()
+    let light = [(c >> 24).to_f64() + (c >> 16 & 255).to_f64() + (c >> 8 & 255).to_f64() for c in colors]
+    let (mx, my, mv) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..at.len() { mx += at[i].x / n; my += at[i].y / n; mv += light[i] / n }
+    let (xx, xy, yy, xv, yv) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+    for i in 0..at.len() {
+        let (x, y, v) = (at[i].x - mx, at[i].y - my, light[i] - mv)
+        xx += x * x
+        xy += x * y
+        yy += y * y
+        xv += x * v
+        yv += y * v
+    }
+    let det = xx * yy - xy * xy
+    let (gx, gy) = (bm.num.div_or(xv * yy - yv * xy, det, 0.0), bm.num.div_or(yv * xx - xv * xy, det, 0.0))
+    let steep = bm.num.hypot(gx, gy)
+    if steep < 0.000001 { return .Solid(blend(colors, Vec.filled(colors.len(), 0.0), 0.0)) }
+    let (ux, uy) = (gx / steep, gy / steep)
+    let along = [(p.x - mx) * ux + (p.y - my) * uy for p in at]
+    let (lo, hi) = (along[0], along[0])
+    for a in along { lo = bm.num.min(lo, a); hi = bm.num.max(hi, a) }
+    .Linear {
+        x1: mx + ux * lo, y1: my + uy * lo, x2: mx + ux * hi, y2: my + uy * hi,
+        stops: [bm.draw.Stop { at: 0.0, rgba: blend(colors, along, lo) }, bm.draw.Stop { at: 1.0, rgba: blend(colors, along, hi) }],
+    }
+}
+
+/// The colour at `at` on the straight line that fits the colours best. The places add up to 0.
+priv fn blend(colors: Vec<u32>, along: Vec<f64>, at: f64) -> u32 {
+    let n = colors.len().to_f64()
+    let run: f64 = 0.0
+    for a in along { run += a * a }
+    let out: u32 = 0
+    for shift in [24u32, 16u32, 8u32, 0u32] {
+        let (mid, slope) = (0.0f64, 0.0f64)
+        for i in 0..colors.len() {
+            let v = (colors[i] >> shift & 255).to_f64()
+            mid += v / n
+            slope += v * along[i]
+        }
+        out |= bm.num.clamp(mid + bm.num.div_or(slope, run, 0.0) * at + 0.5, 0.0, 255.0).to_u32() << shift
+    }
+    out
+}
+
+/// Where a solid is drawn, and by which part of which rig.
+pub struct Scene { rig: u32, part: u32, light: bm.model.Light, tf: svg.Transform, turn: svg.Transform }
+
+/// Draws a solid on bone `f`.
+pub fn draw(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, ink: bm.draw.Ink, mut out: Vec<bm.draw.Item>) {
+    let at = stand(rig, f, s, on.tf, on.turn)
+    let paints = [
+        bm.draw.paint_of(s.front, ink.palette, ink.tone), bm.draw.paint_of(s.side, ink.palette, ink.tone),
+        bm.draw.paint_of(s.back, ink.palette, ink.tone),
+    ]
+    for i in visible(s, at) {
+        let face = s.body.faces[i.to_u64()]
+        let paint = paints[match face.look { .Front => 0u64, .Side => 1, .Back => 2 }]
+        if face.lid && !(face.look is .Side) {
+            front(rig, f, s, on, at, face, paint, ink, mut out)
+        } else {
+            let l = face.loops[0]
+            let colors: Vec<u32> = []
+            for k in 0..l.len() {
+                let p = s.body.points[l[k].to_u64()]
+                let n = at.normals[face.normals[if face.normals.len() == l.len() { k } else { 0 }].to_u64()]
+                colors.push(lit(color_at(paint, p.x, p.y), n, on.light, s.shine))
+            }
+            out.push(.Fill {
+                path: trace(at, face.loops, svg.tf_identity(), if face.lid { 0.0 } else { LAP }), tf: svg.tf_identity(), rule: .NonZero,
+                paint: across([at.points[c.to_u64()] for c in l], colors), blend: ink.blend,
+            })
+        }
+        if s.edge is .Some(e) && !face.edges.is_empty() {
+            let line = svg.path_buf_new(face.edges.len() * 2)
+            for (a, b) in face.edges {
+                let (p, q) = (at.points[a.to_u64()], at.points[b.to_u64()])
+                line.move_to(p.x, p.y)
+                line.line_to(q.x, q.y)
+            }
+            let width = e.width * bm.draw.scale_of(on.tf) * bm.pose.depth_scale(rig, f.start.z)
+            let c = bm.draw.paint_of(.Solid { color: e.color }, ink.palette, ink.tone)
+            let style = svg.StrokeStyle { width, cap: .Round, join: .Round, miter_limit: 4.0 }
+            out.push(.Stroke { path: line, tf: svg.tf_identity(), style, paint: c, blend: ink.blend })
+        }
+    }
+}
+
+/// The front or the back of a prism, which can carry a gradient and a picture.
+priv fn front(
+    rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, at: Stand, face: bm.model.Face, paint: bm.draw.Paint,
+    ink: bm.draw.Ink, mut out: Vec<bm.draw.Item>,
+) {
+    let normal = at.normals[face.normals[0].to_u64()]
+    let coat = shaded(paint, normal, on.light, s.shine)
+    let z = s.body.points[face.loops[0][0].to_u64()].z
+    let place = plane_at({ x, y => spot(rig, f, s, on.tf, x, y, z) }, (s.low.x + s.high.x) / 2.0, (s.low.y + s.high.y) / 2.0,
+        bm.num.max(s.high.x - s.low.x, s.high.y - s.low.y))
+    // A gradient lies on the face, so the face is drawn on its own plane.
+    let flat = coat is .Solid { .. }
+    let back = if flat { Option<svg.Transform>.None } else { place.invert() }
+    let whole = trace(at, face.loops, svg.tf_identity(), 0.0)
+    if back is .Some(b) {
+        out.push(.Fill { path: trace(at, face.loops, b, 0.0), tf: place, rule: .NonZero, paint: coat, blend: ink.blend })
+    } else {
+        let c = if coat is .Solid { rgba } { rgba } else { color_at(coat, s.low.x, s.low.y) }
+        out.push(.Fill { path: whole.clone(), tf: svg.tf_identity(), rule: .NonZero, paint: .Solid(c), blend: ink.blend })
+    }
+    if !(face.look is .Front) { return }
+    let .Some(m) = s.picture else { return }
+    let tone = ink.tone
+    if tone.slot & 255 == 0 {
+        // A picture has colours of its own, so the light only takes from them.
+        let k = lit(0xffffffff, normal, on.light, 0.0) >> 16 & 255
+        tone.slot = 255 - k
+    }
+    let group = bm.draw.plain_group()
+    group.clips.push(bm.draw.Clip { path: whole, tf: svg.tf_identity() })
+    out.push(.Push(move group))
+    out.push(.Mesh {
+        rig: on.rig, part: on.part, points: [spot(rig, f, s, on.tf, v.x, v.y, z) for v in m.vertices], paint: .None, tone, blend: ink.blend,
+    })
+    out.push(.Pop)
+}
+
+/// The place in the picture of a point of the body.
+priv fn spot(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, tf: svg.Transform, x: f64, y: f64, z: f64) -> bm.num.Vec2 {
+    let o = f.m.apply(x + s.x, y + s.y, z + s.z)
+    let q = bm.pose.project(rig, vec3(f.start.x + o.x, f.start.y + o.y, f.start.z + o.z))
+    let c = tf.apply(q.x, q.y)
+    bm.num.vec2(c.x, c.y)
+}

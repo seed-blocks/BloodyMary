@@ -35,6 +35,9 @@ pub enum Item {
     /// Brush marks. One stroke never covers more than its own opacity.
     Dabs { dabs: Vec<bm.brush.Dab>, tf: svg.Transform, brush: bm.brush.Look, rgba: u32 }
     Push { group: Group }
+    /// Opens a matte. What comes up to `Masked` is not seen; it says where the rest, up to its `Pop`, is.
+    Mask { mode: bm.spec.MatteMode }
+    Masked
     Pop
 }
 
@@ -117,6 +120,24 @@ priv struct Brushwork {
     screen: svg.Transform
     tone: Tone
     blend: bm.spec.Blend
+    tick: f64
+}
+
+/// How a part that keeps its form is drawn. `plane` maps its space to the screen, and text that moves
+/// is at rest without a `tick`.
+pub struct Ink {
+    palette: Vec<u32>
+    plane: svg.Transform
+    tone: Tone = PLAIN
+    blend: bm.spec.Blend = .Normal
+    tick: Option<f64> = .None
+    window: bm.outline.Window = bm.outline.Window {}
+}
+
+/// What shows of a line, within a small part of a screen pixel.
+pub fn seen(move path: svg.PathBuf, w: bm.outline.Window, each: bool, dash: Vec<bm.num.Len>, tf: svg.Transform) -> svg.PathBuf {
+    if w.from <= 0.0 && w.to >= 1.0 && dash.is_empty() { return path }
+    bm.outline.visible(path, w, each, dash, bm.num.clamp(bm.num.div_or(0.02, tf.max_scale(), 0.02), 0.000001, 1.0))
 }
 
 /// The mean scale of a transform.
@@ -170,7 +191,7 @@ priv fn capsule(
         path.line_to(t.x, t.y)
     }
     let style = svg.StrokeStyle { width: size, cap, join: .Round, miter_limit: 4.0 }
-    out.push(.Stroke { path, tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
+    out.push(.Stroke { path: seen(move path, a.slots[w.slot].window, false, [], w.screen), tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
 }
 
 priv fn disc(
@@ -197,7 +218,8 @@ priv fn disc(
     }
     if size > 0.0 {
         let style = svg.StrokeStyle { width: size, cap: .Round, join: .Round, miter_limit: 4.0 }
-        out.push(.Stroke { path: circle(x, y, across / 2.0), tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
+        let path = seen(circle(x, y, across / 2.0), a.slots[w.slot].window, false, [], w.screen)
+        out.push(.Stroke { path, tf: w.screen, style, paint: .Solid(rgba), blend: w.blend })
     }
 }
 
@@ -224,35 +246,55 @@ priv fn polygon(rig: bm.model.Rig, a: bm.eval.Actor, bones: Vec<i32>) -> svg.Pat
     path
 }
 
-/// Draws a part that keeps its form in bone space. `plane` maps that space to the screen.
-pub fn still(
-    a: bm.model.Attachment, palette: Vec<u32>, plane: svg.Transform, tone: Tone, blend: bm.spec.Blend, mut out: Vec<Item>,
-) {
+/// Draws a part that keeps its form in bone space.
+pub fn still(a: bm.model.Attachment, ink: Ink, mut out: Vec<Item>) {
+    let blend = ink.blend
     match a {
         .Shape { tf, parts } => {
-            let t = svg.tf_mul(plane, tf)
+            let t = svg.tf_mul(ink.plane, tf)
             for s in parts {
                 if s.fill is .Some(c) {
-                    out.push(.Fill { path: s.path.clone(), tf: t, rule: s.rule, paint: paint_of(c, palette, tone), blend: blend })
+                    out.push(.Fill { path: s.path.clone(), tf: t, rule: s.rule, paint: paint_of(c, ink.palette, ink.tone), blend })
                 }
                 if s.stroke is .Some(c) {
                     let style = svg.StrokeStyle { width: s.width, cap: s.cap, join: s.join, miter_limit: 4.0 }
-                    out.push(.Stroke { path: s.path.clone(), tf: t, style, paint: paint_of(c, palette, tone), blend: blend })
+                    let path = seen(s.path.clone(), ink.window.within(s.window), s.each, s.dash, t)
+                    out.push(.Stroke { path, tf: t, style, paint: paint_of(c, ink.palette, ink.tone), blend })
                 }
             }
         }
         .Sprite { image, x, y, width, height, tf, nearest } => out.push(.Image {
-            image, x, y, w: width, h: height, tf: svg.tf_mul(plane, tf), nearest, tone: tone, blend: blend,
+            image, x, y, w: width, h: height, tf: svg.tf_mul(ink.plane, tf), nearest, tone: ink.tone, blend,
         }),
         .Brush { strokes } => {
             for s in strokes {
                 out.push(.Dabs {
-                    dabs: bm.brush.dabs(s), tf: plane, brush: bm.brush.look(s, blend), rgba: resolve(s.color, palette, tone),
+                    dabs: bm.brush.dabs(s), tf: ink.plane, brush: bm.brush.look(s, blend),
+                    rgba: resolve(s.color, ink.palette, ink.tone),
                 })
             }
         }
+        .Text { text } => bm.kinetic.draw(text, ink, mut out),
         _ => {}
     }
+}
+
+/// A slot between two shapes, one of which can be nothing.
+priv fn morph(rig: bm.model.Rig, a: bm.eval.Actor, w: Brushwork, plane: svg.Transform, palette: Vec<u32>, mut out: Vec<Item>) {
+    let s = a.slots[w.slot]
+    let f = a.bones[rig.slots[w.slot].bone.to_u64()]
+    let ink = Ink { palette: palette.clone(), plane, tone: w.tone, blend: w.blend, tick: .Some(w.tick), window: s.window }
+    let own = bm.eval.part_plane(rig, f, w.slot, w.part, s.faced)
+    let sides: Vec<(Vec<bm.model.ShapePart>, svg.Transform)> = []
+    for part in [s.part, s.other] {
+        if part >= 0 && rig.parts[part.to_u64()].attachment is .Shape { tf, parts } {
+            // The two may stretch with their bone in ways of their own.
+            let away = bm.eval.part_plane(rig, f, w.slot, part.to_u64(), s.faced)
+            let back = if part.to_u64() == w.part { svg.tf_identity() } else { svg.tf_mul(own.invert() ?? svg.tf_identity(), away) }
+            sides.push((parts.clone(), svg.tf_mul(back, tf)))
+        } else { sides.push(([], svg.tf_identity())) }
+    }
+    bm.morph.draw(sides[0].0, sides[0].1, sides[1].0, sides[1].1, s.mix, ink, mut out)
 }
 
 /// Draws one part of one actor. Clips and points draw nothing themselves.
@@ -265,7 +307,11 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
     match rig.parts[w.part].attachment {
         .Capsule { width, color, cap } => capsule(p, a, w, width, resolve(color, palette, w.tone), cap, mut out),
         .Disc { mode, width, color } => disc(p, a, w, mode, width, resolve(color, palette, w.tone), mut out),
-        .Shape { .. } | .Sprite { .. } | .Brush { .. } => still(rig.parts[w.part].attachment, palette, plane, w.tone, w.blend, mut out),
+        .Shape { .. } if a.slots[w.slot].mix != 0.0 => morph(rig, a, w, plane, palette, mut out),
+        .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } =>
+            still(rig.parts[w.part].attachment, Ink {
+                palette: palette.clone(), plane, tone: w.tone, blend: w.blend, tick: .Some(w.tick), window: a.slots[w.slot].window,
+            }, mut out),
         .Span { image, a: from, b: to, mirror, nearest } => {
             let (s, t) = ends(rig, a, f)
             if s.dist(t) < 0.000001 { return }
@@ -293,6 +339,12 @@ priv fn part(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, mut out: Vec<I
                 path: polygon(rig, a, bones), tf: w.screen, rule, paint: paint_of(fill, palette, w.tone), blend: w.blend,
             })
         }
+        .Solid { solid } => {
+            let on = bm.solid.Scene {
+                rig: actor.rig, part: w.part.to_u32(), light: p.model.light, tf: svg.tf_mul(w.screen, a.world), turn: a.basis,
+            }
+            bm.solid.draw(rig, f, solid, on, Ink { palette: palette.clone(), plane, tone: w.tone, blend: w.blend }, mut out)
+        }
         .Clip { .. } | .Point { .. } => {}
     }
 }
@@ -302,7 +354,7 @@ priv fn overlaps(a: bm.model.Attachment) -> bool {
     match a {
         .Shape { parts, .. } => parts.len() > 1 || (parts.len() == 1 && parts[0].fill.is_some() && parts[0].stroke.is_some()),
         .Disc { mode, .. } => mode is .White,
-        .Brush { .. } => true,
+        .Brush { .. } | .Text { .. } | .Solid { .. } => true,
         _ => false,
     }
 }
@@ -345,22 +397,143 @@ priv fn running(e: bm.model.Effect, t: f64) -> bool { t >= e.start + e.delay && 
 @derive(Copy, std.Eq, std.Show)
 pub struct Drawn { layer: u32, actor: i32 = -1, slot: i32 = -1, effect: i32 = -1 }
 
-/// `inside` lists the layers whose opacity already covers all of this. The first is the one being drawn.
-priv fn draw_actor(
+/// Draws a slot with its copies, when there is anything to draw.
+priv fn show(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, a: bm.eval.Actor, index: u64, i: u64, screen: svg.Transform,
+    mut out: Vec<Item>,
+) {
+    let own = p.model.rigs[p.model.actors[index].rig.to_u64()].slots[i]
+    if !own.repeat.is_empty() { slot_copies(p, frame, a, index, i, screen, mut out); return }
+    let s = a.slots[i]
+    if (s.part < 0 && s.mix == 0.0) || !(s.opacity > 0.0) { return }
+    let n = (if s.part >= 0 { s.part } else { s.other }).to_u64()
+    slot(p, a, Brushwork { actor: index, slot: i, part: n, screen, tone: PLAIN, blend: own.blend, tick: frame.tick }, 1.0, mut out)
+}
+
+/// Draws what a slot shows. The tone in `w` is made here, from the slot, the actor and `share`.
+priv fn slot(p: bm.eval.Prepared, a: bm.eval.Actor, w: Brushwork, share: f64, mut out: Vec<Item>) {
+    let s = a.slots[w.slot]
+    let own = w
+    own.tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity * share }
+    let rig = p.model.rigs[p.model.actors[w.actor].rig.to_u64()]
+    // Overlapping pieces fade and blend as one.
+    if (overlaps(rig.parts[w.part].attachment) || s.mix != 0.0) && (own.tone.opacity < 1.0 || !(w.blend is .Normal)) {
+        out.push(.Push(Group { opacity: own.tone.opacity, blend: w.blend, clips: [], filters: [] }))
+        own.tone.opacity = 1.0
+        own.blend = .Normal
+        part(p, a, own, mut out)
+        out.push(.Pop)
+    } else { part(p, a, own, mut out) }
+}
+
+/// The copies of a slot. Each shows the slot and its bone as they were `delay` ticks ago, on the actor
+/// as it stands now.
+priv fn slot_copies(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, a: bm.eval.Actor, index: u64, i: u64, screen: svg.Transform,
+    mut out: Vec<Item>,
+) {
+    let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
+    let plane = svg.tf_mul(a.world, a.bones[rig.slots[i].bone.to_u64()].plane(rig, false))
+    // Seen from its edge a plane has no room for copies.
+    let .Some(back) = plane.invert() else { return }
+    let past: Vec<bm.eval.Actor> = []
+    let seen: f64 = 0.0
+    for c in rig.slots[i].repeat {
+        if c.delay != 0.0 && c.delay != seen {
+            bm.eval.one(p, index, bm.num.max(0.0, frame.tick - c.delay), mut past)
+            past[index].world = a.world
+            past[index].basis = a.basis
+            past[index].scale = a.scale
+            past[index].tint = a.tint
+            seen = c.delay
+        }
+        let from = if c.delay == 0.0 { a } else { past[index] }
+        let s = from.slots[i]
+        if (s.part < 0 && s.mix == 0.0) || !(s.opacity * c.opacity > 0.0) { continue }
+        let n = (if s.part >= 0 { s.part } else { s.other }).to_u64()
+        let place = svg.tf_mul(screen, svg.tf_mul(plane, svg.tf_mul(c.tf, back)))
+        let w = Brushwork { actor: index, slot: i, part: n, screen: place, tone: PLAIN, blend: rig.slots[i].blend, tick: bm.num.max(0.0, frame.tick - c.delay) }
+        slot(p, from, w, c.opacity, mut out)
+    }
+}
+
+/// The copies of an actor, each as the actor was `delay` ticks ago, set about its own origin there.
+priv fn copies(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
     mut seen: Vec<Drawn>,
 ) {
+    let around = plain_group()
+    around.filters = filters_on(p, frame, index, screen)
+    let grouped = !around.filters.is_empty()
+    if grouped { out.push(.Push(move around)) }
+    let one = bm.eval.Frame { tick: -1.0, view: frame.view, calm: frame.calm, actors: [], echo: frame.echo, copy_of: index.to_i32() }
+    let members: Vec<u32> = []
+    // The copies show the same slots, which count once.
+    let first = seen.len()
+    // The places before they are moved, by member.
+    let homes: Vec<(svg.Transform, svg.Transform, f64)> = []
+    for c in p.model.actors[index].repeat {
+        let tick = bm.num.max(0.0, frame.tick - c.delay)
+        if tick != one.tick {
+            one.tick = tick
+            bm.eval.family(p, index.to_u32(), tick, mut one.actors, mut members)
+            homes.clear()
+            for m in members {
+                let a = one.actors[m.to_u64()]
+                homes.push((a.world, a.basis, a.scale))
+            }
+        }
+        let root = homes[0].0
+        let place = svg.tf_mul(svg.tf_translate(root.e, root.f), svg.tf_mul(c.tf, svg.tf_translate(-root.e, -root.f)))
+        let turn = svg.Transform { e: 0.0, f: 0.0, ..c.tf }
+        for k in 0..members.len() {
+            let i = members[k].to_u64()
+            one.actors[i].world = svg.tf_mul(place, homes[k].0)
+            one.actors[i].basis = svg.tf_mul(turn, homes[k].1)
+            one.actors[i].scale = homes[k].2 * c.scale
+        }
+        if c.opacity >= 1.0 { bare_actor(p, one, index, inside, screen, mut out, mut seen); continue }
+        if !(c.opacity > 0.0) { continue }
+        let faint = plain_group()
+        faint.opacity = c.opacity
+        out.push(.Push(move faint))
+        bare_actor(p, one, index, inside, screen, mut out, mut seen)
+        out.push(.Pop)
+    }
+    if grouped { out.push(.Pop) }
+    let known: Set<(i32, i32)> = Set.new()
+    let own: Vec<Drawn> = [seen[i] for i in first..seen.len()]
+    seen.truncate(first)
+    for d in own { if d.effect >= 0 || known.insert((d.actor, d.slot)) { seen.push(d) } }
+}
+
+/// The filters that run on an actor now, in screen pixels.
+priv fn filters_on(p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, screen: svg.Transform) -> Vec<bm.model.Filter> {
+    let g = plain_group()
+    let k = scale_of(screen) * frame.actors[index].scale
+    for e in p.model.effects {
+        if e.filter is .Some(f) && e.target.actor == index.to_i32() && running(e, frame.tick) { add_filter(mut g, e, f, frame.tick, k) }
+    }
+    g.filters
+}
+
+/// Draws an actor without its matte. `inside` is as for `draw_actor`.
+priv fn bare_actor(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
+    mut seen: Vec<Drawn>,
+) {
+    let own_copy = frame.copy_of == index.to_i32()
+    if !p.model.actors[index].repeat.is_empty() && !own_copy {
+        copies(p, frame, index, inside, screen, mut out, mut seen)
+        return
+    }
     let a = frame.actors[index]
     if !a.visible || !(a.opacity > 0.0) { return }
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
     let group = plain_group()
     group.opacity = a.opacity
-    let zoom = scale_of(screen)
-    for e in p.model.effects {
-        if e.filter is .Some(f) {
-            if e.target.actor == index.to_i32() && running(e, frame.tick) { add_filter(mut group, e, f, frame.tick, zoom * a.scale) }
-        }
-    }
+    // The filters of a repeated actor are around all of its copies.
+    if !own_copy { group.filters = filters_on(p, frame, index, screen) }
     let grouped = group.opacity < 1.0 || !group.filters.is_empty()
     if grouped { out.push(.Push(move group)) }
     // The clips in force and the slots they end at. Clips may cross, so they cut one group together.
@@ -380,32 +553,27 @@ priv fn draw_actor(
             }
         }
         let s = a.slots[i]
-        if s.part >= 0 {
-            let n = s.part.to_u64()
-            if rig.parts[n].attachment is .Clip { path, until } {
-                // One whose end was already drawn has nothing left to cut.
-                if !done[until.to_u64()] {
-                    let f = a.bones[rig.slots[i].bone.to_u64()]
-                    let tf = svg.tf_mul(screen, svg.tf_mul(a.world, bm.eval.part_plane(rig, f, i, n, s.faced)))
-                    if cutting { out.push(.Pop); cutting = false }
-                    clips.push(Clip { path: path.clone(), tf })
-                    ends.push(until)
-                }
-            } else if s.opacity > 0.0 {
-                if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
-                let before = out.len()
-                let tone = Tone { slot: s.tint, actor: a.tint, opacity: s.opacity }
-                let w = Brushwork { actor: index, slot: i, part: n, screen, tone, blend: rig.slots[i].blend }
-                // Overlapping pieces fade and blend as one.
-                if overlaps(rig.parts[n].attachment) && (s.opacity < 1.0 || !(w.blend is .Normal)) {
-                    out.push(.Push(Group { opacity: s.opacity, blend: w.blend, clips: [], filters: [] }))
-                    w.tone.opacity = 1.0
-                    w.blend = .Normal
-                    part(p, a, w, mut out)
-                    out.push(.Pop)
-                } else { part(p, a, w, mut out) }
-                if out.len() > before { seen.push(Drawn { layer: inside[0].to_u32(), actor: index.to_i32(), slot: i.to_i32() }) }
+        let form = if s.part >= 0 { s.part } else if s.mix != 0.0 { s.other } else { -1 }
+        if form >= 0 && rig.parts[form.to_u64()].attachment is .Clip { path, until } {
+            // One whose end was already drawn has nothing left to cut.
+            if !done[until.to_u64()] {
+                let f = a.bones[rig.slots[i].bone.to_u64()]
+                let tf = svg.tf_mul(screen, svg.tf_mul(a.world, bm.eval.part_plane(rig, f, i, form.to_u64(), s.faced)))
+                if cutting { out.push(.Pop); cutting = false }
+                clips.push(Clip { path: path.clone(), tf })
+                ends.push(until)
             }
+        } else if !rig.slots[i].hidden && (!rig.slots[i].repeat.is_empty() || (form >= 0 && s.opacity > 0.0)) {
+            if !cutting && !clips.is_empty() { out.push(.Push(clipped(clips))); cutting = true }
+            let before = out.len()
+            if rig.slots[i].matte is .Some(m) {
+                out.push(.Mask { mode: m.mode })
+                show(p, frame, a, index, m.by.to_u64(), screen, mut out)
+                out.push(.Masked)
+                show(p, frame, a, index, i, screen, mut out)
+                out.push(.Pop)
+            } else { show(p, frame, a, index, i, screen, mut out) }
+            if out.len() > before { seen.push(Drawn { layer: inside[0].to_u32(), actor: index.to_i32(), slot: i.to_i32() }) }
         }
         done[i] = true
         if ends.contains(o) {
@@ -432,6 +600,7 @@ priv fn draw_tucked(
     p: bm.eval.Prepared, frame: bm.eval.Frame, index: u64, inside: Vec<u64>, screen: svg.Transform, mut out: Vec<Item>,
     mut seen: Vec<Drawn>,
 ) {
+    if p.model.actors[index].hidden { return }
     let own = p.model.actors[index].layer.to_u64()
     let l = p.model.layers[own]
     let share: f64 = if inside.contains(own) { 1.0 } else { l.opacity }
@@ -442,9 +611,7 @@ priv fn draw_tucked(
     let deeper = inside.clone()
     deeper.push(own)
     for e in 0..p.model.effects.len() {
-        if echoing(p, frame, e) == .Some(index) {
-            echo(p, frame, e, deeper, screen, mut out, mut seen)
-        }
+        if echoing(p, frame, e) == .Some(index) { echo(p, frame, e, deeper, screen, mut out, mut seen) }
     }
     draw_actor(p, frame, index, deeper, screen, mut out, mut seen)
     if share < 1.0 { out.push(.Pop) }
@@ -479,15 +646,13 @@ pub fn order(p: bm.eval.Prepared, frame: bm.eval.Frame) -> Vec<Drawn> {
 priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, whole: bool, mut out: Vec<Item>, mut seen: Vec<Drawn>) {
     out.clear()
     let m = p.model
-    // How many effects are looked at.
-    let effects = if whole { m.effects.len() } else { 0 }
     if whole && m.background is .Some(b) {
         let path = svg.path_buf_new(5)
         svg.build_rect_path(mut path, 0.0, 0.0, m.width.to_f64(), m.height.to_f64(), 0.0, 0.0)
         out.push(.Fill { path, tf: svg.tf_identity(), rule: .NonZero, paint: paint_of(b, [], PLAIN), blend: .Normal })
     }
     let roots: Vec<u32> = []
-    for i in 0..m.actors.len() { if !tucked(p, frame, i) { roots.push(i.to_u32()) } }
+    for i in 0..m.actors.len() { if !m.actors[i].hidden && !tucked(p, frame, i) { roots.push(i.to_u32()) } }
     let cast = frame.actors
     roots.sort_by { a, b =>
         let (x, y) = (cast[a.to_u64()].z, cast[b.to_u64()].z)
@@ -496,41 +661,62 @@ priv fn walk(p: bm.eval.Prepared, frame: bm.eval.Frame, whole: bool, mut out: Ve
     let echoed: Vec<bool> = Vec.filled(m.effects.len(), false)
     for k in 0..m.layers.len() {
         let l = m.layers[k]
-        if !l.visible || !(l.opacity > 0.0) { continue }
-        let here = bm.eval.layer_transform(p, frame, k.to_u32())
-        let group = plain_group()
-        let share: f64 = l.opacity
-        group.opacity = share
-        group.blend = l.blend
-        for e in m.effects {
-            if !whole { break }
-            if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
-            if e.filter is .Some(f) { add_filter(mut group, e, f, frame.tick, scale_of(here)) }
-        }
-        let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
-        if grouped { out.push(.Push(move group)) }
-        for e in 0..effects {
-            if m.effects[e].layer.to_u64() == k && m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
-        }
-        for r in roots {
-            if m.actors[r.to_u64()].layer.to_u64() != k { continue }
-            let root = bm.eval.root_layer(m, r)
-            let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
-            for e in 0..effects {
-                // Below the first of the family that this layer draws.
-                if echoed[e] { continue }
-                let .Some(a) = echoing(p, frame, e) else { continue }
-                if m.actors[a].layer.to_u64() != k || tucked(p, frame, a) || !hangs_on(m, r.to_u64(), a) { continue }
-                echoed[e] = true
-                echo(p, frame, e, [k], screen, mut out, mut seen)
-            }
-            draw_actor(p, frame, r.to_u64(), [k], screen, mut out, mut seen)
-        }
-        for e in 0..effects {
-            if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
-        }
-        if grouped { out.push(.Pop) }
+        if l.hidden || !l.visible || !(l.opacity > 0.0) { continue }
+        if l.matte is .Some(by) {
+            out.push(.Mask { mode: by.mode })
+            // The layer may be the matte of others too, and has its echoes in each.
+            let again = echoed.clone()
+            let unseen: Vec<Drawn> = []
+            layer(p, frame, by.by.to_u64(), whole, roots, mut again, mut out, mut unseen)
+            out.push(.Masked)
+            layer(p, frame, k, whole, roots, mut echoed, mut out, mut seen)
+            out.push(.Pop)
+        } else { layer(p, frame, k, whole, roots, mut echoed, mut out, mut seen) }
     }
+}
+
+/// Draws one layer. `roots` are the actors that no other holds, by their z, and `echoed` the effects
+/// whose echoes are drawn already.
+priv fn layer(
+    p: bm.eval.Prepared, frame: bm.eval.Frame, k: u64, whole: bool, roots: Vec<u32>, mut echoed: Vec<bool>, mut out: Vec<Item>,
+    mut seen: Vec<Drawn>,
+) {
+    let m = p.model
+    let effects = if whole { m.effects.len() } else { 0 }
+    let l = m.layers[k]
+    let here = bm.eval.layer_transform(p, frame, k.to_u32())
+    let group = plain_group()
+    let share: f64 = l.opacity
+    group.opacity = share
+    group.blend = l.blend
+    for e in m.effects {
+        if !whole { break }
+        if e.layer.to_u64() != k || e.target.actor >= 0 || !running(e, frame.tick) { continue }
+        if e.filter is .Some(f) { add_filter(mut group, e, f, frame.tick, scale_of(here)) }
+    }
+    let grouped = group.opacity < 1.0 || !(group.blend is .Normal) || !group.filters.is_empty()
+    if grouped { out.push(.Push(move group)) }
+    for e in 0..effects {
+        if m.effects[e].layer.to_u64() == k && m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
+    }
+    for r in roots {
+        if m.actors[r.to_u64()].layer.to_u64() != k { continue }
+        let root = bm.eval.root_layer(m, r)
+        let screen = if root.to_u64() == k { here } else { bm.eval.layer_transform(p, frame, root) }
+        for e in 0..effects {
+            // Below the first of the family that this layer draws.
+            if echoed[e] { continue }
+            let .Some(a) = echoing(p, frame, e) else { continue }
+            if m.actors[a].layer.to_u64() != k || tucked(p, frame, a) || !hangs_on(m, r.to_u64(), a) { continue }
+            echoed[e] = true
+            echo(p, frame, e, [k], screen, mut out, mut seen)
+        }
+        draw_actor(p, frame, r.to_u64(), [k], screen, mut out, mut seen)
+    }
+    for e in 0..effects {
+        if m.effects[e].layer.to_u64() == k && !m.effects[e].behind { draw_effect(p, frame.tick, e, here, mut out, mut seen) }
+    }
+    if grouped { out.push(.Pop) }
 }
 
 priv fn draw_effect(

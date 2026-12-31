@@ -10,6 +10,7 @@ const BEATS: u64 = 0
 const ASSETS: u64 = 1
 const RIGS: u64 = 2
 const FOLDERS: u64 = 3
+const LAYERS: u64 = 4
 const PATHS: u64 = 5
 const MOTIONS: u64 = 6
 
@@ -169,7 +170,7 @@ priv fn option(mut u: Use, name: str, v: std.json.Value, file: str, mut n: bm.ch
 // ---- names inside items ----
 
 /// Fields that name an asset, wherever they are in an item.
-const ASSET_FIELDS: [str; 2] = ["asset", "font"]
+const ASSET_FIELDS: [str; 3] = ["asset", "font", "picture"]
 
 /// The id of a motion path that a key puts its actor on, when `v` is the field `path` of a key.
 priv fn on_path(field: str, v: std.json.Value) -> Option<str> {
@@ -227,6 +228,13 @@ priv fn relabel(v: std.json.Value, named: bool, shelf: Shelf, prefix: str) -> st
     }
 }
 
+/// The layer that cuts a layer. In a rig a matte is a slot, whose name is its own affair.
+priv fn matte_of(x: Item) -> Option<str> {
+    if x.kind != LAYERS { return .None }
+    let .Some(m) = x.body.get_view("matte") else { return .None }
+    if m.get_view("by") is .Some(id) { id.as_str() } else { .None }
+}
+
 /// A tick such as `impact+12`, with `prefix` before each beat of `shelf`.
 priv fn beaten(text: str, shelf: Shelf, prefix: str) -> str {
     let known: Vec<str> = [w.clone() for w in bm.beats.names_in(text) if shelf.index.contains(key(BEATS, w))]
@@ -239,6 +247,12 @@ priv fn moved(x: Item, shelf: Shelf, prefix: str, yields: bool) -> Item {
     let body = if x.kind == BEATS && x.body is .Str { value } { std.json.Value.Str(beaten(value, shelf, prefix)) }
         else { with(relabel(x.body, false, shelf, prefix), "id", .Str(id.clone())) }
     if x.kind == BEATS && !(x.body is .Str { .. }) { body = x.body.clone() }
+    if matte_of(x) is .Some(by) && shelf.index.contains(key(LAYERS, by)) {
+        if body.get_view("matte") is .Some(m) {
+            let cut = with(m, "by", .Str("$prefix$by"))
+            body = with(body, "matte", move cut)
+        }
+    }
     Item { kind: x.kind, id, body, source: x.source, at: x.at.clone(), prefix: "$prefix${x.prefix}", yields, marks: x.marks.clone() }
 }
 
@@ -306,6 +320,7 @@ priv fn with_needs(from: Shelf, move todo: Vec<u64>) -> Vec<bool> {
         let x = from.items[k]
         if x.kind == BEATS && x.body is .Str { value } { for w in bm.beats.names_in(value) { names.push(key(BEATS, w)) } }
         mentions(x.body, false, mut names)
+        if matte_of(x) is .Some(by) { names.push(key(LAYERS, by)) }
         for name in names { if from.index.lookup(name) is .Some(j) { todo.push(j) } }
     }
     out
