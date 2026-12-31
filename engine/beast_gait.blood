@@ -281,10 +281,10 @@ fn Trip.blend(p: Trip, t: f64, f: fn(Gait, u64) -> f64, leg: u64) -> f64 {
     bm.num.lerp(f(p.gaits[a], leg), f(p.gaits[b], leg), w)
 }
 
-/// How much of the full gait shows: none at a stand.
+/// How much of the full gait shows: none at a stand, and not all of it on a trip too short to get near its pace.
 pub fn Trip.amount(p: Trip, t: f64) -> f64 {
     let pace = p.blend(t, { g, _ => g.pace }, 0) * p.leg / p.fps
-    bm.num.smooth(p.speed(t) / (0.6 * bm.num.max(0.000001, bm.num.min(pace, p.top))))
+    bm.num.smooth(p.speed(t) / (0.6 * bm.num.max(0.000001, bm.num.min(pace, bm.num.max(p.top, 0.3 * pace)))))
 }
 
 /// The part of `d` turns that is nearest to none.
@@ -335,6 +335,7 @@ fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, leg: f
     let before: f64 = 0.0
     let clock = start
     let least = 0.25 * fps
+    let (starts, enters): (Vec<f64>, Vec<f64>) = ([], [])
     for i in 0..list.len() {
         let w = list[i]
         let far = bm.num.abs(w.to - from)
@@ -362,16 +363,9 @@ fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, leg: f
             } else { l.cruise = (far - short) / v }
         }
         let time = l.ramp + l.cruise + down
-        let left = stop - clock - 0.45 * turn
-        let cut = time > left && stop < NEVER
-        if cut {
-            left = bm.num.max(left, 3.0)
-            l.ramp = bm.num.min(up, left / 3.0)
-            down = bm.num.min(bm.num.max(up, down), left / 3.0)
-            l.v = bm.num.min(l.v, v)
-            l.cruise = left - l.ramp - down
-            time = left
-        }
+        let cut = clock + time > stop - 0.45 * turn && stop < NEVER
+        starts.push(clock)
+        enters.push(before)
         p.top = bm.num.max(p.top, l.v)
         p.legs.push(l)
         p.energy.push(w.energy)
@@ -403,12 +397,41 @@ fn plan(start: f64, x: f64, face: f64, move list: Vec<Wanted>, stop: f64, leg: f
         from = w.to
         if last || cut {
             p.brake = down
-            if cut { p.x1 = p.x0 + p.way * p.gone(clock) }
+            p.arrives = clock
+            if cut { p.stop_short(starts, enters, stop, 0.45 * turn) }
             break
         }
     }
-    p.arrives = clock
     p
+}
+
+/// Brings a trip that is too long to a stand before `stop`, `spare` ticks early if there is time for that.
+/// No stretch gathers or loses speed faster than an animal can push, so a last one too short to stop in is left out.
+/// `starts` and `enters` are the tick and the speed at which each stretch begins.
+fn Trip.stop_short(mut p: Trip, starts: Vec<f64>, enters: Vec<f64>, stop: f64, spare: f64) {
+    let push = PUSH * p.leg / p.fps / p.fps
+    let i = p.legs.len() - 1
+    while i > 0 && enters[i] > push * (stop - spare - starts[i]) { i -= 1 }
+    let n = i + 1
+    p.legs.truncate(n)
+    p.gaits.truncate(n)
+    p.turns.truncate(n)
+    p.lands.truncate(n)
+    p.energy.truncate(n)
+    p.lean.truncate(n)
+    let (from, before) = (starts[i], enters[i])
+    let left = bm.num.max(stop - spare - from, 0.5 * (stop - from))
+    let l = p.legs[i]
+    l.v = bm.num.min(l.v, (before + push * left) / 2.0)
+    p.brake = l.v / push
+    // The gait still takes some ticks to change where the speed does not.
+    l.ramp = bm.num.min(left - p.brake, bm.num.max(bm.num.abs(l.v - before) / push, 0.25 * p.fps))
+    l.cruise = left - p.brake - l.ramp
+    p.legs[i] = l
+    p.arrives = from + left
+    p.top = 0.0
+    for q in p.legs { p.top = bm.num.max(p.top, q.v) }
+    p.x1 = p.x0 + p.way * p.gone(p.arrives)
 }
 
 /// The ticks that `count` looks at once the actor has arrived, for the last feet to come home.
