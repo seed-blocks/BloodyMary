@@ -194,7 +194,7 @@ pub fn expand(v: std.json.Value) -> Expanded {
         actors[i] = somebody(mut s, actors[i], i, k, count, !place.is_null())
     }
     for i in 0..actors.len() { s.takes(i, mut actors) }
-    for i in 0..actors.len() { s.gives(i, mut actors) }
+    s.handover(mut actors)
     let words = list_of(v, "words")
     for i in 0..words.len() { set_words(mut s, words[i], "/words/$i"); s.stamp("/words/$i") }
     out = without(out, "words")
@@ -297,6 +297,39 @@ priv fn Grip.attach(g: Grip, actor: str) -> std.json.Value {
 
 priv fn Grip.carry(g: Grip, who: str) -> std.json.Value {
     with(with(g.attach(who), "inherit_rotation", .Bool(false)), "inherit_scale", .Bool(false))
+}
+
+/// A relay needs the incoming copy before its recipient can give it away.
+/// Walk the gift graph without changing the cast's drawing order.
+priv fn Stage.handover(mut s: Stage, mut actors: Vec<std.json.Value>) {
+    let names: Map<str, u64> = Map.new()
+    for i in 0..actors.len() { names.insert(text_of(actors[i], "id"), i) }
+    let incoming = Vec.filled(actors.len(), 0u64)
+    let targets: Vec<Vec<u64>> = [[] for _ in actors]
+    let givers = Vec.filled(actors.len(), false)
+    for i in 0..actors.len() {
+        for a in list_of(actors[i], "actions") {
+            let to = text_of(a, "give")
+            if to.is_empty() || text_of(a, "type") != "reach" { continue }
+            givers[i] = true
+            let .Some(k) = names.lookup(to) else { continue }
+            targets[i].push(k)
+            incoming[k] += 1
+        }
+    }
+    let ready: Vec<u64> = [i for i in 0..actors.len() if givers[i] && incoming[i] == 0]
+    let next = 0u64
+    while next < ready.len() {
+        let i = ready[next]
+        next += 1
+        s.gives(i, mut actors)
+        for k in targets[i] {
+            incoming[k] -= 1
+            if incoming[k] == 0 && givers[k] { ready.push(k) }
+        }
+    }
+    // Exchanges have no first vertex. Keep cast order for their own holdings.
+    for i in 0..actors.len() { if givers[i] && incoming[i] > 0 { s.gives(i, mut actors) } }
 }
 
 /// Whoever gives something away reaches out with it, and the other one reaches for it at the same moment.
