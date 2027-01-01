@@ -31,9 +31,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.dont_write_bytecode = True
 import ranges  # noqa: E402
+from skill_files import RECIPES, REFERENCES, SKILL  # noqa: E402
 
 URL = "https://bloodymary.dev"
-SKILL = ROOT / "skills/bloodymary"
 REFS = SKILL / "references"
 PAGES = ROOT / "site/src/content/docs/docs"
 PUBLIC = ROOT / "site/public/docs"
@@ -238,7 +238,6 @@ def links(text, form):
 
 
 HTML, TWIN = "/docs/{}/", URL + "/docs/{}.md"
-RECIPES = sorted(p.stem for p in (SKILL / "recipes").glob("*.json"))
 LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} | {name: f"the recipe {name}" for name in RECIPES}
 
 
@@ -584,7 +583,7 @@ def build(bm):
     """Every page: name to (chapter, text for machines or none), and the lines of the index."""
     chapters, index = {}, []
     listed = [n for _, names in SECTIONS for n in names]
-    unlisted = {p.stem for p in REFS.glob("*.md")} - set(listed)
+    unlisted = {p.stem for p in REFERENCES} - set(listed)
     assert not unlisted, f"site/docs.py: give these chapters a place in SECTIONS: {unlisted}"
     features = (REFS / "features.md").read_text()
     notes = (REFS / "notes.md").read_text()
@@ -593,7 +592,7 @@ def build(bm):
         index.append({"kind": kind, "feature": feature, "words": " ".join(re.sub(r"[`*]", "", re.sub(r"\[((?:[^][]|\[\])*)\]\([^)]*\)", r"\1", words)).split()), "page": f"/docs/{page}/" if page else "/docs/", "anchor": anchor, "example": example})
 
     for name in listed:
-        if (REFS / f"{name}.md").exists():
+        if REFS / f"{name}.md" in REFERENCES:
             chapters[name] = Chapter(name, (REFS / f"{name}.md").read_text(), SKILL)
     for name, text in (("evidence", (ROOT / "docs/evidence.md").read_text()), ("changelog", (ROOT / "CHANGELOG.md").read_text())):
         title, rest = text.split("\n", 1)
@@ -638,7 +637,7 @@ def build(bm):
 def field_examples(bm):
     """The shortest value of each field in the scenes of the skill and the examples: (part, field) to `"field": value`."""
     schema, found = ranges.Schema(bm), {}
-    scenes = [*(SKILL / "recipes").glob("*.json"), *(ROOT / "examples").glob("*.json"), ROOT / "tools/probe.json"]
+    scenes = [*(SKILL / f"recipes/{name}.json" for name in RECIPES), *(ROOT / "examples").glob("*.json"), ROOT / "tools/probe.json"]
     for path in scenes:
         if path.stat().st_size > 400_000:
             continue
@@ -952,7 +951,7 @@ def prove(folder, bm):
     wrong += [f"{w}: the email address stands only on the page of the licence" for w in sites if w.startswith("/docs/") and w != "/docs/licence/" and mail in (folder / w.lstrip("/") / "index.html").read_text()]
 
     # the lists of contents, which the skill has and the pages do not
-    for path in REFS.glob("*.md"):
+    for path in REFERENCES:
         text = re.sub(r"(?ms)^```.*?^```$", "", path.read_text())
         own = {slug(h) for h in re.findall(r"(?m)^#+ (.+)$", text)}
         wrong += [f"{path.name}: dead anchor #{a}" for a in re.findall(r"\]\(#([^)]+)\)", text) if a not in own]

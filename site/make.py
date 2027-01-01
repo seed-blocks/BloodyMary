@@ -20,11 +20,11 @@ import tarfile
 
 sys.dont_write_bytecode = True
 import docs  # noqa: E402
+from skill_files import FILES, RECIPES, REFERENCES, SKILL, copy_skill  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SITE = ROOT / "site/public"
 URL = "https://bloodymary.dev"
-SKILL = ROOT / "skills/bloodymary"
 INSTALL = re.search(r'INSTALL: str = "(.+?)"', (ROOT / "cli/guide.blood").read_text())[1]
 
 
@@ -43,16 +43,15 @@ def when(name):
     return docs.WHEN[name] if name in docs.WHEN else next(l for l in path.read_text().split("\n")[1:] if l.strip())
 
 
-def skill_files():
-    """What the skill gives to agents: all of it but the evals."""
-    return sorted(p for p in SKILL.rglob("*") if p.is_file() and "evals" not in p.parts and "__pycache__" not in p.parts and p.name != ".DS_Store")
-
-
 def well_known():
     """/.well-known/ for `npx skills add`: the index 0.2.0 with one archive, and the older one with a list of files."""
     head = (SKILL / "SKILL.md").read_text().split("---")[1]
     name, description = (re.search(rf"(?m)^{k}: (.+)$", head)[1] for k in ("name", "description"))
-    files = skill_files()
+    files = FILES
+    public = SITE / "skill"
+    if public.exists():
+        shutil.rmtree(public)
+    copy_skill(public)
     new, old = SITE / ".well-known/agent-skills", SITE / ".well-known/skills"
     for folder in (new, old):
         shutil.rmtree(folder, ignore_errors=True)
@@ -67,10 +66,7 @@ def well_known():
     (new / f"{name}.tar.gz").write_bytes(archive)
     entry = {"name": name, "type": "archive", "description": description, "url": f"/.well-known/agent-skills/{name}.tar.gz", "digest": "sha256:" + hashlib.sha256(archive).hexdigest()}
     (new / "index.json").write_text(json.dumps({"$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json", "skills": [entry]}, indent=2) + "\n")
-    for p in files:
-        to = old / name / p.relative_to(SKILL)
-        to.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(p, to)
+    copy_skill(old / name)
     listing = [p.relative_to(SKILL).as_posix() for p in files]
     (old / "index.json").write_text(json.dumps({"skills": [{"name": name, "description": description, "files": listing}]}, indent=2) + "\n")
 
@@ -97,7 +93,7 @@ def texts():
     pages = []
     for title, names in docs.SECTIONS:
         pages += ["", f"### {title}", ""] + [f"- [{label}]({URL}/docs/{name}.md): {docs.brief(when(name))}" for name, label in names.items()]
-    recipes = [f"- [{p.stem}]({URL}/docs/recipes/{p.stem}.md): what it shows, what to change first, and the whole scene" for p in sorted((SKILL / "recipes").glob("*.json"))]
+    recipes = [f"- [{name}]({URL}/docs/recipes/{name}.md): what it shows, what to change first, and the whole scene" for name in RECIPES]
     (SITE / "llms.txt").write_text(f"""# BloodyMary (`bm`)
 
 > An animation engine for AI agents, written in Blood, the programming language (https://github.com/anomalyco/blood). {what}
@@ -139,7 +135,7 @@ Each page is Markdown at the address below, and a page for a browser without the
 """)
     (SITE / "features.md").write_text(re.sub(r"(?m)^<!-- try .* -->\n", "", features))
     (SITE / "evidence.md").write_text((ROOT / "docs/evidence.md").read_text())
-    order = [SKILL / "SKILL.md", SKILL / "references/features.md"] + [p for p in sorted((SKILL / "references").glob("*.md")) if p.name != "features.md"]
+    order = [SKILL / "SKILL.md", SKILL / "references/features.md"] + [p for p in REFERENCES if p.name != "features.md"]
     whole = [f"# BloodyMary (`bm`), everything to read\n\nAn animation engine for AI agents, written in Blood. The skill, the map of features, the references and every field. Start with {URL}/llms.txt if you only want to know whether to use it."]
     whole += [f"<!-- skill/{p.relative_to(SKILL).as_posix()} -->\n\n" + re.sub(r"(?m)^<!-- .* -->\n", "", p.read_text()).strip() for p in order]
     # The address for licences stands on one page only, where fewer machines collect it

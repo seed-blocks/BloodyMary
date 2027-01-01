@@ -23,10 +23,7 @@ cd "$root"
 if [ "${1:-}" = pictures ]; then exec python3 -B site/docs.py pictures "$BM"; fi
 to=site/public
 
-rm -rf "$to/skill"
-mkdir -p "$to/skill" out
-cp -R skills/bloodymary/SKILL.md skills/bloodymary/recipes skills/bloodymary/references skills/bloodymary/scripts "$to/skill/"
-find "$to/skill" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
+mkdir -p out
 "$BM" schema | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout, separators=(",", ":"), ensure_ascii=False)' > "$to/schema.json"
 python3 -B tools/docs.py --book
 python3 -B site/make.py

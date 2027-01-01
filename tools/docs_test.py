@@ -1,0 +1,39 @@
+"""Run with python3 -B tools/docs_test.py."""
+
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import docs
+
+
+class Distribution(unittest.TestCase):
+    def test_only_public_skill_files_enter_the_book(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / 'cli').mkdir()
+            shutil.copy(docs.ROOT / 'LICENSING.md', root)
+            shutil.copytree(docs.ROOT / 'tools', root / 'tools')
+            (root / 'docs').mkdir()
+            skill = root / 'skills/bloodymary'
+            shutil.copytree(docs.SKILL, skill, symlinks=True)
+            (skill / '.env').write_text('PRIVATE_TOKEN')
+            (skill / 'references/private.md').write_text('PRIVATE_NOTE')
+            cmd = [sys.executable, '-B', 'tools/docs.py', '--book']
+            subprocess.run(cmd, cwd=root, check=True)
+            book = (root / 'cli/book.blood').read_text()
+            self.assertTrue('SKILL.md' in book and 'PRIVATE_' not in book and 'evals/' not in book)
+            for name in ('references/licence.md', 'recipes'):
+                path = skill / name
+                target = path.rename(root / path.name)
+                path.symlink_to(target)
+                self.assertNotEqual(subprocess.run(cmd, cwd=root, capture_output=True).returncode, 0)
+                path.unlink()
+                target.rename(path)
+
+
+if __name__ == '__main__':
+    unittest.main()

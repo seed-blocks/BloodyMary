@@ -17,9 +17,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 sys.dont_write_bytecode = True
 import ranges  # noqa: E402
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-SKILL = ROOT / "skills/bloodymary"
+from skill_files import FILES, RECIPES, ROOT, SKILL  # noqa: E402
 REFS = SKILL / "references"
 GUIDE = ["basics", "studio", "characters", "actions", "animals", "camera", "graphics", "effects", "sound", "rigs", "notes", "setup"]
 SHOWN = {"Paint", "Attachment", "Action", "EffectKind", "Filter", "Form"}  # their variants are listed one by one
@@ -61,7 +59,7 @@ def kind(shape):
 
 def fields(bm):
     scenes = [p for p in (ROOT / "examples").rglob("*.json") if p.name not in ("joints.json",) and "emberfall" not in p.parts and p.stat().st_size < 700_000]
-    scenes += [*(SKILL / "recipes").glob("*.json"), ROOT / "tools/probe.json"]
+    scenes += [*(SKILL / f"recipes/{name}.json" for name in RECIPES), ROOT / "tools/probe.json"]
     tries = []
     for n, scene in enumerate(snippets(REFS / "features.md")):
         path = ROOT / f".try_{n}.json"
@@ -154,7 +152,7 @@ def literal(text):
 
 
 def book():
-    files = sorted(p for p in SKILL.rglob("*") if p.is_file() and "evals" not in p.parts and "__pycache__" not in p.parts and p.name != ".DS_Store")
+    files = FILES
     rows = "\n".join(f"    File {{ path: {literal(p.relative_to(SKILL).as_posix())}, text: {literal(p.read_text())} }}," for p in files)
     (ROOT / "cli/book.blood").write_text(f"""/// The skill inside the binary. Written by tools/docs.py from skills/bloodymary; do not change it by hand.
 namespace bmcli.book

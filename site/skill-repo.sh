@@ -6,9 +6,7 @@ cd "$(dirname "$0")/.."
 to=out/skill-repo
 rm -rf "$to"
 mkdir -p "$to/skills"
-cp -R skills/bloodymary "$to/skills/bloodymary"
-rm -rf "$to/skills/bloodymary/evals"
-find "$to" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf {} +
+python3 -B tools/skill_files.py "$to/skills/bloodymary"
 cp LICENSE "$to/LICENSE"
 cat > "$to/README.md" <<'TEXT'
 # The BloodyMary skill
