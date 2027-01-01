@@ -187,9 +187,13 @@ function measure() {
 }
 
 /** A link to an act leads to the place in it where there is something to see. */
-function visit(id, behavior) {
+function visit(id, behavior, focus = false) {
   const act = list.find((a) => a.el.id === id);
   if (!act) return false;
+  if (focus) {
+    act.el.tabIndex = -1;
+    act.el.focus({ preventScroll: true });
+  }
   scrollTo({ top: act.top + act.long * (+act.el.dataset.at || 0), behavior });
   return true;
 }
@@ -224,8 +228,11 @@ export function begin() {
     if (beat && !(act === active && beat.node.classList.contains("on"))) scrollTo({ top: act.top + act.long * Math.min(beat.from + 4, beat.to) / (act.frames - 1), behavior: "instant" });
   });
   document.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event.target.closest?.('a[href*="#"]');
-    if (link && new URL(link.href).pathname === location.pathname && visit(link.hash.slice(1), "smooth")) {
+    if (!link || link.target || link.hasAttribute("download")) return;
+    const url = new URL(link.href);
+    if (url.origin === location.origin && url.pathname === location.pathname && url.search === location.search && visit(link.hash.slice(1), "smooth", true)) {
       event.preventDefault();
       history.pushState(null, "", link.hash);
     }
