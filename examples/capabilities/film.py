@@ -119,19 +119,16 @@ def stale(name, clip):
         return True
     scene = ROOT / clip["scene"]
     changed = scene.stat().st_mtime_ns
-    older = [path for path in outputs if path.stat().st_mtime_ns < changed]
-    if not older:
-        return False
-    # Checkout order says nothing about the age of files committed together.
-    if not (ROOT / ".git").exists():
-        return True
-    state = subprocess.check_output(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", scene, *older], cwd=ROOT)
-    if state:
-        return True
-    # A clean scene can still have been committed without regenerating its outputs.
-    for path in older:
-        latest = subprocess.check_output(["git", "log", "-1", "--format=", "--name-only", "--", scene, path], cwd=ROOT, text=True)
-        if path.relative_to(ROOT).as_posix() not in latest.splitlines():
+    # Only local edits have meaningful file times. Checkout order says nothing
+    # about which of a committed scene and its render changed last.
+    for path in outputs:
+        if (ROOT / ".git").exists() and not subprocess.check_output(
+            ["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", scene, path], cwd=ROOT
+        ):
+            latest = subprocess.check_output(["git", "log", "-1", "--format=", "--name-only", "--", scene, path], cwd=ROOT, text=True)
+            if path.relative_to(ROOT).as_posix() not in latest.splitlines():
+                return True
+        elif path.stat().st_mtime_ns < changed:
             return True
     return False
 
