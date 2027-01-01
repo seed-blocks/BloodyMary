@@ -28,7 +28,7 @@ To install the skill, run `npx skills add bloodymary.dev`. Without a network, `b
 | an overlay for an editor or a page | `.webm` without a `background` | Premiere and Final Cut do not read its transparency: PNG frames, or ProRes as below |
 | a chat, a mail | `.gif` | 600 px and 15 to 24 fps, no gradients; `.apng` for clean edges |
 | a thumbnail, a slide | `.png` with `--frame` | |
-| art for the web | `.svg` with `--frame` | stays vector unless there are meshes or filters |
+| art for the web | `.svg` with `--frame` | shapes and lines stay vector; meshes, filters and solids with several faces in view use embedded pictures |
 | only the sound | `.wav` | |
 | frames for another program | `frames/%04d.png` | |
 

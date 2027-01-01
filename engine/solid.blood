@@ -4,8 +4,8 @@ namespace bm.solid
 
 /// Steepest turn between two pieces of a curve that is still shaded as round, as a cosine.
 const ROUND: f64 = 0.75
-/// Pixels by which the faces of a body run under each other, so that no seam shows.
-const LAP: f64 = 0.6
+/// Horizontal cuts through each output pixel. Measure the length of a face on each cut.
+pub const ROWS: u64 = 16
 
 priv fn vec3(x: f64, y: f64, z: f64) -> bm.pose.Vec3 { bm.pose.Vec3 { x, y, z } }
 priv fn dot(a: bm.pose.Vec3, b: bm.pose.Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
@@ -258,22 +258,13 @@ pub fn visible(s: bm.model.Solid, at: Stand) -> Vec<u32> {
     [i for (_, i) in list]
 }
 
-/// The step from `b` to `a`, one pixel long.
-priv fn step(a: bm.num.Vec2, b: bm.num.Vec2) -> bm.num.Vec2 {
-    let far = a.dist(b)
-    if far < 0.000001 { return bm.num.vec2(0.0, 0.0) }
-    bm.num.vec2((a.x - b.x) / far, (a.y - b.y) / far)
-}
-
-/// The loops as a path, seen through `back`, with every corner moved out by `lap` along both of its sides.
-priv fn trace(at: Stand, loops: Vec<Vec<u32>>, back: svg.Transform, lap: f64) -> svg.PathBuf {
+/// A path for a single face, or for the clip of its picture.
+priv fn trace(at: Stand, loops: Vec<Vec<u32>>, back: svg.Transform) -> svg.PathBuf {
     let path = svg.path_buf_new(16)
     for l in loops {
-        let n = l.len()
-        for i in 0..n {
+        for i in 0..l.len() {
             let p = at.points[l[i].to_u64()]
-            let (u, v) = (step(p, at.points[l[(i + n - 1) % n].to_u64()]), step(p, at.points[l[(i + 1) % n].to_u64()]))
-            let q = back.apply(p.x + (u.x + v.x) * lap, p.y + (u.y + v.y) * lap)
+            let q = back.apply(p.x, p.y)
             if i == 0 { path.move_to(q.x, q.y) } else { path.line_to(q.x, q.y) }
         }
         path.close()
@@ -372,11 +363,17 @@ pub fn draw(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, i
         bm.draw.paint_of(s.front, ink.palette, ink.tone), bm.draw.paint_of(s.side, ink.palette, ink.tone),
         bm.draw.paint_of(s.back, ink.palette, ink.tone),
     ]
-    for i in visible(s, at) {
+    let (width, edge) = if s.edge is .Some(e) && bm.draw.paint_of(.Solid { color: e.color }, ink.palette, ink.tone) is .Solid { rgba } {
+        (e.width * bm.draw.scale_of(on.tf) * bm.pose.depth_scale(rig, f.start.z), rgba)
+    } else { (0.0f64, 0u32) }
+    let visible_faces = visible(s, at)
+    let facets: Vec<bm.draw.Facet> = Vec.with_capacity(visible_faces.len())
+    let above: Vec<bm.draw.Item> = []
+    for i in visible_faces {
         let face = s.body.faces[i.to_u64()]
         let paint = paints[match face.look { .Front => 0u64, .Side => 1, .Back => 2 }]
-        if face.lid && !(face.look is .Side) {
-            front(rig, f, s, on, at, face, paint, ink, mut out)
+        let (coat, tf) = if face.lid && !(face.look is .Side) {
+            front(rig, f, s, on, at, face, paint, ink, mut above)
         } else {
             let l = face.loops[0]
             let colors: Vec<u32> = []
@@ -385,48 +382,50 @@ pub fn draw(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, i
                 let n = at.normals[face.normals[if face.normals.len() == l.len() { k } else { 0 }].to_u64()]
                 colors.push(lit(color_at(paint, p.x, p.y), n, on.light, s.shine))
             }
-            out.push(.Fill {
-                path: trace(at, face.loops, svg.tf_identity(), if face.lid { 0.0 } else { LAP }), tf: svg.tf_identity(), rule: .NonZero,
-                paint: across([at.points[c.to_u64()] for c in l], colors), blend: ink.blend,
-            })
+            (across([at.points[c.to_u64()] for c in l], colors), svg.tf_identity())
         }
-        if s.edge is .Some(e) && !face.edges.is_empty() {
+        // Only a box or a prism carries a picture, on the lid that is always nearest.
+        // Its rim goes over that picture; every other rim belongs at the depth of its face.
+        let outlined = width > 0.0 && edge & 255 != 0 && !face.edges.is_empty()
+        let separate = visible_faces.len() == 1 || (face.look is .Front && s.picture.is_some())
+        if visible_faces.len() == 1 {
+            out.push(.Fill { path: trace(at, face.loops, tf.invert() ?? svg.tf_identity()), tf, rule: .NonZero, paint: coat, blend: ink.blend })
+        } else {
+            facets.push(bm.draw.Facet { face: i, paint: coat, tf, outlined: outlined && !separate })
+        }
+        if separate && outlined {
             let line = svg.path_buf_new(face.edges.len() * 2)
             for (a, b) in face.edges {
                 let (p, q) = (at.points[a.to_u64()], at.points[b.to_u64()])
                 line.move_to(p.x, p.y)
                 line.line_to(q.x, q.y)
             }
-            let width = e.width * bm.draw.scale_of(on.tf) * bm.pose.depth_scale(rig, f.start.z)
-            let c = bm.draw.paint_of(.Solid { color: e.color }, ink.palette, ink.tone)
             let style = svg.StrokeStyle { width, cap: .Round, join: .Round, miter_limit: 4.0 }
-            out.push(.Stroke { path: line, tf: svg.tf_identity(), style, paint: c, blend: ink.blend })
+            above.push(.Stroke { path: line, tf: svg.tf_identity(), style, paint: .Solid(edge), blend: ink.blend })
         }
     }
+    if !facets.is_empty() {
+        out.push(.Surface { rig: on.rig, part: on.part, points: move at.points, faces: move facets, blend: ink.blend, width, edge })
+    }
+    out.append_move(move above)
 }
 
 /// The front or the back of a prism, which can carry a gradient and a picture.
 priv fn front(
     rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, at: Stand, face: bm.model.Face, paint: bm.draw.Paint,
     ink: bm.draw.Ink, mut out: Vec<bm.draw.Item>,
-) {
+) -> (bm.draw.Paint, svg.Transform) {
     let normal = at.normals[face.normals[0].to_u64()]
     let coat = shaded(paint, normal, on.light, s.shine)
     let z = s.body.points[face.loops[0][0].to_u64()].z
     let place = plane_at({ x, y => spot(rig, f, s, on.tf, x, y, z) }, (s.low.x + s.high.x) / 2.0, (s.low.y + s.high.y) / 2.0,
         bm.num.max(s.high.x - s.low.x, s.high.y - s.low.y))
     // A gradient lies on the face, so the face is drawn on its own plane.
-    let flat = coat is .Solid { .. }
-    let back = if flat { Option<svg.Transform>.None } else { place.invert() }
-    let whole = trace(at, face.loops, svg.tf_identity(), 0.0)
-    if back is .Some(b) {
-        out.push(.Fill { path: trace(at, face.loops, b, 0.0), tf: place, rule: .NonZero, paint: coat, blend: ink.blend })
-    } else {
-        let c = if coat is .Solid { rgba } { rgba } else { color_at(coat, s.low.x, s.low.y) }
-        out.push(.Fill { path: whole.clone(), tf: svg.tf_identity(), rule: .NonZero, paint: .Solid(c), blend: ink.blend })
-    }
-    if !(face.look is .Front) { return }
-    let .Some(m) = s.picture else { return }
+    let result = if coat is .Solid { .. } { (move coat, svg.tf_identity()) }
+        else if place.invert().is_some() { (move coat, place) }
+        else { (bm.draw.Paint.Solid(color_at(coat, s.low.x, s.low.y)), svg.tf_identity()) }
+    if !(face.look is .Front) { return result }
+    let .Some(m) = s.picture else { return result }
     let tone = ink.tone
     if tone.slot & 255 == 0 {
         // A picture has colours of its own, so the light only takes from them.
@@ -434,12 +433,13 @@ priv fn front(
         tone.slot = 255 - k
     }
     let group = bm.draw.plain_group()
-    group.clips.push(bm.draw.Clip { path: whole, tf: svg.tf_identity() })
+    group.clips.push(bm.draw.Clip { path: trace(at, face.loops, svg.tf_identity()), tf: svg.tf_identity() })
     out.push(.Push(move group))
     out.push(.Mesh {
         rig: on.rig, part: on.part, points: [spot(rig, f, s, on.tf, v.x, v.y, z) for v in m.vertices], paint: .None, tone, blend: ink.blend, texels: 0.0,
     })
     out.push(.Pop)
+    result
 }
 
 /// The place in the picture of a point of the body.

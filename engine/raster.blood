@@ -4,7 +4,7 @@ namespace bm.raster
 
 /// Premultiplied colour, each part 0 to 255.
 @derive(Copy)
-priv struct Px { r: u32, g: u32, b: u32, a: u32 }
+struct Px { r: u32, g: u32, b: u32, a: u32 }
 
 const CLEAR: Px = Px { r: 0, g: 0, b: 0, a: 0 }
 
@@ -57,6 +57,9 @@ pub struct Renderer {
 
 /// A renderer for `w` by `h` output, stretched to fit. Sizes are limited by `svg` to 256 MiB.
 pub fn Renderer.new(p: bm.eval.Prepared, w: u32, h: u32) -> Renderer fails { svg.Error } {
+    if h > p.model.surface_height || w.to_u64() * h.to_u64() > p.model.surface_pixels {
+        fail svg.Error.CanvasTooLarge { width: w.to_u64(), height: h.to_u64() }
+    }
     Renderer.fitted(w, h, svg.tf_scale(w.to_f64() / p.model.width.to_f64(), h.to_f64() / p.model.height.to_f64()))?
 }
 
@@ -114,6 +117,11 @@ priv fn Renderer.draw(mut r: Renderer, p: bm.eval.Prepared, item: bm.draw.Item) 
                 _ => {}
             }
         }
+        .Surface { rig, part, points, faces, blend, width, edge } => {
+            if p.model.rigs[rig.to_u64()].parts[part.to_u64()].attachment is .Solid { solid } {
+                r.surface(solid, points, faces, blend, width, premul(edge))
+            }
+        }
         .Dabs { dabs, tf, brush, rgba } => r.dabs(dabs, svg.tf_mul(r.fit, tf), brush, rgba),
         .Push { group } => {
             r.open(group.clone(), .None)
@@ -141,7 +149,7 @@ priv fn premul(rgba: u32) -> Px {
 }
 
 @inline
-priv fn mul(a: u32, b: u32) -> u32 { (a * b + 127) / 255 }
+fn mul(a: u32, b: u32) -> u32 { (a * b + 127) / 255 }
 
 @inline
 priv fn Px.times(p: Px, k: u32) -> Px {
@@ -189,7 +197,7 @@ priv fn over(mut px: Vec<u8>, i: u64, color: u32, k: u32) {
     px.put_u32_le(i, s + scaled(std.bytes.load_u32_le(px, i), 255 - a))
 }
 
-priv fn put(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.Blend) {
+fn put(mut px: Vec<u8>, i: u64, s: Px, b: bm.spec.Blend) {
     if s.a == 0 { return }
     if b is .Normal { over(mut px, i, s.pack(), 255); return }
     let (dr, dg, db, da) = (px[i].to_u32(), px[i + 1].to_u32(), px[i + 2].to_u32(), px[i + 3].to_u32())
@@ -231,7 +239,7 @@ priv fn wipe(mut c: svg.Canvas, at: bm.filter.Region) {
     }
 }
 
-priv fn Renderer.mark(mut r: Renderer, at: bm.filter.Region) {
+fn Renderer.mark(mut r: Renderer, at: bm.filter.Region) {
     let top = r.sheets.len() - 1
     r.sheets[top].dirty = r.sheets[top].dirty.join(at)
 }
@@ -239,7 +247,7 @@ priv fn Renderer.mark(mut r: Renderer, at: bm.filter.Region) {
 // ---- paint ----
 
 /// A paint ready to be read at output pixels.
-priv enum Shade {
+enum Shade {
     Flat { px: Px }
     Table { inv: svg.Transform, radial: bool, x: f64, y: f64, dx: f64, dy: f64, scale: f64, colors: Vec<Px> }
 }
@@ -266,7 +274,7 @@ priv fn table(stops: Vec<bm.draw.Stop>) -> Vec<Px> {
 }
 
 /// `tf` maps the paint's space to output pixels. A paint that has collapsed shows its last colour.
-priv fn shade_of(p: bm.draw.Paint, tf: svg.Transform) -> Shade {
+fn shade_of(p: bm.draw.Paint, tf: svg.Transform) -> Shade {
     match p {
         .Solid { rgba } => .Flat(premul(rgba)),
         .Linear { x1, y1, x2, y2, stops } => {
@@ -298,7 +306,7 @@ priv fn Shade.local(s: Shade, x: f64, y: f64) -> Px {
     }
 }
 
-priv fn Shade.at(s: Shade, x: f64, y: f64) -> Px {
+fn Shade.at(s: Shade, x: f64, y: f64) -> Px {
     match s {
         .Flat { px } => px,
         .Table { inv, .. } => {

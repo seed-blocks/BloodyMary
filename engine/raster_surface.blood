@@ -1,0 +1,257 @@
+/// Antialias a body, not its faces separately. At each height both faces find exactly the same x
+/// for a shared edge. The colour on either side contributes its length, not a layer of alpha over
+/// what the other face left behind. Only one row of sums is kept, whatever the height of the body.
+namespace bm.raster
+
+@derive(Copy)
+priv enum Boundary {
+    Line { slope: f64, way: i32 }
+    Rim { b: bm.num.Vec2, offset: bm.num.Vec2 }
+}
+priv struct Side { first: u64, end: u64, a: bm.num.Vec2, face: u64, boundary: Boundary }
+@derive(Copy)
+priv struct Crossing { x: u64, face: u64, way: i32, rim: bool = false }
+
+/// A round cap becomes an ellipse when the output is stretched.
+@derive(Copy)
+priv struct Cap { rx: f64, ry: f64, shear: f64 }
+
+priv fn cap(tf: svg.Transform, width: f64) -> Cap {
+    let sy = bm.num.hypot(tf.b, tf.d)
+    if sy == 0.0 { return Cap { rx: 0.0, ry: 0.0, shear: 0.0 } }
+    Cap { rx: width * 0.5 * bm.num.abs(tf.a * tf.d - tf.b * tf.c) / sy, ry: width * 0.5 * sy,
+        shear: (tf.a * tf.b + tf.c * tf.d) / (sy * sy) }
+}
+
+/// The right or left side of a round-ended line: an arc, the straight tangent, then another arc.
+priv fn side_at(c: Cap, a: bm.num.Vec2, b: bm.num.Vec2, offset: bm.num.Vec2, sign: f64, y: f64) -> f64 {
+    let height = y - sign * offset.y
+    if height >= a.y && height < b.y {
+        return bm.num.lerp(a.x, b.x, (height - a.y) / (b.y - a.y)) + sign * offset.x
+    }
+    let end = if height < a.y { a } else { b }
+    let t = (y - end.y) / c.ry
+    end.x + (y - end.y) * c.shear + sign * c.rx * bm.num.sqrt0(1.0 - t * t)
+}
+
+priv fn units(x: f64, width: u64) -> u64 {
+    (bm.num.clamp(x, 0.0, width.to_f64()) * 256.0).round().to_u64()
+}
+
+/// The first sample at or below `y`. Edges include their upper end and exclude their lower one.
+priv fn first_cut(y: f64, h: u64) -> u64 {
+    (bm.num.clamp(y, 0.0, h.to_f64()) * bm.solid.ROWS.to_f64() - 0.5).ceil().to_u64()
+}
+
+priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, h: u64, c: Cap) -> Vec<Side> {
+    let edges: Vec<Side> = []
+    for i in 0..faces.len() {
+        let face = body.faces[faces[i].face.to_u64()]
+        if faces[i].outlined && c.rx > 0.0 && c.ry > 0.0 {
+            for (u, v) in face.edges {
+                let (p, q) = (points[u.to_u64()], points[v.to_u64()])
+                let (a, b) = if p.y < q.y || (p.y == q.y && p.x <= q.x) { (p, q) } else { (q, p) }
+                let first = first_cut(a.y - c.ry, h)
+                let end = first_cut(b.y + c.ry, h)
+                if first >= end { continue }
+                // In the cap's unit circle the tangent starts one radius normal to the line.
+                let y = (b.y - a.y) / c.ry
+                let x = (b.x - a.x - c.shear * (b.y - a.y)) / c.rx
+                let k = bm.num.div_or(1.0, bm.num.hypot(x, y), 0.0)
+                let dy = -x * k * c.ry
+                let offset = bm.num.vec2(y * k * c.rx + c.shear * dy, dy)
+                edges.push(Side { first, end, a, face: i, boundary: .Rim { b, offset } })
+            }
+        }
+        for ring in face.loops {
+            let p = points[ring[ring.len() - 1].to_u64()]
+            for k in ring {
+                let q = points[k.to_u64()]
+                // Always intersect from the top, even if the other face walks this edge backwards.
+                let (a, b, way) = if p.y < q.y { (p, q, 1i32) } else { (q, p, -1i32) }
+                let first = first_cut(a.y, h)
+                let end = first_cut(b.y, h)
+                if first < end {
+                    edges.push(Side { first, end, a, face: i, boundary: .Line { slope: (b.x - a.x) / (b.y - a.y), way } })
+                }
+                p = q
+            }
+        }
+    }
+    edges.sort_by { a, b => a.first.cmp(b.first) }
+    edges
+}
+
+/// A layer is empty, flat, one gradient, or a stack that needs sampling at a pixel.
+@derive(Copy)
+priv enum Layer { Empty, Flat { color: Px }, Gradient { face: u64, opaque: bool }, Mixed, Shell { fill: u64, rim: bool } }
+
+priv fn layer(shade: Shade, face: u64) -> Layer {
+    match shade {
+        .Flat { px } => if px.a == 0 { .Empty } else { .Flat(px) },
+        .Table { colors, .. } => .Gradient { face, opaque: colors.all({ p => p.a == 255 }) },
+    }
+}
+
+priv fn on_top(back: Px, front: Px) -> Px {
+    let k = 255 - front.a
+    Px { r: front.r + mul(back.r, k), g: front.g + mul(back.g, k), b: front.b + mul(back.b, k), a: front.a + mul(back.a, k) }
+}
+
+priv fn combined(back: Layer, front: Layer) -> Layer {
+    if front is .Empty { return back }
+    if back is .Empty || front is .Gradient { opaque: true, .. } { return front }
+    // A sphere has one front skin, even where the near-plane clamp folds it. A rim
+    // above that skin coats it once; it must never displace an adjacent patch's fill.
+    if front is .Shell { fill, .. } {
+        if fill == 0 && back is .Shell { fill: behind, .. } { return .Shell { fill: behind, rim: true } }
+        return front
+    }
+    if front is .Flat { color } {
+        if color.a == 255 { return front }
+        if back is .Flat { color: b } { return .Flat(on_top(b, color)) }
+    }
+    .Mixed
+}
+
+/// Each face gets two leaves in depth order: its fill, then its rim. A crossing changes only
+/// the ancestors of that leaf. Thus even deeply overlapping flat colours need logarithmic work
+/// per crossing. A gradient stack reuses its sample between crossings in the same pixel.
+@derive(Copy)
+priv struct Sample { x: u64, color: Px }
+priv struct Stack { layers: Vec<Layer>, winding: Vec<i32>, nodes: Vec<Layer>, sampled: Vec<Sample>, base: u64, outline: Px }
+
+priv fn Stack.new(shades: Vec<Shade>, outline: Px, shell: bool) -> Stack {
+    let layers: Vec<Layer> = Vec.with_capacity(shades.len() * 2)
+    for i in 0..shades.len() {
+        if shell {
+            layers.push(.Shell { fill: i + 1, rim: false })
+            layers.push(.Shell { fill: 0, rim: true })
+        } else {
+            layers.push(layer(shades[i], i))
+            layers.push(.Flat(outline))
+        }
+    }
+    let base: u64 = 1
+    while base < layers.len() { base *= 2 }
+    Stack { winding: Vec.filled(layers.len(), 0), layers, nodes: Vec.filled(2 * base, Layer.Empty),
+        sampled: Vec.filled(if shell { 0 } else { base }, Sample { x: 0, color: CLEAR }), base, outline }
+}
+
+priv fn Stack.cross(mut s: Stack, e: Crossing) {
+    let i = e.face * 2 + (if e.rim { 1u64 } else { 0 })
+    let before = s.winding[i]
+    s.winding[i] += e.way
+    // Nonzero winding leaves the counters of letters open and overlapping caps draw just once.
+    if (before == 0) == (s.winding[i] == 0) { return }
+    let n = s.base + i
+    s.nodes[n] = if before == 0 { s.layers[i] } else { .Empty }
+    while n > 1 {
+        n /= 2
+        s.nodes[n] = combined(s.nodes[n * 2], s.nodes[n * 2 + 1])
+        if s.nodes[n] is .Mixed { s.sampled[n].x = 0 }
+    }
+}
+
+priv fn Stack.color(mut s: Stack, n: u64, shades: Vec<Shade>, x: u64, y: f64) -> Px {
+    match s.nodes[n] {
+        .Empty => CLEAR,
+        .Flat { color } => color,
+        .Gradient { face, .. } => shades[face].at(x.to_f64() + 0.5, y),
+        .Shell { fill, rim } => {
+            let base = if fill == 0 { CLEAR } else { shades[fill - 1].at(x.to_f64() + 0.5, y) }
+            if rim { on_top(base, s.outline) } else { base }
+        }
+        .Mixed => {
+            if s.sampled[n].x == x + 1 { return s.sampled[n].color }
+            let front = s.color(n * 2 + 1, shades, x, y)
+            let color = if front.a == 255 { front } else { on_top(s.color(n * 2, shades, x, y), front) }
+            s.sampled[n] = Sample { x: x + 1, color }
+            color
+        }
+    }
+}
+
+/// One pixel is 256 units wide. Keep the premultiplied sums unrounded until all cuts are in.
+priv fn lay(mut row: Vec<Px>, shades: Vec<Shade>, mut stack: Stack, start: u64, end: u64, y: f64) {
+    for x in start / 256..(end + 255) / 256 {
+        let n = (std.num.min((x + 1) * 256, end) - std.num.max(x * 256, start)).to_u32()
+        let c = stack.color(1, shades, x, y)
+        row[x].r += n * c.r
+        row[x].g += n * c.g
+        row[x].b += n * c.b
+        row[x].a += n * c.a
+    }
+}
+
+fn Renderer.surface(
+    mut r: Renderer, solid: bm.model.Solid, projected: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, blend: bm.spec.Blend, width: f64, outline: Px,
+) {
+    let points: Vec<bm.num.Vec2> = Vec.with_capacity(projected.len())
+    for p in projected {
+        let q = r.fit.apply(p.x, p.y)
+        points.push(bm.num.vec2(q.x, q.y))
+    }
+    let c = cap(r.fit, width)
+    let edges = sides(solid.body, points, faces, r.h, c)
+    if edges.is_empty() { return }
+    let shades = [shade_of(f.paint, svg.tf_mul(r.fit, f.tf)) for f in faces]
+    let top = r.sheets.len() - 1
+    let live: Vec<u64> = []
+    let crosses: Vec<Crossing> = []
+    let stack = Stack.new(shades, outline, solid.hull is .Sphere { .. })
+    let row = Vec.filled(r.w, CLEAR)
+    let next: u64 = 0
+    let y = edges[0].first / bm.solid.ROWS
+    let total = (256 * bm.solid.ROWS).to_u32()
+    while next < edges.len() || !live.is_empty() {
+        let (lo, hi) = (r.w, 0u64)
+        for cut in y * bm.solid.ROWS..(y + 1) * bm.solid.ROWS {
+            live.retain({ i => cut < edges[i].end })
+            while next < edges.len() && edges[next].first == cut { live.push(next); next += 1 }
+            if live.is_empty() { continue }
+            let height = (cut.to_f64() + 0.5) / bm.solid.ROWS.to_f64()
+            crosses.clear()
+            for index in live {
+                let e = edges[index]
+                match e.boundary {
+                    .Line { slope, way } => {
+                        let x = e.a.x + (height - e.a.y) * slope
+                        crosses.push(Crossing { x: units(x, r.w), face: e.face, way })
+                    }
+                    .Rim { b, offset } => {
+                        let left = units(side_at(c, e.a, b, offset, -1.0, height), r.w)
+                        let right = units(side_at(c, e.a, b, offset, 1.0, height), r.w)
+                        if left >= right { continue }
+                        crosses.push(Crossing { x: left, face: e.face, way: 1, rim: true })
+                        crosses.push(Crossing { x: right, face: e.face, way: -1, rim: true })
+                    }
+                }
+            }
+            crosses.sort_by { a, b => a.x.cmp(b.x) }
+            let start: u64 = 0
+            for edge in crosses {
+                if start < edge.x {
+                    if !(stack.nodes[1] is .Empty) {
+                        lay(mut row, shades, mut stack, start, edge.x, y.to_f64() + 0.5)
+                        lo = std.num.min(lo, start / 256)
+                        hi = std.num.max(hi, (edge.x + 255) / 256)
+                    }
+                    start = edge.x
+                }
+                stack.cross(edge)
+            }
+        }
+        if lo < hi {
+            r.mark(bm.filter.Region { x0: lo, x1: hi, y0: y, y1: y + 1 })
+            for x in lo..hi {
+                let p = row[x]
+                let ink = Px { r: (p.r + total / 2) / total, g: (p.g + total / 2) / total,
+                    b: (p.b + total / 2) / total, a: (p.a + total / 2) / total }
+                put(mut r.sheets[top].canvas.pixels, (y * r.w + x) * 4, ink, blend)
+                row[x] = CLEAR
+            }
+        }
+        y += 1
+    }
+}
