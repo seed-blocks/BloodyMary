@@ -93,6 +93,29 @@ test "even unrepeated solid edges pay for the full height of the canvas" {
     assert many.model.is_none() && many.notes.any({ n => n.code is .OutOfRange && n.message.contains("solid") })
 }
 
+test "a transparent face reveals the overlapping paint behind it" {
+    // At yaw 45 these rectangles project almost on top of each other. The narrow gradient
+    // between them leaves one red, the other green. Use full ambient light for exact colours.
+    let form = r#"{"type":"mesh","vertices":[[-30.25,-12,20],[-10.25,-12,20],[-10.25,12,20],[-30.25,12,20],[-10,-12,0],[10,-12,0],[10,12,0],[-10,12,0]],"faces":[[0,1,2,3],[4,5,6,7]]}"#
+    for (alpha, red) in [("00", 0u8), ("80", 128), ("ff", 255)] {
+        let fill = "{\"type\":\"linear\",\"x1\":-10.25,\"x2\":-10,\"y1\":0,\"y2\":0,\"stops\":[{\"at\":0,\"color\":\"#ff0000$alpha\"},{\"at\":1,\"color\":\"#00ff00\"}]}"
+        let scene = bm.stage_tests.single("{\"type\":\"solid\",\"form\":$form,\"fill\":$fill}")
+        let turned = scene.replace("\"length\":20", "\"length\":20,\"yaw\":45").replace("\"duration\":100", "\"duration\":100,\"light\":{\"ambient\":1}")
+        let px = bm.stage_tests.shot(turned, 0.0)?
+        let i: u64 = (40 * 120 + 60) * 4
+        assert px[i + 3] == 255
+        assert px[i] == red && px[i + 1] == 255u8 - red
+    }
+
+    // A fading front also samples what is behind it at each pixel, not just at the last crossing.
+    let gradient = r##"{"type":"linear","x1":-30.25,"x2":-10.25,"y1":0,"y2":0,"stops":[{"at":0,"color":"#ff000000"},{"at":1,"color":"#ffffff80"}]}"##
+    let scene = bm.stage_tests.single("{\"type\":\"solid\",\"form\":$form,\"fill\":$gradient}")
+    let px = bm.stage_tests.shot(scene.replace("\"length\":20", "\"length\":20,\"yaw\":45"), 0.0)?
+    let near = px[(40 * 120 + 54) * 4 + 3]
+    let far = px[(40 * 120 + 65) * 4 + 3]
+    assert near > 128 && near < 150 && far > 175 && far <= 192
+}
+
 test "a mirrored actor has the same faces in sight" {
     let plain = seen(bm.stage_tests.shot(cube(",\"yaw\":45"), 0.0)?)
     let turned = cube(",\"yaw\":45").replace("\"y\":40}", "\"y\":40,\"flip_x\":true}")

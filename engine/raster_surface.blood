@@ -82,38 +82,86 @@ priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.
     edges
 }
 
-/// Nonzero winding leaves the counters of letters open. A face's rim is at that same depth.
-priv struct Stack { winding: Vec<i32>, near: std.BinaryHeap<u64> }
+/// A layer is empty, flat, one gradient, or a stack that needs sampling at a pixel.
+@derive(Copy)
+priv enum Layer { Empty, Flat { color: Px }, Gradient { face: u64, opaque: bool }, Mixed }
 
-priv fn Stack.new(n: u64) -> Stack {
-    Stack { winding: Vec.filled(n, 0), near: std.BinaryHeap.new<u64>() }
+priv fn layer(shade: Shade, face: u64) -> Layer {
+    match shade {
+        .Flat { px } => if px.a == 0 { .Empty } else { .Flat(px) },
+        .Table { colors, .. } => .Gradient { face, opaque: colors.all({ p => p.a == 255 }) },
+    }
+}
+
+priv fn on_top(back: Px, front: Px) -> Px {
+    let k = 255 - front.a
+    Px { r: front.r + mul(back.r, k), g: front.g + mul(back.g, k), b: front.b + mul(back.b, k), a: front.a + mul(back.a, k) }
+}
+
+priv fn combined(back: Layer, front: Layer) -> Layer {
+    if front is .Empty { return back }
+    if back is .Empty || front is .Gradient { opaque: true, .. } { return front }
+    if front is .Flat { color } {
+        if color.a == 255 { return front }
+        if back is .Flat { color: b } { return .Flat(on_top(b, color)) }
+    }
+    .Mixed
+}
+
+/// Each face gets two leaves in depth order: its fill, then its rim. A crossing changes only
+/// the ancestors of that leaf. Thus even deeply overlapping flat colours need logarithmic work
+/// per crossing. A gradient stack reuses its sample between crossings in the same pixel.
+@derive(Copy)
+priv struct Sample { x: u64, color: Px }
+priv struct Stack { layers: Vec<Layer>, winding: Vec<i32>, nodes: Vec<Layer>, sampled: Vec<Sample>, base: u64 }
+
+priv fn Stack.new(shades: Vec<Shade>, outline: Px) -> Stack {
+    let layers: Vec<Layer> = Vec.with_capacity(shades.len() * 2)
+    for i in 0..shades.len() {
+        layers.push(layer(shades[i], i))
+        layers.push(.Flat(outline))
+    }
+    let base: u64 = 1
+    while base < layers.len() { base *= 2 }
+    Stack { winding: Vec.filled(layers.len(), 0), layers, nodes: Vec.filled(2 * base, Layer.Empty),
+        sampled: Vec.filled(base, Sample { x: 0, color: CLEAR }), base }
 }
 
 priv fn Stack.cross(mut s: Stack, e: Crossing) {
-    if s.winding[e.face] == 0 { s.near.push(e.face) }
-    s.winding[e.face] += e.way
+    let i = e.face * 2 + (if e.rim { 1u64 } else { 0 })
+    let before = s.winding[i]
+    s.winding[i] += e.way
+    // Nonzero winding leaves the counters of letters open and overlapping caps draw just once.
+    if (before == 0) == (s.winding[i] == 0) { return }
+    let n = s.base + i
+    s.nodes[n] = if before == 0 { s.layers[i] } else { .Empty }
+    while n > 1 {
+        n /= 2
+        s.nodes[n] = combined(s.nodes[n * 2], s.nodes[n * 2 + 1])
+        s.sampled[n].x = 0
+    }
 }
 
-/// Painter's order, plus one so that zero is the background.
-priv fn Stack.top(mut s: Stack) -> u64 {
-    while s.near.peek_cloned() is .Some(i) {
-        if s.winding[i] != 0 { return i + 1 }
-        let _ = s.near.pop()
+priv fn Stack.color(mut s: Stack, n: u64, shades: Vec<Shade>, x: u64, y: f64) -> Px {
+    match s.nodes[n] {
+        .Empty => CLEAR,
+        .Flat { color } => color,
+        .Gradient { face, .. } => shades[face].at(x.to_f64() + 0.5, y),
+        .Mixed => {
+            if s.sampled[n].x == x + 1 { return s.sampled[n].color }
+            let front = s.color(n * 2 + 1, shades, x, y)
+            let color = if front.a == 255 { front } else { on_top(s.color(n * 2, shades, x, y), front) }
+            s.sampled[n] = Sample { x: x + 1, color }
+            color
+        }
     }
-    0
 }
 
 /// One pixel is 256 units wide. Keep the premultiplied sums unrounded until all cuts are in.
-priv fn lay(mut row: Vec<Px>, shades: Vec<Shade>, fill: u64, rim: Px, start: u64, end: u64, y: f64) {
+priv fn lay(mut row: Vec<Px>, shades: Vec<Shade>, mut stack: Stack, start: u64, end: u64, y: f64) {
     for x in start / 256..(end + 255) / 256 {
         let n = (std.num.min((x + 1) * 256, end) - std.num.max(x * 256, start)).to_u32()
-        let c = if fill == 0 || rim.a == 255 { rim } else {
-            let p = shades[fill - 1].at(x.to_f64() + 0.5, y)
-            if rim.a == 0 { p } else {
-                let k = 255 - rim.a
-                Px { r: rim.r + mul(p.r, k), g: rim.g + mul(p.g, k), b: rim.b + mul(p.b, k), a: rim.a + mul(p.a, k) }
-            }
-        }
+        let c = stack.color(1, shades, x, y)
         row[x].r += n * c.r
         row[x].g += n * c.g
         row[x].b += n * c.b
@@ -136,8 +184,7 @@ fn Renderer.surface(
     let top = r.sheets.len() - 1
     let live: Vec<u64> = []
     let crosses: Vec<Crossing> = []
-    let fills = Stack.new(faces.len())
-    let rims = Stack.new(if width > 0.0 { faces.len() } else { 0 })
+    let stack = Stack.new(shades, outline)
     let row = Vec.filled(r.w, CLEAR)
     let next: u64 = 0
     let y = edges[0].first / bm.solid.ROWS
@@ -167,21 +214,17 @@ fn Renderer.surface(
                 }
             }
             crosses.sort_by { a, b => a.x.cmp(b.x) }
-            fills.near.clear()
-            rims.near.clear()
             let start: u64 = 0
             for edge in crosses {
                 if start < edge.x {
-                    let fill = fills.top()
-                    let rim = rims.top()
-                    if fill > 0 || rim > 0 {
-                        lay(mut row, shades, fill, if rim >= fill { outline } else { CLEAR }, start, edge.x, y.to_f64() + 0.5)
+                    if !(stack.nodes[1] is .Empty) {
+                        lay(mut row, shades, mut stack, start, edge.x, y.to_f64() + 0.5)
                         lo = std.num.min(lo, start / 256)
                         hi = std.num.max(hi, (edge.x + 255) / 256)
                     }
                     start = edge.x
                 }
-                if edge.rim { rims.cross(edge) } else { fills.cross(edge) }
+                stack.cross(edge)
             }
         }
         if lo < hi {
