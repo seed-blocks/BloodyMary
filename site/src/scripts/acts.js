@@ -230,6 +230,10 @@ export function begin() {
       history.pushState(null, "", link.hash);
     }
   });
-  if (location.hash) requestAnimationFrame(() => visit(location.hash.slice(1), "instant"));
+  if (location.hash) {
+    const id = location.hash.slice(1), act = list.find((a) => a.el.id === id);
+    requestAnimationFrame(() => visit(id, "instant"));
+    addEventListener("load", () => setTimeout(() => { if (act && Math.abs(scrollY - act.top) < 2) visit(id, "instant"); }, 100)); // Safari goes to the very beginning of the act once more
+  }
   matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => location.reload());
 }
