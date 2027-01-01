@@ -445,7 +445,7 @@ pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.s
             let got = bm.beats.read_value_with(e.value, voice) catch { x => fail bad_json(path, "${e.trail.back(x.path)}: ${x.message}") }
             let notes = got.notes
             for x in mut notes { back(e.trail, mut x) }
-            filled(Opened { scene: got.scene, clocks: got.clocks, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0, trail: e.trail.clone() }, path)
+            filled(Opened { scene: got.scene, clocks: got.clocks, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0, trail: e.trail.clone() }, path, full)?
         }
         let notes = e.notes.items.clone()
         for x in o.notes { notes.push(x.clone()) }
@@ -462,7 +462,7 @@ pub fn open_text(path: str, text: str, lib: Option<str>) -> Opened needs { std.s
     let voice = bmcli.voice.takes(path, text)?
     if !bm.pack.wanted(text) {
         let got = bm.beats.read_with(text, voice) catch { e => fail bad_json(path, if e.path.is_empty() { e.message } else { "${e.path}: ${e.message}" }) }
-        return filled(Opened { scene: got.scene, notes: got.notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0, trail: bm.studio.Trail.none() }, path)
+        return filled(Opened { scene: got.scene, notes: got.notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .None, bytes: 0, trail: bm.studio.Trail.none() }, path, text)?
     }
     let value = std.json.Value.parse(text) catch { e => fail bad_json(path, e.format_in(std.bytes.of_str(text))) }
     joined(path, move value, voice, bm.studio.Trail.none(), bm.pack.Made {}, lib)?
@@ -493,11 +493,11 @@ priv fn joined(
         }
     }
     for x in got.notes { let y = x.clone(); m.trace(mut y); back(trail, mut y); notes.push(y) }
-    filled(Opened { scene: got.scene, clocks: got.clocks, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .Some(m), bytes: g.bytes, trail: trail.clone() }, path)
+    filled(Opened { scene: got.scene, clocks: got.clocks, notes, files: bm.check.Assets { files: Map.new(), voice }, merged: .Some(m), bytes: g.bytes, trail: trail.clone() }, path, "")?
 }
 
 /// Reads the assets. A file that cannot be read is left out, and has a note with every other problem.
-priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+priv fn filled(move o: Opened, path: str, text: str) -> Opened needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { bmcli.Failure } {
     let .Some(scene) = o.scene else { return o }
     let list = scene.assets.clone()
     let folder = folder_of(path)
@@ -547,6 +547,18 @@ priv fn filled(move o: Opened, path: str) -> Opened needs { std.sys.Fs, std.sys.
         let y = x.clone()
         o.trace(mut y)
         o.notes.push(y)
+    }
+    // Sized artwork can need the dimensions of an image or a font before a walk can be timed.
+    if !list.is_empty() && scene.actors.any({ a => a.size.is_some() }) {
+        let got = if o.merged is .Some(m) {
+            bm.beats.read_value_with(m.value, o.files.voice, o.files) catch { e => fail bad_json(path, e.message) }
+        } else {
+            let v = std.json.Value.parse(text) catch { e => fail bad_json(path, e.format_in(std.bytes.of_str(text))) }
+            bm.beats.read_value_with(v, o.files.voice, o.files) catch { e => fail bad_json(path, e.message) }
+        }
+        for x in got.notes { let y = x.clone(); o.trace(mut y); o.notes.push(y) }
+        o.scene = got.scene
+        o.clocks = got.clocks
     }
     o
 }
