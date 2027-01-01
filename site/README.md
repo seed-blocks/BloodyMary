@@ -15,6 +15,9 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 |---|---|
 | `src/pages`, `src/sections`, `src/styles`, `src/scripts` | the page |
 | `src/data/site.js` | names, links and facts of the page |
+| `src/data/capabilities.js` | the words of `/capabilities/`. The build stops when a line of `bm features` is missing there |
+| `src/data/features.json` | what `bm` says about itself. `capabilities.py` writes it |
+| `public/media/can/` | the films of that page. `examples/capabilities/film.py` makes them from the scenes beside it |
 | `src/scripts/strip.js`, `acts.js` | the scroll plays the acts: frames out of `public/acts`, decoded ahead, onto a canvas |
 | `src/data/acts.json` | how many frames an act has, when which words stand there, real lines of its scene. `build.sh` writes it |
 | `src/data/measured.json` | numbers from the README of the engine. `make.py` writes it |

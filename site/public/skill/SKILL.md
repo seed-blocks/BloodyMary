@@ -81,7 +81,7 @@ What made films win: big readable faces, a small story that a child can follow, 
 
 ## Licence
 
-Modified MIT. Making films with `bm` is free, for commercial purposes too: videos that earn money, films for clients, adverts. An application that contains or runs `bm` (app, website, online service, game, plugin) and is offered for commercial purposes needs a commercial licence from Seed Blocks Pty Ltd: https://bloodymary.dev/docs/licence/ says how to ask. If that is what you are asked to build, say so before you start.
+Modified MIT. Making films with `bm` is free, for commercial purposes too: videos that earn money, films for clients, adverts. An application that contains or runs `bm` (app, website, online service, game, plugin) and is offered for commercial purposes needs a commercial licence from Seed Blocks Pty Ltd, https://bloodymary.dev/docs/licence/. If that is what you are asked to build, say so before you start.
 
 ## Other tools
 

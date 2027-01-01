@@ -2,7 +2,7 @@
 
 from common import FLAT, Stage, shape, solid
 
-OPEN, SHOW, END = 26, 32, 92
+OPEN, END = 26, 92
 
 
 def screen(s):
@@ -23,6 +23,6 @@ def build(tall):
     s.rigs.append({"id": "red", "bones": [{"id": "o"}], "slots": [{"id": "body", "bone": "o", "attachment": "wash"}],
                    "skins": [{"id": "default", "parts": [{"slot": "body", "name": n, "shape": shape({"d": d, "fill": solid(FLAT)})} for n, d in (("wash", s.wash()), ("screen", sheet(s)))]}]})
     s.actor("red", "ink", [{"t": 0, "x": 0, "y": 0, "slots": {"body": {"morph": {"to": "screen", "at": 0}}}}, {"t": 4, "ease": "inout", "slots": {"body": {"morph": {"at": 0}}}}, {"t": OPEN, "slots": {"body": {"morph": {"at": 1}}}}])
-    s.beats = {"title": (OPEN - 6, END - 6), "screen": (SHOW, END - 8)}
+    s.beats = {"title": (OPEN - 10, END), "screen": (OPEN - 2, END)}
     s.best = END
     return s

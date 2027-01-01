@@ -29,6 +29,7 @@ find "$to/skill" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf 
 "$BM" schema | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout, separators=(",", ":"), ensure_ascii=False)' > "$to/schema.json"
 python3 -B tools/docs.py --book
 python3 -B site/make.py
+BM="$BM" python3 -B site/capabilities.py
 python3 -B site/docs_test.py
 python3 -B site/docs.py "$BM"
 cp LICENSE "$to/LICENSE.txt"

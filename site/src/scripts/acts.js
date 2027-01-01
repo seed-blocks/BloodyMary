@@ -5,6 +5,7 @@ import { Strip } from "./strip.js";
 const acts = [...document.querySelectorAll(".act")];
 const tall = matchMedia("(max-aspect-ratio: 1/1)");
 const shape = () => (tall.matches ? "tall" : "wide");
+const papers = Object.fromEntries(["wide", "tall"].map((name) => [name, new Image()]));
 const SOFT = 75; // milliseconds in which the picture comes most of the way to the finger
 
 class Act {
@@ -13,7 +14,8 @@ class Act {
     this.name = el.dataset.act;
     this.stage = el.querySelector(".stage");
     this.canvas = el.querySelector("canvas");
-    this.context = this.canvas.getContext("2d");
+    this.context = this.canvas.getContext("2d", { alpha: false });
+    this.ground = (context) => this.#ground(context);
     this.beats = [...el.querySelectorAll("[data-from]")].map((node) => ({ node, from: +node.dataset.from, to: +node.dataset.to }));
     this.moved = el.querySelectorAll("[data-cam]");
     this.paper = el.querySelector(".paper");
@@ -24,20 +26,35 @@ class Act {
   }
 
   reset() {
-    this.strip?.drop();
-    this.alive?.drop();
     this.strip = new Strip(`${this.name}-${shape()}`);
     this.strip.onready = wake;
     this.alive = this.idle ? new Strip(`${this.name}_idle-${shape()}`) : null;
     if (this.alive) this.alive.onready = wake;
-    this.shown = this.breath = -1;
+    this.rest();
+  }
+
+  /** Lets go of all pictures. The still of the page stands in until there is something drawn again. */
+  rest() {
+    this.strip.drop();
+    this.alive?.drop();
     this.stage.classList.remove("drawn");
+    this.canvas.width = this.canvas.height = 0;
+    this.shown = this.breath = -1;
+  }
+
+  /** The sheet below this canvas, on the very place of the sheet of the page. */
+  #ground(context) {
+    const k = this.canvas.width / this.across, off = (this.before + this.down) % tile;
+    for (let y = -off - this.y; y < this.canvas.height / k; y += tile) context.drawImage(paper(), -this.x * k, y * k, this.stage.clientWidth * k, tile * k);
   }
 
   measure() {
     const top = this.el.getBoundingClientRect().top + scrollY;
     this.top = top;
     this.long = this.el.offsetHeight - this.stage.offsetHeight;
+    const box = this.canvas.getBoundingClientRect(), stage = this.stage.getBoundingClientRect();
+    [this.x, this.y, this.across] = [box.left - stage.left, box.top - stage.top, box.width];
+    this.shown = this.breath = -1;
   }
 
   get frames() { return +this.el.dataset.frames; }
@@ -55,10 +72,15 @@ class Act {
 
   show(frame) {
     this.fit(this.strip);
+    const cam = this.strip.head?.cam;
+    this.down = (cam ? cam[frame] : 0) * unit;
+    if (!ready()) return this.place(frame);
     this.strip.prepare(frame, Math.sign(this.goal() - this.now) || 1);
     if (this.shown !== frame) {
-      this.shown = this.strip.draw(this.context, frame);
-      if (this.shown >= 0) this.stage.classList.add("drawn");
+      const drawn = this.strip.draw(this.context, frame, this.ground);
+      if (drawn >= 0) this.stage.classList.add("drawn");
+      else if (frame > 6) for (const first of this.el.querySelectorAll("[data-first]")) first.remove(); // somebody came into the middle: the best still instead of the first
+      this.shown = drawn;
       this.canvas.dataset.frame = this.shown;
       this.breath = -1;
     }
@@ -68,8 +90,7 @@ class Act {
   /** Puts the words and the paper where they stand at this frame. */
   place(frame) {
     for (const { node, from, to } of this.beats) node.classList.toggle("on", frame >= from && frame <= to);
-    const { cam, words } = this.strip.head ?? {};
-    const down = (cam ? cam[frame] : 0) * unit;
+    const words = this.strip.head?.words, down = this.down;
     const [x, y, turn] = words?.[frame] ?? [0, -down / unit, 0];
     for (const node of this.moved) node.style.transform = x || y ? `translate(${x * unit}px, ${y * unit}px) rotate(${turn}deg)` : "";
     this.paper.style.transform = `translateY(${-((this.before + down) % tile)}px)`; // the sheet goes on and on
@@ -77,13 +98,14 @@ class Act {
 
   /** While the visitor rests at the very beginning, a little life goes on. False as long as there is nothing of it to draw. */
   breathe(time) {
-    if (!this.alive?.head) return false;
+    if (!this.alive?.head || !ready()) return false;
+    this.down = 0;
     this.fit(this.alive);
     const frame = Math.floor(time / 125) % this.alive.length;
     this.alive.prepare(frame);
     if (frame !== this.breath && this.alive.ready(frame)) {
       this.breath = frame;
-      this.alive.draw(this.context, frame);
+      this.alive.draw(this.context, frame, this.ground);
       this.stage.classList.add("drawn");
       this.canvas.dataset.breath = frame;
       this.shown = -1;
@@ -95,6 +117,17 @@ class Act {
 }
 
 let list = [], active = null, running = 0, last = 0, touched = false;
+
+/** The picture of the paper, and whether it is there. */
+const paper = () => papers[shape()];
+function ready() {
+  const sheet = paper();
+  if (!sheet.src) {
+    sheet.onload = wake;
+    sheet.src = `/media/paper-${shape()}.webp`;
+  }
+  return sheet.complete && sheet.naturalWidth > 0;
+}
 
 let unit = 1, tile = 1; // pixels of the window for one of the drawing, and after how many the paper repeats
 
@@ -109,11 +142,11 @@ function choose() {
     active.el.classList.add("on");
     active.now = active.goal();
     const at = list.indexOf(active);
-    list.forEach((act, i) => { if (Math.abs(i - at) > 1) act.strip.drop(); });
+    list.forEach((act, i) => { if (Math.abs(i - at) > 1) act.rest(); });
   }
   const at = list.indexOf(active), next = list[at + 1];
-  if (touched || at) active.strip.load("a").catch(() => {});
-  if (touched || at) {
+  if (touched || at || scrollY > 24) active.strip.load("a").catch(() => {});
+  if (touched || at || scrollY > 24) {
     active.strip.load("b").catch(() => {});
     next?.strip.load("a").catch(() => {});
     if (next && active.goal() > active.frames / 2) next.strip.load("b").catch(() => {});

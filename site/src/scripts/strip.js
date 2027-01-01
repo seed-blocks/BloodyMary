@@ -105,8 +105,9 @@ export class Strip {
     this.pictures.clear();
   }
 
-  /** Draws the frame, or the nearest one that is there. Gives the frame that it drew, or -1. */
-  draw(context, frame) {
+  /** Draws the frame, or the nearest one that is there, and `ground` over it in the mode `multiply`: the frames are packed on white,
+      and a blend mode of the style sheet is lost where a browser gives the canvas a layer of its own. Gives the frame that it drew, or -1. */
+  draw(context, frame, ground) {
     if (!this.head) return -1;
     let at = -1;
     for (let i = 0; i < this.length && at < 0; i++) {
@@ -115,18 +116,21 @@ export class Strip {
     }
     if (at < 0) return -1;
     const key = this.#key(at);
-    context.clearRect(0, 0, this.head.w, this.head.h);
-    this.#lay(context, key, false);
-    if (at !== key) this.#lay(context, at, true);
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, this.head.w, this.head.h);
+    this.#lay(context, key);
+    if (at !== key) this.#lay(context, at);
+    context.globalCompositeOperation = "multiply";
+    ground(context);
+    context.globalCompositeOperation = "source-over";
     return at;
   }
 
-  #lay(context, frame, wipe) {
+  #lay(context, frame) {
     const [, long, ...boxes] = this.head.frames[frame], picture = this.pictures.get(frame);
     if (!long) return;
     for (let i = 0, y = 0; i < boxes.length; i += 4) {
       const [left, top, w, h] = boxes.slice(i, i + 4);
-      if (wipe) context.clearRect(left, top, w, h);
       context.drawImage(picture, 0, y, w, h, left, top, w, h);
       y += h;
     }

@@ -2,7 +2,7 @@
 
 Read this when people act: gestures, facial expressions, gaze, moods, poses, holding things, and feet that stay in place.
 
-Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Attach one actor to another](#attach-one-actor-to-another) · [Keep feet from sliding](#keep-feet-from-sliding)
+Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colours-of-libhumanoid) · [Acting with the face, hands and body](#acting-with-the-face-hands-and-body) · [Turn round and look back](#turn-round-and-look-back) · [Attach one actor to another](#attach-one-actor-to-another) · [Keep feet from sliding](#keep-feet-from-sliding)
 
 ## Where to start
 
@@ -119,6 +119,31 @@ A rig of your own names its parts for this, as slots:
 Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the bone whose `yaw` turns the head; put eyes, brows and mouth on bones of their own in front of it (`z`), and they stay on the face as it turns. Brows and pupils move as they are. For the rest, draw the form of a feeling as a part of the same slot, named `joy`, `sad` and so on, with the same path commands as the default part; a lid closes toward its part `closed`. A mouth for speech has the parts `rest`, `a`, `e`, `i`, `o`, `u`, `m`, `f` and `l`.
 
 `examples/acting.json` is a minute of all this.
+
+## Turn round and look back
+
+`turn` sets the direction of a person from `cast` in degrees: `0` faces the viewer, `90` looks right, `180` faces away, `-90` looks left. Key it like any other value. In a large turn the feet step round by themselves. `gaze` is independent of it: the eyes move first, then the head, and the chest and feet follow only as far as needed.
+
+<!-- clip: A woman stands with her back to the viewer, looks back over her shoulder, turns round and waves. -->
+```json
+{
+  "canvas": {"width": 1280, "height": 720, "fps": 24},
+  "duration": 130,
+  "place": "room",
+  "actors": [
+    {"id": "mia", "cast": {"as": "woman", "seed": 8}, "view": "front", "size": 460,
+     "keys": [
+       {"t": 0, "x": 640, "turn": 180},
+       {"t": 20, "gaze": {"camera": true}},
+       {"t": 50, "turn": 180, "ease": "inout"},
+       {"t": 78, "turn": 0}],
+     "actions": [{"type": "wave", "hand": "b", "start": 86}]}],
+  "shots": [{"type": "wide"}],
+  "audio": {"auto": true}
+}
+```
+
+Hold the old direction with a second key, as at tick 50, or the turn starts at tick 0. Allow at least twelve ticks for a large turn. `"gaze": {}` releases the look. A rig from `lib:humanoid` needs `"turnaround": {}` to do this; for your own drawings, see [sprites.md](sprites.md#turnarounds).
 
 ## Attach one actor to another
 
