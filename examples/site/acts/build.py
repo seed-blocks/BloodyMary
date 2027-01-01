@@ -11,6 +11,7 @@ import pathlib
 import shutil
 import sys
 
+import numpy as np
 from PIL import Image
 
 import acts
@@ -32,7 +33,11 @@ def frames(stage, suffix=""):
 
 
 def still(path, to, quality=60):
-    Image.fromarray(load(path)).save(to, "WEBP", quality=quality, method=6)
+    """One picture for the page itself. What is packed on white becomes as clear as it is light, so that the paper shows through without a blend mode."""
+    frame = load(path).astype(float)
+    light = frame.min(2, keepdims=True)
+    cover = 255 - light
+    Image.fromarray(np.dstack([(frame - light) * 255 / np.maximum(cover, 1), cover]).round().astype("uint8")).save(to, "WEBP", quality=quality, alpha_quality=60, method=6)
 
 
 def main(wanted):

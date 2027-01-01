@@ -15,7 +15,10 @@ copy.onclick = async () => {
 };
 
 // The still of the film waits until somebody scrolls or sees it.
-const film = document.querySelector("video");
+const film = document.querySelector("video"), play = document.querySelector(".play");
+play.hidden = false;
+play.onclick = () => { film.play(); film.focus(); };
+film.addEventListener("play", () => { play.hidden = true; });
 const near = () => film.classList.add("near");
 addEventListener("scroll", near, { once: true, passive: true });
 new IntersectionObserver(([e], self) => { if (e.isIntersecting) { near(); self.disconnect(); } }).observe(film);
