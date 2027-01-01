@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- Downloads for Linux (Intel and ARM) and Windows (Intel), beside the one for macOS. The Linux program is one static file and needs no particular distribution.
+- Windows: pictures, sounds, packs and outputs are found by their native paths, the library uses the profile folder when `HOME` is not set, and a path to a network share is refused before it is opened.
+- `bm lib gc` keeps a file whose item names it with backslashes.
+
 ## 0.2.2
 
 - The download for macOS is signed by Seed Blocks Pty Ltd and notarised by Apple, so macOS opens it without a warning. The engine is that of 0.2.1.

@@ -718,7 +718,7 @@ def write(bm):
         save(PUBLIC / f"codes/{name}.md", f"# {name}\n\n{group}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**Fix:** {links(cure, TWIN)}.\n")
 
     sentence = "`bm` turns one JSON file into a finished video, with characters, text, camera and sound. It is a command-line program for AI agents."
-    honest = "`bm` is a [download](https://github.com/seed-blocks/BloodyMary/releases) for macOS 15 or newer on Apple silicon: [start.md](start.md#get-bm) has the commands. It is free, and your videos are yours. A commercial application that contains or runs it needs a [licence](licence.md)."
+    honest = "`bm` is a [download](https://github.com/seed-blocks/BloodyMary/releases) for macOS (Apple silicon), Linux and Windows: [start.md](start.md#get-bm) has the commands. It is free, and your videos are yours. A commercial application that contains or runs it needs a [licence](licence.md)."
     rest = []
     for title, names in SECTIONS:
         if title not in ("Guides", "Recipes"):

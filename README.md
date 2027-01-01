@@ -41,13 +41,24 @@ bm features gallop                 # finds one feature or field, with its syntax
 
 ## Install
 
-For macOS 15 or newer on Apple silicon:
+On macOS 15 or newer with Apple silicon, and on Linux:
 
 ```sh
-curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.2/bm-0.2.2-macos-arm64.tar.gz | tar xz
-mkdir -p ~/.local/bin && install -m 755 bm-0.2.2-macos-arm64/bm ~/.local/bin/bm
-export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+P=linux-x86_64   # or linux-arm64, or macos-arm64 for a Mac
+curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-$P.tar.gz | tar xz
+mkdir -p ~/.local/bin && install -m 755 bm-0.2.3-$P/bm ~/.local/bin/bm
+export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc or ~/.bashrc to keep it
 ```
+
+On Windows on Intel or AMD, in PowerShell:
+
+```powershell
+curl.exe -fLO https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-windows-x86_64.zip
+Expand-Archive bm-0.2.3-windows-x86_64.zip "$env:LOCALAPPDATA\Programs\bm" -Force
+$env:Path += ";$env:LOCALAPPDATA\Programs\bm"   # add this folder to your user Path to keep it
+```
+
+The Windows program is not signed, so Windows can warn you when you open it.
 
 Or build it from this repository with [Blood](https://github.com/anomalyco/blood) 0.0.28:
 
@@ -59,7 +70,7 @@ mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm
 export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
 ```
 
-MP4, WebM and sounds that are not WAV need `ffmpeg`. Only macOS on Apple silicon is tested.
+MP4, WebM and sounds that are not WAV need `ffmpeg`. Every change is built and tested on macOS (Apple silicon), Linux (Intel and ARM) and Windows (Intel). Intel Macs are not tested.
 
 `bm` is one file without other dependencies. Spoken lines need [Vois Studio](https://vois.so).
 

@@ -19,15 +19,26 @@ bm --version                       # is it installed?
 npx skills add bloodymary.dev      # install the skill for your agents
 ```
 
-If `bm --version` finds nothing, ask your user, then install it. For macOS 15 or newer on Apple silicon:
+If `bm --version` finds nothing, ask your user, then install it. On macOS 15 or newer with Apple silicon, and on Linux:
 
 ```sh
-curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.2/bm-0.2.2-macos-arm64.tar.gz | tar xz
-mkdir -p ~/.local/bin && install -m 755 bm-0.2.2-macos-arm64/bm ~/.local/bin/bm
-export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+P=linux-x86_64   # or linux-arm64, or macos-arm64 for a Mac
+curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-$P.tar.gz | tar xz
+mkdir -p ~/.local/bin && install -m 755 bm-0.2.3-$P/bm ~/.local/bin/bm
+export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc or ~/.bashrc to keep it
 ```
 
-On another system, or to change the program, build it from the public source. That needs [Blood](https://github.com/anomalyco/blood) 0.0.28, and only macOS on Apple silicon is tested:
+On Windows on Intel or AMD, in PowerShell:
+
+```powershell
+curl.exe -fLO https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-windows-x86_64.zip
+Expand-Archive bm-0.2.3-windows-x86_64.zip "$env:LOCALAPPDATA\Programs\bm" -Force
+$env:Path += ";$env:LOCALAPPDATA\Programs\bm"   # add this folder to your user Path to keep it
+```
+
+The Windows program is not signed, so Windows can warn you when you open it.
+
+On another system, for example an Intel Mac, or to change the program, build it from the public source. That needs [Blood](https://github.com/anomalyco/blood) 0.0.28. Only the systems above are tested:
 
 ```sh
 git clone https://github.com/seed-blocks/BloodyMary

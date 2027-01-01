@@ -11,7 +11,7 @@ Contents: [When to use another tool](#when-to-use-another-tool) · [What it does
 - **Interactive pages**, or animation inside a web page. `bm` writes files, not browser code.
 - **3D worlds** that a camera flies through. Figures and backgrounds are drawn in layers with depth. Solids are lit objects, not a full 3D scene.
 - **Songs, crowds, splashes or barks.** The built-in sounds are simple synthesis. A video for a brand deserves its own music.
-- **A computer without `bm`.** There is a download for macOS 15 or newer on Apple silicon ([start.md](start.md#get-bm)). On other systems it must be built with Blood 0.0.28, and that is not tested.
+- **A computer without `bm`.** There are downloads for macOS 15 or newer on Apple silicon, for Linux and for Windows on Intel or AMD ([start.md](start.md#get-bm)). On other systems, for example an Intel Mac, it must be built with Blood 0.0.28, and that is not tested.
 
 ## What it does well
 
