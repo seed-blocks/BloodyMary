@@ -69,7 +69,7 @@ class Commands(unittest.TestCase):
         package = (docs.ROOT / "cli/package.blood").read_text()
         version = re.search(r'(?m)^\s*version:\s*"([^"]+)"', package)[1]
         matches = subprocess.check_output(
-            ["git", "grep", "-I", "-o", "-E", r"(curl[[:blank:]]+(-[^[:space:]]+[[:blank:]]+)*)?https?://[^[:space:]]+/releases/download/v[0-9][^/]+/[^[:space:]`\"\\]+"],
+            ["git", "grep", "-I", "-o", "-E", r"(curl[[:blank:]]+([^[:space:]|;&:`]+[[:blank:]]+)*)?https?://[^[:space:]]+/releases/download/v[0-9][^/]+/[^[:space:]`\"\\]+"],
             cwd=docs.ROOT, text=True)
         for line in matches.splitlines():
             source, command = line.split(":", 1)
