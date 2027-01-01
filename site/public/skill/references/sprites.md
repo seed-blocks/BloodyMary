@@ -100,6 +100,10 @@ Everything that stays is exactly where it is in the source: same position, same 
 - The radius is half the width of the limb **at that place**. The overlap past the joint is then half a width.
 - With an outline, draw it around neither end where the parts lie over each other, or the line crosses the joint.
 - Shoulder: the arm ends round, the trunk is whole behind it. Hip: the thigh ends round and lies **over** a trunk that gets narrower below the belt; a wide hip shows as a corner when the legs pass each other. Neck: the neck goes 60 pixels down behind collar or scarf.
+- Put the shoulder joint at the real shoulder, under the corner where the sleeve starts to hang, not near the neck. It is the **middle of the sleeve's round end**, and that end is as wide as the sleeve: then the shoulder keeps its corner at every angle. `bm rig` names a joint that lies elsewhere.
+- Shoulders are wider than a slope from neck to elbow: about as wide as the hips or a little more, with the line from collar to shoulder at 20 to 40 degrees. The far shoulder of a three-quarter view sits no higher than the near one.
+- At rest the arms hang 10 to 20 degrees out from the trunk and the elbows bend about 10. Straight down they stick to the ribs. In a turnaround write this in `rest`, for each view.
+- The trunk has no sleeve stripes below the shoulder, or they show twice when the arm swings.
 
 ## Measurements
 
@@ -156,6 +160,8 @@ A turnaround needs front, three-quarter, side, three-quarter back and back, in o
 ```
 
 Angles run from -180 to 180 for the drawings. With `mirror`, negative angles reflect the right view and exchange bones and slots ending in `_l` and `_r`. Name an explicit left view at the opposite angle for a part that is different. `rest` adds bone offsets, interpolated between views. `order` names slots from back to front; it changes halfway to the next drawing. Unlisted slots come last in their usual array order.
+
+On a `turnaround` rig with `roles`, set `ik.bend` in the right profile (usually `-1` for knees and `1` for elbows). The bend turns with the hips, into depth at front and back. Without `turnaround`, `bend` keeps its usual meaning.
 
 For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["head","hair"],"eyes":["pupil_l","pupil_r"],"range":65}`. List the slots that really exist. If the eyes are painted into the face, omit `eyes`: only separate eye drawings can look first. With the body at 40, try `{"t":12,"gaze":{"camera":true}}`, then `{"t":44,"gaze":{"turn":180}}`. The second number is the direction to look, not an angle to add. Eyes lead, then the head turns up to its range. The chest takes the remaining angle and the feet follow. `{"gaze":{}}` releases the look.
 
