@@ -162,7 +162,7 @@ def sculpture(s,a,b):
             for key in keys:
                 if key['t']>=a+2*depth//3:
                     key.update(x=px+1090)
-        if name in ('vessel','marquee'):
+        if not tall and name in ('vessel','marquee'):
             # A second surface half a sample behind the first fills any
             # subpixel coverage gaps along the shared edges of adjacent faces.
             backing=deepcopy(body)
