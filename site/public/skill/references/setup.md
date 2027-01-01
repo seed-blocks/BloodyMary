@@ -18,13 +18,13 @@ To install the skill, run `npx skills add bloodymary.dev`. Without a network, `b
 - **Symbolic links:** the skills folder itself can be a link. `bm skill --install` refuses links at `bloodymary` or at any path inside it, even with `--force`.
 - **Updates** replace only files that you have not changed; the hashes are in `.bm-skill.json`, so keep that file. Use `--force` to overwrite changed or unknown files and the record itself.
 
-`bm` is free, and your films are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
+`bm` is free, and your videos are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
 
 ## Output formats
 
 | For | Render | |
 |---|---|---|
-| a finished film | `.mp4` | quality 18 is good; 14 for further editing, 24 for a small file |
+| a finished video | `.mp4` | quality 18 is good; 14 for further editing, 24 for a small file |
 | an overlay for an editor or a page | `.webm` without a `background` | Premiere and Final Cut do not read its transparency: PNG frames, or ProRes as below |
 | a chat, a mail | `.gif` | 600 px and 15 to 24 fps, no gradients; `.apng` for clean edges |
 | a thumbnail, a slide | `.png` with `--frame` | |
@@ -34,7 +34,7 @@ To install the skill, run `npx skills add bloodymary.dev`. Without a network, `b
 
 ```sh
 ffmpeg -framerate 30 -i frames/%04d.png -c:v prores_ks -pix_fmt yuva444p10le overlay.mov
-ffmpeg -i film.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overlay" -c:a copy out.mp4
+ffmpeg -i video.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overlay" -c:a copy out.mp4
 ```
 
 `-framerate` is the `fps` of the scene. In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.

@@ -24,7 +24,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 | a picture of mine that moves | `bm rig`, `sprite`, `mesh` | `rigs.md` |
 | art cut into parts, a sprite sheet, a cut-out figure | `sprite` with `region`, a rig of parts, `bm rig` | `sprites.md`; to have it painted: `prompts.md` |
 | artwork from an image model: a character, layers of a set, a mark, a wordmark | a brief to fill in, the prompts that worked, and what to change for each model | `prompts.md`, `prompt-originals.md`, `prompt-models.md` |
-| the same person in the next film | the same `cast` line, or `bm lib add` | `studio.md`, `rigs.md` |
+| the same person in the next video | the same `cast` line, or `bm lib add` | `studio.md`, `rigs.md` |
 | to check the quality | `bm check`, `bm critique --full --strips look`, `--sheet` | `notes.md` |
 
 ## Scene and time
@@ -54,7 +54,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 
 | Feature | Write | More |
 |---|---|---|
-| a solid background colour; without a `background` the film is transparent | `{"type": "solid", "color": "#0b2545"}` | basics |
+| a solid background colour; without a `background` the video is transparent | `{"type": "solid", "color": "#0b2545"}` | basics |
 | a linear gradient, in canvas pixels | `{"type": "linear", "x1": 0, "y1": 0, "x2": 0, "y2": 720, "stops": [{"at": 0, "color": "#bfe3f5"}, {"at": 1, "color": "#fdf3d8"}]}` | basics |
 | a radial gradient | `{"type": "radial", "cx": 640, "cy": 360, "r": 700, "stops": [{"at": 0, "color": "#ffffff"}, {"at": 1, "color": "#8899aa"}]}` | basics |
 
@@ -64,7 +64,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 
 | Feature | Write | More |
 |---|---|---|
-| a drawing style for the whole film: `flat`, `soft3d`, `ink`, `night`, `paper`, `print`, `none` | `"look": "soft3d"` | studio |
+| a drawing style for the whole video: `flat`, `soft3d`, `ink`, `night`, `paper`, `print`, `none` | `"look": "soft3d"` | studio |
 | a look with your own strengths | `"look": {"style": "ink", "line": 1.5, "shadow": 0, "vignette": 1}` | studio |
 | a background set: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio`, `temple` | `"place": "meadow"` | studio |
 | the time of day of a place: `day`, `sunset`, `night`, `dawn` | `"place": {"name": "street", "time": "night", "seed": 4}` | studio |
@@ -76,7 +76,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 | Feature | Write | More |
 |---|---|---|
 | a person: `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`, `robot` | `"cast": "teacher"` | studio |
-| the same person in every film, with hair, clothes, build and extras | `"cast": {"as": "woman", "seed": 3, "hair": "bun", "wear": "coat", "build": "tall", "extra": ["glasses", "scarf"], "palette": {"top": "#2a9d8f"}}` | studio |
+| the same person in every video, with hair, clothes, build and extras | `"cast": {"as": "woman", "seed": 3, "hair": "bun", "wear": "coat", "build": "tall", "extra": ["glasses", "scarf"], "palette": {"top": "#2a9d8f"}}` | studio |
 | hair: `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`, `plait`; `antenna` of a robot | `"cast": {"as": "boy", "hair": "curly"}` | studio |
 | clothes: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`, `overcoat`, `apron`, `pyjamas`; `plates` of a robot | `"cast": {"as": "man", "wear": "suit"}` | studio |
 | build: `slim`, `broad`, `round`, `tall`, `small`, `old` | `"cast": {"as": "man", "build": "broad"}` | studio |
@@ -89,7 +89,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 | an object in the hand: `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern`, `scissors`, `comb` | `"cast": "girl", "holds": "balloon"` | studio |
 | an object on its own: any of those, `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair`, `table` | `"prop": {"as": "chair", "color": "#c2410c"}, "size": 240` | studio |
 | an object that flies and bounces | `"prop": "ball", "flights": [{"start": 5, "to": {"x": 900}, "height": 120, "duration": 30, "spin": 2, "bounces": 2}]` | studio |
-| already moving when the film starts | `"cast": "horse", "ahead": 24, "actions": [{"type": "move", "to": 1400, "style": "gallop"}]` | studio |
+| already moving when the video starts | `"cast": "horse", "ahead": 24, "actions": [{"type": "move", "to": 1400, "style": "gallop"}]` | studio |
 
 ## Acting
 
@@ -344,7 +344,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 | `bm skill --install DIR` | the skill with all its files; `--force` also over files that you changed | setup |
 | `bm check scene.json --json` | every error with its place | notes |
 | `bm critique scene.json --full --strips look` | what a viewer would notice; `--strict`, `--actor ID`, `--frames A:B`, `--json` | notes |
-| `bm render scene.json -o out.mp4` | film, still or sound; `--frame N`, `--frames A:B`, `--size WxH`, `--quality N`, `--jobs N`, `--mute`, `--json` | setup |
+| `bm render scene.json -o out.mp4` | video, still or sound; `--frame N`, `--frames A:B`, `--size WxH`, `--quality N`, `--jobs N`, `--mute`, `--json` | setup |
 | `bm render scene.json -o sheet.png --sheet 6x4` | many moments in one picture | notes |
 | `bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail ana/hand_l` | an arc and its spacing | notes |
 | `bm pose scene.json --frame 40` | where everything is; `--frames A:B`, `--actor ID`, `--trail ACTOR/BONE`, `--json` | notes |
@@ -354,7 +354,7 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 | `bm patch scene.json changes.json` | a JSON Patch, written only when it passes; `--dry-run`, `--json` | basics |
 | `bm bundle scene.json -o whole.json` | one file with everything in it; `--json` | rigs |
 | `bm lib list`, `bm lib show ID`, `bm lib search "walk robot"` | what the library holds; `--full`, `--json`, `--lib DIR` | rigs |
-| `bm lib add hero.json` | keep rigs for other films; `--name ID`, `--about TEXT`, `--global` | rigs |
+| `bm lib add hero.json` | keep rigs for other videos; `--name ID`, `--about TEXT`, `--global` | rigs |
 | `bm lib rm hero@1`, `bm lib gc`, `bm lib fonts` | remove, clean up, the licence of the fonts | rigs |
 | `bm import old.piv -o scene.json` | from Pivot, Stick Nodes, StykAnimate; `--assets DIR` | setup |
 | `bm export scene.json -o old.piv` | to Pivot and Stick Nodes; `--allow-lossy` | setup |

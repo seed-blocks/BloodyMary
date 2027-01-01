@@ -35,7 +35,7 @@ Contents: [The scene](#the-scene) · [How it works](#how-it-works) · [Change it
 ## Change it
 
 - **Weapons:** `"holds": "sword"` and the blow `slash`, as in the recipe [fight](recipes.md#fight).
-- **A chase:** `move` with the style `run` or `sprint`, `jump` with `to_y`, `hang` and `climb` ([actions.md](actions.md#actions)), filmed with a `follow` shot.
+- **A chase:** `move` with the style `run` or `sprint`, `jump` with `to_y`, `hang` and `climb` ([actions.md](actions.md#actions)), recorded with a `follow` shot.
 - **A sound or effect on a blow:** blows are actions named `blow_1`, `blow_2` and so on, so you can write `"start": "blow_3.contact"`.
 - **Full control over every blow:** see [actions.md](actions.md#choreograph-a-blow-by-hand).
 

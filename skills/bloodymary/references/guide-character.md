@@ -1,10 +1,10 @@
-# Make a character film
+# Make a character video
 
 Read this when a person or an animal should do something: walk in, find a ball, cheer.
 
 Contents: [The scene](#the-scene) · [How it works](#how-it-works) · [Change it](#change-it) · [Troubleshooting](#troubleshooting)
 
-Start by summing up the film in one sentence: *A sad boy walks home at dusk, finds a ball and cheers up.* Then name the key moment, here the find. It gets the closest shot.
+Start by summing up the video in one sentence: *A sad boy walks home at dusk, finds a ball and cheers up.* Then name the key moment, here the find. It gets the closest shot.
 
 ## The scene
 
@@ -36,11 +36,11 @@ Start by summing up the film in one sentence: *A sad boy walks home at dusk, fin
 
 ## How it works
 
-- **Who:** `cast` draws a person from a kind and a `seed`. Set the `age`, `hair`, `wear` and `build` that the request mentions; the seed picks the rest. The same `cast` with the same `seed` gives you the same person in the next film. For all options, see [studio.md](studio.md#reference).
+- **Who:** `cast` draws a person from a kind and a `seed`. Set the `age`, `hair`, `wear` and `build` that the request mentions; the seed picks the rest. The same `cast` with the same `seed` gives you the same person in the next video. For all options, see [studio.md](studio.md#reference).
 - **What:** `move` walks to an `x` position. Without a `duration`, it uses a natural pace, so the feet do not slide. `cheer` is a gesture. For all actions, see [actions.md](actions.md) and [characters.md](characters.md#acting-with-the-face-hands-and-body).
 - **When:** the `id` of an action names its moments. `stop.end` is the tick when the boy stands still, `found.settle` the tick when his arms are up. Actions always need the suffix (`found.start`); lines and beats do not. If you change the walk, everything after it shifts with it.
 - **Emotion:** `mood` changes posture and pace from its key on, `face` the facial expression, and `gaze` where he looks. The eyes come first: he looks at the ball 20 ticks before he cheers.
-- **Camera:** `wide` shows the setting, `medium` the emotion, and `wide` again ends the film. For more, see [camera.md](camera.md).
+- **Camera:** `wide` shows the setting, `medium` the emotion, and `wide` again ends the video. For more, see [camera.md](camera.md).
 
 ## Change it
 

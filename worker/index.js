@@ -13,7 +13,7 @@ export default {
     const range = isVideo && request.method === "GET" && /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
     if (!range || (range[1] === "" && range[2] === "")) return env.ASSETS.fetch(request);
 
-    const plain = new Headers(request.headers); // the conditions stay: an unchanged film is a 304, with or without a range
+    const plain = new Headers(request.headers); // the conditions stay: an unchanged demo is a 304, with or without a range
     plain.delete("range");
     plain.delete("if-range");
     const whole = await env.ASSETS.fetch(new Request(url.href, { headers: plain }));

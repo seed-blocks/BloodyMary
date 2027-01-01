@@ -27,6 +27,6 @@ document.addEventListener("click", (event) => {
   else if (target?.pathname?.startsWith("/docs/") && target.origin === location.origin) gtag("event", "docs_click", { link_url: target.pathname });
 });
 let played = false;
-document.addEventListener("play", (event) => { // a film does not bubble, so this listens on the way down
-  if (!played && event.target.closest?.("#film")) { played = true; gtag("event", "film_play"); }
+document.addEventListener("play", (event) => { // a video does not bubble, so this listens on the way down
+  if (!played && event.target.closest?.("#demo")) { played = true; gtag("event", "demo_play"); }
 }, true);

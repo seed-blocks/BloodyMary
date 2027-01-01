@@ -1,7 +1,7 @@
 """The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the numbers of the page and the security policy.
 
     make.py                  the texts for agents, and src/data/measured.json
-    make.py captions SCENE   film.vtt, from the lines of the film
+    make.py captions SCENE   demo.vtt, from the lines of the demo
     make.py policy FOLDER    what needs all built pages in FOLDER: the security policy, in its _headers, and sitemap.xml
 """
 
@@ -80,7 +80,7 @@ def texts():
     features = (ROOT / "docs/features.md").read_text()
     what = between(readme, "`bm` is an animation engine for AI agents, written in the Blood programming language. ", "\n\n```sh")
     loop = between(readme, "```sh", "```")
-    judged = "In a blind test (ten requests, 80 votes) films from the agent's own code won 52 to 28; by the rule fixed beforehand that shows no difference, but only just: a first count, before eight judge sessions were repeated, found code better (54 to 26)."
+    judged = "In a blind test (ten requests, 80 votes) videos from the agent's own code won 52 to 28; by the rule fixed beforehand that shows no difference, but only just: a first count, before eight judge sessions were repeated, found code better (54 to 26)."
     first = re.search(r'(?s)priv fn first\(\) -> str \{ "(.*?)" \}', (ROOT / "cli/guide.blood").read_text())[1].replace("$INSTALL", INSTALL)
     areas = re.findall(r"(?m)^## (.+)$", features)[1:]
     lines = features.split("\n")
@@ -104,17 +104,17 @@ def texts():
 
 {first}
 
-There is no public download of `bm` yet. Making films with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
+Get `bm`: build it from its public source, https://github.com/seed-blocks/BloodyMary (needs Blood 0.0.28; tested on macOS with Apple silicon): `git clone https://github.com/seed-blocks/BloodyMary && cd BloodyMary && blood build bmcli.main --release -o bm`, then put the file `bm` into a folder on your `PATH`. Making videos with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
 
 ```sh
 {loop}
 ```
 
-{judged} It was quicker to write with `bm`, and it won the request with animals. It lost most clearly with one character in two films. Take it for animals, type and charts, for overlays, for many versions and later changes, and when a film has to be made quickly.
+{judged} It was quicker to write with `bm`, and it won the request with animals. It lost most clearly with one character in two videos. Take it for animals, type and charts, for overlays, for many versions and later changes, and when a video has to be made quickly.
 
 ## Skill
 
-- [The skill]({URL}/skill/SKILL.md): a first film in one command, the loop, what loses a film. `{INSTALL}` installs the whole folder.
+- [The skill]({URL}/skill/SKILL.md): a first demo in one command, the loop, what loses a video. `{INSTALL}` installs the whole folder.
 - [Everything in one file]({URL}/llms-full.txt): the skill, the map of features and all references
 
 ## Documentation
@@ -133,7 +133,7 @@ Each page is Markdown at the address below, and a page for a browser without the
 
 ## Optional
 
-- [What was measured]({URL}/evidence.md): films made with and without `bm`, judged blind, also where `bm` lost
+- [What was measured]({URL}/evidence.md): videos made with and without `bm`, judged blind, also where `bm` lost
 - [JSON Schema of a scene]({URL}/schema.json): large; `bm schema --part Key` prints one definition
 - [Blood](https://github.com/anomalyco/blood): the language that it is written in
 """)
@@ -216,14 +216,14 @@ def sitemap(folder):
 
 
 def captions(path):
-    film = json.loads(pathlib.Path(path).read_text())
-    fps = film["canvas"]["fps"]
-    cues = sorted((l["start"], l["start"] + max(1.5, len(l["text"]) / 14) * fps, l["text"]) for l in film["lines"])
+    demo = json.loads(pathlib.Path(path).read_text())
+    fps = demo["canvas"]["fps"]
+    cues = sorted((l["start"], l["start"] + max(1.5, len(l["text"]) / 14) * fps, l["text"]) for l in demo["lines"])
     stamp = lambda t: f"{int(t // fps // 60):02}:{t / fps % 60:06.3f}"
-    ends = [min(c[1], n) for c, n in zip(cues, [c[0] for c in cues[1:]] + [film["duration"]])]
-    (SITE / "film.vtt").write_text("WEBVTT\n\n" + "\n".join(f"{stamp(a)} --> {stamp(b)}\n{text}\n" for (a, _, text), b in zip(cues, ends)))
-    facts = {"seconds": round(film["duration"] / fps), "uploaded": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "transcript": " ".join(c[2] for c in cues)}
-    (ROOT / "site/src/data/film.json").write_text(json.dumps(facts, indent=1, ensure_ascii=False) + "\n")
+    ends = [min(c[1], n) for c, n in zip(cues, [c[0] for c in cues[1:]] + [demo["duration"]])]
+    (SITE / "demo.vtt").write_text("WEBVTT\n\n" + "\n".join(f"{stamp(a)} --> {stamp(b)}\n{text}\n" for (a, _, text), b in zip(cues, ends)))
+    facts = {"seconds": round(demo["duration"] / fps), "uploaded": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "transcript": " ".join(c[2] for c in cues)}
+    (ROOT / "site/src/data/demo.json").write_text(json.dumps(facts, indent=1, ensure_ascii=False) + "\n")
 
 
 if sys.argv[1:2] == ["captions"]:

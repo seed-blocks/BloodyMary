@@ -6,7 +6,7 @@ import math
 import random
 
 from common import DEMO, FLAT, INK, LEAD, OUT, PAPER, RED, YELLOW, Stage, shape, smooth, solid, solids, stroke
-from ink import gallop  # the ink stallion of the film "A little more"
+from ink import gallop  # the ink stallion of the demo "A little more"
 from mary import left_behind, out_of_the_sketch
 from picture import draft, outline
 

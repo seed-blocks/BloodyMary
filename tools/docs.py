@@ -145,7 +145,7 @@ def guide():
 def licence():
     """The chapter on the licence is LICENSING.md, with the line that every chapter begins with."""
     title, rest = (ROOT / "LICENSING.md").read_text().split("\n", 1)
-    text = f"{title}\n\nRead this before you build an application on `bm`, or when your user asks what they may do with a film.\n{rest}"
+    text = f"{title}\n\nRead this before you build an application on `bm`, or when your user asks what they may do with a video.\n{rest}"
     (REFS / "licence.md").write_text(text.replace("](LICENSE)", "](https://bloodymary.dev/LICENSE.txt)"))
 
 

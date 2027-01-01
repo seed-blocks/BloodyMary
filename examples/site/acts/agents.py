@@ -22,7 +22,7 @@ def build(tall):
     s.use.append({"from": "turn.json", "rigs": ["mary"]})
     s.layer("window")
     inside = {"by": "window", "mode": "alpha"}
-    s.layer("trail"), s.layer("film", matte=inside), s.layer("type"), s.layer("plane")
+    s.layer("trail"), s.layer("demo", matte=inside), s.layer("type"), s.layer("plane")
     y, mid, half = ground(s), at(1180, 390), at(300, 270)
 
     # The sheet of the act before, which loses its ink and is folded
@@ -63,10 +63,10 @@ def build(tall):
     seen = lambda v: {n: {"trim": {"to": round(v, 4)}} for n in "lr"}
     s.actor("window", "window", [{"t": 0, "x": mid, "y": y, "opacity": 0, "ease": "hold", "slots": seen(0)}, {"t": IN - 6, "opacity": 1}, {"t": IN, "ease": "back", "slots": seen(near / span * .4)}, {"t": WIDE, "slots": seen(half / span)}, {"t": LEAVE, "ease": "in", "slots": seen(half / span)}, {"t": SHUT, "ease": "in", "slots": seen(near / span * .4)}, {"t": END - 4, "slots": seen(gone / span)}])
     s.rig("ground", [{"id": "s", "bone": "o", "shape": shape(stroke(f"M0 {y}H{s.W}", FLAT, 5))}])
-    s.actor("ground", "film", [{"t": 0, "x": 0, "y": 0}])
+    s.actor("ground", "demo", [{"t": 0, "x": 0, "y": 0}])
     go = {"type": "move", "start": WIDE - 10, "duration": LOOK - WIDE + 10, "to": mid, "style": "walk"}
     turn = {"t": LOOK + 20, "turn": 0, "gaze": {"camera": True}}
-    s.actor("mary", "film", [{"t": 0, "x": mid - half - at(10, 0), "y": y, "scale": at(.47, .4)}, {"t": LOOK - 3, "turn": 90, "ease": "inout"}, turn, {"t": SHUT - 1, "opacity": 1, "ease": "hold"}, {"t": SHUT, "opacity": 0}], actions=[go], settle=True)
+    s.actor("mary", "demo", [{"t": 0, "x": mid - half - at(10, 0), "y": y, "scale": at(.47, .4)}, {"t": LOOK - 3, "turn": 90, "ease": "inout"}, turn, {"t": SHUT - 1, "opacity": 1, "ease": "hold"}, {"t": SHUT, "opacity": 0}], actions=[go], settle=True)
     s.quote("turn", turn)
     s.beats = {"turn": (LOOK, LEAVE + 4), "start": (IN - 4, LEAVE + 8)}
     s.best = LOOK + 30

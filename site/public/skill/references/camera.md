@@ -10,7 +10,7 @@ Contents: [Where to start](#where-to-start) · [Named shots](#named-shots) · [C
 - **When to cut:** at a new thought, a reaction, or a contact; every 2 to 4 seconds in a short clip (*our preference*). Start the shot 2 to 6 ticks before the word or move it is for. Never cut to a close-up in the middle of a run, and never shorter than 12 ticks except `eyes` and `impact`.
 - **Which size:** `wide` first, to say where we are; `medium` for hands and talking; `close` for a feeling or a joke; `two` for a dialogue and its silence; back to `wide` or `two` for the end.
 - **A still shot is allowed.** Without anything that moves for 2 s critique says `still`: a push of 1.00 to 1.05 over the whole shot is enough: `{"start": 0, "to": {"zoom": 1.05}}`.
-- **Type and camera:** a camera that pushes in cuts off words, numbers and lists; that lost a whole data film. Put type on a layer with `"space": "screen"`, or keep `zoom` at 1.05 or less while it is read. `words` are on such a layer already.
+- **Type and camera:** a camera that pushes in cuts off words, numbers and lists; that lost a whole data video. Put type on a layer with `"space": "screen"`, or keep `zoom` at 1.05 or less while it is read. `words` are on such a layer already.
 - **Shake:** `impact` at a blow, `strength` 0.5 to 1; `handheld` 0.2 to 0.4 on a shot that should feel close; `shake` only for quakes and engines; `wobble` for a ship or a dizzy head; `pulse` on a beat of music. All of it at once hides the picture.
 
 ## Named shots
@@ -26,7 +26,7 @@ Contents: [Where to start](#where-to-start) · [Named shots](#named-shots) · [C
 | `follow` | stays with `on` while it moves | from `start` to the next shot |
 | `push_in`, `pull_out` | slowly toward or away; `to` `medium` or `close` | `duration` 30 to 60 |
 | `over_shoulder` | `on`, seen past `over` | a dialogue with tension |
-| `whip` | tears away to the next place | 8 to 12 ticks, once in a film |
+| `whip` | tears away to the next place | 8 to 12 ticks, once in a video |
 | `eyes` | a band with the eyes of one or two | 12 to 18 ticks, before a blow or a decision |
 | `impact` | stop, ink frames, lines, shake and pieces of a blow | `start` at `ID.contact`, `strength` 0.5 to 1.5, `material` by what breaks; `"frame": false` without the ink |
 | `speed_lines`, `rush`, `smear`, `debris` | one of these alone | 8 to 14 ticks |
@@ -69,6 +69,6 @@ Together, tracked shots can cover 100,000 ticks and use 100 million pose steps, 
 - `parallax` is the share of the camera's travel that a layer answers: 1 for the actors, 0.6 for trees, 0.3 for hills, 0.05 for the sky, 1.2 to 1.5 for grass before the actors. A `place` has all of this already. On the screen a thing lies at `x - parallax * (camera x - half the width)` while `zoom` is 1.
 - `depth` is the same for zoom: 0.5 grows half as fast.
 - `"space": "screen"` leaves the camera out, shakes too: titles, logos, captions of your own.
-- `shutter` 0.5 smears a layer by the camera's travel, as a film camera does. Use it for whips and fast follows; at rest it costs drawing time and shows nothing.
+- `shutter` 0.5 smears a layer by the camera's travel, as a video camera does. Use it for whips and fast follows; at rest it costs drawing time and shows nothing.
 
 

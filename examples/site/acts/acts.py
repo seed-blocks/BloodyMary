@@ -6,7 +6,7 @@ import agents
 import audition
 import blood
 import critic
-import film
+import demo
 import first
 import look
 import origin
@@ -21,5 +21,5 @@ def _silhouette(tall):
 
 ACTS = {
     "first": lambda tall: (first.build(tall, _silhouette(tall)), first.build(tall, _silhouette(tall), idle=True)),
-    **{m.__name__: lambda tall, m=m: (m.build(tall), None) for m in (film, blood, origin, xray, audition, look, critic, agents, thanks)},
+    **{m.__name__: lambda tall, m=m: (m.build(tall), None) for m in (demo, blood, origin, xray, audition, look, critic, agents, thanks)},
 }
