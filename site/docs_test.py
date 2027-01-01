@@ -69,7 +69,7 @@ class Commands(unittest.TestCase):
         package = (docs.ROOT / "cli/package.blood").read_text()
         version = re.search(r'(?m)^\s*version:\s*"([^"]+)"', package)[1]
         matches = subprocess.check_output(
-            ["git", "grep", "-I", "-o", "-E", r"(curl [^ ]+ )?https?://[^[:space:]]+/releases/download/v[0-9][^/]+/[^[:space:]`\"\\]+"],
+            ["git", "grep", "-I", "-o", "-E", r"(curl[[:blank:]]+([^[:space:]]+[[:blank:]]+)*)?https?://[^[:space:]]+/releases/download/v[0-9][^/]+/[^[:space:]`\"\\]+"],
             cwd=docs.ROOT, text=True)
         for line in matches.splitlines():
             source, command = line.split(":", 1)
@@ -77,8 +77,8 @@ class Commands(unittest.TestCase):
                 self.assertIn(f"/releases/download/v{version}/", command)
                 if "/bm-" in command:
                     self.assertIn(f"/bm-{version}-", command)
-                if command.startswith("curl "):
-                    self.assertTrue(command.startswith("curl -fL "), command)
+                if command.startswith("curl"):
+                    self.assertIn("-fL", command.split()[1:-1], command)
 
     scene = json.dumps({"actors": [{"id": "ana"}]})
 
