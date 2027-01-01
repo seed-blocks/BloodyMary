@@ -368,6 +368,8 @@ def picture(tall=False,short=False):
         key['t']=458
         s['audio']['music']['duration']=745
     else:
+        find(s,'agent','lines')['text']='An AI agent was asked to make a video.'
+        find(s,'opinion','rigs')['slots'][0]['shape']['text']='His opinion of the demo'
         s['lines']=[p for p in s['lines'] if p['id'] not in ('origin','todo','studio','soundtrack','brand','job','built')]
         timing=dict(features=1296,actions=1365,poses=1488,animals=1756,round=2477,warning=3093,birth=3170)
         title(s,'syncTitle','Lip sync',77,156 if tall else 137,71,2088,2142,RED,'serif','left',True)
