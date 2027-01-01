@@ -8,7 +8,7 @@
 What a page says stands in skills/bloodymary/references. Three comments in there belong to the pages:
 
     <!-- try SCENE -->               the scene that the next block or table stands in, with `@` in its place; `,@}` takes the fields of an object
-    <!-- shown: WHY -->              the next block cannot be checked
+    <!-- shown: WHY -->              the next block cannot be checked or run
     <!-- clip [FILE]: WORDS -->      a clip of FILE, or of the next block, and what one sees in it
     <!-- stills {"of", "frame", "alt"} SCENE -->   one still for each word of `of`, which takes the place of `@`
 """
@@ -57,6 +57,45 @@ WHEN = {  # the pages that are not a chapter of the skill
     "codes": "Read this to look up an error code, warning or finding: what it means and how to fix it.",
     "evidence": "Read this to see how `bm` was tested against films made without it, and what the tests cannot show.",
     "changelog": "Read this after an update to see what changed.",
+}
+SEARCH = {  # what a search engine shows of a page: its title, up to 60 characters with the name of the site, and its description, up to 160
+    "index": ("BloodyMary documentation: JSON to video for AI agents", "How to make animated films from one JSON file with bm: install the skill, run five commands, and follow a guide for characters, charts, logos, fights or voices."),
+    "start": ("Make your first film from JSON", "From an empty folder to a finished MP4 in five commands: write a small JSON scene, check it, review it and render it with the bm command line."),
+    "setup": ("Install bm, choose a format, connect MCP", "How to install bm and its agent skill, which output to choose (MP4, transparent WebM, GIF, APNG, PNG, SVG, WAV), and how to run bm as an MCP server."),
+    "licence": ("Licence: what is free and what is not", "Films made with bm are free to use and to sell, also for clients. Only a commercial application that contains or runs bm needs a commercial licence."),
+    "limits": ("Limits, test results and alternatives", "What bm cannot do, when another tool is the better choice, its hard limits, and how films made with it did in two blind tests against an agent's own code."),
+    "guide-character": ("How to animate a character with JSON", "Make a short character animation from one JSON scene: cast a person or an animal, let it walk, react and cheer, and place the camera. With a complete example."),
+    "guide-explainer": ("How to make an explainer video with JSON", "Let a character explain something on screen: spoken lines, lip sync, gestures, short texts and captions in one JSON scene that an AI agent can write."),
+    "guide-chart": ("How to make an animated chart or counter", "Animate bar charts, counters and progress bars from JSON and render them as MP4, GIF or transparent WebM. Two complete scenes to copy."),
+    "guide-logo": ("How to animate a logo from an SVG path", "Turn the path of an SVG logo into an animation: a line that draws itself, a morph, the name letter by letter, and a transparent version for other videos."),
+    "guide-fight": ("How to animate a fight scene with JSON", "Describe a fight as a list of blows and reactions. bm places the fighters, times the hits, adds impact and moves the camera. With a complete scene."),
+    "guide-puppet": ("How to animate a still picture of a figure", "Turn one PNG of a character into a rig that walks, waves and grabs things: measure the joints, run bm rig, and use it in a scene."),
+    "guide-voice": ("How to add voice, captions and music", "Add spoken lines with lip sync, captions, composed music and sound effects to an animated film, or use your own recording. Step by step."),
+    "guide-vertical": ("How to make a 9:16 clip for Shorts and Reels", "Make a vertical 1080x1920 animation for Shorts, Reels or TikTok: safe areas, text sizes, the first frame and a complete JSON scene."),
+    "guide-import": ("Import Pivot and Stick Nodes files", "Convert Pivot .piv and .stk, Stick Nodes .nodes and .stknds and StykAnimate files into JSON scenes, render them as video, and export them again."),
+    "studio": ("Characters, places, looks and shots in one line", "All options of cast, place, look, shots, words, fight, prop and chart: the short way to write a film with characters, with a picture of each place and look."),
+    "basics": ("Scene format: canvas, time, keys and easing", "The basics of a bm scene: canvas and frame rate, ticks and beats, keyframes, which ease to use, seamless loops, fonts, colours and JSON Patch."),
+    "characters": ("Gestures, faces, gaze, poses and turning", "Make animated people act: gestures, facial expressions, moods, 44 poses, hands that hold things, turning round, and feet that do not slide."),
+    "animals": ("Animate dogs, cats, horses and birds", "How to make dogs, cats, foxes, wolves, horses and birds walk, gallop, sit, bark and look at the viewer, and how to rig an animal of your own."),
+    "actions": ("Actions: walk, run, jump, climb, fight", "Every action a character can perform, its parameters, and the named moments to which sounds, effects and other characters can be tied."),
+    "camera": ("Camera shots, cuts, shakes and parallax", "Named shots such as wide, close, two and follow, camera moves by hand, shakes, and layers with depth, with values to start from."),
+    "graphics": ("Kinetic type, charts, morphs and 3D solids", "Motion graphics from JSON: animated text, counters, self-drawing lines, morphing shapes, solids, repeaters, mattes and brush strokes."),
+    "effects": ("Particles, fire, smoke, liquids and filters", "Explosions, auras, beams, smoke, your own particles, liquids that splash, and the filters blur, glow, shadow, outline and tint."),
+    "sound": ("Voices, lip sync, music and sound effects", "How bm makes sound: spoken lines, captions, lip sync, composed music, 19 built-in sound effects, your own files and the final mix."),
+    "rigs": ("Rigs, variants, packs and the library", "Build a rig from bones and slots, make variants, reuse characters across films, rig a picture, and add springs for hair and cloth."),
+    "sprites": ("Rig a character from pictures and turnarounds", "Draw, cut and rig a cut-out character: the prompt for the picture, separate layers, clean joints, and a turnaround from five drawings."),
+    "prompts": ("Image prompts for animation artwork", "Prompts for image models that give usable artwork: A-poses, turnarounds, expressions, mouth shapes, hands, backgrounds in layers and logos."),
+    "prompt-originals": ("Exact image prompts that worked", "The complete text of the image prompts used for the artwork of BloodyMary, with their inputs in order, ready to copy."),
+    "prompt-models": ("Which image model for animation artwork", "How to word a prompt for GPT Image, Nano Banana, Seedream, FLUX, Ideogram, Recraft, Midjourney and others, and what was really tested."),
+    "recipes": ("14 JSON animation examples to copy", "Complete scenes to change: charts, a presenter, a dialogue, a dog, a fight, a logo, a product, a promo, a lower third, a loop and more."),
+    "features": ("All features with their JSON syntax", "Every feature of bm on one page: what it is for, the exact JSON to write, and the chapter that explains it."),
+    "fields": ("JSON reference: every field of a scene", "Every field of the scene format with type, default, accepted range, unit and description, and an anchor for each, such as Key.ease."),
+    "codes": ("Error codes of bm check, critique and commands", "What each error code, warning and finding of bm means and how to fix it, from unknown_ref to foot_slide, and all exit codes."),
+    "notes": ("How to check and review an animation", "Work with bm check and bm critique: which findings matter, the first fix to try, what the full review looks at, and what it misses."),
+    "commands": ("Command line reference", "All commands of the bm command line with arguments, options and an example: new, check, critique, render, pose, voice, rig, lib and more."),
+    "tools": ("MCP tools reference", "The tools that bm offers to AI agents over the Model Context Protocol, each with its description and its input."),
+    "evidence": ("Blind tests: films with and without bm", "How AI agents made the same films with and without bm, how other agents judged them blind, the votes, the costs and the weaknesses of the tests."),
+    "changelog": ("Changelog", "What is new and what changed in each version of bm, the animation engine for AI agents."),
 }
 HOME = {  # the wall of guides on the first page: a picture, and one line each
     "guide-character": ("guide-character-1", "Someone walks in, finds something, reacts"),
@@ -214,7 +253,7 @@ class Chapter:
 
     def __init__(self, name, text, base):
         self.ran = name == "start"  # which says it at length
-        self.name, self.scenes, self.pictures, self.checks = name, {}, {}, []
+        self.name, self.scenes, self.pictures, self.checks, self.clips, self.unrun = name, {}, {}, [], [], []
         lines = text.rstrip("\n").split("\n")
         self.title = lines[0].lstrip("# ").strip()
         self.when = next(l for l in lines[1:] if l.strip())
@@ -247,6 +286,9 @@ class Chapter:
                 code = "\n".join(lines[i:end])
                 i = end + 1
                 caption = scene = after = ""
+                if lang == "sh" and why:
+                    caption = why[0].upper() + why[1:] + "."
+                    self.unrun += code.split("\n")
                 if lang == "json":
                     json.loads(code)  # valid as it stands
                     whole = put(attempt, code) if attempt else code
@@ -300,6 +342,7 @@ class Chapter:
 
     def picture(self, key, scene, words, page, twin, folder):
         self.pictures[key] = ("clip", scene, folder, None)
+        self.clips.append((key, words))
         canvas = scene["canvas"]
         wide, high = shown(canvas)
         page.append(f'<figure class="clip"><video src="/docs/media/{key}.mp4" poster="/docs/media/{key}.webp" width="{wide}" height="{high}" muted loop playsinline controls preload="none" aria-label="{html.escape(words)}"></video><figcaption>{inline(words)}</figcaption></figure>')
@@ -623,12 +666,29 @@ def write(bm):
             shutil.rmtree(old) if old.is_dir() else old.unlink()
     (PUBLIC.parent / "docs.md").unlink(missing_ok=True)
 
+    section_of = {n: title for title, names in SECTIONS for n in names}
+    about = {}
+    for name, c in [*chapters.items(), ("index", None)]:
+        recipe = name.removeprefix("recipes/") if name.startswith("recipes/") else ""
+        title, description = SEARCH[name] if not recipe else (f"{recipe.replace('_', ' ').capitalize()}: JSON animation example", brief_recipe(index, recipe))
+        if len(description) > 160:
+            description = re.match(r".{40,155}[.:,](?= )", description)[0].rstrip(":,.") + "."
+        about[f"docs/{name}" if name != "index" else "docs"] = {
+            "title": title, "description": description,
+            "trail": [] if name == "index" else ["Recipes", LABEL["recipes"]] if recipe else [section_of[name]],
+            "name": "Documentation" if name == "index" else recipe or LABEL[name],
+            "steps": [] if name == "index" else steps(name),
+            "clips": [] if name == "index" else [{"key": k, "words": w} for k, w in c.clips],
+            "changed": changed(name),
+        }
+    about["docs"]["clips"] = [{"key": k, "words": w} for k, w in chapters["start"].clips]
+
     def save(path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
     for name, c in chapters.items():
-        front = {"title": c.title.replace("`", ""), "description": re.sub(r"[`*]", "", re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", c.when))}
+        front = {"title": c.title.replace("`", ""), "description": about[f"docs/{name}"]["description"]}
         save(PAGES / f"{name}.md", "---\n" + "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in front.items()) + f"\n---\n\n<p class=\"when\">{inline(links(c.when, HTML))}</p>\n\n{c.body}\n")
         head = f"# {c.title}\n\n{links(c.when, TWIN)}\n\nPage: {URL}/docs/{name}/ · all pages: {URL}/docs.md · search: {URL}/docs/index.json\n\n"
         twin = c.twin
@@ -663,17 +723,40 @@ def write(bm):
     page = [f'<div class="hello"><div><p class="when">{inline(sentence)}</p>', block(COMMANDS, "sh", "Install the skill, then write, check, review, preview and render a starter scene."), "</div>",
             f'<figure class="clip"><video src="/docs/media/start-1.mp4" poster="/docs/media/start-1.webp" width="{wide}" height="{high}" muted loop playsinline controls preload="none" aria-label="A fox trots across a sunny meadow and stops. The words Hello, fox. rise above it."></video><figcaption><a href="/docs/start/">Made from 14 lines of JSON</a></figcaption></figure></div>', "", links(honest, HTML), "",
             "## What do you want to make?", "", f'<ul class="wall">{wall}</ul>', "", after.body]
-    save(PAGES / "index.md", "---\ntitle: Documentation\ndescription: \"Make films with bm: what it is, how to start, and a guide for each kind of film.\"\ntableOfContents: false\n---\n\n" + "\n".join(page) + "\n")
+    save(PAGES / "index.md", "---\ntitle: Documentation\ndescription: " + json.dumps(SEARCH["index"][1]) + "\ntableOfContents: false\n---\n\n" + "\n".join(page) + "\n")
     twin = ["# Documentation of BloodyMary (`bm`)", "", sentence, "", links(honest, TWIN), "", f"Page: {URL}/docs/", "", "## Start", "", "```sh", COMMANDS, "```", "", "`bm features WORD` looks up any feature.", "",
             "## What do you want to make?", "", *(f"- [{LABEL[n]}]({URL}/docs/{n}.md): {brief(chapters[n].when)}" for n in HOME), *(f"  - [{r}]({URL}/docs/recipes/{r}.md): {brief_recipe(index, r)}" for r in RECIPES), "", after.twin]
     save(PUBLIC.parent / "docs.md", "\n".join(twin) + "\n")
     save(PUBLIC / "index.json", json.dumps({"about": "Everything the documentation of BloodyMary (bm) has a place for. `page` + '#' + `anchor` is the address; the page as Markdown is `page` without its last '/', and '.md'.", "url": URL, "entries": index}, ensure_ascii=False, separators=(",", ":")) + "\n")
     bar = [{"label": title, "items": [{"label": label, "link": f"/docs/{n}/"} for n, label in names.items()] + ([{"label": r, "link": f"/docs/recipes/{r}/"} for r in RECIPES] if title == "Recipes" else [])} for title, names in SECTIONS]
+    save(ROOT / "site/src/data/docs.json", json.dumps(about, indent=1, ensure_ascii=False) + "\n")
     save(ROOT / "site/src/data/sidebar.json", json.dumps(bar, indent=1, ensure_ascii=False) + "\n")
     stale = [k for k, p in pictures(chapters).items() if state().get(k) != mark(p) or not (MEDIA / f"{k}.webp").exists()]
     if stale:
         sys.exit(f"site/docs.py: these pictures are older than their scenes, run site/make.sh pictures: {' '.join(stale)}")
     print(f"docs: {len(chapters) + 1} pages, {len(index)} entries, {sum(len(c.scenes) for c in chapters.values())} scenes, {len(pictures(chapters))} pictures")
+
+
+def steps(name):
+    """The steps that a guide shows, for HowTo: its numbered list, or the parts of the guide on puppets."""
+    if name not in ("start", "guide-voice", "guide-puppet"):
+        return []
+    text = (REFS / f"{name}.md").read_text()
+    plain = lambda s: " ".join(re.sub(r"[`*]", "", re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", s)).split())
+    if name == "guide-puppet":
+        parts = re.findall(r"(?m)^## (.+)\n\n([^\n`<|#].*)$", text)
+        found = [(head, words) for head, words in parts if head != "Troubleshooting"]
+    else:
+        found = [(re.match(r"\*\*(.+?)\*\*", line)[1], line) for line in re.findall(r"(?m)^\d+\. (.+)$", text)]
+    assert len(found) > 2, f"{name}: no steps found"
+    return [{"name": plain(a).rstrip("."), "text": plain(b), "anchor": slug(a) if name == "guide-puppet" else "the-loop" if name == "start" else "step-by-step"} for a, b in found]
+
+
+def changed(name):
+    """The day on which the text of a page last changed, as git has it."""
+    source = {"evidence": "docs/evidence.md", "changelog": "CHANGELOG.md", "licence": "LICENSING.md", "codes": "skills/bloodymary/references/notes.md", "commands": "cli/main.blood", "tools": "cli/mcp.blood", "index": "site/docs.py"}.get(name)
+    source = source or (f"skills/bloodymary/{name}.json" if name.startswith("recipes/") else f"skills/bloodymary/references/{name}.md")
+    return run("git", "-C", str(ROOT), "log", "-1", "--format=%cs", "--", source).strip() or "2027-01-01"
 
 
 def brief(when):
@@ -759,7 +842,7 @@ def follow_commands(chapters, bm):
     for name, c in chapters.items():
         scenes = [code for code in re.findall(r"(?ms)^```json\n(.*?)^```$", c.twin) if json.loads(code) and isinstance(json.loads(code), dict) and {"canvas", "duration"} <= set(json.loads(code)) and "./" not in code]
         scene = scenes[0] if scenes else (SKILL / "recipes/presenter.json").read_text()
-        lines = [l for block in re.findall(r"(?ms)^```sh\n(.*?)^```$", c.twin) for l in block.split("\n")]
+        lines = [l for block in re.findall(r"(?ms)^```sh\n(.*?)^```$", c.twin) for l in block.split("\n") if l not in c.unrun]
         lines += re.findall(r"`(bm [^`]*scene\.json[^`]*)`", re.sub(r"(?ms)^```.*?^```$", "", c.twin))
         for line in lines:
             try:
@@ -839,6 +922,34 @@ def prove(folder, bm):
     for p in [folder / "docs.md", folder / "llms.txt", *(folder / "docs").rglob("*.md")]:
         for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?ms)^```.*?^```$|`[^`\n]*`", "", p.read_text())):
             target("/" + p.relative_to(folder).as_posix(), link)
+
+    # what search and answer engines read of a page: its own title, description and address, its Markdown, a card, and data that is true of the page
+    heads = {}
+    for p in sorted((folder / "docs").rglob("*.html")):
+        text, where = p.read_text(), "/" + p.relative_to(folder).as_posix().removesuffix("index.html")
+        one = lambda pattern: [html.unescape(x) for x in re.findall(pattern, text)]
+        title, words = one(r"<title>([^<]*)</title>"), one(r'<meta name="description" content="([^"]*)"')
+        twin = where.rstrip("/") + ".md"
+        wanted = {"one title of 15 to 75 characters": len(title) == 1 and 15 <= len(title[0]) <= 75, "one description of 50 to 160 characters": len(words) == 1 and 50 <= len(words[0]) <= 160,
+                  "its canonical address": one(r'<link rel="canonical" href="([^"]*)"') == [URL + where], "its Markdown": one(r'<link rel="alternate" type="text/markdown" href="([^"]*)"') == [twin],
+                  "one h1": len(re.findall(r"<h1\b", text)) == 1}
+        for name in ("og:title", "og:description", "og:url", "og:image", "og:image:alt", "twitter:card", "twitter:title", "twitter:description", "twitter:image"):
+            wanted[f"one {name}"] = len(one(rf'<meta (?:property|name)="{name}" content="([^"]+)"')) == 1
+        data = [json.loads(d) for d in re.findall(r'<script type="application/ld\+json"[^>]*>(.*?)</script>', text, re.S)]
+        graph = [g for d in data for g in d.get("@graph", [])]
+        kinds_here = {g["@type"] for g in graph}
+        wanted["TechArticle or HowTo, and BreadcrumbList"] = bool(kinds_here & {"TechArticle", "HowTo", "CollectionPage"}) and (where == "/docs/" or "BreadcrumbList" in kinds_here)
+        seen = html.unescape(re.sub(r"<[^>]+>", "", text.split("<main", 1)[1]))
+        for how in (g for g in graph if g["@type"] == "HowTo"):
+            wanted["steps that the page shows"] = all(s["name"] in seen and s["url"].split("#")[1] in sites[where][0] for s in how["step"])
+        wrong += [f"{where}: the head has not {what}" for what, fine in wanted.items() if not fine]
+        for what in (title, words):
+            heads.setdefault(tuple(what), []).append(where)
+    wrong += [f"the same title or description on {', '.join(w)}: {t}" for t, w in heads.items() if len(w) > 1]
+    mapped = " ".join(f.read_text() for f in folder.glob("sitemap*.xml"))
+    wrong += [f"{w} is not in the sitemap" for w in sites if w.startswith("/docs/") and f"<loc>{URL}{w}</loc>" not in mapped]
+    mail = re.search(r"[\w.]+@seedblocks\.com", (ROOT / "LICENSING.md").read_text())[0]
+    wrong += [f"{w}: the email address stands only on the page of the licence" for w in sites if w.startswith("/docs/") and w != "/docs/licence/" and mail in (folder / w.lstrip("/") / "index.html").read_text()]
 
     # the lists of contents, which the skill has and the pages do not
     for path in REFS.glob("*.md"):

@@ -12,7 +12,7 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 async function headerRules() { // read for each answer, since every build writes other hashes
   const rules = [];
   for (const line of (await readFile(join(root, "_headers"), "utf8")).split("\n")) {
-    if (/^\//.test(line)) rules.push({ match: new RegExp(`^${line.trim().split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`), lines: [] });
+    if (/^\//.test(line)) rules.push({ match: new RegExp(`^${line.trim().split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("(.*)")}$`), lines: [] });
     else if (/^\s+\S/.test(line)) rules.at(-1).lines.push(line.trim());
   }
   return rules;
@@ -31,8 +31,9 @@ const ASSETS = {
     if (!body) [body, status, file] = [await readFile(join(root, "404.html")), 404, "404.html"];
     const headers = new Headers({ "content-type": types[extname(file)] ?? "application/octet-stream", etag: `"${createHash("sha1").update(body).digest("hex")}"` });
     for (const { match, lines } of await headerRules()) {
+      const splat = match.exec(path)?.[1] ?? "";
       if (!match.test(path)) continue;
-      for (const line of lines) line.startsWith("! ") ? headers.delete(line.slice(2)) : headers.set(line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim());
+      for (const line of lines) line.startsWith("! ") ? headers.delete(line.slice(2)) : headers.set(line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim().replaceAll(":splat", splat));
     }
     return new Response(request.method === "HEAD" ? null : body, { status, headers });
   },
