@@ -113,9 +113,9 @@ priv fn combined(back: Layer, front: Layer) -> Layer {
 /// per crossing. A gradient stack reuses its sample between crossings in the same pixel.
 @derive(Copy)
 priv struct Sample { x: u64, color: Px }
-priv struct Stack { layers: Vec<Layer>, winding: Vec<i32>, nodes: Vec<Layer>, sampled: Vec<Sample>, base: u64 }
+priv struct Stack { layers: Vec<Layer>, winding: Vec<i32>, nodes: Vec<Layer>, sampled: Vec<Sample>, base: u64, shell: bool }
 
-priv fn Stack.new(shades: Vec<Shade>, outline: Px) -> Stack {
+priv fn Stack.new(shades: Vec<Shade>, outline: Px, shell: bool) -> Stack {
     let layers: Vec<Layer> = Vec.with_capacity(shades.len() * 2)
     for i in 0..shades.len() {
         layers.push(layer(shades[i], i))
@@ -124,7 +124,7 @@ priv fn Stack.new(shades: Vec<Shade>, outline: Px) -> Stack {
     let base: u64 = 1
     while base < layers.len() { base *= 2 }
     Stack { winding: Vec.filled(layers.len(), 0), layers, nodes: Vec.filled(2 * base, Layer.Empty),
-        sampled: Vec.filled(base, Sample { x: 0, color: CLEAR }), base }
+        sampled: Vec.filled(base, Sample { x: 0, color: CLEAR }), base, shell }
 }
 
 priv fn Stack.cross(mut s: Stack, e: Crossing) {
@@ -137,7 +137,12 @@ priv fn Stack.cross(mut s: Stack, e: Crossing) {
     s.nodes[n] = if before == 0 { s.layers[i] } else { .Empty }
     while n > 1 {
         n /= 2
-        s.nodes[n] = combined(s.nodes[n * 2], s.nodes[n * 2 + 1])
+        // The patches of a sphere are one convex skin, not separate panes of glass.
+        // Even where the near-plane clamp folds two together, show the nearer patch
+        // just once. The bottom pair is a fill and its own rim, never two patches.
+        let front = s.nodes[n * 2 + 1]
+        s.nodes[n] = if s.shell && n < s.base / 2 && !(front is .Empty) { front }
+            else { combined(s.nodes[n * 2], front) }
         s.sampled[n].x = 0
     }
 }
@@ -150,7 +155,8 @@ priv fn Stack.color(mut s: Stack, n: u64, shades: Vec<Shade>, x: u64, y: f64) ->
         .Mixed => {
             if s.sampled[n].x == x + 1 { return s.sampled[n].color }
             let front = s.color(n * 2 + 1, shades, x, y)
-            let color = if front.a == 255 { front } else { on_top(s.color(n * 2, shades, x, y), front) }
+            let color = if front.a == 255 || (s.shell && n < s.base / 2 && !(s.nodes[n * 2 + 1] is .Empty)) { front }
+                else { on_top(s.color(n * 2, shades, x, y), front) }
             s.sampled[n] = Sample { x: x + 1, color }
             color
         }
@@ -170,7 +176,7 @@ priv fn lay(mut row: Vec<Px>, shades: Vec<Shade>, mut stack: Stack, start: u64, 
 }
 
 fn Renderer.surface(
-    mut r: Renderer, body: bm.model.Body, projected: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, blend: bm.spec.Blend, width: f64, outline: Px,
+    mut r: Renderer, solid: bm.model.Solid, projected: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, blend: bm.spec.Blend, width: f64, outline: Px,
 ) {
     let points: Vec<bm.num.Vec2> = Vec.with_capacity(projected.len())
     for p in projected {
@@ -178,13 +184,13 @@ fn Renderer.surface(
         points.push(bm.num.vec2(q.x, q.y))
     }
     let c = cap(r.fit, width)
-    let edges = sides(body, points, faces, r.h, c)
+    let edges = sides(solid.body, points, faces, r.h, c)
     if edges.is_empty() { return }
     let shades = [shade_of(f.paint, svg.tf_mul(r.fit, f.tf)) for f in faces]
     let top = r.sheets.len() - 1
     let live: Vec<u64> = []
     let crosses: Vec<Crossing> = []
-    let stack = Stack.new(shades, outline)
+    let stack = Stack.new(shades, outline, solid.hull is .Sphere { .. })
     let row = Vec.filled(r.w, CLEAR)
     let next: u64 = 0
     let y = edges[0].first / bm.solid.ROWS

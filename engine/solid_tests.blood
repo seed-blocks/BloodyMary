@@ -93,6 +93,37 @@ test "even unrepeated solid edges pay for the full height of the canvas" {
     assert many.model.is_none() && many.notes.any({ n => n.code is .OutOfRange && n.message.contains("solid") })
 }
 
+test "a shaded glass sphere and hundreds of outlined boxes still fit at 4k" {
+    let ball = r##"{"type":"solid","form":{"type":"sphere","radius":20,"sides":128},"fill":{"type":"solid","color":"#80aaee77"}}"##
+    let boxes = r##"{"id":"boxes","bones":[{"id":"b"}],"slots":[{"id":"s","bone":"b","attachment":"a"}],
+        "skins":[{"id":"default","parts":[{"slot":"s","name":"a","shape":{"type":"solid","form":{"type":"box","width":2,"height":2,"depth":2},"fill":{"type":"solid","color":"#116699"},"edge":{"color":"#123456"}}}]}]}"##
+    let hd = bm.stage_tests.single(ball).replace("\"width\":120,\"height\":80", "\"width\":1920,\"height\":1080")
+    let full = hd.replace("\"rigs\":[", "\"rigs\":[$boxes,").replace("\"actors\":[", "\"actors\":[{\"id\":\"boxes\",\"rig\":\"boxes\",\"layer\":\"l\",\"repeat\":{\"count\":300}},")
+    let ordinary = hd.replace(",\"sides\":128", "")
+    let lens = ordinary.replace("\"bones\":[", "\"perspective\":{\"strength\":1},\"bones\":[")
+    let bubbles = ordinary.replace("\"rig\":\"r\"", "\"rig\":\"r\",\"repeat\":{\"count\":100,\"x\":12}")
+    assert bm.stage_tests.compiled(bubbles)?.model.is_some()
+    for s in [ordinary, full, lens] {
+        let p = bm.stage_tests.ready(s)?
+        assert (try bm.raster.Renderer.new(p, 3840, 2160)).is_ok()
+    }
+}
+
+test "overlapping translucent gradients pay for every pixel even after a resize" {
+    let faces = std.text.join(["[0,1,2,3]" for _ in 0..500u64], ",")
+    let shape = r##"{"type":"solid","form":{"type":"mesh","vertices":[[-4096,-4096,0],[4096,-4096,0],[4096,4096,0],[-4096,4096,0]],"faces":[FACES]},
+        "fill":{"type":"linear","x1":-4096,"y1":0,"x2":4096,"y2":0,"stops":[{"at":0,"color":"#00000001"},{"at":1,"color":"#ffffff01"}]}}"##.replace("FACES", faces)
+    let small = bm.stage_tests.single(shape).replace("\"width\":120,\"height\":80", "\"width\":240,\"height\":160")
+    let large = small.replace("\"width\":240,\"height\":160", "\"width\":8192,\"height\":8192")
+    let c = bm.stage_tests.compiled(large)?
+    assert c.model.is_none() && c.notes.any({ n => n.code is .OutOfRange && n.message.contains("gradient") })
+    let p = bm.stage_tests.ready(small)?
+    assert (try bm.raster.Renderer.new(p, 1024, 1024)).is_err()
+    let (w, h) = bm.look.size_for(p, 960, true)
+    assert w.to_u64() * h.to_u64() <= 250000
+    assert bm.stage_tests.compiled(large.replace("000001", "0000ff").replace("ffff01", "ffffff"))?.model.is_some()
+}
+
 test "a transparent face reveals the overlapping paint behind it" {
     // At yaw 45 these rectangles project almost on top of each other. The narrow gradient
     // between them leaves one red, the other green. Use full ambient light for exact colours.

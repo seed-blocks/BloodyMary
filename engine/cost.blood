@@ -8,6 +8,8 @@ namespace bm.cost
 pub const MAX_EXTRA: f64 = 3000000.0
 /// Edge crossings on the horizontal cuts of one output frame, including unrepeated solids.
 pub const MAX_CROSSINGS: f64 = 500000000.0
+/// Overlapping translucent gradients need separate colour samples on each cut.
+pub const MAX_SHADES: f64 = 2000000000.0
 /// Pieces that a curve is cut into for a trim or a morph, at most.
 pub const PIECES: f64 = 48.0
 /// Distances that a liquid measures in the time of one step.
@@ -21,7 +23,7 @@ priv fn cap(x: f64) -> f64 { if x < MOST { x } else { MOST } }
 
 /// The steps of a frame. `extra` are those that a scene without copies, dashes, mattes and liquids
 /// would not have, and `at` says what adds the most of them.
-pub struct Cost { steps: f64, extra: f64, at: str, crossings_per_row: f64 }
+pub struct Cost { steps: f64, extra: f64, at: str, crossings_per_row: f64, shades_per_pixel: f64 }
 
 // ---- parts ----
 
@@ -379,26 +381,67 @@ priv fn running(m: bm.model.Model, costs: Vec<f64>, t: f64, layer: Option<u32>) 
 
 // ---- the frame ----
 
-/// A line crosses a cut once, a round stroke twice. Charge every face, even one that might be
-/// turned away, and reuse the same cast traversal for copies, nested actors, echoes and mattes.
-priv fn crossings(m: bm.model.Model, move w: Work) -> f64 {
-    if !m.rigs.any({ r => r.parts.any({ p => p.attachment is .Solid { .. } }) }) { return 0.0 }
-    w.crossings = true
+/// A palette entry can have a different alpha on each actor. A flat paint on a smooth
+/// face can become a gradient when the corners are lit from different directions.
+priv fn fading(c: bm.model.Color) -> bool { c.name >= 0 || c.rgba & 255 < 255 }
+
+priv fn samples(p: bm.model.Paint, smooth: bool) -> bool {
+    match p {
+        .Solid { color } => smooth && fading(color),
+        .Linear { stops, .. } | .Radial { stops, .. } => stops.any({ s => fading(s.color) }),
+    }
+}
+
+priv fn gradients(solid: bm.model.Solid, flat_view: bool) -> f64 {
+    let paints = [samples(solid.front, true), samples(solid.side, true), samples(solid.back, true)]
+    if !paints.any({ p => p }) { return 0.0 }
+    // The ordinary surface sample is not stacked shading. A sphere draws one patch even
+    // at the perspective clamp, and an orthographic box exposes only one face per point.
+    if solid.hull is .Sphere { .. } || (flat_view && solid.hull is .Box) { return 0.0 }
+    let flat = [samples(solid.front, false), samples(solid.side, false), samples(solid.back, false)]
+    let count: f64 = 0.0
+    for f in solid.body.faces {
+        let i = match f.look { .Front => 0u64, .Side => 1, .Back => 2 }
+        if flat[i] || (f.normals.len() > 1 && paints[i]) { count += 1.0 }
+    }
+    count
+}
+
+priv fn crossings(solid: bm.model.Solid, flat_view: bool) -> f64 {
+    // At most one of each opposite pair faces a parallel viewer.
+    if flat_view && solid.hull is .Box { return if solid.edge.is_some() { 36.0 } else { 12.0 } }
+    let (edges, rims) = (0.0f64, 0.0f64)
+    for f in solid.body.faces {
+        for l in f.loops { edges += l.len().to_f64() }
+        if solid.edge.is_some() { rims += 2.0 * f.edges.len().to_f64() }
+    }
+    // Each parallel or meridian lies on an ellipse. A cut meets that ellipse at most
+    // twice, each edge belongs to two faces. The perspective depth clamp introduces
+    // one more plane, hence at most four intersections instead of two per ellipse.
+    if solid.hull is .Sphere { sides } {
+        let curves = sides + std.num.max(sides / 2, 2)
+        edges = bm.num.min(edges, curves.to_f64() * (if flat_view { 4.0 } else { 8.0 }))
+    }
+    edges + rims
+}
+
+/// A line crosses a cut once, a round stroke twice. A translucent gradient can be visible
+/// at every pixel of every cut. Count copies, nested actors, echoes and mattes in both passes.
+priv fn surface_work(m: bm.model.Model, mut w: Work, shading: bool) -> f64 {
+    let any = false
     for i in 0..m.rigs.len() {
         w.clips[i] = 0.0
         for k in 0..w.slots[i].len() { w.slots[i][k] = 0.0 }
         for part in m.rigs[i].parts {
             let .Solid { solid } = part.attachment else { continue }
-            let edges: f64 = 0.0
-            for f in solid.body.faces {
-                for l in f.loops { edges += l.len().to_f64() }
-                if solid.edge.is_some() { edges += 2.0 * f.edges.len().to_f64() }
-            }
+            let flat_view = m.rigs[i].strength == 0.0
+            let total = if shading { gradients(solid, flat_view) } else { crossings(solid, flat_view) }
+            if total > 0.0 { any = true }
             let k = part.slot.to_u64()
-            w.slots[i][k] = bm.num.max(w.slots[i][k], edges)
+            w.slots[i][k] = bm.num.max(w.slots[i][k], total)
         }
     }
-    for i in 0..m.actors.len() { w.one[i] = 0.0; w.family[i] = 0.0 }
+    if !any { return 0.0 }
     let costs = actors(m, w)
     let layers = Vec.filled(m.layers.len(), 0.0f64)
     let all: f64 = 0.0
@@ -415,7 +458,13 @@ priv fn crossings(m: bm.model.Model, move w: Work) -> f64 {
 pub fn frame(m: bm.model.Model) -> Cost {
     let w = survey(m, true)
     let (cast, cast0) = (actors(m, w), actors(m, survey(m, false)))
-    let crossings_per_row = crossings(m, move w)
+    let (crossings_per_row, shades_per_pixel) = (0.0f64, 0.0f64)
+    if m.rigs.any({ r => r.parts.any({ p => p.attachment is .Solid { .. } }) }) {
+        w.crossings = true
+        for i in 0..m.actors.len() { w.one[i] = 0.0; w.family[i] = 0.0 }
+        crossings_per_row = surface_work(m, mut w, false)
+        shades_per_pixel = surface_work(m, mut w, true)
+    }
     let (effects, effects0) = ([effect(m, e, true) for e in m.effects], [effect(m, e, false) for e in m.effects])
     let (at, most): (str, f64) = ("", 0.0)
     let always0 = 20.0 + m.layers.len().to_f64() * (VISIT + m.effects.len().to_f64())
@@ -450,7 +499,7 @@ pub fn frame(m: bm.model.Model) -> Cost {
         steps = bm.num.max(steps, now)
         extra = bm.num.max(extra, now - always0 - running(m, effects0, t, .None))
     }
-    Cost { steps: cap(steps), extra: cap(extra), at, crossings_per_row }
+    Cost { steps: cap(steps), extra: cap(extra), at, crossings_per_row, shades_per_pixel }
 }
 
 /// What it costs to know where all copies of an actor are, at one tick.
