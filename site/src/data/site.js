@@ -43,3 +43,7 @@ export const questions = [
   { q: "Can I download BloodyMary?", a: "No, there is no public download of BloodyMary yet, because it is a pre-release.", more: "Agents can already read the skill, the guide and every field of a scene here.", link: { path: "/llms.txt", name: "llms.txt" } },
   { q: "What can BloodyMary not do?", a: "BloodyMary does not make photorealistic video, 3D worlds that a camera flies through, or animation inside a web page, and it does not edit video files.", more: `In our own test, agents that were told to use it lost to their own code, ${votes.own} votes to ${votes.bm}.`, link: { path: "/evidence.md", name: "All that was measured" } },
 ];
+
+/** The film on YouTube: put its id here, such as "z0y_Ls3y04Y". While it is empty, our own file plays. `after` is the one film that is offered at the end. */
+export const film = { youtube: "", after: { id: "z0y_Ls3y04Y", title: "AI Voiceovers, Podcasts & Audiobooks on Your Computer" } };
+export const watch = (id) => `https://www.youtube.com/watch?v=${id}`;

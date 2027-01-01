@@ -137,7 +137,7 @@ function choose() {
   if (!found) found = list[0];
   if (found !== active) {
     active?.el.classList.remove("on");
-    active?.el.querySelector("video")?.pause();
+    active?.el.dispatchEvent(new Event("leave"));
     active = found;
     active.el.classList.add("on");
     active.now = active.goal();

@@ -26,7 +26,4 @@ document.addEventListener("click", (event) => {
   if (target?.id === "copy") gtag("event", "copy_line");
   else if (target?.pathname?.startsWith("/docs/") && target.origin === location.origin) gtag("event", "docs_click", { link_url: target.pathname });
 });
-let played = false;
-document.addEventListener("play", (event) => { // a film does not bubble, so this listens on the way down
-  if (!played && event.target.closest?.("#film")) { played = true; gtag("event", "film_play"); }
-}, true);
+document.addEventListener("count", (event) => gtag("event", event.detail)); // film_play, film_end, vois_click, vois_end: scripts/film.js
