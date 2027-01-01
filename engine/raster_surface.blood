@@ -84,7 +84,7 @@ priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.
 
 /// A layer is empty, flat, one gradient, or a stack that needs sampling at a pixel.
 @derive(Copy)
-priv enum Layer { Empty, Flat { color: Px }, Gradient { face: u64, opaque: bool }, Mixed }
+priv enum Layer { Empty, Flat { color: Px }, Gradient { face: u64, opaque: bool }, Mixed, Shell { fill: u64, rim: bool } }
 
 priv fn layer(shade: Shade, face: u64) -> Layer {
     match shade {
@@ -101,6 +101,12 @@ priv fn on_top(back: Px, front: Px) -> Px {
 priv fn combined(back: Layer, front: Layer) -> Layer {
     if front is .Empty { return back }
     if back is .Empty || front is .Gradient { opaque: true, .. } { return front }
+    // A sphere has one front skin, even where the near-plane clamp folds it. A rim
+    // above that skin coats it once; it must never displace an adjacent patch's fill.
+    if front is .Shell { fill, .. } {
+        if fill == 0 && back is .Shell { fill: behind, .. } { return .Shell { fill: behind, rim: true } }
+        return front
+    }
     if front is .Flat { color } {
         if color.a == 255 { return front }
         if back is .Flat { color: b } { return .Flat(on_top(b, color)) }
@@ -113,18 +119,23 @@ priv fn combined(back: Layer, front: Layer) -> Layer {
 /// per crossing. A gradient stack reuses its sample between crossings in the same pixel.
 @derive(Copy)
 priv struct Sample { x: u64, color: Px }
-priv struct Stack { layers: Vec<Layer>, winding: Vec<i32>, nodes: Vec<Layer>, sampled: Vec<Sample>, base: u64, shell: bool }
+priv struct Stack { layers: Vec<Layer>, winding: Vec<i32>, nodes: Vec<Layer>, sampled: Vec<Sample>, base: u64, outline: Px }
 
 priv fn Stack.new(shades: Vec<Shade>, outline: Px, shell: bool) -> Stack {
     let layers: Vec<Layer> = Vec.with_capacity(shades.len() * 2)
     for i in 0..shades.len() {
-        layers.push(layer(shades[i], i))
-        layers.push(.Flat(outline))
+        if shell {
+            layers.push(.Shell { fill: i + 1, rim: false })
+            layers.push(.Shell { fill: 0, rim: true })
+        } else {
+            layers.push(layer(shades[i], i))
+            layers.push(.Flat(outline))
+        }
     }
     let base: u64 = 1
     while base < layers.len() { base *= 2 }
     Stack { winding: Vec.filled(layers.len(), 0), layers, nodes: Vec.filled(2 * base, Layer.Empty),
-        sampled: Vec.filled(base, Sample { x: 0, color: CLEAR }), base, shell }
+        sampled: Vec.filled(if shell { 0 } else { base }, Sample { x: 0, color: CLEAR }), base, outline }
 }
 
 priv fn Stack.cross(mut s: Stack, e: Crossing) {
@@ -137,13 +148,8 @@ priv fn Stack.cross(mut s: Stack, e: Crossing) {
     s.nodes[n] = if before == 0 { s.layers[i] } else { .Empty }
     while n > 1 {
         n /= 2
-        // The patches of a sphere are one convex skin, not separate panes of glass.
-        // Even where the near-plane clamp folds two together, show the nearer patch
-        // just once. The bottom pair is a fill and its own rim, never two patches.
-        let front = s.nodes[n * 2 + 1]
-        s.nodes[n] = if s.shell && n < s.base / 2 && !(front is .Empty) { front }
-            else { combined(s.nodes[n * 2], front) }
-        s.sampled[n].x = 0
+        s.nodes[n] = combined(s.nodes[n * 2], s.nodes[n * 2 + 1])
+        if s.nodes[n] is .Mixed { s.sampled[n].x = 0 }
     }
 }
 
@@ -152,11 +158,14 @@ priv fn Stack.color(mut s: Stack, n: u64, shades: Vec<Shade>, x: u64, y: f64) ->
         .Empty => CLEAR,
         .Flat { color } => color,
         .Gradient { face, .. } => shades[face].at(x.to_f64() + 0.5, y),
+        .Shell { fill, rim } => {
+            let base = if fill == 0 { CLEAR } else { shades[fill - 1].at(x.to_f64() + 0.5, y) }
+            if rim { on_top(base, s.outline) } else { base }
+        }
         .Mixed => {
             if s.sampled[n].x == x + 1 { return s.sampled[n].color }
             let front = s.color(n * 2 + 1, shades, x, y)
-            let color = if front.a == 255 || (s.shell && n < s.base / 2 && !(s.nodes[n * 2 + 1] is .Empty)) { front }
-                else { on_top(s.color(n * 2, shades, x, y), front) }
+            let color = if front.a == 255 { front } else { on_top(s.color(n * 2, shades, x, y), front) }
             s.sampled[n] = Sample { x: x + 1, color }
             color
         }
