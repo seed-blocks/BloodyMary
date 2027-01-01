@@ -30,6 +30,7 @@ find "$to/skill" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf 
 python3 -B tools/docs.py --book
 python3 -B site/make.py
 BM="$BM" python3 -B site/capabilities.py
+python3 -B examples/site/cards/cards_test.py
 BM="$BM" python3 -B examples/site/cards/cards.py draw
 python3 -B site/docs_test.py
 python3 -B site/docs.py "$BM"
