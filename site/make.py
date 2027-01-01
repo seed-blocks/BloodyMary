@@ -219,7 +219,11 @@ def captions(path):
     cues = sorted((l["start"], l["start"] + max(1.5, len(l["text"]) / 14) * fps, l["text"]) for l in demo["lines"])
     stamp = lambda t: f"{int(t // fps // 60):02}:{t / fps % 60:06.3f}"
     ends = [min(c[1], n) for c, n in zip(cues, [c[0] for c in cues[1:]] + [demo["duration"]])]
-    (SITE / "demo.vtt").write_text("WEBVTT\n\n" + "\n".join(f"{stamp(a)} --> {stamp(b)}\n{text}\n" for (a, _, text), b in zip(cues, ends)))
+    # Use the origin shot's typeset duration and line break, but keep the
+    # spoken words in the transcript and in the reading-time calculation.
+    origin = next((l["text"] for l in demo["lines"] if l["id"] == "first"), None)
+    display = {origin: r["slots"][0]["shape"]["text"] for r in demo.get("rigs", []) if r["id"] == "sub_first"}
+    (SITE / "demo.vtt").write_text("WEBVTT\n\n" + "\n".join(f"{stamp(a)} --> {stamp(b)}\n{display.get(text, text)}\n" for (a, _, text), b in zip(cues, ends)))
     facts = {"seconds": round(demo["duration"] / fps), "uploaded": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "transcript": " ".join(c[2] for c in cues)}
     (ROOT / "site/src/data/demo.json").write_text(json.dumps(facts, indent=1, ensure_ascii=False) + "\n")
 
