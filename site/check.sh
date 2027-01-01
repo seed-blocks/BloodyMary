@@ -72,7 +72,8 @@ def look(browser, path, wanted):
         page.wait_for_timeout(1500)
         if not any("youtube-nocookie.com/embed/" in f.url for f in page.frames):
             yield "the video on the card after the demo does not play"
-    yield from (f"the browser says: {text[:160]}" for text in said)
+    # Cloudflare adds a counter of its own to live pages. We do not use it, and our policy refuses it: that one message is expected.
+    yield from (f"the browser says: {text[:160]}" for text in said if not text.startswith("Loading the script 'https://static.cloudflareinsights.com/beacon.min.js/"))
     page.close()
 
 
