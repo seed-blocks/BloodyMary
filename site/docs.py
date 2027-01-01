@@ -884,6 +884,26 @@ def follow_commands(chapters, bm):
     return len(asked), failed
 
 
+def guide_errors(guide):
+    """The combined guide lives in the repository, not under the web root."""
+    errors, headings = [], {}
+    text = re.sub(r"(?ms)^```.*?^```$", "", guide.read_text())
+    for link in re.findall(r"\]\(([^)\s]+)\)", text):
+        url = urllib.parse.urlsplit(link)
+        if url.scheme or url.netloc:
+            continue
+        path = guide.parent / url.path if url.path else guide
+        if not path.is_file():
+            errors.append(f"{guide.name}: dead link {link}")
+        elif url.fragment:
+            if path not in headings:
+                body = text if path == guide else re.sub(r"(?ms)^```.*?^```$", "", path.read_text())
+                headings[path] = {slug(title) for title in re.findall(r"(?m)^#+ (.+)$", body)}
+            if url.fragment not in headings[path]:
+                errors.append(f"{guide.name}: dead anchor {link}")
+    return errors
+
+
 def prove(folder, bm):
     chapters, index, parts = build(bm)
     wrong = []
@@ -963,6 +983,8 @@ def prove(folder, bm):
     wrong += [f"{w} is not in the sitemap" for w in sites if w.startswith("/docs/") and f"<loc>{URL}{w}</loc>" not in mapped]
     mail = re.search(r"[\w.]+@seedblocks\.com", (ROOT / "LICENSING.md").read_text())[0]
     wrong += [f"{w}: the email address stands only on the page of the licence" for w in sites if w.startswith("/docs/") and w != "/docs/licence/" and mail in (folder / w.lstrip("/") / "index.html").read_text()]
+
+    wrong += guide_errors(ROOT / "docs/scene.md")
 
     # the lists of contents, which the skill has and the pages do not
     for path in REFERENCES:

@@ -132,11 +132,21 @@ def snippets(path):
 
 def guide():
     parts = ["# Writing scenes for `bm`\n\nWritten by `tools/docs.py` from `skills/bloodymary/references/`; change it there. The map of all features is `docs/features.md`, every field is in `skills/bloodymary/references/fields.md`.\n"]
+    anchors = {}
     for name in GUIDE:
         text = (REFS / f"{name}.md").read_text()
+        title = re.search(r"(?m)^# (.+)$", text)[1]
+        anchors[name] = "#" + re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
         parts.append(re.sub(r"(?m)^<!-- .* -->\n", "", text))
     whole = "\n".join(p.strip() + "\n" for p in parts)
-    whole = re.sub(r"\((%s)\.md(#[^)]*)\)" % "|".join(GUIDE), r"(\2)", whole)
+
+    def chapter(match):
+        name, fragment = match.groups()
+        if name in anchors:
+            return f"]({fragment or anchors[name]})"
+        return f"](../skills/bloodymary/references/{name}.md{fragment or ''})"
+
+    whole = re.sub(r"\]\(([\w-]+)\.md(#[^)]*)?\)", chapter, whole)
     (ROOT / "docs/scene.md").write_text(whole)
     (ROOT / "docs/features.md").write_text((REFS / "features.md").read_text())
 

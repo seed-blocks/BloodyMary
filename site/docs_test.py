@@ -38,6 +38,9 @@ class Files(unittest.TestCase):
 
 
 class Links(unittest.TestCase):
+    def test_scene_guide_points_to_existing_files_and_headings(self):
+        self.assertEqual(docs.guide_errors(docs.ROOT / "docs/scene.md"), [])
+
     def test_a_relative_link_counts_from_the_page_that_it_stands_on(self):
         self.assertEqual(docs.address("/docs/camera/", "docs.md"), ("/docs/camera/docs.md", ""))
         self.assertEqual(docs.address("/docs/camera/", "../sound/#voices"), ("/docs/sound/", "voices"))
