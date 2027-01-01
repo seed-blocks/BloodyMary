@@ -32,6 +32,88 @@ test "every place passes the check at every hour" {
     for p in bm.studio.PLACES { for t in bm.studio.TIMES { assert compiled(scene("\"place\":{\"name\":\"$p\",\"time\":\"$t\"},\"look\":\"soft3d\""))?.model.is_some() } }
 }
 
+test "a named close shot uses the drawn rest height of small, tall and scaled rigs" {
+    for (high, scale, size, expected) in [(100i64, 1.0f64, "", 100.0f64), (400, 1.0, "", 400.0), (100, 2.0, "", 200.0),
+        (400, 1.0, ",\"size\":100", 100.0), (400, 1.0, ",\"size\":300", 300.0)] {
+        let text = scene("\"layers\":[{\"id\":\"l\"}],\"rigs\":[{\"id\":\"r\",\"bones\":[{\"id\":\"b\",\"length\":${high - 10},\"angle\":-90}],\"slots\":[{\"id\":\"s\",\"bone\":\"b\",\"shape\":{\"type\":\"capsule\",\"width\":10,\"color\":\"#123456\"}}]}],\"actors\":[{\"id\":\"a\",\"rig\":\"r\",\"layer\":\"l\"$size,\"keys\":[{\"t\":0,\"x\":150,\"y\":160,\"scale\":$scale}]}],\"shots\":[{\"type\":\"close\",\"on\":\"a\"}]")
+        let c = compiled(text)?
+        let .Some(m) = move c.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        let frame = bm.eval.Frame.new()
+        bm.eval.frame(p, 0.0, mut frame)
+        let box = frame.actors[0].bounds
+        assert bm.num.abs(box.y1 - box.y0 - expected) < 0.01
+        assert bm.num.abs(frame.calm.span - (0.36 * expected) / 180.0) < 0.001
+        assert frame.calm.y > box.y0 && frame.calm.y < box.y0 + 0.2 * expected
+    }
+}
+
+test "a named shot of a turnaround measures the front drawing or the first authored view" {
+    let parts = "{'slot':'s','name':'side','shape':{'type':'capsule','width':20,'color':'#112233'}},{'slot':'s','name':'face','shape':{'type':'capsule','width':80,'color':'#112233'}}"
+    for (angle, height) in [(0i64, 160.0f64), (-90, 100.0)] {
+        let around = "{'views':[{'id':'side','at':90},{'id':'face','at':$angle}]}"
+        let rig = "{'id':'r','bones':[{'id':'b','length':80,'angle':-90}],'slots':[{'id':'s','bone':'b'}],'skins':[{'id':'default','parts':[$parts]}],'turnaround':$around}"
+        let c = compiled(scene("'layers':[{'id':'l'}],'rigs':[$rig],'actors':[{'id':'a','rig':'r','layer':'l'}],'shots':[{'type':'close','on':'a'}]".replace("'", "\"")))?
+        let .Some(m) = move c.model else { assert false; return }
+        let frame = bm.eval.Frame.new()
+        bm.eval.frame(bm.eval.prepare(move m), 0.0, mut frame)
+        assert bm.num.abs(frame.calm.span - 0.36 * height / 180.0) < 0.001
+    }
+}
+
+test "custom medium and wide shots sample scale at the cut and keep an explicit zoom" {
+    let text = scene(r##""layers":[{"id":"l"}],"rigs":[{"id":"r","bones":[{"id":"b","length":390,"angle":-90}],"slots":[{"id":"s","bone":"b","shape":{"type":"capsule","width":10,"color":"#123456"}}]}],"actors":[{"id":"a","rig":"r","layer":"l","keys":[{"t":0,"x":150,"y":160,"scale":0.5},{"t":10,"scale":1.5}]}],"shots":[{"type":"medium","on":"a","start":5},{"type":"wide","on":"a","start":10},{"type":"close","on":"a","start":15,"zoom":2}]"##)
+    let c = compiled(text)?
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    for (tick, span) in [(5.0f64, 0.62f64 * 400.0 / 180.0), (10.0, 1.32 * 600.0 / 180.0), (15.0, 0.5)] {
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(p, tick, mut f)
+        assert bm.num.abs(f.calm.span - span) < 0.001
+    }
+}
+
+test "the cut uses the world scale, rotation and mirror of the attached drawing" {
+    let part = "{'type':'shape','parts':[{'d':'M10 -100 H50 V0 H10 Z','fill':{'type':'solid','color':'#112233'}}]}"
+    let rigs = "{'id':'base','bones':[{'id':'b'}],'skins':[{'id':'default'}]},{'id':'r','bones':[{'id':'b'}],'slots':[{'id':'s','bone':'b','shape':$part}]}"
+    for (flip, rotation, x, y, height) in [(false, 0i64, 220.0f64, 50.0f64, 200.0f64), (true, 0, 100.0, 50.0, 200.0), (false, 90, 260.0, 210.0, 80.0)] {
+        let actors = "{'id':'parent','rig':'base','layer':'l','keys':[{'t':0,'x':160,'y':150,'scale':2,'flip_x':$flip,'rotation':$rotation}]},{'id':'a','rig':'r','layer':'l','attach':{'actor':'parent','bone':'b'}}"
+        let c = compiled(scene("'layers':[{'id':'l'}],'rigs':[$rigs],'actors':[$actors],'shots':[{'type':'wide','on':'a'}]".replace("'", "\"")))?
+        let .Some(m) = move c.model else { assert false; return }
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(bm.eval.prepare(move m), 0.0, mut f)
+        assert bm.num.abs(f.calm.span - 1.32 * height / 180.0) < 0.001
+        assert bm.num.abs(f.calm.x - x) < 0.001 && bm.num.abs(f.calm.y - y) < 0.001
+    }
+}
+
+test "a tracked shot charges the entire attached pose on every tick, not the mesh" {
+    let bones = ["{'id':'b$i','length':1}" for i in 0..320u64]
+    let parent = "{'id':'base','bones':[${std.text.join(bones, ",")}],'skins':[{'id':'default'}]}"
+    let mesh = "{'type':'mesh','fill':{'type':'solid','color':'#334455'},'vertices':[[0,0],[100,0],[0,120]],'triangles':[[0,1,2]]}"
+    let rig = "{'id':'r','bones':[{'id':'b'}],'slots':[{'id':'s','bone':'b','shape':$mesh}]}"
+    let actors = "{'id':'p','rig':'base','layer':'l'},{'id':'a','rig':'r','layer':'l','attach':{'actor':'p','bone':'b0'}}"
+    let raw = "{'canvas':{'width':320,'height':180},'duration':100000,'layers':[{'id':'l'}],'rigs':[$parent,$rig],'actors':[$actors],'shots':[{'type':'wide','on':'a'}]}".replace("'", "\"")
+    let quick = compiled(raw.replace("100000", "10"))?
+    let .Some(m) = move quick.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    assert bm.num.abs(p.framed[0][9].x - 51.0) < 0.001
+    let c = compiled(raw)?
+    assert c.model.is_none() && c.notes.any({ x => x.code is .OutOfRange && x.path.starts_with("/shots/0") && x.message.contains("pose steps") })
+}
+
+test "a custom two-shot puts the ground near the lower edge only once" {
+    let rig = "{'id':'r','bones':[{'id':'b','length':90,'angle':-90}],'slots':[{'id':'s','bone':'b','shape':{'type':'capsule','width':10,'color':'#112233'}}]}"
+    let actors = ["{'id':'a$x','rig':'r','layer':'l','keys':[{'t':0,'x':$x,'y':160}]}" for x in [140i64, 180]]
+    for zoom in ["", ",'zoom':1"] {
+        let c = compiled(scene("'layers':[{'id':'l'}],'rigs':[$rig],'actors':[${std.text.join(actors, ",")}],'shots':[{'type':'two','on':['a140','a180']$zoom}]".replace("'", "\"")))?
+        let .Some(m) = move c.model else { assert false; return }
+        let f = bm.eval.Frame.new()
+        bm.eval.frame(bm.eval.prepare(move m), 0.0, mut f)
+        assert bm.num.abs((160.0 - f.calm.y) / f.calm.span - 63.0) < 0.001
+    }
+}
+
 test "every shot passes the check" {
     for k in bm.studio.SHOTS {
         let c = compiled(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"actions\":[{\"type\":\"punch\",\"id\":\"go\"}]},{\"id\":\"b\",\"cast\":\"woman\"}],\"shots\":[{\"type\":\"$k\",\"on\":\"a\",\"with\":\"b\",\"start\":20,\"of\":\"go\"}]"))?
