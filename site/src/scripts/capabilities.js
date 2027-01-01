@@ -18,7 +18,9 @@ function demo(clip) {
   v.tabIndex = -1;
   v.setAttribute("aria-hidden", "true");
   v.src = src;
-  if (clip.dataset.at) v.addEventListener("loadedmetadata", () => { v.currentTime = clip.dataset.at; }, { once: true }); // on from where the still is
+  if (clip.dataset.at) v.addEventListener("loadedmetadata", () => {
+    if (v.muted) v.currentTime = clip.dataset.at; // only silent previews start at the still
+  }, { once: true });
   v.hidden = true;
   v.addEventListener("playing", () => { v.hidden = false; clip.classList.add("rolling"); }, { once: true }); // the still stays until there is a picture
   clip.append(v);
