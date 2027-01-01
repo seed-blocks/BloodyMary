@@ -923,15 +923,23 @@ def prove(folder, bm):
 
     # every link and anchor of the built pages and of the Markdown twins
     sites = {}
+    mail = re.search(r"[\w.]+@seedblocks\.com", (ROOT / "LICENSING.md").read_text())[0]
     for p in folder.rglob("*.html"):
         text = p.read_text()
         where = "/" + p.relative_to(folder).as_posix().removesuffix("index.html")
+        if where != "/docs/licence/" and mail in text:
+            wrong.append(f"{where}: the email address stands only on the page of the licence")
         sites[where] = (set(re.findall(r'\sid="?([^"\s>]+)', text)), [html.unescape(a) for a in re.findall(r'<(?:a|link|img|video|script|source)\b[^>]*?\s(?:href|src|poster)="([^"]+)"', text)])
         sites[where][1].extend(re.findall(r'poster="([^"]+)"', text))
     count = 0
 
-    def target(where, link):
+    def target(where, link, *, follow=True):
         nonlocal count
+        if "undefined" in link:
+            wrong.append(f"{where}: undefined link {link}")
+            return
+        if not follow:
+            return
         found = address(where, link)
         if not found or not link:
             return
@@ -948,10 +956,9 @@ def prove(folder, bm):
 
     others = ("/capabilities",)  # pages that a branch of its own brings
     for where, (_, found) in sites.items():
-        if where.startswith("/docs/"):
-            for link in found:
-                if not (link.rstrip("/") in others and link.rstrip("/") + "/" not in sites):
-                    target(where, link)
+        for link in found:
+            missing_branch = link.rstrip("/") in others and link.rstrip("/") + "/" not in sites
+            target(where, link, follow=where.startswith("/docs/") and not missing_branch)
     for p in [folder / "docs.md", folder / "llms.txt", *(folder / "docs").rglob("*.md")]:
         for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?ms)^```.*?^```$|`[^`\n]*`", "", p.read_text())):
             target("/" + p.relative_to(folder).as_posix(), link)
@@ -981,8 +988,6 @@ def prove(folder, bm):
     wrong += [f"the same title or description on {', '.join(w)}: {t}" for t, w in heads.items() if len(w) > 1]
     mapped = " ".join(f.read_text() for f in folder.glob("sitemap*.xml"))
     wrong += [f"{w} is not in the sitemap" for w in sites if w.startswith("/docs/") and f"<loc>{URL}{w}</loc>" not in mapped]
-    mail = re.search(r"[\w.]+@seedblocks\.com", (ROOT / "LICENSING.md").read_text())[0]
-    wrong += [f"{w}: the email address stands only on the page of the licence" for w in sites if w.startswith("/docs/") and w != "/docs/licence/" and mail in (folder / w.lstrip("/") / "index.html").read_text()]
 
     wrong += guide_errors(ROOT / "docs/scene.md")
 
