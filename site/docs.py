@@ -95,7 +95,7 @@ SEARCH = {  # what a search engine shows of a page: its title, up to 60 characte
     "commands": ("Command line reference", "All commands of the bm command line with arguments, options and an example: new, check, critique, render, pose, voice, rig, lib and more."),
     "tools": ("MCP tools reference", "The tools that bm offers to AI agents over the Model Context Protocol, each with its description and its input."),
     "evidence": ("Blind tests: videos with and without bm", "How AI agents made the same videos with and without bm, how other agents judged them blind, the votes, the costs and the weaknesses of the tests."),
-    "changelog": ("Changelog", "What is new and what changed in each version of bm, the animation engine for AI agents."),
+    "changelog": ("Changelog", "What is new and what changed in each version of bm, the character animation and rigging engine for AI agents."),
 }
 HOME = {  # the wall of guides on the first page: a picture, and one line each
     "guide-character": ("guide-character-1", "Someone walks in, finds something, reacts"),

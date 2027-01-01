@@ -74,7 +74,7 @@ def well_known():
 def texts():
     readme = (ROOT / "README.md").read_text()
     features = (ROOT / "docs/features.md").read_text()
-    what = between(readme, "`bm` is an animation engine for AI agents, written in the Blood programming language. ", "\n\n```sh")
+    what = between(readme, "`bm` is a character animation and rigging engine for AI agents, written in the Blood programming language. ", "\n\n```sh")
     loop = between(readme, "```sh", "```")
     judged = "In a blind test (ten requests, 80 votes) videos from the agent's own code won 52 to 28; by the rule fixed beforehand that shows no difference, but only just: a first count, before eight judge sessions were repeated, found code better (54 to 26)."
     first = re.search(r'(?s)priv fn first\(\) -> str \{ "(.*?)" \}', (ROOT / "cli/guide.blood").read_text())[1].replace("$INSTALL", INSTALL)
@@ -96,7 +96,7 @@ def texts():
     recipes = [f"- [{name}]({URL}/docs/recipes/{name}.md): what it shows, what to change first, and the whole scene" for name in RECIPES]
     (SITE / "llms.txt").write_text(f"""# BloodyMary (`bm`)
 
-> An animation engine for AI agents, written in Blood, the programming language (https://github.com/anomalyco/blood). {what}
+> A character animation and rigging engine for AI agents, written in Blood, the programming language (https://github.com/anomalyco/blood). {what}
 
 {first}
 
@@ -136,7 +136,7 @@ Each page is Markdown at the address below, and a page for a browser without the
     (SITE / "features.md").write_text(re.sub(r"(?m)^<!-- try .* -->\n", "", features))
     (SITE / "evidence.md").write_text((ROOT / "docs/evidence.md").read_text())
     order = [SKILL / "SKILL.md", SKILL / "references/features.md"] + [p for p in REFERENCES if p.name != "features.md"]
-    whole = [f"# BloodyMary (`bm`), everything to read\n\nAn animation engine for AI agents, written in Blood. The skill, the map of features, the references and every field. Start with {URL}/llms.txt if you only want to know whether to use it."]
+    whole = [f"# BloodyMary (`bm`), everything to read\n\nA character animation and rigging engine for AI agents, written in Blood. The skill, the map of features, the references and every field. Start with {URL}/llms.txt if you only want to know whether to use it."]
     whole += [f"<!-- skill/{p.relative_to(SKILL).as_posix()} -->\n\n" + re.sub(r"(?m)^<!-- .* -->\n", "", p.read_text()).strip() for p in order]
     # The address for licences stands on one page only, where fewer machines collect it
     (SITE / "llms-full.txt").write_text(re.sub(r"\[\S+@seedblocks\.com\]\(mailto:\S+?\)", f"the address on {URL}/docs/licence/", "\n\n".join(whole)) + "\n")

@@ -1,9 +1,9 @@
 // The facts of the page. No price, no date and no promise stands in the markup.
 import cards from "./cards.json";
 export const URL = "https://bloodymary.dev";
-export const title = "BloodyMary: an animation engine for AI agents, written in Blood";
-export const what = "BloodyMary is an animation engine for AI agents, written in Blood, because somebody wanted to make a video. One JSON file goes in, and a video comes out.";
-export const lead = "An animation engine written in Blood, because somebody wanted to make a video. One JSON file goes in, and a video comes out.";
+export const title = "BloodyMary: a character animation and rigging engine for AI agents, written in Blood";
+export const what = "BloodyMary is a character animation and rigging engine for AI agents, written in Blood, because somebody wanted to make a video. One JSON file goes in, and a video comes out.";
+export const lead = "A character animation and rigging engine written in Blood, because somebody wanted to make a video. One JSON file goes in, and a video comes out.";
 export const caution = "Caution: pre-release. It was born yesterday.";
 export const blood = "https://github.com/anomalyco/blood";
 export const owner = { name: "Seed Blocks", legal: "Seed Blocks Pty Ltd", url: "https://seedblocks.com" };
@@ -38,7 +38,7 @@ export const cardOf = (path) => cardNamed(cards.pages[path] ?? "docs");
 
 /** Questions of people and of machines. The first sentence of each answer stands alone; `more` follows it, and `link` goes on. */
 export const questions = [
-  { q: "What is BloodyMary?", a: "BloodyMary is an animation engine for AI agents, written in Blood: an agent writes one JSON file, and the command bm turns it into a video.", more: "It moves figures, camera, type and effects, mixes the sound, and tells the agent what a viewer would notice before anybody has to watch.", link: { path: "/docs/", name: "Documentation" } },
+  { q: "What is BloodyMary?", a: "BloodyMary is a character animation and rigging engine for AI agents, written in Blood: an agent writes one JSON file, and the command bm turns it into a video.", more: "It moves figures, camera, type and effects, mixes the sound, and tells the agent what a viewer would notice before anybody has to watch.", link: { path: "/docs/", name: "Documentation" } },
   { q: "What is Blood?", a: "Blood is a young programming language, and BloodyMary is written in it.", more: "We did not make the language. Somebody wanted to make a video, tried Blood for it, and this is what came out.", link: { path: blood, name: "Blood on GitHub" } },
   { q: "Is BloodyMary free?", a: "Making videos with BloodyMary is free, for commercial purposes too.", more: "The licence is a modified MIT licence. Only a commercial application that contains or runs bm needs a licence of its own.", link: { path: "/docs/licence/", name: "Licence" } },
   { q: "Can I use the videos on YouTube?", a: "Yes, you can publish videos made with BloodyMary on YouTube, also when they earn money.", more: "The same holds for adverts and for work that clients pay for. Seed Blocks claims no rights in what you make.", link: { path: "/docs/licence/", name: "Examples on both sides" } },

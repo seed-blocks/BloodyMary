@@ -11,7 +11,7 @@ cp LICENSE "$to/LICENSE"
 cat > "$to/README.md" <<'TEXT'
 # The BloodyMary skill
 
-Teaches AI agents to make animated videos with `bm`, an animation engine written in [Blood](https://github.com/anomalyco/blood): characters that walk, talk and act, animals, fights, moving type, charts, liquids, sound and voice, from one JSON scene.
+Teaches AI agents to make animated videos with `bm`, a character animation and rigging engine written in [Blood](https://github.com/anomalyco/blood): characters that walk, talk and act, animals, fights, moving type, charts, liquids, sound and voice, from one JSON scene.
 
 ```sh
 npx skills add bloodymary.dev

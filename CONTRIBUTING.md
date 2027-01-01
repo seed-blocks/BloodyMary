@@ -1,6 +1,6 @@
 # Contributing
 
-BloodyMary is an animation engine for AI agents, written in [Blood](https://github.com/anomalyco/blood). People and agents are both welcome to work on it. It is a pre-release, so things still move.
+BloodyMary is a character animation and rigging engine for AI agents, written in [Blood](https://github.com/anomalyco/blood). People and agents are both welcome to work on it. It is a pre-release, so things still move.
 
 ## Good ways to help
 

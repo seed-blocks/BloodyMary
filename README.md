@@ -1,6 +1,6 @@
 <h1 align="center"><img src="brand/mark.svg" alt="BloodyMary logo: an unimpressed tomato" width="64" align="middle"> BloodyMary</h1>
 
-<p align="center"><strong>The animation engine for AI agents, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br>
+<p align="center"><strong>The character animation and rigging engine for AI agents, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br>
 One JSON scene goes in, a finished video comes out.</p>
 
 <p align="center"><a href="https://bloodymary.dev">Website</a> · <a href="https://youtu.be/z5wDw3ciYVc">Watch the demo</a> · <a href="https://bloodymary.dev/docs/">Docs</a> · <a href="https://bloodymary.dev/capabilities/">Capabilities</a> · <a href="https://bloodymary.dev/llms.txt">llms.txt</a></p>
@@ -15,7 +15,7 @@ Read https://bloodymary.dev/llms.txt and make me a video.
 
 > Caution: pre-release. It was born yesterday.
 
-`bm` is an animation engine for AI agents, written in the Blood programming language. One JSON file goes in. A video comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
+`bm` is a character animation and rigging engine for AI agents, written in the Blood programming language. One JSON file goes in. A video comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
 
 ```sh
 bm new explainer -o scene.json    # a short scene of that kind, to change

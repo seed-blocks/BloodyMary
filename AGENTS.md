@@ -1,6 +1,6 @@
 # BloodyMary
 
-A headless character animation engine in Blood. `engine/` is the pure library `bm`, `cli/` is the `bm` command, `docs/formats.md` holds the file formats of other programs and `docs/design.md` how the engine thinks.
+A headless character animation and rigging engine in Blood. `engine/` is the pure library `bm`, `cli/` is the `bm` command, `docs/formats.md` holds the file formats of other programs and `docs/design.md` how the engine thinks.
 
 This is a Blood workspace (`workspace.blood` lists the members). Run `blood guide` for syntax, `blood guide std` for standard library signatures and `blood guide list` for all topics. After edits, run `blood check` and the tests of what you changed.
 
