@@ -30,12 +30,12 @@ find "$to/skill" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf 
 python3 -B tools/docs.py --book
 python3 -B site/make.py
 BM="$BM" python3 -B site/capabilities.py
+BM="$BM" python3 -B examples/site/cards/cards.py draw
 python3 -B site/docs_test.py
 python3 -B site/docs.py "$BM"
 cp LICENSE "$to/LICENSE.txt"
 cp brand/favicon.svg brand/favicon.ico brand/wordmark.svg "$to/"
 cp brand/png/icon-180.png "$to/apple-touch-icon.png"
-cp brand/png/card-1200.png "$to/card.png"
 
 if [ "${1:-}" = film ]; then
   # A file of the site may weigh 25 MiB at most, so the rate has a ceiling. AV1 is for whoever can play it, at half the weight
@@ -58,6 +58,7 @@ ASTRO_TELEMETRY_DISABLED=1 npx astro build
 cd ..
 find out/site -name .DS_Store -exec rm {} +
 python3 -B site/make.py policy out/site
+python3 -B examples/site/cards/cards.py prove out/site
 python3 -B site/docs.py prove out/site "$BM"
 for shape in film film-av1 film-phone film-phone-av1; do
   [ -f "$to/$shape.mp4" ] || echo "site/make.sh: there is no $shape.mp4 yet: run site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json SECOND" >&2

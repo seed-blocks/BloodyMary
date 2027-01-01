@@ -197,6 +197,7 @@ The looks, on one and the same figure:
 - **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
 - **`place`**: `meadow`, `street`, `room`, `forest`, `stage`, `sky`, `studio` or `temple`, or `{"name", "time", "seed", "color", "ground"}`. `time` is `day`, `sunset`, `night` or `dawn`. It brings its light. Actors without a `layer` stand in it, on the layer `stage`.
 - **`shots`** are `{"type", "on", "start", "duration", "zoom", "strength"}`. `start` can be a moment such as `"finish.contact"`.
+- On your own `rig`, `size` sets the height of the artwork at rest in pixels. Without it the rig keeps its drawn height. Named shots measure the front drawing (or the first view) with scale, turns and flips inherited at the cut, and aim at the `head` role or the top of the artwork.
 
 | Shots | |
 |---|---|
@@ -622,6 +623,8 @@ Contents: [Where to start](#where-to-start) · [Named shots](#named-shots) · [C
 ## Camera by hand
 
 `camera.shots` are hard cuts, each with an own move: `x, y` is the place in the middle, `zoom` 1 shows the whole canvas, `to` where it ends, `duration` how long that takes, `handheld` a sway. `track` keeps an actor's `bone` in the middle, moved by `x, y`, `lag` ticks behind; with a second actor in `with` it frames both and draws back when they need more than `room` of the width.
+
+Together, tracked shots can cover 100,000 ticks and use 100 million pose steps, counting parents and contact targets. The camera measures the art once per rig, not at every tick.
 
 `camera.keys` set `x, y` (the canvas point at the centre), `zoom` and `angle`. A key without `x` keeps the last one.
 

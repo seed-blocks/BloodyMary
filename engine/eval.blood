@@ -46,7 +46,7 @@ priv struct Hold { x: f64, y: f64, turn: f64 }
 /// `on` is false for a look at a single tick, which reads the finished tracks.
 /// A `bare` look is at the pose alone, without gaze, contacts, springs and face.
 /// With `aim` it only finds the `turn` that the gaze wants.
-priv struct Walk { on: bool, bare: bool = false, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>>, aim: bool = false, turn: bm.face.Turn = bm.face.Turn {} }
+priv struct Walk { on: bool, bare: bool = false, tracking: bool = false, chains: Vec<Vec<bm.spring.Chain>>, tracks: Vec<Vec<bm.spring.Track>>, aim: bool = false, turn: bm.face.Turn = bm.face.Turn {} }
 
 priv fn Walk.none() -> Walk { Walk { on: false, chains: [], tracks: [] } }
 
@@ -294,8 +294,9 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     p.follows = steps
     let tracks: Vec<Vec<bm.num.Vec2>> = []
     let apart: Vec<Vec<bm.num.Vec2>> = []
-    for s in p.model.camera.shots {
-        let (centres, gaps) = track(p, s, mut scratch)
+    for i in 0..p.model.camera.shots.len() {
+        let (centres, gaps, zoom) = track(p, p.model.camera.shots[i], mut scratch)
+        if zoom > 0.0 { fit_zoom(mut p.model.camera.shots[i], zoom) }
         tracks.push(centres)
         apart.push(gaps)
     }
@@ -304,33 +305,82 @@ pub fn prepare(move m: bm.model.Model) -> Prepared {
     p
 }
 
+/// The cost check and the camera use the same set, including shared parents and contact targets once.
+pub fn tracked(m: bm.model.Model, k: bm.model.Track) -> Vec<bool> {
+    let marks = Vec.filled(m.actors.len(), false)
+    mark(m, k.target.actor.to_u64(), mut marks)
+    if k.other >= 0 { mark(m, k.other.to_u64(), mut marks) }
+    marks
+}
+
+/// Apply only the linear part: tracking adds the root or socket position at each tick.
+priv fn at_cut(box: bm.camera.Box, a: Actor) -> bm.camera.Box {
+    moved(box, svg.Transform { e: 0.0, f: 0.0, ..a.world })
+}
+
+priv fn fit_at_cut(f: bm.model.ShotFit, k: bm.model.Track, actors: Vec<Actor>, w: f64, h: f64) -> (f64, f64, f64) {
+    let b = at_cut(f.box, actors[k.target.actor.to_u64()])
+    let tall = bm.num.max(1.0, b.y1 - b.y0)
+    if f.kind is .Two {
+        let second = at_cut(f.other, actors[k.other.to_u64()])
+        let height = bm.num.max(f.cast_height, bm.num.max(tall, second.y1 - second.y0))
+        let z = if f.auto_zoom { bm.num.clamp(0.76 * h / height, 0.01, 3.0) } else { f.zoom }
+        return (0.0, -(if h > w { 0.26 } else { 0.35 }) * h / z, if f.auto_zoom { z } else { 0.0 })
+    }
+    let share = if f.kind is .Close { 0.36f64 } else if f.kind is .Medium { 0.62f64 } else { 1.32f64 }
+    let z = if f.auto_zoom { bm.num.clamp(bm.num.min(h, w * 0.9) / (share * tall), 0.01, f.limit) } else { 0.0 }
+    if k.target.bone >= 0 || k.target.slot >= 0 { return (0.0, (if f.kind is .Close { 0.04 } else { 0.17 }) * tall, z) }
+    ((b.x0 + b.x1) * 0.5, b.y0 + (if f.kind is .Wide { 0.5 } else { 0.4 * share }) * tall, z)
+}
+
+/// Keep the original move and easing. A push ends on the fitted shot, a pull ends at its authored zoom.
+priv fn fit_zoom(mut shot: bm.model.Shot, zoom: f64) {
+    let .Some(f) = shot.fit else { return }
+    let .Some(k) = shot.track else { return }
+    for c in mut shot.channels {
+        if !(c.prop is .CameraSpan) { continue }
+        if c.keys.len() > 1 && k.release == 0.0 {
+            let span = if f.into { 1.0 / zoom } else { c.keys[1].v / (c.keys[0].v * zoom) }
+            c.keys[1].v = bm.num.Val.check(bm.num.clamp(span, 0.001, 100.0)) ?? 1.0
+        }
+        c.keys[0].v = bm.num.Val.check(1.0 / (if f.into { bm.num.max(1.0, 0.62 * zoom) } else { zoom })) ?? 1.0
+    }
+}
+
 /// Walks the actor of one shot, from its cut to the next one and no further either way.
-priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>) {
-    let .Some(k) = s.track else { return ([], []) }
+priv fn track(p: Prepared, s: bm.model.Shot, mut scratch: Vec<Actor>) -> (Vec<bm.num.Vec2>, Vec<bm.num.Vec2>, f64) {
+    let .Some(k) = s.track else { return ([], [], 0.0) }
+    let (dx, dy, zoom) = (0.0f64, 0.0f64, 0.0f64)
     let gaps: Vec<bm.num.Vec2> = []
     let places: Vec<bm.num.Vec2> = []
+    let marks = tracked(p.model, k)
     let a = k.target.actor.to_u64()
     let rig = p.model.rigs[p.model.actors[a].rig.to_u64()]
     let l = p.model.layers[root_layer(p.model, a.to_u32()).to_u64()]
     let (w, h) = (p.model.width.to_f64() / 2.0, p.model.height.to_f64() / 2.0)
     for i in 0..bm.num.max(1.0, bm.num.min(s.end, p.model.duration.to_f64()) - s.start).to_u64() {
-        one(p, a, s.start + i.to_f64(), mut scratch)
+        some(p, s.start + i.to_f64(), marks, mut scratch, true)
+        if i == 0 && s.fit is .Some(f) {
+            let fit = fit_at_cut(f, k, scratch, 2.0 * w, 2.0 * h)
+            dx = fit.0
+            dy = fit.1
+            zoom = fit.2
+        }
         let q = place_of(rig, scratch[a], k.target.bone, k.target.slot, k.target.name)
         let (x, y) = (q.e, q.f)
         if k.other >= 0 {
             // The other one counts by where it stands, at the height of the first.
             let b = k.other.to_u64()
             let from = scratch[a].world.e
-            one(p, b, s.start + i.to_f64(), mut scratch)
             let gap = scratch[b].world.e - from
             x = from + gap / 2.0
             gaps.push(bm.num.vec2(bm.num.abs(gap), 0.0))
         }
         places.push(bm.num.vec2(
-            bm.camera.facing(x + k.target.x, l.parallax_x, w), bm.camera.facing(y + k.target.y, l.parallax_y, h),
+            bm.camera.facing(x + k.target.x + dx, l.parallax_x, w), bm.camera.facing(y + k.target.y + dy, l.parallax_y, h),
         ))
     }
-    (bm.camera.trail(places, k.lag), bm.camera.trail(gaps, k.lag))
+    (bm.camera.trail(places, k.lag), bm.camera.trail(gaps, k.lag), zoom)
 }
 
 /// The camera of the shot that runs at `t`, or `.None` before the first cut. It looks at no other shot.
@@ -843,6 +893,8 @@ priv fn evaluate(
     }
     bm.pose.connect(rig, data.held, s.bones, world, mut frames)
     if !w.bare && !rig.springs.is_empty() { swing(p, index, tick, world, basis, s.visible >= 0.5, mut s.bones, mut frames, mut w) }
+    // Sockets and contacts need the skin and final pose, not any artwork or deformed mesh.
+    if w.tracking { return Actor { world, basis, scale, skins: s.skins.to_u32(), bones: frames, ..blank() } }
     for i in 0..s.iks.len() {
         let g = s.iks[i]
         if !(g.pull() > 0.0) { continue }
@@ -904,7 +956,7 @@ priv fn evaluate(
         direction, visible: s.visible >= 0.5, opacity: s.opacity, tint: s.tint.to_u32(), z: s.z, world, basis, scale, skins,
         expression: face, bones: frames, slots, iks: s.iks, order, marks, bounds: bm.camera.Box.empty(),
     }
-    out.bounds = bounds(rig, data, out, p.model.images)
+    out.bounds = slot_bounds(rig, p.rigs.get_view(a.rig.to_u64()), out, p.model.images, 0, rig.slots.len())
     out
 }
 
@@ -1165,9 +1217,33 @@ priv fn before(rig: bm.model.Rig, slots: Vec<Slot>, frames: Vec<bm.pose.Frame>, 
     a.cmp(b)
 }
 
-/// The box around everything the actor shows, in canvas space before the camera.
-priv fn bounds(rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>) -> bm.camera.Box {
-    slot_bounds(rig, data, a, images, 0, rig.slots.len())
+/// The default artwork of a rig in its own space, before animation or actor scaling.
+/// At rest the mesh vertices are already in this space, so no skinning tables are needed.
+pub fn rest_box(rig: bm.model.Rig, images: Vec<bm.model.Image>, first: f64) -> bm.camera.Box {
+    let a = blank()
+    let values: Vec<bm.pose.Bone> = [bm.pose.Bone.rest(b) for b in rig.bones]
+    let view = bm.turn.Span {}
+    let set = 0u64
+    if rig.atlas is .Some(atlas) {
+        // The atlas is sorted by angle, not author order. At a mirrored pole the original is last.
+        let angle = if atlas.views.any({ v => v.at == 0.0 }) { 0.0 } else { first }
+        for i in 0..atlas.views.len() { if atlas.views[i].at == angle { view = bm.turn.Span { a: i, b: i } } }
+        for i in 0..rig.skin_sets.len() { if rig.skin_sets[i].is_empty() { set = i; break } }
+        bm.turn.adjust(atlas, view, mut values)
+    }
+    let free = bm.pose.Held { lock: Vec.filled(rig.bones.len(), -1), connector: Vec.filled(rig.bones.len(), -1), hangs: [] }
+    bm.pose.forward(rig, free, values, svg.tf_identity(), mut a.bones)
+    for i in 0..rig.slots.len() {
+        let q = rig.slots[i]
+        let b = q.bone.to_u64()
+        let (name, source) = choose(bm.model.NAME_AUTO, q, i.to_u32(), .None, values[b].yaw)
+        let part = lookup(rig, rig.skin_sets.len().to_u32(), i.to_u32(), name)
+        let slot = Slot { part, faced: source is .Yaw, z: q.z, opacity: q.opacity, tint: q.tint, width: 1.0 }
+        if rig.atlas is .Some(atlas) { bm.turn.select(atlas, view, view, set * rig.slots.len() + i, i, source is .Default, mut slot) }
+        if q.opacity == 0.0 || (!(q.facing is .Both) && (a.bones[b].m.z.z >= 0.0) != (q.facing is .Front)) { slot.part = -1 }
+        a.slots.push(slot)
+    }
+    slot_bounds(rig, .None, a, images, 0, rig.slots.len())
 }
 
 /// The box around the four corners of `b` as `tf` moves them.
@@ -1206,7 +1282,7 @@ pub fn reach(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
 /// The same for one copy of the actor, with the copies of its slots.
 priv fn reach_once(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
     let rig = p.model.rigs[p.model.actors[index].rig.to_u64()]
-    let data = p.rigs[p.model.actors[index].rig.to_u64()]
+    let data = p.rigs.get_view(p.model.actors[index].rig.to_u64())
     let out = bm.camera.Box.empty()
     let past: Vec<Actor> = []
     for i in 0..rig.slots.len() {
@@ -1230,7 +1306,7 @@ priv fn reach_once(p: Prepared, a: Actor, index: u64, t: f64) -> bm.camera.Box {
 
 /// The box around what the slots from `from` up to `to` show.
 priv fn slot_bounds(
-    rig: bm.model.Rig, data: RigData, a: Actor, images: Vec<bm.model.Image>, from: u64, to: u64,
+    rig: bm.model.Rig, data: Option<view RigData>, a: Actor, images: Vec<bm.model.Image>, from: u64, to: u64,
 ) -> bm.camera.Box {
     let out = bm.camera.Box.empty()
     for i in from..to {
@@ -1241,7 +1317,7 @@ priv fn slot_bounds(
         match rig.parts[n].attachment {
             .Clip { .. } | .Point { .. } => continue,
             .Shape { .. } | .Sprite { .. } | .Brush { .. } | .Text { .. } => {
-                let b = data.boxes[n]
+                let b = if data is .Some(d) { d.boxes[n] } else { part_box(rig.parts[n].attachment) }
                 if !b.valid { continue }
                 let tf = svg.tf_mul(a.world, a.marked(i, part_plane(rig, f, i, n, a.slots[i].faced)))
                 for (x, y) in [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)] {
@@ -1282,9 +1358,13 @@ priv fn slot_bounds(
                 continue
             }
             .Mesh { mesh, .. } => {
-                let points: Vec<bm.num.Vec2> = Vec.with_capacity(rig.meshes[mesh.to_u64()].vertices.len())
-                view_points(rig, data, a, i, mesh.to_u64(), mut points)
-                for q in points { out = out.add(q.x, q.y, 0.0) }
+                if data is .Some(d) {
+                    let points: Vec<bm.num.Vec2> = Vec.with_capacity(rig.meshes[mesh.to_u64()].vertices.len())
+                    view_points(rig, d, a, i, mesh.to_u64(), mut points)
+                    for q in points { out = out.add(q.x, q.y, 0.0) }
+                } else {
+                    for q in rig.meshes[mesh.to_u64()].vertices { out = out.add(q.x, q.y, 0.0) }
+                }
                 continue
             }
             .Polygon { bones, .. } => {
@@ -1466,9 +1546,10 @@ pub fn actors(p: Prepared, t: f64, mut out: Vec<Actor>) {
     some(p, t, Vec.filled(p.model.actors.len(), true), mut out)
 }
 
-priv fn some(p: Prepared, t: f64, marks: Vec<bool>, mut out: Vec<Actor>) {
+priv fn some(p: Prepared, t: f64, marks: Vec<bool>, mut out: Vec<Actor>, tracking: bool = false) {
     let scratch = bm.pose.Scratch.new()
     let look = Walk.none()
+    look.tracking = tracking
     if out.len() != p.model.actors.len() {
         out.clear()
         for _ in p.model.actors { out.push(blank()) }

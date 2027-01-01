@@ -37,6 +37,8 @@ Contents: [Where to start](#where-to-start) · [Named shots](#named-shots) · [C
 
 `camera.shots` are hard cuts, each with an own move: `x, y` is the place in the middle, `zoom` 1 shows the whole canvas, `to` where it ends, `duration` how long that takes, `handheld` a sway. `track` keeps an actor's `bone` in the middle, moved by `x, y`, `lag` ticks behind; with a second actor in `with` it frames both and draws back when they need more than `room` of the width.
 
+Together, tracked shots can cover 100,000 ticks and use 100 million pose steps, counting parents and contact targets. The camera measures the art once per rig, not at every tick.
+
 `camera.keys` set `x, y` (the canvas point at the centre), `zoom` and `angle`. A key without `x` keeps the last one.
 
 `camera.follow` goes along with one or more `targets`, each with a `weight`. Start with `{"targets": [{"actor": "ana"}], "duration": 150, "lag": 10, "look_ahead": 6}`:
