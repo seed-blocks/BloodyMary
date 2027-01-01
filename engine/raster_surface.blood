@@ -1,0 +1,114 @@
+/// Antialias a body, not its faces separately. At each height both faces find exactly the same x
+/// for a shared edge. The colour on either side contributes its length, not a layer of alpha over
+/// what the other face left behind. Only one row of sums is kept, whatever the height of the body.
+namespace bm.raster
+
+@derive(Copy)
+priv struct Side { first: u64, end: u64, a: bm.num.Vec2, slope: f64, face: u64, way: i32 }
+@derive(Copy)
+priv struct Crossing { x: u64, face: u64, way: i32 }
+
+/// The first sample at or below `y`. Edges include their upper end and exclude their lower one.
+priv fn first_cut(y: f64, h: u64) -> u64 {
+    (bm.num.clamp(y, 0.0, h.to_f64()) * bm.solid.ROWS.to_f64() - 0.5).ceil().to_u64()
+}
+
+priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, h: u64) -> Vec<Side> {
+    let edges: Vec<Side> = []
+    for i in 0..faces.len() {
+        for ring in body.faces[faces[i].face.to_u64()].loops {
+            let p = points[ring[ring.len() - 1].to_u64()]
+            for k in ring {
+                let q = points[k.to_u64()]
+                // Always intersect from the top, even if the other face walks this edge backwards.
+                let (a, b, way) = if p.y < q.y { (p, q, 1i32) } else { (q, p, -1i32) }
+                let first = first_cut(a.y, h)
+                let end = first_cut(b.y, h)
+                if first < end {
+                    edges.push(Side { first, end, a, slope: (b.x - a.x) / (b.y - a.y), face: i, way })
+                }
+                p = q
+            }
+        }
+    }
+    edges.sort_by { a, b => a.first.cmp(b.first) }
+    edges
+}
+
+/// One pixel is 256 units wide. Keep the premultiplied sums unrounded until all cuts are in.
+priv fn lay(mut row: Vec<Px>, shade: Shade, start: u64, end: u64, y: f64) {
+    for x in start / 256..(end + 255) / 256 {
+        let n = (std.num.min((x + 1) * 256, end) - std.num.max(x * 256, start)).to_u32()
+        let c = shade.at(x.to_f64() + 0.5, y)
+        row[x].r += n * c.r
+        row[x].g += n * c.g
+        row[x].b += n * c.b
+        row[x].a += n * c.a
+    }
+}
+
+fn Renderer.surface(
+    mut r: Renderer, body: bm.model.Body, projected: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, blend: bm.spec.Blend,
+) {
+    let points: Vec<bm.num.Vec2> = Vec.with_capacity(projected.len())
+    for p in projected {
+        let q = r.fit.apply(p.x, p.y)
+        points.push(bm.num.vec2(q.x, q.y))
+    }
+    let edges = sides(body, points, faces, r.h)
+    if edges.is_empty() { return }
+    let shades = [shade_of(f.paint, svg.tf_mul(r.fit, f.tf)) for f in faces]
+    let top = r.sheets.len() - 1
+    let live: Vec<Side> = []
+    let crosses: Vec<Crossing> = []
+    let winding: Vec<i32> = Vec.filled(faces.len(), 0)
+    let near = std.BinaryHeap.new<u64>()
+    let row = Vec.filled(r.w, CLEAR)
+    let next: u64 = 0
+    let y = edges[0].first / bm.solid.ROWS
+    let total = (256 * bm.solid.ROWS).to_u32()
+    while next < edges.len() || !live.is_empty() {
+        let (lo, hi) = (r.w, 0u64)
+        for cut in y * bm.solid.ROWS..(y + 1) * bm.solid.ROWS {
+            live.retain({ e => cut < e.end })
+            while next < edges.len() && edges[next].first == cut { live.push(edges[next]); next += 1 }
+            if live.is_empty() { continue }
+            let height = (cut.to_f64() + 0.5) / bm.solid.ROWS.to_f64()
+            crosses.clear()
+            for e in live {
+                let x = bm.num.clamp(e.a.x + (height - e.a.y) * e.slope, 0.0, r.w.to_f64())
+                crosses.push(Crossing { x: (x * 256.0).round().to_u64(), face: e.face, way: e.way })
+            }
+            crosses.sort_by { a, b => a.x.cmp(b.x) }
+            near.clear()
+            let start: u64 = 0
+            for edge in crosses {
+                // Nonzero winding also leaves the counters of letters open. Where faces really
+                // overlap, painter's order gives the interval to the closest one.
+                if start < edge.x {
+                    while near.peek_cloned() is .Some(i) {
+                        if winding[i] == 0 { let _ = near.pop(); continue }
+                        lay(mut row, shades[i], start, edge.x, y.to_f64() + 0.5)
+                        lo = std.num.min(lo, start / 256)
+                        hi = std.num.max(hi, (edge.x + 255) / 256)
+                        break
+                    }
+                    start = edge.x
+                }
+                if winding[edge.face] == 0 { near.push(edge.face) }
+                winding[edge.face] += edge.way
+            }
+        }
+        if lo < hi {
+            r.mark(bm.filter.Region { x0: lo, x1: hi, y0: y, y1: y + 1 })
+            for x in lo..hi {
+                let p = row[x]
+                let ink = Px { r: (p.r + total / 2) / total, g: (p.g + total / 2) / total,
+                    b: (p.b + total / 2) / total, a: (p.a + total / 2) / total }
+                put(mut r.sheets[top].canvas.pixels, (y * r.w + x) * 4, ink, blend)
+                row[x] = CLEAR
+            }
+        }
+        y += 1
+    }
+}
