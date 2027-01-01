@@ -100,7 +100,7 @@ def texts():
 
 {first}
 
-Get `bm` (macOS 15 or newer on Apple silicon): `curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.1/bm-0.2.1-macos-arm64.tar.gz | tar xz`, then put `bm-0.2.1-macos-arm64/bm` on your PATH. On another system build it from https://github.com/seed-blocks/BloodyMary with Blood 0.0.28; that is not tested. Making videos with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
+Get `bm` (macOS 15 or newer on Apple silicon): `curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.2/bm-0.2.2-macos-arm64.tar.gz | tar xz`, then put `bm-0.2.2-macos-arm64/bm` on your PATH. On another system build it from https://github.com/seed-blocks/BloodyMary with Blood 0.0.28; that is not tested. Making videos with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
 
 ```sh
 {loop}

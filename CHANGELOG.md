@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- The download for macOS is signed by Seed Blocks Pty Ltd and notarised by Apple, so macOS opens it without a warning. The engine is that of 0.2.1.
+
 ## 0.2.1
 
 Repairs from an inspection of everything that 0.2.0 changed.
