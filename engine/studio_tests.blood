@@ -540,6 +540,18 @@ test "a contact cannot bake a transferred body's old position" {
     assert told(text)?.contains("out_of_range /actors/1/attach/transfer")
 }
 
+test "a ball is reached and carried by its centre" {
+    let text = pickup("front", "{\"t\":0,\"x\":119,\"y\":99}").replace("\"bottle\",\"size\":30", "\"ball\",\"size\":40")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let t = contact(m, "get")
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    assert tip(p, "hand_r", t).dist(bm.num.vec2(119.0, 99.0)) < 8.0
+    bm.eval.actors(p, t + 12.0, mut all)
+    let centre = bm.num.vec2(all[2].world.e, all[2].world.f)
+    assert centre.dist(tip(p, "hand_r", t + 12.0)) < 8.0
+}
+
 test "a front-facing pickup hangs from the hand that reached left" {
     let .Some(m) = compiled(pickup("front", "{\"t\":0,\"x\":119,\"y\":99}"))?.model else { assert false; return }
     let t = contact(m, "get")
@@ -576,6 +588,30 @@ test "a gift from an actor with ahead transfers on the screen clock" {
     let early = text.replace("\"start\":60", "\"start\":0")
     let .Some(first) = compiled(early)?.model else { assert false; return }
     assert contact(first, "offer") == contact(first, "offer_receive")
+}
+
+test "a pickup and a gift disappear with the holder" {
+    let take = pickup("side", "{\"t\":0,\"x\":185,\"y\":145}")
+    for text in [take, gift("side", 24)] {
+        let x = if text.contains("\"take\"") { "155" } else { "190" }
+        let hide = text.replace("\"x\":$x,\"y\":165}", "\"x\":$x,\"y\":165},{\"t\":70,\"visible\":false},{\"t\":80,\"visible\":true}")
+        let .Some(m) = compiled(hide)?.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        let all: Vec<bm.eval.Actor> = []
+        for t in [69.0f64, 70.0, 80.0] {
+            bm.eval.actors(p, t, mut all)
+            assert all[all.len() - 1].visible == (t != 70.0)
+        }
+    }
+}
+
+test "showing the giver again does not restore a gift" {
+    let text = gift("side", 24).replace("\"x\":130,\"y\":165}", "\"x\":130,\"y\":165},{\"t\":70,\"visible\":false},{\"t\":80,\"visible\":true}")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, 80.0, mut all)
+    assert all[0].visible && !all[2].visible && all[3].visible
 }
 
 test "a gift keeps its world size when a child takes it" {
@@ -658,6 +694,54 @@ test "a transfer needs an independent source" {
         let text = scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\"},{\"id\":\"gift\",\"prop\":\"cup\",\"attach\":{\"actor\":\"a\",\"transfer\":{\"from\":\"$source\",\"t\":12}}},{\"id\":\"other\",\"prop\":\"cup\",\"attach\":{\"actor\":\"gift\"}}]")
         assert told(text)?.contains("$code /actors/1/attach/transfer/from")
     }
+}
+
+test "a relay works when the middle actor precedes the original giver" {
+    let text = scene(r#""actors":[{"id":"b","cast":"boy","actions":[
+        {"type":"reach","id":"relay","give":"c","start":"first.contact+60"}]},
+        {"id":"a","cast":"man","holds":"flower","actions":[{"type":"reach","id":"first","give":"b","start":0}]},
+        {"id":"c","cast":"woman"}]"#)
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let t = contact(m, "relay")
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t, mut all)
+    assert !all[3].visible && !all[4].visible && all[5].visible
+}
+
+test "a recipient can relay the gift to a third actor" {
+    let text = scene(r#""actors":[{"id":"a","cast":"man","holds":"flower","actions":[
+        {"type":"reach","id":"first","give":"b","start":0}]},
+        {"id":"b","cast":"boy","actions":[{"type":"reach","id":"relay","give":"c","start":"first.contact+60"}]},
+        {"id":"c","cast":"woman"}]"#)
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let t = contact(m, "relay")
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, t - 1.0, mut all)
+    assert !all[3].visible && all[4].visible && !all[5].visible
+    bm.eval.actors(p, t, mut all)
+    assert !all[3].visible && !all[4].visible && all[5].visible
+}
+
+test "a second give passes the new pickup rather than the spent one" {
+    let text = scene(r#""actors":[{"id":"a","cast":"man","actions":[
+        {"type":"reach","at":{"actor":"cup"},"take":true,"start":0},
+        {"type":"reach","give":"b","start":60},
+        {"type":"reach","at":{"actor":"letter"},"take":true,"start":120},
+        {"type":"reach","give":"b","start":180}]},
+        {"id":"b","cast":"boy"},{"id":"cup","prop":"cup"},{"id":"letter","prop":"letter"}]"#)
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    assert m.actors[6].rig == m.actors[2].rig && m.actors[7].rig == m.actors[3].rig
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    bm.eval.actors(p, 240.0, mut all)
+    assert !all[4].visible && !all[5].visible && all[6].visible && all[7].visible
+}
+
+test "two givers can each send a first gift to one recipient" {
+    let text = gift("side", 24).replace("\"actors\":[", "\"actors\":[{\"id\":\"other\",\"cast\":\"man\",\"holds\":\"letter\",\"actions\":[{\"type\":\"reach\",\"give\":\"child\",\"start\":80}]},")
+    assert std.text.join(told(text)?, ",") == ""
 }
 
 test "a gift needs somebody to get it and something to give" {
