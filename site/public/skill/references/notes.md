@@ -213,7 +213,7 @@ In JSON, `coverage` contains `checks` (`check`, `judged`, `due`), `skipped` (`ch
 
 **It measures defects, not taste.** It cannot tell whether a pose is strong, a joke lands or the music fits. It also misses defects, so a clean report does not replace a look at the strips.
 
-In one test, another agent planted faults in scenes unknown to the author of these checks (build `2e7d95b`, 31 December 2026). `bm critique` found 26 of 57 clear faults and 12 of 30 borderline ones, and reported nothing on 27 of 30 clean scenes. "0 faults" means that it found none of the faults it knows, not that the film is good.
+In one test, another agent planted faults in scenes unknown to the author of these checks (build `2e7d95b`, 31 December 2026). `bm critique` found 26 of 57 clear faults and 12 of 30 borderline ones, and reported nothing on 27 of 30 clean scenes. "0 faults" means that it found none of the faults it knows, not that the video is good.
 
 - **Mostly found:** sliding feet, bent knees, slouching, flicker, flashes, blank frames, small, faint or brief texts, missing captions, clicks, gaps, clipping, a voice drowned by music, mouths out of sync.
 - **Mostly missed:** sounds that come early, late or not at all; threads between liquid drops; single parts that jump; partly covered text; a figure that floats above the ground; a prop that leaves the hand; juddering motion; a jerky camera; jumps in loudness; a voice that is cut off; a caption that differs from the spoken words.

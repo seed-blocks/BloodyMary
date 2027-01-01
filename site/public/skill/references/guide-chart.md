@@ -1,4 +1,4 @@
-# Make a chart film
+# Make a chart video
 
 Read this when numbers should tell a story: growing bars, a line that draws itself, or a counter.
 

@@ -20,7 +20,7 @@ Contents: [Where to start](#where-to-start) · [Effect types](#effect-types) · 
 | a figure that gets lost before its background | filter `outline`, `width` 3 to 6, or `glow` | cures `merged` |
 | depth of field | filter `blur` on a place in the far layer | `radius` 4 to 10 |
 
-- **One large effect in a film, at the moment it is for, and never over it.** "A cloud of white smoke hides the actual transformation" lost a joke. Put smoke `behind`, or let it clear 6 ticks before what it reveals.
+- **One large effect in a video, at the moment it is for, and never over it.** "A cloud of white smoke hides the actual transformation" lost a joke. Put smoke `behind`, or let it clear 6 ticks before what it reveals.
 - **Particles do not loop.** For a seamless loop, draw flames and sparks as shapes and move them with keys: [basics.md](basics.md#make-a-seamless-loop).
 - A filter on an actor wraps the actor; on `x, y` it wraps the whole layer.
 - `add` needs a dark ground: fire and beams before a white wall are pale.

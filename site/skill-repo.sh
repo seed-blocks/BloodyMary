@@ -13,7 +13,7 @@ cp LICENSE "$to/LICENSE"
 cat > "$to/README.md" <<'TEXT'
 # The BloodyMary skill
 
-Teaches AI agents to make animated films with `bm`, an animation engine written in [Blood](https://github.com/anomalyco/blood): characters that walk, talk and act, animals, fights, moving type, charts, liquids, sound and voice, from one JSON scene.
+Teaches AI agents to make animated videos with `bm`, an animation engine written in [Blood](https://github.com/anomalyco/blood): characters that walk, talk and act, animals, fights, moving type, charts, liquids, sound and voice, from one JSON scene.
 
 ```sh
 npx skills add bloodymary.dev
@@ -21,7 +21,7 @@ npx skills add bloodymary.dev
 
 It works for Claude Code, Codex, Cursor, Gemini CLI, omp and every other agent that reads `SKILL.md`. The skill holds everything: what to take first, tested recipes, the map of all features and every field with its range.
 
-**`bm` itself has no public download yet.** Without it the skill cannot make a film. https://bloodymary.dev/llms.txt says how things stand.
+**The skill needs `bm` to make a video.** Build it from its public source: https://github.com/seed-blocks/BloodyMary
 
 Copyright 2026 Seed Blocks Pty Ltd. Modified MIT License: a commercial application built on `bm` needs a licence, https://bloodymary.dev/docs/licence/. This repository is written from the one of the engine by `site/skill-repo.sh`; changes made here are lost.
 TEXT

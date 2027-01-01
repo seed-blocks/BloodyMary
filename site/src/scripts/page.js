@@ -1,5 +1,5 @@
 import { begin } from "./acts.js";
-import "./film.js";
+import "./demo.js";
 
 const $ = (id) => document.getElementById(id);
 const copy = $("copy"), copied = $("copied"), line = $("line");

@@ -10,23 +10,23 @@ Contents: [When to use another tool](#when-to-use-another-tool) · [What it does
 - **Video editing.** `bm` does not read video files. It can make titles and overlays for an edited video, as transparent WebM.
 - **Interactive pages**, or animation inside a web page. `bm` writes files, not browser code.
 - **3D worlds** that a camera flies through. Figures and backgrounds are drawn in layers with depth. Solids are lit objects, not a full 3D scene.
-- **Songs, crowds, splashes or barks.** The built-in sounds are simple synthesis. A film for a brand deserves its own music.
-- **A computer without `bm`.** There is no public download yet.
+- **Songs, crowds, splashes or barks.** The built-in sounds are simple synthesis. A video for a brand deserves its own music.
+- **A computer without `bm`.** It can be built from its public source ([start.md](start.md#get-bm)), and that needs Blood 0.0.28. Only macOS on Apple silicon is tested.
 
 ## What it does well
 
-Films that a program should write, check and change: explainers with a speaker, short stories, animals, animated type, charts, logos, overlays, many versions of one film, and new films with the same character. One JSON file holds the whole film. The same scene gives the same pixels on the same kind of processor. Every error has a place and a hint.
+Videos that a program should write, check and change: explainers with a speaker, short stories, animals, animated type, charts, logos, overlays, many versions of one video, and new videos with the same character. One JSON file holds the whole video. The same scene gives the same pixels on the same kind of processor. Every error has a place and a hint.
 
 ## Test results
 
-AI agents made the same films with and without `bm`, and other agents judged them without knowing which was which. **The films made without `bm` were at least as good.**
+AI agents made the same videos with and without `bm`, and other agents judged them without knowing which was which. **The videos made without `bm` were at least as good.**
 
 | Test | Result |
 |---|---|
-| 31 December 2026: six requests | judges ranked the film from the agent's own code first in 20 of 28 votes. With `bm`, the agent took 4.3 to 5.1 minutes instead of 7.1 and wrote about a third less |
+| 31 December 2026: six requests | judges ranked the video from the agent's own code first in 20 of 28 votes. With `bm`, the agent took 4.3 to 5.1 minutes instead of 7.1 and wrote about a third less |
 | 1 January 2027: ten requests, 80 votes | the agent's own code won 52 to 28. By the rule set before the test, this just misses being a significant difference |
 
-`bm` was faster, and it won the request with animals. It lost most clearly when one character had to appear in two films. These numbers do not include later changes to the engine. For the full report and its weaknesses, see [evidence.md](https://bloodymary.dev/docs/evidence/).
+`bm` was faster, and it won the request with animals. It lost most clearly when one character had to appear in two videos. These numbers do not include later changes to the engine. For the full report and its weaknesses, see [evidence.md](https://bloodymary.dev/docs/evidence/).
 
 ## Known gaps
 
@@ -36,7 +36,7 @@ AI agents made the same films with and without `bm`, and other agents judged the
 - You cannot time single words within a line. Write one line for each thing that something else has to wait for.
 - Fonts need TrueType outlines. The built-in ones cover Latin letters, but no Greek, Cyrillic, Arabic or Asian scripts and no emoji.
 - Exported Stick Nodes files have not been tested in the app, and no file made by StykAnimate itself has been tried.
-- Until version 1.0, a scene may look different after an update. Keep the version of `bm` that made a film.
+- Until version 1.0, a scene may look different after an update. Keep the version of `bm` that made a video.
 
 ## Hard limits
 

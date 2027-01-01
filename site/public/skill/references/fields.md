@@ -73,14 +73,14 @@ Packs whose items join the scene: "lib:ID", "lib:ID@2" or "./FILE.json". An obje
 
 - **bm** integer `= 1` [1]: format version; optional
 - **canvas**! Canvas: size, frame rate and background
-- **duration**! tick [ticks]: length of the film; `hello.end+30` works
+- **duration**! tick [ticks]: length of the video; `hello.end+30` works
 - **beats** {name: tick} [ticks]: Named ticks. Wherever a tick is asked for, a beat such as "impact" or "impact+12" can stand.
 - **assets** [Asset]: pictures, fonts and sounds
 - **rigs** [Rig]: the figures and things that can move
 - **folders** [Folder]: groups of layers
 - **layers** [Layer]: layers, back to front
 - **paths** [Path]: motion paths
-- **actors** [Actor]: characters and things in the film, back to front within a layer
+- **actors** [Actor]: characters and things in the video, back to front within a layer
 - **camera** Camera: cuts and camera moves by hand
 - **effects** [Effect]: particles, liquids, filters
 - **wind** Wind: What blows on every spring, in pixels per square tick. `x, y` hold until the first key.
@@ -146,7 +146,7 @@ A look, on the scene, a layer or an actor; the nearest one counts. The amounts m
 - **depth** number `= 1.0`, 0 to 1 [px]: The share of the camera's zoom that the layer answers: it grows by `zoom ^ depth`.
 - **matte** Matte: Shows a thing only where another of its kind is: a slot of the same rig, an actor or a layer. The other is not drawn by itself.
 - **look** flat soft3d ink night paper print none or Look [word or object]: drawing style
-- **shutter** number `= 0.0`, 0 to 1: The share of a tick for which the camera's travel smears the layer, as in a film camera. Half is usual.
+- **shutter** number `= 0.0`, 0 to 1: The share of a tick for which the camera's travel smears the layer, as in a video camera. Half is usual.
 
 ## Parallax
 
@@ -539,7 +539,7 @@ A chain of bones, from parent to child, that follows through behind the pose.
 - **rig** text [name]: the rig to use; not together with `cast` or `prop`
 - **layer** text [name]: the layer it is drawn on
 - **size** number, 1 to 100000 [px]: The height in pixels
-- **ahead** integer `= 0`, 0 to 100000: Ticks that the clock of the actor is ahead: what it does began so long before the film.
+- **ahead** integer `= 0`, 0 to 100000: Ticks that the clock of the actor is ahead: what it does began so long before the video.
 - **guard** true/false `= false`: Between its actions it stands low and wide, ready to fight.
 - **skins** [text] [names]: skins in use; later ones take priority
 - **palette** {name: text} [colours]: colours to replace, by name
@@ -2124,7 +2124,7 @@ Two actors with a cast fight blow by blow: distances, timing, stops and camera f
 
 - **between**! [text] [2 names]: the two actors
 - **start** integer `= 0`, 0 to 1e6 [tick]: start time; accepts a beat or a moment
-- **camera** true/false `= true` [yes/no]: whether `bm` films the fight
+- **camera** true/false `= true` [yes/no]: whether `bm` shoots the fight
 - **blows**! [Blow]: in order
 
 ## Words

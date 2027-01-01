@@ -26,4 +26,4 @@ document.addEventListener("click", (event) => {
   if (target?.id === "copy") gtag("event", "copy_line");
   else if (target?.pathname?.startsWith("/docs/") && target.origin === location.origin) gtag("event", "docs_click", { link_url: target.pathname });
 });
-document.addEventListener("count", (event) => gtag("event", event.detail)); // film_play, film_end, vois_click, vois_end: scripts/film.js
+document.addEventListener("count", (event) => gtag("event", event.detail)); // demo_play, demo_end, vois_click, vois_end: scripts/demo.js

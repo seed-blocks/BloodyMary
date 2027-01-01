@@ -31,7 +31,7 @@ Measure the pixel position of each joint in the picture; a grid laid over it hel
 }
 ```
 
-`_l` is the side closer to the viewer, `_r` the far side. `height` is the height of the figure in the film, in pixels. For animals and the optional fields, see [rigs.md](rigs.md#a-rig-from-a-picture).
+`_l` is the side closer to the viewer, `_r` the far side. `height` is the height of the figure in the video, in pixels. For animals and the optional fields, see [rigs.md](rigs.md#a-rig-from-a-picture).
 
 ## The rig
 

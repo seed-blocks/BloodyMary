@@ -8,7 +8,7 @@ Contents: [Where to start](#where-to-start) · [Actions](#actions)
 
 - **Going somewhere:** `move`. Leave out `duration`: the natural pace is for a walk about 0.64 of the figure's height a second, so someone of 500 px needs 3 s for 1000 px. Too far for the time? Start with `ahead` or nearer, or take `run`; a long `duration` makes slow motion, a short one skating legs.
 - **Never the clips `walk` and `run` on an actor that also moves by keys:** the feet slide unless both speeds agree. `foot_slide` tells.
-- **A fight:** `fight` with a list of blows first. It places the two, times the answers, stops them and films it. Write actions by hand only for what it cannot do.
+- **A fight:** `fight` with a list of blows first. It places the two, times the answers, stops them and frames it. Write actions by hand only for what it cannot do.
 - **Between a wait and a blow:** wait 1 to 2 s, two quick blows, wait, the last one. Even trading looks like a dance (*our preference*). At least one `dodge` or `block`; one `down`, at the end, `strength` 1.5.
 - **Hit-stop:** `stop` 2 to 3 for a jab, 5 to 6 for the last blow, with `stops` naming the other one.
 - **After the last blow** hold for 1.5 to 2 s.

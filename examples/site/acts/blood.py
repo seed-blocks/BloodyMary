@@ -6,7 +6,7 @@ from PIL import ImageFont
 
 import origin
 from common import FLAT, FONTS, LEAD, Stage, shape, smooth, solid
-from film import screen, sheet
+from demo import screen, sheet
 
 MELT, ARRIVE, FULL, DIVE, END = 3, 34, 84, 148, 188
 

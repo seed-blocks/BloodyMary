@@ -1,5 +1,5 @@
-// The film and what comes after it. Nothing of YouTube is loaded before somebody asks for a film of it.
-// At the end our own card takes the place of the player, before YouTube offers other films.
+// The demo and what comes after it. Nothing of YouTube is loaded before somebody asks for a demo of it.
+// At the end our own card takes the place of the player, before YouTube offers other videos.
 const screen = document.querySelector(".screen"), act = screen.closest(".act");
 const reel = screen.querySelector(".reel"), own = reel.matches("video"), button = screen.querySelector(":scope > .play");
 const stand = screen.querySelector(".player"), after = screen.querySelector(".after"), title = after.querySelector("h3"), next = after.querySelector(".next");
@@ -8,7 +8,7 @@ const NEAR = .4; // seconds before the end in which the player goes
 
 let player = null, watching = 0;
 
-/** Shows one of the three: the film in the page, the player of YouTube, or the card. */
+/** Shows one of the three: the demo in the page, the player of YouTube, or the card. */
 function show(what) {
   for (const part of [reel, stand, after]) part.hidden = part !== what;
   if (button) button.hidden = what !== reel || !reel.paused;
@@ -49,8 +49,8 @@ function elsewhere(link) {
 }
 
 async function tube(link) {
-  const id = link.dataset.film, ours = link !== next;
-  count(ours ? "film_play" : "vois_click");
+  const id = link.dataset.demo, ours = link !== next;
+  count(ours ? "demo_play" : "vois_click");
   leave();
   show(stand);
   let YT;
@@ -59,13 +59,14 @@ async function tube(link) {
   stand.replaceChildren(place);
   player = new YT.Player(place, {
     host: "https://www.youtube-nocookie.com", videoId: id, width: "100%", height: "100%",
-    playerVars: { autoplay: 1, controls: 1, rel: 0, modestbranding: 1, playsinline: 1, iv_load_policy: 3, cc_load_policy: 1, origin: location.origin },
+    playerVars: { autoplay: 1, controls: 1, rel: 0, modestbranding: 1, playsinline: 1, iv_load_policy: 3, cc_load_policy: ours ? 0 : 1, // our demo has its words in the picture
+      origin: location.origin },
     events: {
       onReady: ({ target }) => { target.playVideo(); target.getIframe().focus({ preventScroll: true }); },
       onError: () => elsewhere(link),
       onStateChange: ({ data, target }) => {
         clearInterval(watching);
-        const over = () => end(ours ? "film_end" : "vois_end");
+        const over = () => end(ours ? "demo_end" : "vois_end");
         if (data === YT.PlayerState.ENDED) over();
         if (data === YT.PlayerState.PLAYING) watching = setInterval(() => { if (target.getDuration() > 1 && target.getDuration() - target.getCurrentTime() < NEAR) over(); }, 100);
       },
@@ -88,19 +89,19 @@ if (own) {
   button.addEventListener("click", () => { reel.play(); reel.focus({ preventScroll: true }); });
   reel.addEventListener("play", () => {
     button.hidden = true;
-    if (!begun) count("film_play");
+    if (!begun) count("demo_play");
     begun = true;
   });
   reel.addEventListener("ended", async () => {
     begun = false;
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
-    end("film_end");
+    end("demo_end");
   });
 } else {
   reel.addEventListener("click", (event) => { if (!asked(event)) { event.preventDefault(); tube(reel); } });
 }
 
-// Somebody scrolls on: the film waits
+// Somebody scrolls on: the demo waits
 act.addEventListener("leave", () => {
   if (own) reel.pause();
   player?.pauseVideo?.();

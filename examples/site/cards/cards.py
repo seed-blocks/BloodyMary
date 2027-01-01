@@ -117,7 +117,7 @@ def start():
     s.save("start")
 
 
-def film():
+def demo():
     """The ink horse does not stay on its sheet."""
     s = Card(TABLE)
     s.thing("sheet", path(torn([(38, 36), (846, 30), (812, 190), (858, 330), (806, 470), (838, 596), (34, 600)], 5, 9), PAPER), "back")
@@ -133,7 +133,7 @@ def film():
     s.words("made", "One text file\nmade this.", 84, 142, 98)
     s.wordmark(84, 552, 200)
     s.words("blood", "Written in Blood", 88, 578, 27, font="plain")
-    s.save("film")
+    s.save("demo")
 
 
 def capabilities():
@@ -203,7 +203,7 @@ def licence():
     s.thing("holes", path(holes, PAPER), "front", [k(0, 792, 336)])
     s.thing("reel", reel(124), "front", [k(0, 792, 336, rotation=14)])
     s.shadow("reel", 12, 6, 9, .35, "front")
-    s.words("yours", "Your films\nare yours.", 72, 186, 114, RED)
+    s.words("yours", "Your videos\nare yours.", 72, 186, 114, RED)
     s.wordmark(74, 566, 214, blood="Licence")
     s.save("licence")
 
@@ -266,9 +266,9 @@ for _name, _tick in TICKS.items():
 
 CARDS = {  # what stands on them, for whoever cannot see them
     start: "A tomato with bored eyes closes a door of paper on you. On the door: Not for humans. Tell your agent.",
-    film: "A horse of red ink leaps over the torn edge of its sheet of paper. Beside it: One text file made this.",
+    demo: "A horse of red ink leaps over the torn edge of its sheet of paper. Beside it: One text file made this.",
     capabilities: "A bored tomato stands before a heap of everything: a paper town, a horse of ink, a robot, a dog. Beside it: {number} things to ask your agent for.",
-    licence: "A tomato hands over a reel of film. Beside it: Your films are yours.",
+    licence: "A tomato hands over a reel. Beside it: Your videos are yours.",
     lost: "A tomato with closed eyes stands on an empty card. Beside it: Nothing here. I looked.",
     docs: "A tomato with reading glasses looks at you over a pile of books. Beside it: Quiet. Your agent is reading.",
 }
