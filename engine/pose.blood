@@ -234,10 +234,16 @@ priv fn Mat3.toward_plane(m: Mat3, target: f64, weight: f64) -> Mat3 {
 
 /// Turn the entire socket in the drawing plane, including its end axes
 /// and the tip of a curved bone. Its children will follow that frame.
-pub fn Frame.facing(f: Frame, goal: bm.eval.Ik, basis: svg.Transform) -> Frame {
+pub fn Frame.facing(
+    f: Frame, goal: bm.eval.Ik, basis: svg.Transform, rig: bm.model.Rig, frames: Vec<Frame>, i: u64,
+) -> Frame {
     let weight = goal.turn_weight()
     if weight == 0.0 { return f }
-    let target = if goal.local { goal.rotation } else { heading_in(basis, goal.rotation) }
+    let asked = if goal.local { goal.rotation } else { heading_in(basis, goal.rotation) }
+    // The hinge has moved since IK. Count the limit from its projected
+    // parent, or from the actor when the bone does not inherit angle.
+    let base = parent_heading(rig, frames, i)
+    let target = base + clamp_angle(rig.bones[i], asked - base)
     if f.shoe && !goal.pinned_turn {
         // An explicitly keyed shoe controls the toe as well as the art.
         // The atlas supplies its own perspective, so the two axes may
@@ -272,7 +278,7 @@ pub fn turn_limbs(
         if held.lock[i] >= 0 { continue }
         let f = frames[i]
         if f.bend != 0.0 || f.start.z != f.tip.z {
-            if goal.given_turn { frames[i] = f.facing(goal, basis) }
+            if goal.given_turn { frames[i] = f.facing(goal, basis, rig, frames, i) }
             continue
         }
         let m = Mat3.identity().yaw(angle - 0.5 * bm.num.PI).turn(f.flat.heading())
@@ -288,7 +294,7 @@ pub fn turn_limbs(
         // Apply its change on the canvas, not as another profile pitch.
         let tip = Vec3 { x: f.start.x + m.x.x * f.length, y: f.start.y + m.x.y * f.length, z: f.start.z + m.x.z * f.length }
         let shoe = Frame { tip, m, flat, end: m, shoe: true, ..f }
-        frames[i] = if goal.given_turn { shoe.facing(goal, basis) } else { shoe }
+        frames[i] = if goal.given_turn { shoe.facing(goal, basis, rig, frames, i) } else { shoe }
     }
 }
 
