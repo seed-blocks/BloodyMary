@@ -45,3 +45,7 @@ export const questions = [
   { q: "Can I download BloodyMary?", a: "Yes, the source code of BloodyMary is public on GitHub, and one command builds the program.", more: "You need Blood 0.0.28. macOS on Apple silicon is what we test. There is no ready-made program to download yet.", link: { path: "https://github.com/seed-blocks/BloodyMary", name: "BloodyMary on GitHub" } },
   { q: "What can BloodyMary not do?", a: "BloodyMary does not make photorealistic video, 3D worlds that a camera flies through, or animation inside a web page, and it does not edit video files.", more: `In our own test, agents that were told to use it lost to their own code, ${votes.own} votes to ${votes.bm}.`, link: { path: "/evidence.md", name: "All that was measured" } },
 ];
+
+/** The demo. `player` is the one switch: "own" plays our copy, "youtube" the one there. `after` is the one video that is offered at the end of both. */
+export const demo = { player: "own", youtube: "EeYfblZuMoE", after: { id: "z0y_Ls3y04Y", title: "AI Voiceovers, Podcasts & Audiobooks on Your Computer" } };
+export const watch = (id) => `https://www.youtube.com/watch?v=${id}`;

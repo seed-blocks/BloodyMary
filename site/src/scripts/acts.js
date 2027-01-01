@@ -137,7 +137,7 @@ function choose() {
   if (!found) found = list[0];
   if (found !== active) {
     active?.el.classList.remove("on");
-    active?.el.querySelector("video")?.pause();
+    active?.el.dispatchEvent(new Event("leave"));
     active = found;
     active.el.classList.add("on");
     active.now = active.goal();
@@ -201,18 +201,22 @@ export function begin() {
   addEventListener("scroll", touch, { passive: true });
   for (const sign of ["pointermove", "touchstart", "keydown"]) addEventListener(sign, touch, { once: true, passive: true }); // the first sign of somebody: the frames come now
   let width = innerWidth, form = shape();
-  addEventListener("resize", () => { // the bar of a phone comes and goes: that is no new size
-    if (innerWidth === width && Math.abs(list[0].stage.offsetHeight - list[0].high) < 1) return;
+  const sized = () => { // the bar of a phone comes and goes: that is no new size
+    if (form === shape() && innerWidth === width && Math.abs(list[0].stage.offsetHeight - list[0].high) < 1) return;
     width = innerWidth;
     if (form !== shape()) {
       form = shape();
       list.forEach((act) => act.reset());
+      live();
     }
     list[0].high = list[0].stage.offsetHeight;
     measure();
-  });
+  };
+  addEventListener("resize", sized);
+  tall.addEventListener("change", sized); // Safari tells the new size first and the new shape later
   list[0].high = list[0].stage.offsetHeight;
-  addEventListener("load", () => list[0].alive?.load("a").then(() => list[0].alive.load("b")).catch(() => {}));
+  const live = () => { const { alive } = list[0]; alive?.load("a").then(() => alive.load("b")).catch(() => {}); };
+  addEventListener("load", live);
   document.addEventListener("visibilitychange", wake);
   document.addEventListener("focusin", (event) => { // the keyboard goes to words that do not stand there now: go to their place
     const act = list.find((a) => a.el.contains(event.target)), beat = act?.beats.find(({ node }) => node.contains(event.target));
@@ -226,6 +230,10 @@ export function begin() {
       history.pushState(null, "", link.hash);
     }
   });
-  if (location.hash) requestAnimationFrame(() => visit(location.hash.slice(1), "instant"));
+  if (location.hash) {
+    const id = location.hash.slice(1), act = list.find((a) => a.el.id === id);
+    requestAnimationFrame(() => visit(id, "instant"));
+    addEventListener("load", () => setTimeout(() => { if (act && Math.abs(scrollY - act.top) < 2) visit(id, "instant"); }, 100)); // Safari goes to the very beginning of the act once more
+  }
   matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => location.reload());
 }
