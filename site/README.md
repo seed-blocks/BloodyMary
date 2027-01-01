@@ -1,3 +1,29 @@
-1. Build `out/bm`, then run `site/make.sh film FILM.mp4 examples/launch`: it fills `out/site` with what is to be deployed, and writes `film.mp4`, which git does not keep.
-2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https and parts of videos. Neither holds a secret.
+# bloodymary.dev
+
+The page is static and made with [Astro](https://astro.build). It loads nothing from other servers, counts nobody, and works without scripts.
+
+```sh
+site/make.sh                                        # builds everything into out/site
+site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new film; its captions are the lines of SCENE, its still is second 81
+examples/site/acts/build.sh first                   # draws an act of the start page again; without a name all, with `sheet` the paper
+```
+
+It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
+
+| Place | Holds |
+|---|---|
+| `src/pages`, `src/sections`, `src/styles`, `src/scripts` | the page |
+| `src/data/site.js` | names, links and facts of the page |
+| `src/scripts/strip.js`, `acts.js` | the scroll plays the acts: frames out of `public/acts`, decoded ahead, onto a canvas |
+| `src/data/acts.json` | how many frames an act has, when which words stand there, real lines of its scene. `build.sh` writes it |
+| `src/data/measured.json` | numbers from the README of the engine. `make.py` writes it |
+| `public/` | what is served as it is. `make.sh` writes `llms.txt`, `llms-full.txt`, `features.md`, `evidence.md`, `schema.json`, `skill/`, `.well-known/`, the icons and the card |
+| `public/_headers` | types, caching and the security policy; its hashes are filled in after the build |
+
+To look at it while you work: `cd site && npm run dev`.
+
+## Deploy
+
+1. Run `site/make.sh film ...` once: git does not keep the films. A file may weigh 25 MiB at most.
+2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https and parts of videos (`node --test worker/*.test.mjs`). Neither holds a secret.
 3. There, switch off "Block AI bots" and the managed `robots.txt`: both would shut out the only visitors that matter.

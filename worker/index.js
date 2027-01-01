@@ -11,8 +11,11 @@ export default {
     const range = isVideo && request.method === "GET" && /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") ?? "");
     if (!range || (range[1] === "" && range[2] === "")) return env.ASSETS.fetch(request);
 
-    const whole = await env.ASSETS.fetch(url.href);
-    if (whole.status !== 200) return whole;
+    const plain = new Headers(request.headers); // the conditions stay: an unchanged film is a 304, with or without a range
+    plain.delete("range");
+    plain.delete("if-range");
+    const whole = await env.ASSETS.fetch(new Request(url.href, { headers: plain }));
+    if (whole.status !== 200 || !unchanged(request.headers.get("if-range"), whole.headers)) return whole;
     const bytes = await whole.arrayBuffer();
     const size = bytes.byteLength;
     const start = range[1] === "" ? Math.max(0, size - Number(range[2])) : Number(range[1]);
@@ -28,3 +31,9 @@ export default {
     return new Response(bytes.slice(start, end + 1), { status: 206, headers });
   },
 };
+
+/** Whether the parts that a browser has are of this file (RFC 9110, 13.1.5): no condition, or the same strong tag or date to the letter. */
+function unchanged(condition, headers) {
+  if (condition === null) return true;
+  return !condition.startsWith("W/") && (condition === headers.get("etag") || condition === headers.get("last-modified"));
+}
