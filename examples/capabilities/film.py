@@ -112,18 +112,29 @@ def film(name, clip, tmp):
 
 def stale(name, clip):
     poster = OUT / f"{name}.webp"
-    if not poster.is_file() or poster.stat().st_mtime_ns < (ROOT / clip["scene"]).stat().st_mtime_ns:
+    outputs = [poster]
+    if "options" not in clip:
+        outputs.append(OUT / (f"{name}_moves.webp" if clip.get("alpha") else f"{name}.mp4"))
+    if not all(path.is_file() for path in outputs):
         return True
-    if "options" in clip:
+    scene = ROOT / clip["scene"]
+    changed = scene.stat().st_mtime_ns
+    older = [path for path in outputs if path.stat().st_mtime_ns < changed]
+    if not older:
         return False
-    final = OUT / (f"{name}_moves.webp" if clip.get("alpha") else f"{name}.mp4")
-    return not final.is_file() or final.stat().st_mtime_ns < poster.stat().st_mtime_ns
+    # Checkout order says nothing about the age of files committed together.
+    if (ROOT / ".git").exists():
+        state = subprocess.check_output(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", scene, *older], cwd=ROOT)
+        return bool(state)
+    return True
 
 
 if __name__ == "__main__":
     clips = json.loads((HERE / "clips.json").read_text())
     OUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=OUT) as folder:
+    scratch = ROOT / "out"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as folder:
         for name, clip in clips.items():
             if "tiles" in clip:
                 if not sys.argv[1:] or name in sys.argv[1:]:
