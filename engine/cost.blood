@@ -6,6 +6,8 @@ namespace bm.cost
 
 /// Steps that copies, dashes, mattes and liquids may add to a frame.
 pub const MAX_EXTRA: f64 = 3000000.0
+/// Edge crossings on the horizontal cuts of one output frame, including unrepeated solids.
+pub const MAX_CROSSINGS: f64 = 500000000.0
 /// Pieces that a curve is cut into for a trim or a morph, at most.
 pub const PIECES: f64 = 48.0
 /// Distances that a liquid measures in the time of one step.
@@ -19,7 +21,7 @@ priv fn cap(x: f64) -> f64 { if x < MOST { x } else { MOST } }
 
 /// The steps of a frame. `extra` are those that a scene without copies, dashes, mattes and liquids
 /// would not have, and `at` says what adds the most of them.
-pub struct Cost { steps: f64, extra: f64, at: str }
+pub struct Cost { steps: f64, extra: f64, at: str, crossings_per_row: f64 }
 
 // ---- parts ----
 
@@ -140,10 +142,10 @@ priv fn part(meshes: Vec<bm.model.Mesh>, a: bm.model.Attachment, d: Does, whole:
         .Solid { solid } => {
             let sum: f64 = 5.0 + solid.body.points.len().to_f64()
             for f in solid.body.faces {
-                // Shared coverage walks each active edge once per subrow. A lid can also clip its picture.
-                for l in f.loops { sum += (bm.solid.ROWS.to_f64() + 2.0) * (l.len().to_f64() + 2.0) }
+                // The display list, including a possible clip. The scan itself has a separate budget.
+                for l in f.loops { sum += 2.0 * (l.len().to_f64() + 2.0) }
                 sum += 4.0
-                if solid.edge.is_some() { sum += 2.0 * (bm.solid.ROWS.to_f64() + 1.0) * f.edges.len().to_f64() }
+                if solid.edge.is_some() { sum += 2.0 * f.edges.len().to_f64() }
             }
             if solid.picture is .Some(m) { sum += m.vertices.len().to_f64() + 4.0 }
             sum
@@ -218,6 +220,8 @@ priv fn times(list: Vec<bm.model.Copy>) -> f64 { bm.num.max(1.0, list.len().to_f
 
 priv struct Work {
     whole: bool
+    /// Count only the crossings contributed by each slot, with no charge for visits or poses.
+    crossings: bool = false
     /// The slots of one rig, drawn once, and what their copies repeat.
     slots: Vec<Vec<f64>>
     clips: Vec<f64>
@@ -263,7 +267,8 @@ priv fn survey(m: bm.model.Model, whole: bool) -> Work {
 priv fn cast(m: bm.model.Model, w: Work, echoes: Vec<f64>, mattes: Vec<f64>) -> Vec<f64> {
     let out: Vec<f64> = Vec.filled(m.actors.len(), 0.0)
     let inner: Vec<f64> = Vec.filled(m.actors.len(), 0.0)
-    let effects = m.effects.len().to_f64()
+    let effects = if w.crossings { 0.0 } else { m.effects.len().to_f64() }
+    let visit = if w.crossings { 0.0 } else { VISIT }
     let i = m.order.len()
     // Children come after those that hold them, so from the end each finds its own finished.
     while i > 0 {
@@ -272,20 +277,23 @@ priv fn cast(m: bm.model.Model, w: Work, echoes: Vec<f64>, mattes: Vec<f64>) -> 
         let a = m.actors[k]
         let r = m.rigs[a.rig.to_u64()]
         let costs = w.slots[a.rig.to_u64()]
-        let once = 2.0 * VISIT + effects + w.clips[a.rig.to_u64()] + inner[k]
+        let once = 2.0 * visit + effects + w.clips[a.rig.to_u64()] + inner[k]
         for s in 0..r.slots.len() {
             let list = if w.whole { r.slots[s].repeat.clone() } else { [] }
-            let own = times(list) * (VISIT + costs[s]) + poses(list) * w.one[k]
+            let own = times(list) * (visit + costs[s]) + poses(list) * w.one[k]
             if w.whole && r.slots[s].matte is .Some(by) {
                 let b = by.by.to_u64()
-                own += times(r.slots[b].repeat) * (VISIT + costs[b]) + poses(r.slots[b].repeat) * w.one[k]
+                own += times(r.slots[b].repeat) * (visit + costs[b]) + poses(r.slots[b].repeat) * w.one[k]
             }
             once += own
         }
         let list = if w.whole { a.repeat.clone() } else { [] }
         let all = once
-        if !list.is_empty() { all = times(list) * (once + VISIT + w.members[k].len().to_f64()) + (poses(list) + 1.0) * w.family[k] }
-        if w.whole && a.matte is .Some(by) { all += mattes[by.by.to_u64()] + w.family[by.by.to_u64()] + VISIT }
+        if !list.is_empty() {
+            let members = if w.crossings { 0.0 } else { w.members[k].len().to_f64() }
+            all = times(list) * (once + visit + members) + (poses(list) + 1.0) * w.family[k]
+        }
+        if w.whole && a.matte is .Some(by) { all += mattes[by.by.to_u64()] + w.family[by.by.to_u64()] + visit }
         out[k] = cap(all + echoes[k])
         if a.attach is .Some(j) && j.under >= 0 && !(w.whole && a.hidden) { inner[j.actor.to_u64()] = cap(inner[j.actor.to_u64()] + out[k]) }
     }
@@ -306,8 +314,8 @@ priv fn actors(m: bm.model.Model, w: Work) -> Vec<f64> {
         // Inside of copies it also looks for where each of those was.
         let around: f64 = 0.0
         for i in 0..m.actors.len() { if i != t && !m.actors[i].repeat.is_empty() && bm.draw.hangs_on(m, t, i) { around += 1.0 } }
-        let sum = w.family[t] + VISIT + (if w.whole { around * w.one[t] } else { 0.0 })
-        for c in w.members[t] { sum += quiet[c.to_u64()] + VISIT + m.effects.len().to_f64() }
+        let sum = if w.crossings { 0.0 } else { w.family[t] + VISIT + (if w.whole { around * w.one[t] } else { 0.0 }) }
+        for c in w.members[t] { sum += quiet[c.to_u64()] + (if w.crossings { 0.0 } else { VISIT + m.effects.len().to_f64() }) }
         echoes[t] = cap(echoes[t] + k.copies.to_f64() * sum)
     }
     // The matte of a thing in the picture has its echoes too. One in an echo has none.
@@ -371,9 +379,43 @@ priv fn running(m: bm.model.Model, costs: Vec<f64>, t: f64, layer: Option<u32>) 
 
 // ---- the frame ----
 
+/// A line crosses a cut once, a round stroke twice. Charge every face, even one that might be
+/// turned away, and reuse the same cast traversal for copies, nested actors, echoes and mattes.
+priv fn crossings(m: bm.model.Model, move w: Work) -> f64 {
+    if !m.rigs.any({ r => r.parts.any({ p => p.attachment is .Solid { .. } }) }) { return 0.0 }
+    w.crossings = true
+    for i in 0..m.rigs.len() {
+        w.clips[i] = 0.0
+        for k in 0..w.slots[i].len() { w.slots[i][k] = 0.0 }
+        for part in m.rigs[i].parts {
+            let .Solid { solid } = part.attachment else { continue }
+            let edges: f64 = 0.0
+            for f in solid.body.faces {
+                for l in f.loops { edges += l.len().to_f64() }
+                if solid.edge.is_some() { edges += 2.0 * f.edges.len().to_f64() }
+            }
+            let k = part.slot.to_u64()
+            w.slots[i][k] = bm.num.max(w.slots[i][k], edges)
+        }
+    }
+    for i in 0..m.actors.len() { w.one[i] = 0.0; w.family[i] = 0.0 }
+    let costs = actors(m, w)
+    let layers = Vec.filled(m.layers.len(), 0.0f64)
+    let all: f64 = 0.0
+    for i in 0..costs.len() {
+        if m.actors[i].attach is .Some(j) && j.under >= 0 { continue }
+        layers[m.actors[i].layer.to_u64()] += costs[i]
+        all += costs[i]
+    }
+    for l in m.layers { if l.matte is .Some(by) { all += layers[by.by.to_u64()] } }
+    cap(all * bm.solid.ROWS.to_f64())
+}
+
 /// The most that any frame of the scene costs. Actors count all the time, and effects while they run.
 pub fn frame(m: bm.model.Model) -> Cost {
-    let (cast, cast0) = (actors(m, survey(m, true)), actors(m, survey(m, false)))
+    let w = survey(m, true)
+    let (cast, cast0) = (actors(m, w), actors(m, survey(m, false)))
+    let crossings_per_row = crossings(m, move w)
     let (effects, effects0) = ([effect(m, e, true) for e in m.effects], [effect(m, e, false) for e in m.effects])
     let (at, most): (str, f64) = ("", 0.0)
     let always0 = 20.0 + m.layers.len().to_f64() * (VISIT + m.effects.len().to_f64())
@@ -408,7 +450,7 @@ pub fn frame(m: bm.model.Model) -> Cost {
         steps = bm.num.max(steps, now)
         extra = bm.num.max(extra, now - always0 - running(m, effects0, t, .None))
     }
-    Cost { steps: cap(steps), extra: cap(extra), at }
+    Cost { steps: cap(steps), extra: cap(extra), at, crossings_per_row }
 }
 
 /// What it costs to know where all copies of an actor are, at one tick.
