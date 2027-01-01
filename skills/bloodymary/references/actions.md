@@ -1,17 +1,19 @@
-# Moving, jumping, fighting: actions and their moments
+# Actions: moving, jumping, fighting
 
-Contents: [Decide](#decide) · [Actions](#actions)
+Read this when a character walks, runs, jumps, climbs, picks something up or fights, or when something else has to happen at the moment of a step or a blow.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Actions](#actions)
 
-- **Going somewhere:** `move`. Leave out `duration`: the natural pace is for a walk about 0.64 of the figure's height a second, so somebody of 500 px needs 3 s for 1000 px. Too far for the time? Start with `ahead` or nearer, or take `run`; a long `duration` makes slow motion, a short one skating legs.
+## Where to start
+
+- **Going somewhere:** `move`. Leave out `duration`: the natural pace is for a walk about 0.64 of the figure's height a second, so someone of 500 px needs 3 s for 1000 px. Too far for the time? Start with `ahead` or nearer, or take `run`; a long `duration` makes slow motion, a short one skating legs.
 - **Never the clips `walk` and `run` on an actor that also moves by keys:** the feet slide unless both speeds agree. `foot_slide` tells.
 - **A fight:** `fight` with a list of blows first. It places the two, times the answers, stops them and films it. Write actions by hand only for what it cannot do.
-- **Between a wait and a blow:** wait 1 to 2 s, two quick blows, wait, the last one. Even trading looks like a dance (*taste*). At least one `dodge` or `block`; one `down`, at the end, `strength` 1.5.
+- **Between a wait and a blow:** wait 1 to 2 s, two quick blows, wait, the last one. Even trading looks like a dance (*our preference*). At least one `dodge` or `block`; one `down`, at the end, `strength` 1.5.
 - **Hit-stop:** `stop` 2 to 3 for a jab, 5 to 6 for the last blow, with `stops` naming the other one.
 - **After the last blow** hold for 1.5 to 2 s.
 
-### A blow by hand
+### Choreograph a blow by hand
 
 1. **Distance.** At the height that `cast` gives, from the hips a fist reaches about 0.43 and a foot 0.46 of the figure's `size`; a sword adds its own length. Closer than a third of the `size` the bodies run into each other. Measure: `python3 scripts/moment.py scene.json jab.contact ash/hand_l bo/chest` prints the tick and the gap. Then look at a still of that tick: a gap shows most in the frozen frame.
 2. **One clock.** Give the blow an `id`. The other one reacts at its contact: `{"type": "hit", "start": "jab.contact"}`; a `block` starts 6 ticks before it.
@@ -20,7 +22,7 @@ Contents: [Decide](#decide) · [Actions](#actions)
 5. **Shots.** Eyes or blade before the exchange and before the finish. Purely from the side "like a platform game" cost five votes.
 6. A `jump` with `flip` needs clear air: go over the other one with `height`, never through.
 
-### What actions do not do
+### Limits of actions
 
 - **`push`, `pull` and `carry` move only the figure's body.** Move the thing by keys of its own over the same ticks, and hold the hands to it by `contacts` with a `target` on it, 0.3 of the figure's `size` above the ground or higher.
 - **`hang` and `climb` are for an edge that stands still.** Nothing swings on a rope by itself: pin the hand by `contacts` to the rope's bone, key the actor's `x`, `y` and `rotation` as a pendulum, and leave the legs to a pose such as `@fall`.
@@ -36,21 +38,26 @@ Contents: [Decide](#decide) · [Actions](#actions)
 
 An action asks for acting in one line, and the engine writes the keys.
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"foe","rig":"humanoid","layer":"main","keys":[{"t":0,"x":900,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":260,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"foe","rig":"humanoid","layer":"main","keys":[{"t":0,"x":1760,"y":600,"flip_x":true}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}],@}]} -->
+<!-- clip: A figure walks, runs and strikes; the other one stands in its way. -->
 ```json
-"actions": [
-  {"type": "move", "start": 0, "to": 900},
-  {"type": "move", "to": 1600, "style": "run"},
-  {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
-]
+{
+  "actions": [
+    {"type": "move", "start": 0, "to": 900},
+    {"type": "move", "to": 1600, "style": "run"},
+    {"type": "slash", "id": "cut", "stop": 4, "stops": ["foe"]}
+  ]
+}
 ```
 
 The rig needs `roles`. `bm new humanoid` has them; any other rig gets them like this:
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"rigs":[{"id":"v","extends":"humanoid",@}],"actors":[{"id":"a","rig":"v","layer":"main","keys":[{"t":0}],"actions":[{"type":"wave"}]}]} -->
 ```json
-"roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
-          "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+{
+  "roles": {"hip": "hip", "spine": "spine", "chest": "chest", "neck": "neck", "head": "head",
+            "hand_f": "hand_l", "hand_b": "hand_r", "foot_f": "foot_l", "foot_b": "foot_r", "sole": 10}
+}
 ```
 
 Hands and feet are names of **IK chains**, `f` for the near or leading side and `b` for the other. `neck`, `weapon` (a bone in the front hand) and `sole` (pixels from the ankle down to the ground) are optional. The rig faces right and stands upright at rest. All sizes come from the length of its legs.
@@ -62,9 +69,9 @@ Hands and feet are names of **IK chains**, `f` for the near or leading side and 
 - `"path": [{"x": 0, "y": 300}, {"x": 400, "y": 260}]` gives the height of the ground.
 - `dash {to}`, `jump {to_x, to_y, height, air: tuck|arch|reach|flip}` and `land` travel and come down. `crouch`, `fall` and `get_up` change the stance, and the next action starts from there. `"thrown": 260` on a `fall` carries the figure that many pixels back through the air first.
 - `hang {at, slip}` leaps to an edge, catches it with both hands and hangs there; `at` is the corner of the edge, and `slip` lets one hand slide off and catch again. `climb` then pulls up over it. Their `contact` is the catch, and the first foot on top. Start `hang` at `"run.settle"` of the run before it to leap at full speed.
-- `reach {at, hand, busy, take, give}` brings a hand to a place and keeps it there: a handle, a lamp, somebody's hair. The body leans, steps or bends its knees as far as that needs. `busy` keeps the hand at work there. `take` with `"at": {"actor": "bottle"}` picks up that thing, which then hangs in the hand as the actor `bottle_held`. `"give": "boy"` hands over what the actor `holds`, and the boy reaches for it by himself; both need a `cast`. The hand arrives at `contact`. A place farther off than an arm, a lean and a step is not reached.
+- `reach {at, hand, busy, take, give}` brings a hand to a place and keeps it there: a handle, a lamp, someone's hair. The body leans, steps or bends its knees as far as that needs. `busy` keeps the hand at work there. `take` with `"at": {"actor": "bottle"}` picks up that thing, which then hangs in the hand as the actor `bottle_held`. `"give": "boy"` hands over what the actor `holds`, and the boy reaches for it by himself; both need a `cast`. The hand arrives at `contact`. A place farther off than an arm, a lean and a step is not reached.
 - A `take` or `give` needs at least two ticks. Leave both actors free to reach. The thing changes hands at the giver's `contact` tick, even after a freeze. Give a thing you picked up with the same hand that took it. From the front the nearer hand takes it unless you name `hand`. The thing keeps its world size. When the clocks differ or the prop cannot use `attach.transfer`, it changes hands under the closing fingers without the short settling move.
-- `read` holds the thing in the front hand up with both hands and follows the lines. `stare` stops and looks at us: use it for the moment after a surprise.
+- `read` holds the thing in the front hand up with both hands and follows the lines. `stare` stops and looks at the viewer: use it for the moment after a surprise.
 - `draw`, `slash {direction: down|up|across, hand, heavy}`, `thrust {hand}`, `block` and `sheathe` handle a weapon. After `draw` the figure stands ready until `sheathe`. `punch {hand}`, `kick {foot}`, `slam` and `hit {from: front|back, force}` do without. `hand` and `foot` are `f` or `b`.
 - All of these take `intensity` 0 to 2, and a `duration` that stretches every phase. A dash, a jump or a slam needs about two seconds, and one more third of a second from the knee; less than that can jolt, most of all at 12 or 15 frames a second. `idle` breathes and shifts weight. When no action runs, a figure that has acted breathes where it is, unless the actor says `"settle": false`.
 - A blow, a block or a draw during a `move` uses the upper body, and the legs go on. A jump, a kick or a fall ends the move.

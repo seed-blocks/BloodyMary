@@ -1,10 +1,12 @@
 #!/bin/sh
 # Builds bloodymary.dev into out/site: what is to be deployed, and nothing else.
 # What agents read comes from the repository first, so that it cannot go stale: llms.txt, llms-full.txt, features.md, evidence.md,
-# schema.json, skill/ and .well-known/ (what `npx skills add bloodymary.dev` reads), and the numbers of the page.
+# schema.json, skill/ and .well-known/ (what `npx skills add bloodymary.dev` reads), the numbers of the page,
+# and /docs/ (site/docs.py). It fails when the documentation does not hold: a dead link, an example that `bm check` refuses, a field without a place.
 # Run it after every change of the README, the guide, the skill, the engine or a page.
 #
 #   site/make.sh
+#   site/make.sh pictures    draws the clips and stills of the documentation whose scene has changed
 #   site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json SECOND   also takes in the film in both shapes, its captions from the lines of SCENE, and its stills at SECOND
 #
 # `BM` names the binary. The moving pictures of the start page come from examples/site/acts/build.sh.
@@ -17,6 +19,7 @@ if [ "${1:-}" = film ]; then
   wide="$(path "$2")" phone="$(path "$3")" scene="$(path "$4")" second="$5"
 fi
 cd "$root"
+if [ "${1:-}" = pictures ]; then exec python3 -B site/docs.py pictures "$BM"; fi
 to=site/public
 
 rm -rf "$to/skill"
@@ -26,6 +29,9 @@ find "$to/skill" \( -name __pycache__ -o -name .DS_Store \) -prune -exec rm -rf 
 "$BM" schema | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout, separators=(",", ":"), ensure_ascii=False)' > "$to/schema.json"
 python3 -B tools/docs.py --book
 python3 -B site/make.py
+python3 -B site/docs_test.py
+python3 -B site/docs.py "$BM"
+cp LICENSE "$to/LICENSE.txt"
 cp brand/favicon.svg brand/favicon.ico brand/wordmark.svg "$to/"
 cp brand/png/icon-180.png "$to/apple-touch-icon.png"
 cp brand/png/card-1200.png "$to/card.png"
@@ -51,6 +57,7 @@ ASTRO_TELEMETRY_DISABLED=1 npx astro build
 cd ..
 find out/site -name .DS_Store -exec rm {} +
 python3 -B site/make.py policy out/site
+python3 -B site/docs.py prove out/site "$BM"
 for shape in film film-av1 film-phone film-phone-av1; do
   [ -f "$to/$shape.mp4" ] || echo "site/make.sh: there is no $shape.mp4 yet: run site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json SECOND" >&2
 done

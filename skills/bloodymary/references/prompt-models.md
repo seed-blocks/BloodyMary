@@ -1,4 +1,6 @@
-# Choose an image model
+# Image models
+
+Read this before you write a prompt for an image model: what each model accepts and how to word the prompt.
 
 [Asset recipes](prompts.md) · [Exact prompts](prompt-originals.md)
 

@@ -1,8 +1,10 @@
-# Voice, sound, music, captions, mouths
+# Voices, sound, music and lip sync
 
-Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](#mouths)
+Read this when the film needs voices, captions, music, sound effects or lip sync.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Sound](#sound) · [Voices](#voices) · [Lip sync](#lip-sync)
+
+## Where to start
 
 - **Voice:** Vois Studio, by `lines` and `bm voice`. Voice before polish: real lengths move the ticks.
 - **How much text:** English runs at about 2.5 words a second: 10 s hold 20 to 22 words, 30 s about 65. Short sentences, one thought each, numbers as they are said.
@@ -10,19 +12,20 @@ Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](
 - **Pauses:** `gap` 6 to 10 within a thought, 14 to 24 before a turn or a joke.
 - **Levels:** music `volume` 0.3 to 0.45 under a voice, 0.6 to 0.8 alone; `auto_volume` 0.4 to 0.6, less with much type, since each letter pops. The mix is brought to -14 LUFS by itself, so only the proportions count. Critique says `masked` when words are less than 6 dB over the rest.
 - **A film without a voice still needs sound:** `"auto": true` and `music` is the least; `silence` reports 3 s of nothing.
-- **Music:** `playful` for how-tos and jokes, `calm` for data and products, `heroic` for launches, `tender` for stories, `tense` for fights (`tempo` 125 to 140), `dark` for danger. It is simple synthesised music; a brand film deserves the owner's own track.
+- **Music:** `playful` for how-tos and jokes, `calm` for data and products, `heroic` for launches, `tender` for stories, `tense` for fights (`tempo` 125 to 140), `dark` for danger. It is simple synthesised music; a brand film deserves your user's own track.
 - **Three written sounds are enough** beside `auto`: one that leads in, one on the main moment, one at the end. A `whoosh` peaks at half its length, a `riser` at its end: start them that much earlier.
 - **You cannot hear it.** `bm render scene.json -o mix.wav` lists every sound with its tick: read that list against the picture.
 - **There is no splash, bark, creak or voice of a crowd.** Water is a short `rain` with two or three `pop`s of different `pitch`; the rest needs a file. `length` of a sound is in ticks. Let `rain`, `wind` and `fire` run on 2 s after the film ends, because they fade out at their end.
-- **Captions:** on, for anything that runs on a phone. Keep the lowest 15% free of feet, faces and words. Their place cannot be changed; when they would lie on somebody, leave them out and write each line as `words` with `start` and `end`.
+- **Captions:** on, for anything that runs on a phone. Keep the lowest 15% free of feet, faces and words. Their place cannot be changed; when they would lie on someone, leave them out and write each line as `words` with `start` and `end`.
 
-### Which sound
+### Which sound to use
 
 | Sound | For |
 |---|---|
 | `whoosh` | something large passes or a card flies in; start it 6 ticks before |
 | `riser`, `sub_drop` | the 1 to 2 s before a reveal; the moment itself |
 | `boom`, `hit` | an explosion or a title that lands; a blow |
+| `hit` twice, `pitch` -6, 6 ticks apart | a knock at a door |
 | `pop`, `click` | a small thing appears; a button |
 | `chime`, `magic` | success, a logo; a transformation |
 | `sword`, `cloth`, `step` | only when `auto` does not hear them already |
@@ -34,24 +37,26 @@ Contents: [Decide](#decide) · [Sound](#sound) · [Voices](#voices) · [Mouths](
 
 Not installed, no plan, a cloud machine: do not stop, and do not fake it. In this order:
 
-1. recordings that the owner has: a `track`, and `"say": [{"track": "vo", "text": "..."}]` on the actor for the mouth;
+1. recordings that your user has: a `track`, and `"say": [{"track": "vo", "text": "..."}]` on the actor for the mouth;
 2. another voice program that is there (macOS `say -o line.aiff`), one file for each line, and say so: it sounds like a draft;
-3. keep the `lines`: captions show and mouths move without a recording. Tell the owner that the film is silent there and that `bm voice scene.json` finishes it.
+3. keep the `lines`: captions show and mouths move without a recording. Tell your user that the film is silent there and that `bm voice scene.json` finishes it.
 
 ## Sound
 
 `audio` gives a scene sound. `bm render scene.json -o mix.wav` writes the mix alone and lists every sound in it, with its tick; MP4 and WebM get it by themselves, and `--mute` leaves it out. The mix is as long as the frames, at about -14 LUFS, with true peaks of -2 dBTP, so that the encoded sound of a video stays under -1 dBTP. `audio.volume` turns the finished mix down, peaks and all; over 1 it presses the mix harder against that ceiling, which then goes down to -3. `examples/sound.json` shows all of it.
 
-<!-- shown: names a file of yours -->
+<!-- try {"canvas":{"width":640,"height":360},"duration":240,"beats":{"impact":60},"layers":[{"id":"main"}],@} -->
 ```json
-"assets": [{"id": "song", "type": "audio", "path": "song.wav"}],
-"audio": {
-  "volume": 1, "room": 0.5, "auto": true,
-  "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
-              "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
-              "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
-  "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
-  "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+{
+  "assets": [{"id": "song", "type": "audio", "path": "examples/assets/tone.wav"}],
+  "audio": {
+    "volume": 1, "room": 0.5, "auto": true,
+    "tracks": [{"id": "song", "asset": "song", "start": 0, "offset": 24, "duration": 240, "volume": 0.6, "pan": -0.2,
+                "fade_in": 12, "fade_out": 24, "loop": false, "duck": {"under": "lines", "amount": 0.6},
+                "keys": [{"t": 96, "volume": 0.6, "ease": "inout"}, {"t": 120, "volume": 0.2}]}],
+    "sounds": [{"start": "impact", "type": "boom", "pitch": -2, "length": 80, "volume": 1, "pan": 0.3, "brightness": 0.5, "seed": 1}],
+    "music": {"mood": "heroic", "key": "D minor", "tempo": 110, "layers": ["pad", "bass", "drum"], "volume": 0.7}
+  }
 }
 ```
 
@@ -65,15 +70,17 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 `lines` are spoken by [Vois Studio](https://vois.so):
 
-<!-- shown: the actor is only hinted at -->
+<!-- try {"canvas":{"width":1280,"height":720},"duration":200,"place":"room",@} -->
 ```json
-"voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
-"captions": true,
-"lines": [
-  {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
-  {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
-],
-"actors": [{"id": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+{
+  "voice": {"provider": "vois", "voice": "narrators_ai_voices/morgan_vale", "engine": "fast", "language": "English"},
+  "captions": true,
+  "lines": [
+    {"id": "hello", "start": 12, "text": "Did you hear that?", "actor": "hero"},
+    {"id": "wait", "gap": 8, "text": "Wait here.", "actor": "hero", "voice": "npcs_ai_voices/blacksmith_bruno", "volume": 1}
+  ],
+  "actors": [{"id": "hero", "cast": "hero", "keys": [{"t": "hello.end+4", "expression": "surprised"}]}]
+}
 ```
 
 1. `bm voice --list` prints the voices and their engines.
@@ -98,13 +105,15 @@ Writing recordings needs a paid Vois plan or export credits. `bm voice` finds th
 
 `captions` shows each line as a subtitle over the picture, in the first `font` of `assets`.
 
-## Mouths
+## Lip sync
 
-A line with an `actor` moves its mouth. Without a recording, or for a track of your own, say it on the actor:
+A line with an `actor` moves its mouth, also while it has no recording yet. Without `lines`, for a `track` of your own or a mouth that only seems to speak, say it on the actor:
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"vo","type":"audio","path":"examples/assets/tone.wav"}],"audio":{"tracks":[{"id":"narration","asset":"vo"}]},"actors":[{"id":"a","cast":"woman","keys":[{"t":0}],@}]} -->
 ```json
-"say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+{
+  "say": [{"start": 24, "text": "Hello there!", "duration": 20, "style": "shout"}, {"track": "narration"}]
+}
 ```
 
 A `text` becomes mouth shapes at the speed of speech, and a `track` opens the mouth by its loudness; give both to put the words where the voice is. In English a text is read as it is spoken: `BM` and `API` by the names of their letters, `115` and `2027` as numbers, `%`, `$` and `&` as words, and the dot of `bloodymary.dev` as "dot". `STOP` stays a word; up to three capitals are letters unless they are a common word, such as `NOW`. With another `voice.language` every letter is a sound. `style` is `talk`, `whisper`, `shout` or `sing`.
