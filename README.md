@@ -41,14 +41,25 @@ bm features gallop                 # finds one feature or field, with its syntax
 
 ## Install
 
-Build `bm` from this repository. macOS on Apple silicon is what we test. You need [Blood](https://github.com/anomalyco/blood) 0.0.28, and `ffmpeg` for MP4, WebM and sounds that are not WAV.
+For macOS 15 or newer on Apple silicon:
+
+```sh
+curl -L https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.0/bm-0.2.0-macos-arm64.tar.gz | tar xz
+mkdir -p ~/.local/bin && install -m 755 bm-0.2.0-macos-arm64/bm ~/.local/bin/bm
+export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+```
+
+Or build it from this repository with [Blood](https://github.com/anomalyco/blood) 0.0.28:
 
 ```sh
 git clone https://github.com/seed-blocks/BloodyMary
 cd BloodyMary
 blood build bmcli.main --release -o bm
-mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm   # a folder on your PATH
+mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm
+export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
 ```
+
+MP4, WebM and sounds that are not WAV need `ffmpeg`. Only macOS on Apple silicon is tested.
 
 `bm` is one file without other dependencies. Spoken lines need [Vois Studio](https://vois.so).
 

@@ -19,14 +19,25 @@ bm --version                       # is it installed?
 npx skills add bloodymary.dev      # install the skill for your agents
 ```
 
-If `bm --version` finds nothing, build it from the public source. Ask your user first, because this installs a compiler. You need [Blood](https://github.com/anomalyco/blood) 0.0.28. Only macOS on Apple silicon is tested.
+If `bm --version` finds nothing, ask your user, then install it. For macOS 15 or newer on Apple silicon:
+
+```sh
+curl -L https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.0/bm-0.2.0-macos-arm64.tar.gz | tar xz
+mkdir -p ~/.local/bin && install -m 755 bm-0.2.0-macos-arm64/bm ~/.local/bin/bm
+export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+```
+
+On another system, or to change the program, build it from the public source. That needs [Blood](https://github.com/anomalyco/blood) 0.0.28, and only macOS on Apple silicon is tested:
 
 ```sh
 git clone https://github.com/seed-blocks/BloodyMary
 cd BloodyMary
 blood build bmcli.main --release -o bm
-mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm   # a folder on your PATH
+mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm
+export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
 ```
+
+MP4, WebM and sounds that are not WAV need `ffmpeg`.
 
 If that is not possible, say so and use another tool. Do not write a scene that nobody can render. You can install the skill without the program.
 

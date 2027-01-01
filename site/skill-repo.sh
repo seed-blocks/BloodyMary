@@ -21,7 +21,7 @@ npx skills add bloodymary.dev
 
 It works for Claude Code, Codex, Cursor, Gemini CLI, omp and every other agent that reads `SKILL.md`. The skill holds everything: what to take first, tested recipes, the map of all features and every field with its range.
 
-**The skill needs `bm` to make a video.** Build it from its public source: https://github.com/seed-blocks/BloodyMary
+**The skill needs `bm` to make a video.** Download it: https://github.com/seed-blocks/BloodyMary/releases
 
 Copyright 2026 Seed Blocks Pty Ltd. Modified MIT License: a commercial application built on `bm` needs a licence, https://bloodymary.dev/docs/licence/. This repository is written from the one of the engine by `site/skill-repo.sh`; changes made here are lost.
 TEXT
