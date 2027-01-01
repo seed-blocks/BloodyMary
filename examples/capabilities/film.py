@@ -123,10 +123,17 @@ def stale(name, clip):
     if not older:
         return False
     # Checkout order says nothing about the age of files committed together.
-    if (ROOT / ".git").exists():
-        state = subprocess.check_output(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", scene, *older], cwd=ROOT)
-        return bool(state)
-    return True
+    if not (ROOT / ".git").exists():
+        return True
+    state = subprocess.check_output(["git", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", scene, *older], cwd=ROOT)
+    if state:
+        return True
+    # A clean scene can still have been committed without regenerating its outputs.
+    for path in older:
+        latest = subprocess.check_output(["git", "log", "-1", "--format=", "--name-only", "--", scene, path], cwd=ROOT, text=True)
+        if path.relative_to(ROOT).as_posix() not in latest.splitlines():
+            return True
+    return False
 
 
 if __name__ == "__main__":
