@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import subprocess
 import sys
 
@@ -15,9 +16,11 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent.parent
 ART, DEMO, FONTS = HERE.parent / "art", ROOT / "examples/demo", ROOT / "examples/launch/fonts"
 OUT, BM, MARY = ROOT / "out/acts", pathlib.Path(os.environ.get("BM", ROOT / "out/bm")).resolve(), ROOT / "examples/mary/mary.json"
+JOBS = int(os.environ.get("JOBS", 4))  # how many processors this may take
 sys.path.insert(0, str(DEMO))
 
 PAPER = "#fce9d4"
+FLAT = "#d63a28"  # ink while it is one drop
 INK, RED, LEAD, SHADE, YELLOW = "#031a1a", "#c8281c", "#6d635a", "#5b3a24", "#f2b233"
 SIZES = json.loads((ART / "sizes.json").read_text())
 
@@ -36,6 +39,8 @@ def stroke(d, color, width, **k):
 
 
 def run(*args):
+    if args[0] == "render":
+        args = (*args, "--jobs", JOBS)
     done = subprocess.run([str(BM), *map(str, args)], capture_output=True, text=True)
     if done.returncode:
         raise SystemExit(f"bm {' '.join(map(str, args))}\n{done.stdout}{done.stderr}")
@@ -75,7 +80,7 @@ class Stage:
 
     def shadow(self, id, layer, x=12, y=9, radius=12, opacity=.32):
         self.effects.append({"id": f"sh_{id}", "start": 0, "duration": self.duration, "target": {"actor": id}, "layer": layer,
-                             "kind": {"type": "filter", "filter": {"type": "shadow", "color": SHADE, "radius": radius, "offset_x": x, "offset_y": y, "opacity": opacity}}})
+                             "kind": {"type": "filter", "filter": {"type": "shadow", "color": SHADE, "radius": round(radius, 3), "offset_x": round(x, 3), "offset_y": round(y, 3), "opacity": opacity}}})
 
     def put(self, id, x, y, scale=1.0, pivot=(.5, 1), up=None, layer="town", shadow=(16, 10, 14, .34), keys=(), flip=False, rise=17, name=None):
         """A piece of paper art. With `up` it lies flat until that tick, and stands up from its lower edge."""
@@ -100,6 +105,54 @@ class Stage:
             return node == thing or any(find(v) for v in (node.values() if isinstance(node, dict) else node if isinstance(node, list) else ()))
         assert find(self.scene()), f"{name}: this line is not in the scene"
         self.lines[name] = json.dumps(thing, ensure_ascii=False)
+
+    def shots(self, *keys):
+        """The camera: at a tick, the place in the middle of the frame, and how near. It rests between two that are the same."""
+        self.more["camera"] = {"keys": [{"t": t, "x": x, "y": y, "zoom": z, "ease": "inout"} for t, x, y, z in keys]}
+
+    def wash(self):
+        """The whole frame in red, with the rough edge of a broad brush: how one act hands over to the next without empty paper."""
+        w, h, chance = self.W, self.H, random.Random(5)
+        side = lambda n: [(i / n, chance.uniform(6, 30)) for i in range(n)]
+        points = [(28 + u * (w - 56), m) for u, m in side(34)] + [(w - m, 28 + u * (h - 56)) for u, m in side(24)] + [(w - 28 - u * (w - 56), h - m) for u, m in side(34)] + [(m, h - 28 - u * (h - 56)) for u, m in side(24)]
+        return "M" + "L".join(f"{x:.1f} {y:.1f}" for x, y in points) + "Z"
+
+    def travel(self, enter=0, leave=None, reach=1.0):
+        """The view comes down the sheet to what stands here, in the first `enter` ticks, and from the tick `leave` goes on down, to empty paper."""
+        way = self.H * reach
+
+        def at(t):
+            down = way * (smooth(t / enter) - 1) if enter else 0
+            return down + (way * smooth((t - leave) / (self.duration - 1 - leave)) if leave is not None and t > leave else 0)
+
+        last = self.duration - 1
+        ticks = sorted({0, last, *range(0, enter + 1, 2), *(range(leave, last + 1, 2) if leave is not None else ())})
+        self.more["camera"] = {"keys": [{"t": t, "x": self.W / 2, "y": round(self.H / 2 + at(t), 1)} for t in ticks]}
+        self.cam = lambda t: round(at(t) - at(0), 1)
+
+    def drop(self, id, layer, keys, size=1.0):
+        """One drop of ink."""
+        q = size * self.at(1, .676)
+        bead = {"d": f"M0 {-13 * q:.1f}C{4 * q:.1f} {-5 * q:.1f} {8 * q:.1f} {-1 * q:.1f} {8 * q:.1f} {5 * q:.1f}A{8 * q:.1f} {8 * q:.1f} 0 0 1 {-8 * q:.1f} {5 * q:.1f}C{-8 * q:.1f} {-1 * q:.1f} {-4 * q:.1f} {-5 * q:.1f} 0 {-13 * q:.1f}Z", "fill": solid(FLAT)}
+        light = {"d": f"M{-3.6 * q:.1f} {5 * q:.1f}a{1.8 * q:.1f} {2.6 * q:.1f} 0 1 0 {3.4 * q:.1f} {-3.4 * q:.1f}Z", "fill": solid("#f7a48f")}
+        self.rig(id, [{"id": "s", "bone": "o", "shape": shape(bead, light)}])
+        return self.actor(id, layer, keys)
+
+    def tomato(self, x, y, scale, looks, layer="front", eyes=("shut", "right")):
+        """The critic, leaning on his pencil. `looks`: a tick and what his eyes do then, `open`, `right` or `shut`."""
+        self.put("tomato", x, y, scale, layer=layer, shadow=(12, 9, 12, .34))
+        face = lambda a: {"type": "sprite", "asset": self.asset(a), "pivot_x": .5, "pivot_y": 1, "scale_x": scale, "scale_y": scale}
+        self.rigs[-1]["slots"].append({"id": "eyes", "bone": "o", "attachment": "open"})
+        self.rigs[-1]["skins"] = [{"id": "default", "parts": [{"slot": "eyes", "name": "open", "shape": shape()}, {"slot": "eyes", "name": "shut", "shape": face("eyes_shut")}, {"slot": "eyes", "name": "right", "shape": face("eyes_right")}]}]
+        self.actors[-1]["keys"] += [{"t": t, "slots": {"eyes": {"attachment": n}}} for t, n in looks]
+        tip = (x - 96 * scale / .72, y + 26 * scale / .72)
+        self.put("pencil", *tip, scale * .86, (.03, 1), layer=layer, shadow=(9, 6, 9, .3))
+        return tip
+
+    def text(self, id, layer, x, y, size, words, color=INK, align="left", **k):
+        self.font()
+        self.rig(id, [{"id": "s", "bone": "o", "shape": {"type": "text", "asset": "display", "text": words, "size": size, "align": align, "fill": solid(color), **k}}])
+        return self.actor(id, layer, [{"t": 0, "x": x, "y": y}])
 
     def scene(self, ground=None):
         return {"bm": 1, **({"use": self.use} if self.use else {}), "canvas": {"width": self.W, "height": self.H, "fps": 24, **({"background": solid(ground)} if ground else {})}, "duration": self.duration,

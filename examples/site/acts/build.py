@@ -48,13 +48,15 @@ def main(wanted):
             stage, idle = make(tall)
             files = frames(stage)
             cam = {"cam": [stage.cam(i * stage.step) for i in range(len(files))]} if hasattr(stage, "cam") else {}
+            if hasattr(stage, "words"):
+                cam["words"] = [stage.words(i * stage.step) for i in range(len(files))]
             pack(files, TO / f"{name}-{shape}", **cam)
             still(files[0], TO / f"{name}-{shape}-first.webp")
             still(files[stage.best // stage.step], TO / f"{name}-{shape}.webp")
             if idle:
                 pack(frames(idle, "_idle"), TO / f"{name}_idle-{shape}")
             last = len(files) - 1
-            facts[name] = {"frames": len(files), "down": cam["cam"][-1] if cam else 0, "beats": {k: [round(a / stage.step), min(round(b / stage.step), last)] for k, (a, b) in stage.beats.items()}, "lines": stage.lines}
+            facts[name] = {"frames": len(files), "down": cam["cam"][-1] if "cam" in cam else 0, "beats": {k: [round(a / stage.step), min(round(b / stage.step), last)] for k, (a, b) in stage.beats.items()}, "lines": stage.lines}
     FACTS.write_text(json.dumps(facts, indent=1, ensure_ascii=False) + "\n")
 
 
