@@ -3,13 +3,30 @@
 import json
 import os
 import pathlib
+import re
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import docs
 
 
 class Files(unittest.TestCase):
+    def test_linked_public_docs_stops_cleanup_of_both_trees(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            pages, public, other = root / "pages", root / "docs", root / "other"
+            for path in (pages, other):
+                path.mkdir()
+                (path / "keep").write_text("mine")
+            public.symlink_to(other)
+            with patch.multiple(docs, ROOT=root, PAGES=pages, PUBLIC=public, MEDIA=public / "media",
+                                build=lambda bm: ({}, [], {})):
+                with self.assertRaisesRegex(SystemExit, "linked"):
+                    docs.write("bm")
+            for path in (pages, other):
+                self.assertEqual((path / "keep").read_text(), "mine")
     def test_a_scene_beside_others_leaves_their_files_alone(self):
         with tempfile.TemporaryDirectory() as folder:
             theirs = [pathlib.Path(folder) / name for name in (".docs_loop.json", ".try_docs_1.json", "scene.json")]
@@ -23,6 +40,9 @@ class Files(unittest.TestCase):
 
 
 class Links(unittest.TestCase):
+    def test_scene_guide_points_to_existing_files_and_headings(self):
+        self.assertEqual(docs.guide_errors(docs.ROOT / "docs/scene.md"), [])
+
     def test_a_relative_link_counts_from_the_page_that_it_stands_on(self):
         self.assertEqual(docs.address("/docs/camera/", "docs.md"), ("/docs/camera/docs.md", ""))
         self.assertEqual(docs.address("/docs/camera/", "../sound/#voices"), ("/docs/sound/", "voices"))
@@ -33,6 +53,21 @@ class Links(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_release_downloads_match_the_cli_and_fail_on_http_errors(self):
+        package = (docs.ROOT / "cli/package.blood").read_text()
+        version = re.search(r'(?m)^\s*version:\s*"([^"]+)"', package)[1]
+        matches = subprocess.check_output(
+            ["git", "grep", "-I", "-o", "-E", r"(curl [^ ]+ )?https?://[^[:space:]]+/releases/download/v[0-9][^/]+/[^[:space:]`\"\\]+"],
+            cwd=docs.ROOT, text=True)
+        for line in matches.splitlines():
+            source, command = line.split(":", 1)
+            with self.subTest(source=source):
+                self.assertIn(f"/releases/download/v{version}/", command)
+                if "/bm-" in command:
+                    self.assertIn(f"/bm-{version}-", command)
+                if command.startswith("curl "):
+                    self.assertTrue(command.startswith("curl -fL "), command)
+
     scene = json.dumps({"actors": [{"id": "ana"}]})
 
     def test_only_what_needs_nothing_but_the_scene_is_run(self):

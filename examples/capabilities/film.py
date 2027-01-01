@@ -6,6 +6,7 @@
 A clip takes `frames` of its `scene`, or shows the scene once for each `change` of a few fields, one stretch after the other.
 Every clip gets a still. One with `options` of `bm render` is only that. One with `sound` keeps it, and one with `alpha` becomes a transparent picture that moves.
 """
+import contextlib
 import json
 import os
 import subprocess
@@ -73,18 +74,21 @@ def film(name, clip, tmp):
     data = json.loads(scene.read_text())
     end, fps = data["duration"], data["canvas"].get("fps", 24)
     parts = []
-    if "change" in clip:
-        each = end // len(clip["change"])
-        for i, change in enumerate(clip["change"]):
-            for pointer, value in change.items():
-                put(data, pointer, value)
-            copy = scene.with_name(f".try_{name}_{i}.json")  # beside the scene, so that its pictures are found
-            copy.write_text(json.dumps(data))
-            parts.append((copy, i * each, (i + 1) * each))
-    else:
-        parts.append((scene, *clip.get("frames", [0, end])))
-    still = tmp / f"{name}.png"
-    try:
+    with contextlib.ExitStack() as cleanup:
+        if "change" in clip:
+            each = end // len(clip["change"])
+            for i, change in enumerate(clip["change"]):
+                for pointer, value in change.items():
+                    put(data, pointer, value)
+                # Beside the scene, so that its pictures are found.
+                with tempfile.NamedTemporaryFile("w", dir=scene.parent, prefix=".try_", suffix=".json", delete=False) as file:
+                    copy = Path(file.name)
+                    cleanup.callback(copy.unlink)
+                    json.dump(data, file)
+                parts.append((copy, i * each, (i + 1) * each))
+        else:
+            parts.append((scene, *clip.get("frames", [0, end])))
+        still = tmp / f"{name}.png"
         source = next(p for p, a, b in parts if a <= clip["still"] < b)
         run(BM, "render", source, "-o", still, "--frame", clip["still"], "--size", f"{w}x{h}", *clip.get("options", []))
         run("cwebp", "-quiet", "-q", 62, "-m", 6, still, "-o", OUT / f"{name}.webp")
@@ -96,10 +100,6 @@ def film(name, clip, tmp):
             return
         for i, (p, a, b) in enumerate(parts):
             run(BM, "render", p, "-o", tmp / f"{name}_{i}.mp4", "--frames", f"{a}:{b}", "--size", f"{w}x{h}", "--quality", 8, *([] if clip.get("sound") else ["--mute"]))
-    finally:
-        for p, _, _ in parts:
-            if p != scene:
-                p.unlink()
     listing = tmp / f"{name}.txt"
     listing.write_text("".join(f"file '{tmp / f'{name}_{i}.mp4'}'\n" for i in range(len(parts))))
     sound = ["-c:a", "aac", "-b:a", "80k"] if clip.get("sound") else ["-an"]

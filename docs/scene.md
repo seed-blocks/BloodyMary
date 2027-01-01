@@ -278,7 +278,7 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 - **`gaze` always.** `{"camera": true}` for whoever talks to the viewer, the other person in a dialogue, the thing they point at.
 - **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the video is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
 - **Puppets.** 23 of those votes said that figures moved like puppets, or that limbs, hands and hair broke. What helps: `move` and actions instead of keys for single bones; no arm that hangs still while the other one talks; feet on the ground or a real `jump`; look at every strip of a fast move and shorten what breaks.
-- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for an image model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
+- A figure from your own art, in parts or as a sheet of sprites: [sprites.md](../skills/bloodymary/references/sprites.md), from cutting to the rig. The brief for an image model that paints it: [prompts.md](../skills/bloodymary/references/prompts.md). From one whole picture: `bm rig`, [rigs.md](#rigs-reuse-and-the-library).
 - A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to the viewer.
 
 ### Moods and poses
@@ -389,7 +389,7 @@ Every part is optional, and so are `jaw`, `cheek_l` and `cheek_r`. `head` is the
 }
 ```
 
-Hold the old direction with a second key, as at tick 50, or the turn starts at tick 0. Allow at least twelve ticks for a large turn. `"gaze": {}` releases the look. A rig from `lib:humanoid` needs `"turnaround": {}` to do this; for your own drawings, see [sprites.md](sprites.md#turnarounds).
+Hold the old direction with a second key, as at tick 50, or the turn starts at tick 0. Allow at least twelve ticks for a large turn. `"gaze": {}` releases the look. A rig from `lib:humanoid` needs `"turnaround": {}` to do this; for your own drawings, see [sprites.md](../skills/bloodymary/references/sprites.md#turnarounds).
 
 ## Attach one actor to another
 
@@ -1111,7 +1111,7 @@ A **rig** is a reusable character. An **actor** is one use of it in the scene.
 
 - **Bones** are a flat list with parent names. A bone starts at its parent's tip, moved by `x, y, z` in the parent's own direction, and its `angle` counts from the parent's direction. A bone with no parent starts at the actor's origin.
 - **Slots** hang on bones and set the drawing order: first is at the back. `z` moves a slot up or down at any time.
-- **Turnaround** gives one skeleton several drawings. A number in `turn` keys the body direction. `move` supplies a side direction when there is no key, `gaze` leads with the head and the feet step around. See [one character from five drawings](sprites.md#a-turnaround-from-five-drawings) and `examples/turn.json`.
+- **Turnaround** gives one skeleton several drawings. A number in `turn` keys the body direction. `move` supplies a side direction when there is no key, `gaze` leads with the head and the feet step around. See [one character from five drawings](../skills/bloodymary/references/sprites.md#a-turnaround-from-five-drawings) and `examples/turn.json`.
 - **Skins** say what each slot can show, by name. The skin `default` should hold **every name that can be selected**. A name may be missing there only if every list of skins that an actor of the rig wears has it, at the start, in its keys and in the clips it plays. To show nothing by default, give the name a `shape` with empty `parts`.
 - **Expressions** swap several attachments at once and can add bone offsets, for example a dropped jaw.
 - **Handover:** `"attach": {"actor": "boy", "point": "hand_l", "transfer": {"from": "gift", "t": 18}}` starts at the other actor's world position and angle at tick 18 and settles into the hand over 0.2 seconds. Its world size stays the same unless you key `scale`. Switch visibility at that tick. Use a simple prop without contacts or springs, no `ahead` or `freeze` on the prop or holders, and no chains or cycles. The copy cannot hold other actors or be a contact target. One transfer per tick, 256 per scene, actors times transfers at most 1,000,000.
@@ -1333,7 +1333,7 @@ A command writes all of its files or none. If it fails, existing files stay as t
 |---|---|---|---|
 | `invalid_scene` | 1 | the scene has errors | `notes` lists all of them: fix them in one go |
 | `invalid_figure` | 1 | `bm rig` cannot build a rig from the picture | compare `joints` with the picture; `notes` names the joint |
-| `bad_json` | 1 | the file is not valid JSON, or it contains an unknown field or word, such as `"ease": "springy"`. `bm` stops at the first one, so there may be more | the message gives the field and its position. Look for an extra comma, or look up the words that the field accepts in [every field](fields.md). Then check again |
+| `bad_json` | 1 | the file is not valid JSON, or it contains an unknown field or word, such as `"ease": "springy"`. `bm` stops at the first one, so there may be more | the message gives the field and its position. Look for an extra comma, or look up the words that the field accepts in [every field](../skills/bloodymary/references/fields.md). Then check again |
 | `bad_file` | 1 | a file from another program cannot be read, for one of [these reasons](#import-errors) | save it again in that program |
 | `bad_patch` | 1 | a step of the patch does not match the scene | compare its `path` with the scene; nothing was changed |
 | `bad_id` | 1 | the name is not allowed for a library item | rename it, or add the whole file as one item with `--name` |
@@ -1482,7 +1482,7 @@ To install the skill, run `npx skills add bloodymary.dev`. Without a network, `b
 - **Symbolic links:** the skills folder itself can be a link. `bm skill --install` refuses links at `bloodymary` or at any path inside it, even with `--force`.
 - **Updates** replace only files that you have not changed; the hashes are in `.bm-skill.json`, so keep that file. Use `--force` to overwrite changed or unknown files and the record itself.
 
-`bm` is free, and your videos are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
+`bm` is free, and your videos are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](../skills/bloodymary/references/licence.md).
 
 ## Output formats
 

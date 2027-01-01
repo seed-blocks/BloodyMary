@@ -31,9 +31,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.dont_write_bytecode = True
 import ranges  # noqa: E402
+from skill_files import RECIPES, REFERENCES, SKILL  # noqa: E402
 
 URL = "https://bloodymary.dev"
-SKILL = ROOT / "skills/bloodymary"
 REFS = SKILL / "references"
 PAGES = ROOT / "site/src/content/docs/docs"
 PUBLIC = ROOT / "site/public/docs"
@@ -238,7 +238,6 @@ def links(text, form):
 
 
 HTML, TWIN = "/docs/{}/", URL + "/docs/{}.md"
-RECIPES = sorted(p.stem for p in (SKILL / "recipes").glob("*.json"))
 LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} | {name: f"the recipe {name}" for name in RECIPES}
 
 
@@ -584,7 +583,7 @@ def build(bm):
     """Every page: name to (chapter, text for machines or none), and the lines of the index."""
     chapters, index = {}, []
     listed = [n for _, names in SECTIONS for n in names]
-    unlisted = {p.stem for p in REFS.glob("*.md")} - set(listed)
+    unlisted = {p.stem for p in REFERENCES} - set(listed)
     assert not unlisted, f"site/docs.py: give these chapters a place in SECTIONS: {unlisted}"
     features = (REFS / "features.md").read_text()
     notes = (REFS / "notes.md").read_text()
@@ -593,7 +592,7 @@ def build(bm):
         index.append({"kind": kind, "feature": feature, "words": " ".join(re.sub(r"[`*]", "", re.sub(r"\[((?:[^][]|\[\])*)\]\([^)]*\)", r"\1", words)).split()), "page": f"/docs/{page}/" if page else "/docs/", "anchor": anchor, "example": example})
 
     for name in listed:
-        if (REFS / f"{name}.md").exists():
+        if REFS / f"{name}.md" in REFERENCES:
             chapters[name] = Chapter(name, (REFS / f"{name}.md").read_text(), SKILL)
     for name, text in (("evidence", (ROOT / "docs/evidence.md").read_text()), ("changelog", (ROOT / "CHANGELOG.md").read_text())):
         title, rest = text.split("\n", 1)
@@ -638,7 +637,7 @@ def build(bm):
 def field_examples(bm):
     """The shortest value of each field in the scenes of the skill and the examples: (part, field) to `"field": value`."""
     schema, found = ranges.Schema(bm), {}
-    scenes = [*(SKILL / "recipes").glob("*.json"), *(ROOT / "examples").glob("*.json"), ROOT / "tools/probe.json"]
+    scenes = [*(SKILL / f"recipes/{name}.json" for name in RECIPES), *(ROOT / "examples").glob("*.json"), ROOT / "tools/probe.json"]
     for path in scenes:
         if path.stat().st_size > 400_000:
             continue
@@ -658,7 +657,20 @@ def follow(value, path):
     return value
 
 
+def check_outputs():
+    for folder in (PAGES, MEDIA, PUBLIC.parent / "skill", PUBLIC.parent / ".well-known", ROOT / "out/site"):
+        for path in (folder, *folder.parents):
+            if path == ROOT:
+                break
+            if path.is_symlink():
+                sys.exit(f"refusing linked output folder: {path}")
+    for path in PUBLIC.glob("*"):
+        if path.is_symlink():
+            sys.exit(f"refusing linked documentation output: {path}")
+
+
 def write(bm):
+    check_outputs()
     chapters, index, parts = build(bm)
     shutil.rmtree(PAGES, ignore_errors=True)
     for old in PUBLIC.glob("*"):
@@ -789,6 +801,7 @@ def state():
 
 
 def draw(bm):
+    check_outputs()
     chapters, _, _ = build(bm)
     asked, made = pictures(chapters), state()
     MEDIA.mkdir(parents=True, exist_ok=True)
@@ -871,6 +884,26 @@ def follow_commands(chapters, bm):
     return len(asked), failed
 
 
+def guide_errors(guide):
+    """The combined guide lives in the repository, not under the web root."""
+    errors, headings = [], {}
+    text = re.sub(r"(?ms)^```.*?^```$", "", guide.read_text())
+    for link in re.findall(r"\]\(([^)\s]+)\)", text):
+        url = urllib.parse.urlsplit(link)
+        if url.scheme or url.netloc:
+            continue
+        path = guide.parent / url.path if url.path else guide
+        if not path.is_file():
+            errors.append(f"{guide.name}: dead link {link}")
+        elif url.fragment:
+            if path not in headings:
+                body = text if path == guide else re.sub(r"(?ms)^```.*?^```$", "", path.read_text())
+                headings[path] = {slug(title) for title in re.findall(r"(?m)^#+ (.+)$", body)}
+            if url.fragment not in headings[path]:
+                errors.append(f"{guide.name}: dead anchor {link}")
+    return errors
+
+
 def prove(folder, bm):
     chapters, index, parts = build(bm)
     wrong = []
@@ -951,8 +984,10 @@ def prove(folder, bm):
     mail = re.search(r"[\w.]+@seedblocks\.com", (ROOT / "LICENSING.md").read_text())[0]
     wrong += [f"{w}: the email address stands only on the page of the licence" for w in sites if w.startswith("/docs/") and w != "/docs/licence/" and mail in (folder / w.lstrip("/") / "index.html").read_text()]
 
+    wrong += guide_errors(ROOT / "docs/scene.md")
+
     # the lists of contents, which the skill has and the pages do not
-    for path in REFS.glob("*.md"):
+    for path in REFERENCES:
         text = re.sub(r"(?ms)^```.*?^```$", "", path.read_text())
         own = {slug(h) for h in re.findall(r"(?m)^#+ (.+)$", text)}
         wrong += [f"{path.name}: dead anchor #{a}" for a in re.findall(r"\]\(#([^)]+)\)", text) if a not in own]
@@ -1007,6 +1042,8 @@ if __name__ == "__main__":
     default = str(ROOT / "out/bm")
     if args[:1] == ["prove"]:
         prove(pathlib.Path(args[1]).resolve(), args[2] if len(args) > 2 else default)
+    elif args == ["check-outputs"]:
+        check_outputs()
     elif args[:1] == ["pictures"]:
         draw(args[1] if len(args) > 1 else default)
     else:
