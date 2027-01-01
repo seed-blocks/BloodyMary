@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import docs
+from skill_files import copy_skill
 
 
 class Probes(unittest.TestCase):
@@ -31,10 +32,12 @@ class Distribution(unittest.TestCase):
             root = pathlib.Path(folder)
             (root / 'cli').mkdir()
             shutil.copy(docs.ROOT / 'LICENSING.md', root)
-            shutil.copytree(docs.ROOT / 'tools', root / 'tools')
+            (root / 'tools').mkdir()
+            for name in ('docs.py', 'ranges.py', 'skill_files.py'):
+                shutil.copy(docs.ROOT / 'tools' / name, root / 'tools')
             (root / 'docs').mkdir()
             skill = root / 'skills/bloodymary'
-            shutil.copytree(docs.SKILL, skill, symlinks=True)
+            copy_skill(skill)
             (skill / '.env').write_text('PRIVATE_TOKEN')
             (skill / 'references/private.md').write_text('PRIVATE_NOTE')
             cmd = [sys.executable, '-B', 'tools/docs.py', '--book']
