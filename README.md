@@ -18,9 +18,12 @@ Read https://bloodymary.dev/llms.txt and make me a video.
 `bm` is a character animation and rigging engine for AI agents, written in the Blood programming language. One JSON file goes in. A video comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
 
 ```sh
-bm new explainer -o scene.json    # a short scene of that kind, to change
-bm check scene.json               # the mistakes, with their places and often a hint
-bm critique scene.json --full     # what a viewer would notice: feet that slide, knees that lock, text too brief to read
+# a short scene of that kind, to change
+bm new explainer -o scene.json
+# the mistakes, with their places and often a hint
+bm check scene.json
+# what a viewer would notice: feet that slide, knees that lock, text too brief to read
+bm critique scene.json --full
 bm render scene.json -o video.mp4
 ```
 
@@ -31,9 +34,12 @@ bm render scene.json -o video.mp4
 **Use the AI agent skill for `bm`.** It holds everything: what to take first for each request, starting values, tested recipes, every feature and every field with its range.
 
 ```sh
-npx skills add bloodymary.dev      # for Claude Code, Codex, Cursor, Gemini CLI, omp and others
-bm skill --install ~/.claude/skills  # the same without a network; DIR is where your agent keeps its skills
-bm features gallop                 # finds one feature or field, with its syntax
+# for Claude Code, Codex, Cursor, Gemini CLI, omp and others
+npx skills add bloodymary.dev
+# the same without a network; DIR is where your agent keeps its skills
+bm skill --install ~/.claude/skills
+# finds one feature or field, with its syntax
+bm features gallop
 ```
 
 - **MCP:** `{"mcpServers": {"bm": {"command": "bm", "args": ["mcp", "--root", "/path/to/scenes"]}}}`
@@ -41,24 +47,26 @@ bm features gallop                 # finds one feature or field, with its syntax
 
 ## Install
 
-On macOS 15 or newer with Apple silicon, and on Linux:
+On macOS 15 or newer with Apple silicon, and on Linux. For Linux put `linux-x86_64` (Intel, AMD) or `linux-arm64` in the first line:
 
 ```sh
-P=linux-x86_64   # or linux-arm64, or macos-arm64 for a Mac
+P=macos-arm64
 curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-$P.tar.gz | tar xz
 mkdir -p ~/.local/bin && install -m 755 bm-0.2.3-$P/bm ~/.local/bin/bm
-export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc or ~/.bashrc to keep it
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+To keep it, add the last line to `~/.zshrc` or `~/.bashrc`.
 
 On Windows on Intel or AMD, in PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-windows-x86_64.zip
 Expand-Archive bm-0.2.3-windows-x86_64.zip "$env:LOCALAPPDATA\Programs\bm" -Force
-$env:Path += ";$env:LOCALAPPDATA\Programs\bm"   # add this folder to your user Path to keep it
+$env:Path += ";$env:LOCALAPPDATA\Programs\bm"
 ```
 
-The Windows program is not signed, so Windows can warn you when you open it.
+To keep it, add that folder to your user `Path`. The Windows program is not signed, so Windows can warn you when you open it.
 
 Or build it from this repository with [Blood](https://github.com/anomalyco/blood) 0.0.28:
 
@@ -67,7 +75,7 @@ git clone https://github.com/seed-blocks/BloodyMary
 cd BloodyMary
 blood build bmcli.main --release -o bm
 mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm
-export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 MP4, WebM and sounds that are not WAV need `ffmpeg`. Every change is built and tested on macOS (Apple silicon), Linux (Intel and ARM) and Windows (Intel). Intel Macs are not tested.

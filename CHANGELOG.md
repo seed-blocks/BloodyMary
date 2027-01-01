@@ -3,7 +3,7 @@
 ## 0.2.3
 
 - Downloads for Linux (Intel and ARM) and Windows (Intel), beside the one for macOS. The Linux program is one static file and needs no particular distribution.
-- Windows: pictures, sounds, packs and outputs are found by their native paths, the library uses the profile folder when `HOME` is not set, and a path to a network share is refused before it is opened.
+- Windows: pictures, sounds, packs and outputs are found by their native paths, the library uses the profile folder when `HOME` is not set, and `bm mcp` refuses a request that names a network share outside its root before it opens it.
 - `bm lib gc` keeps a file whose item names it with backslashes.
 
 ## 0.2.2

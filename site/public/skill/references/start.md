@@ -15,28 +15,32 @@ To find out whether it suits a request, read [limits.md](limits.md).
 ## Get `bm`
 
 ```sh
-bm --version                       # is it installed?
-npx skills add bloodymary.dev      # install the skill for your agents
+# is it installed?
+bm --version
+# install the skill for your agents
+npx skills add bloodymary.dev
 ```
 
-If `bm --version` finds nothing, ask your user, then install it. On macOS 15 or newer with Apple silicon, and on Linux:
+If `bm --version` finds nothing, ask your user, then install it. On macOS 15 or newer with Apple silicon, and on Linux. For Linux put `linux-x86_64` (Intel, AMD) or `linux-arm64` in the first line:
 
 ```sh
-P=linux-x86_64   # or linux-arm64, or macos-arm64 for a Mac
+P=macos-arm64
 curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-$P.tar.gz | tar xz
 mkdir -p ~/.local/bin && install -m 755 bm-0.2.3-$P/bm ~/.local/bin/bm
-export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc or ~/.bashrc to keep it
+export PATH="$HOME/.local/bin:$PATH"
 ```
+
+To keep it, add the last line to `~/.zshrc` or `~/.bashrc`.
 
 On Windows on Intel or AMD, in PowerShell:
 
 ```powershell
 curl.exe -fLO https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.3/bm-0.2.3-windows-x86_64.zip
 Expand-Archive bm-0.2.3-windows-x86_64.zip "$env:LOCALAPPDATA\Programs\bm" -Force
-$env:Path += ";$env:LOCALAPPDATA\Programs\bm"   # add this folder to your user Path to keep it
+$env:Path += ";$env:LOCALAPPDATA\Programs\bm"
 ```
 
-The Windows program is not signed, so Windows can warn you when you open it.
+To keep it, add that folder to your user `Path`. The Windows program is not signed, so Windows can warn you when you open it.
 
 On another system, for example an Intel Mac, or to change the program, build it from the public source. That needs [Blood](https://github.com/anomalyco/blood) 0.0.28. Only the systems above are tested:
 
@@ -45,7 +49,7 @@ git clone https://github.com/seed-blocks/BloodyMary
 cd BloodyMary
 blood build bmcli.main --release -o bm
 mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm
-export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 MP4, WebM and sounds that are not WAV need `ffmpeg`.
