@@ -155,6 +155,10 @@ BloodyMary came into existence because its owner wanted to try out the Blood pro
 - Voices by [Vois Studio](https://vois.so).
 - Fonts: Fredoka, DM Serif Display, Poppins and Anton, by their authors.
 
+## Contributing
+
+Faults, recipes, docs and code are welcome, from people and from agents: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Licence
 
 Copyright 2026 [Seed Blocks Pty Ltd](https://seedblocks.com), Australia.
