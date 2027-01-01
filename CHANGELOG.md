@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **New licence, by Seed Blocks Pty Ltd:** a Modified MIT License. Making videos with `bm` is free, for commercial purposes too. A commercial application built on `bm` needs a licence. `LICENSING.md` explains it with examples.
 - **Documentation** at bloodymary.dev/docs: guides by task, every recipe with its clip, every field, command, code and MCP tool, and each page also as Markdown. The skill has the same guides.
@@ -14,6 +14,10 @@
 - `bm rig` moves a joint that lies at the side of its limb to the middle, and a picture whose limbs touch shows no holes any more.
 - `bm rig` names a shoulder that closes in toward the neck, and says where its joint belongs.
 - A walk holds the chest up at any pace. Only a run, a mood or `lean` bends the back.
+- Figures that turn round: a rig with a `turnaround` takes pictures of several sides, and `turn` in degrees shows the right one. Knees, elbows and toes face with the body, and a `gaze` turns the head on its own.
+- Named shots frame a figure with a rig of its own by its drawn height.
+- Solids have no light seams between their faces.
+- The voice of a line takes a written `direction` and a `take` for Vois Omni and Craft.
 
 ## 0.1.1
 
