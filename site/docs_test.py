@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import docs
@@ -53,6 +54,17 @@ class Links(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_command_proof_finds_bm_on_path_from_a_temporary_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            (root / "out").mkdir()
+            program = root / "test-bm"
+            program.write_text('#!/bin/sh\ntest "$1" = check && test -f "$2"\n')
+            program.chmod(0o755)
+            chapter = SimpleNamespace(twin='```json\n{"canvas":{},"duration":1}\n```\n```sh\nbm check scene.json\n```', unrun=[])
+            with patch.object(docs, "ROOT", root), patch.dict(os.environ, PATH=folder):
+                self.assertEqual(docs.follow_commands({"test": chapter}, "test-bm"), (1, []))
+
     def test_release_downloads_match_the_cli_and_fail_on_http_errors(self):
         package = (docs.ROOT / "cli/package.blood").read_text()
         version = re.search(r'(?m)^\s*version:\s*"([^"]+)"', package)[1]

@@ -850,6 +850,10 @@ def follow_commands(chapters, bm):
     out/docs-ran.json keeps what went well with this bm, scene and command, because the renders take minutes."""
     keep = ROOT / "out/docs-ran.json"
     before = set(json.loads(keep.read_text())) if keep.exists() else set()
+    executable = shutil.which(bm)
+    if not executable:
+        sys.exit(f"cannot find executable: {bm}")
+    bm = str(pathlib.Path(executable).absolute())
     program = hashlib.sha256(pathlib.Path(bm).read_bytes()).hexdigest()
     asked = {}
     for name, c in chapters.items():
