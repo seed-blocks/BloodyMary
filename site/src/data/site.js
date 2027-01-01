@@ -1,4 +1,5 @@
 // The facts of the page. No price, no date and no promise stands in the markup.
+import cards from "./cards.json";
 export const URL = "https://bloodymary.dev";
 export const title = "BloodyMary: an animation engine for AI agents, written in Blood";
 export const what = "BloodyMary is an animation engine for AI agents, written in Blood, because somebody wanted to make a video. One JSON file goes in, and a film comes out.";
@@ -31,8 +32,9 @@ export const pages = [
   { path: "/docs/", name: "Docs" },
 ];
 
-/** The picture that stands beside a link to any page. */
-export const card = { url: `${URL}/card.png`, width: 1200, height: 630, alt: "The bored eyes of a tomato above the name BloodyMary. Animation for AI agents, written in Blood." };
+/** The picture that stands beside a link to a page. examples/site/cards/cards.py draws them and says which page has which. */
+export const cardNamed = (name) => ({ url: `${URL}/cards/${name}.jpg`, width: cards.width, height: cards.height, alt: cards.alts[name] });
+export const cardOf = (path) => cardNamed(cards.pages[path] ?? "docs");
 
 /** Questions of people and of machines. The first sentence of each answer stands alone; `more` follows it, and `link` goes on. */
 export const questions = [
