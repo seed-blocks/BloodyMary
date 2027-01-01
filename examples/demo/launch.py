@@ -346,7 +346,7 @@ def cut(s,start,end):
     s['duration']-=end-start
 
 
-def picture(tall=False,short=False):
+def picture(tall=False,short=False,site=False):
     suffix='-phone' if tall else '-x' if short else ''
     name='launch'+suffix
     s=load(BASE/('studio3'+suffix+'.json'))
@@ -368,8 +368,9 @@ def picture(tall=False,short=False):
         key['t']=458
         s['audio']['music']['duration']=745
     else:
-        find(s,'agent','lines')['text']='An AI agent was asked to make a video.'
-        find(s,'opinion','rigs')['slots'][0]['shape']['text']='His opinion of the demo'
+        if site:
+            find(s,'agent','lines')['text']='An AI agent was asked to make a video.'
+            find(s,'opinion','rigs')['slots'][0]['shape']['text']='His opinion of the demo'
         s['lines']=[p for p in s['lines'] if p['id'] not in ('origin','todo','studio','soundtrack','brand','job','built')]
         timing=dict(features=1296,actions=1365,poses=1488,animals=1756,round=2477,warning=3093,birth=3170)
         title(s,'syncTitle','Lip sync',77,156 if tall else 137,71,2088,2142,RED,'serif','left',True)
@@ -384,15 +385,16 @@ def picture(tall=False,short=False):
     s['audio']['sounds'].sort(key=lambda q:q['start'])
     captions(s,tall,short)
     pack=delivery_art(s)
-    if not (short or tall):
+    if not (short or tall or site):
         save('launch-cast.json',pack)
         one=deepcopy(s)
         n=next(i for i,a in enumerate(one['actors']) if a['id']=='stampede')
         one['actors'][n]['repeat']['count']=1
         save('launch-one.json',one)
         save('launch.patch.json',[dict(op='replace',path=f'/actors/{n}/repeat/count',value=12)])
-    save(name+'.json',s)
+    save(('site-demo'+suffix if site else name)+'.json',s)
 
 
 if __name__=='__main__':
     picture();picture(tall=True);picture(short=True)
+    picture(site=True);picture(tall=True,site=True)
