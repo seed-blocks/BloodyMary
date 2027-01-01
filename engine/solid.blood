@@ -363,6 +363,9 @@ pub fn draw(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, i
         bm.draw.paint_of(s.front, ink.palette, ink.tone), bm.draw.paint_of(s.side, ink.palette, ink.tone),
         bm.draw.paint_of(s.back, ink.palette, ink.tone),
     ]
+    let (width, edge) = if s.edge is .Some(e) && bm.draw.paint_of(.Solid { color: e.color }, ink.palette, ink.tone) is .Solid { rgba } {
+        (e.width * bm.draw.scale_of(on.tf) * bm.pose.depth_scale(rig, f.start.z), rgba)
+    } else { (0.0f64, 0u32) }
     let visible_faces = visible(s, at)
     let facets: Vec<bm.draw.Facet> = Vec.with_capacity(visible_faces.len())
     let above: Vec<bm.draw.Item> = []
@@ -381,26 +384,28 @@ pub fn draw(rig: bm.model.Rig, f: bm.pose.Frame, s: bm.model.Solid, on: Scene, i
             }
             (across([at.points[c.to_u64()] for c in l], colors), svg.tf_identity())
         }
+        // Only a box or a prism carries a picture, on the lid that is always nearest.
+        // Its rim goes over that picture; every other rim belongs at the depth of its face.
+        let outlined = width > 0.0 && edge & 255 != 0 && !face.edges.is_empty()
+        let separate = visible_faces.len() == 1 || (face.look is .Front && s.picture.is_some())
         if visible_faces.len() == 1 {
             out.push(.Fill { path: trace(at, face.loops, tf.invert() ?? svg.tf_identity()), tf, rule: .NonZero, paint: coat, blend: ink.blend })
         } else {
-            facets.push(bm.draw.Facet { face: i, paint: coat, tf })
+            facets.push(bm.draw.Facet { face: i, paint: coat, tf, outlined: outlined && !separate })
         }
-        if s.edge is .Some(e) && !face.edges.is_empty() {
+        if separate && outlined {
             let line = svg.path_buf_new(face.edges.len() * 2)
             for (a, b) in face.edges {
                 let (p, q) = (at.points[a.to_u64()], at.points[b.to_u64()])
                 line.move_to(p.x, p.y)
                 line.line_to(q.x, q.y)
             }
-            let width = e.width * bm.draw.scale_of(on.tf) * bm.pose.depth_scale(rig, f.start.z)
-            let c = bm.draw.paint_of(.Solid { color: e.color }, ink.palette, ink.tone)
             let style = svg.StrokeStyle { width, cap: .Round, join: .Round, miter_limit: 4.0 }
-            above.push(.Stroke { path: line, tf: svg.tf_identity(), style, paint: c, blend: ink.blend })
+            above.push(.Stroke { path: line, tf: svg.tf_identity(), style, paint: .Solid(edge), blend: ink.blend })
         }
     }
     if !facets.is_empty() {
-        out.push(.Surface { rig: on.rig, part: on.part, points: move at.points, faces: move facets, blend: ink.blend })
+        out.push(.Surface { rig: on.rig, part: on.part, points: move at.points, faces: move facets, blend: ink.blend, width, edge })
     }
     out.append_move(move above)
 }

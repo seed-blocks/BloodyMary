@@ -4,19 +4,66 @@
 namespace bm.raster
 
 @derive(Copy)
-priv struct Side { first: u64, end: u64, a: bm.num.Vec2, slope: f64, face: u64, way: i32 }
+priv enum Boundary {
+    Line { slope: f64, way: i32 }
+    Rim { b: bm.num.Vec2, offset: bm.num.Vec2 }
+}
+priv struct Side { first: u64, end: u64, a: bm.num.Vec2, face: u64, boundary: Boundary }
 @derive(Copy)
-priv struct Crossing { x: u64, face: u64, way: i32 }
+priv struct Crossing { x: u64, face: u64, way: i32, rim: bool = false }
+
+/// A round cap becomes an ellipse when the output is stretched.
+@derive(Copy)
+priv struct Cap { rx: f64, ry: f64, shear: f64 }
+
+priv fn cap(tf: svg.Transform, width: f64) -> Cap {
+    let sy = bm.num.hypot(tf.b, tf.d)
+    if sy == 0.0 { return Cap { rx: 0.0, ry: 0.0, shear: 0.0 } }
+    Cap { rx: width * 0.5 * bm.num.abs(tf.a * tf.d - tf.b * tf.c) / sy, ry: width * 0.5 * sy,
+        shear: (tf.a * tf.b + tf.c * tf.d) / (sy * sy) }
+}
+
+/// The right or left side of a round-ended line: an arc, the straight tangent, then another arc.
+priv fn side_at(c: Cap, a: bm.num.Vec2, b: bm.num.Vec2, offset: bm.num.Vec2, sign: f64, y: f64) -> f64 {
+    let height = y - sign * offset.y
+    if height >= a.y && height < b.y {
+        return bm.num.lerp(a.x, b.x, (height - a.y) / (b.y - a.y)) + sign * offset.x
+    }
+    let end = if height < a.y { a } else { b }
+    let t = (y - end.y) / c.ry
+    end.x + (y - end.y) * c.shear + sign * c.rx * bm.num.sqrt0(1.0 - t * t)
+}
+
+priv fn units(x: f64, width: u64) -> u64 {
+    (bm.num.clamp(x, 0.0, width.to_f64()) * 256.0).round().to_u64()
+}
 
 /// The first sample at or below `y`. Edges include their upper end and exclude their lower one.
 priv fn first_cut(y: f64, h: u64) -> u64 {
     (bm.num.clamp(y, 0.0, h.to_f64()) * bm.solid.ROWS.to_f64() - 0.5).ceil().to_u64()
 }
 
-priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, h: u64) -> Vec<Side> {
+priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, h: u64, c: Cap) -> Vec<Side> {
     let edges: Vec<Side> = []
     for i in 0..faces.len() {
-        for ring in body.faces[faces[i].face.to_u64()].loops {
+        let face = body.faces[faces[i].face.to_u64()]
+        if faces[i].outlined && c.rx > 0.0 && c.ry > 0.0 {
+            for (u, v) in face.edges {
+                let (p, q) = (points[u.to_u64()], points[v.to_u64()])
+                let (a, b) = if p.y < q.y || (p.y == q.y && p.x <= q.x) { (p, q) } else { (q, p) }
+                let first = first_cut(a.y - c.ry, h)
+                let end = first_cut(b.y + c.ry, h)
+                if first >= end { continue }
+                // In the cap's unit circle the tangent starts one radius normal to the line.
+                let y = (b.y - a.y) / c.ry
+                let x = (b.x - a.x - c.shear * (b.y - a.y)) / c.rx
+                let k = bm.num.div_or(1.0, bm.num.hypot(x, y), 0.0)
+                let dy = -x * k * c.ry
+                let offset = bm.num.vec2(y * k * c.rx + c.shear * dy, dy)
+                edges.push(Side { first, end, a, face: i, boundary: .Rim { b, offset } })
+            }
+        }
+        for ring in face.loops {
             let p = points[ring[ring.len() - 1].to_u64()]
             for k in ring {
                 let q = points[k.to_u64()]
@@ -25,7 +72,7 @@ priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.
                 let first = first_cut(a.y, h)
                 let end = first_cut(b.y, h)
                 if first < end {
-                    edges.push(Side { first, end, a, slope: (b.x - a.x) / (b.y - a.y), face: i, way })
+                    edges.push(Side { first, end, a, face: i, boundary: .Line { slope: (b.x - a.x) / (b.y - a.y), way } })
                 }
                 p = q
             }
@@ -35,11 +82,38 @@ priv fn sides(body: bm.model.Body, points: Vec<bm.num.Vec2>, faces: Vec<bm.draw.
     edges
 }
 
+/// Nonzero winding leaves the counters of letters open. A face's rim is at that same depth.
+priv struct Stack { winding: Vec<i32>, near: std.BinaryHeap<u64> }
+
+priv fn Stack.new(n: u64) -> Stack {
+    Stack { winding: Vec.filled(n, 0), near: std.BinaryHeap.new<u64>() }
+}
+
+priv fn Stack.cross(mut s: Stack, e: Crossing) {
+    if s.winding[e.face] == 0 { s.near.push(e.face) }
+    s.winding[e.face] += e.way
+}
+
+/// Painter's order, plus one so that zero is the background.
+priv fn Stack.top(mut s: Stack) -> u64 {
+    while s.near.peek_cloned() is .Some(i) {
+        if s.winding[i] != 0 { return i + 1 }
+        let _ = s.near.pop()
+    }
+    0
+}
+
 /// One pixel is 256 units wide. Keep the premultiplied sums unrounded until all cuts are in.
-priv fn lay(mut row: Vec<Px>, shade: Shade, start: u64, end: u64, y: f64) {
+priv fn lay(mut row: Vec<Px>, shades: Vec<Shade>, fill: u64, rim: Px, start: u64, end: u64, y: f64) {
     for x in start / 256..(end + 255) / 256 {
         let n = (std.num.min((x + 1) * 256, end) - std.num.max(x * 256, start)).to_u32()
-        let c = shade.at(x.to_f64() + 0.5, y)
+        let c = if fill == 0 || rim.a == 255 { rim } else {
+            let p = shades[fill - 1].at(x.to_f64() + 0.5, y)
+            if rim.a == 0 { p } else {
+                let k = 255 - rim.a
+                Px { r: rim.r + mul(p.r, k), g: rim.g + mul(p.g, k), b: rim.b + mul(p.b, k), a: rim.a + mul(p.a, k) }
+            }
+        }
         row[x].r += n * c.r
         row[x].g += n * c.g
         row[x].b += n * c.b
@@ -48,21 +122,22 @@ priv fn lay(mut row: Vec<Px>, shade: Shade, start: u64, end: u64, y: f64) {
 }
 
 fn Renderer.surface(
-    mut r: Renderer, body: bm.model.Body, projected: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, blend: bm.spec.Blend,
+    mut r: Renderer, body: bm.model.Body, projected: Vec<bm.num.Vec2>, faces: Vec<bm.draw.Facet>, blend: bm.spec.Blend, width: f64, outline: Px,
 ) {
     let points: Vec<bm.num.Vec2> = Vec.with_capacity(projected.len())
     for p in projected {
         let q = r.fit.apply(p.x, p.y)
         points.push(bm.num.vec2(q.x, q.y))
     }
-    let edges = sides(body, points, faces, r.h)
+    let c = cap(r.fit, width)
+    let edges = sides(body, points, faces, r.h, c)
     if edges.is_empty() { return }
     let shades = [shade_of(f.paint, svg.tf_mul(r.fit, f.tf)) for f in faces]
     let top = r.sheets.len() - 1
-    let live: Vec<Side> = []
+    let live: Vec<u64> = []
     let crosses: Vec<Crossing> = []
-    let winding: Vec<i32> = Vec.filled(faces.len(), 0)
-    let near = std.BinaryHeap.new<u64>()
+    let fills = Stack.new(faces.len())
+    let rims = Stack.new(if width > 0.0 { faces.len() } else { 0 })
     let row = Vec.filled(r.w, CLEAR)
     let next: u64 = 0
     let y = edges[0].first / bm.solid.ROWS
@@ -70,33 +145,43 @@ fn Renderer.surface(
     while next < edges.len() || !live.is_empty() {
         let (lo, hi) = (r.w, 0u64)
         for cut in y * bm.solid.ROWS..(y + 1) * bm.solid.ROWS {
-            live.retain({ e => cut < e.end })
-            while next < edges.len() && edges[next].first == cut { live.push(edges[next]); next += 1 }
+            live.retain({ i => cut < edges[i].end })
+            while next < edges.len() && edges[next].first == cut { live.push(next); next += 1 }
             if live.is_empty() { continue }
             let height = (cut.to_f64() + 0.5) / bm.solid.ROWS.to_f64()
             crosses.clear()
-            for e in live {
-                let x = bm.num.clamp(e.a.x + (height - e.a.y) * e.slope, 0.0, r.w.to_f64())
-                crosses.push(Crossing { x: (x * 256.0).round().to_u64(), face: e.face, way: e.way })
+            for index in live {
+                let e = edges[index]
+                match e.boundary {
+                    .Line { slope, way } => {
+                        let x = e.a.x + (height - e.a.y) * slope
+                        crosses.push(Crossing { x: units(x, r.w), face: e.face, way })
+                    }
+                    .Rim { b, offset } => {
+                        let left = units(side_at(c, e.a, b, offset, -1.0, height), r.w)
+                        let right = units(side_at(c, e.a, b, offset, 1.0, height), r.w)
+                        if left >= right { continue }
+                        crosses.push(Crossing { x: left, face: e.face, way: 1, rim: true })
+                        crosses.push(Crossing { x: right, face: e.face, way: -1, rim: true })
+                    }
+                }
             }
             crosses.sort_by { a, b => a.x.cmp(b.x) }
-            near.clear()
+            fills.near.clear()
+            rims.near.clear()
             let start: u64 = 0
             for edge in crosses {
-                // Nonzero winding also leaves the counters of letters open. Where faces really
-                // overlap, painter's order gives the interval to the closest one.
                 if start < edge.x {
-                    while near.peek_cloned() is .Some(i) {
-                        if winding[i] == 0 { let _ = near.pop(); continue }
-                        lay(mut row, shades[i], start, edge.x, y.to_f64() + 0.5)
+                    let fill = fills.top()
+                    let rim = rims.top()
+                    if fill > 0 || rim > 0 {
+                        lay(mut row, shades, fill, if rim >= fill { outline } else { CLEAR }, start, edge.x, y.to_f64() + 0.5)
                         lo = std.num.min(lo, start / 256)
                         hi = std.num.max(hi, (edge.x + 255) / 256)
-                        break
                     }
                     start = edge.x
                 }
-                if winding[edge.face] == 0 { near.push(edge.face) }
-                winding[edge.face] += edge.way
+                if edge.rim { rims.cross(edge) } else { fills.cross(edge) }
             }
         }
         if lo < hi {
