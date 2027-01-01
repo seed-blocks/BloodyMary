@@ -17,7 +17,7 @@ Rules marked *our preference* are a matter of taste. The others are checked by `
 | Frame rate | 24 for people and animals, 30 for text, charts and social clips | the tables of action timings assume 24. At 12 or 15, a dash, jump or slam can look jerky. At 60, the timing in seconds stays the same, but the file size and rendering time double |
 | Canvas | 1920x1080; 1080x1920 for Shorts, Reels and TikTok; 1080x1080 for a feed | do not stretch one format into another with `--size`: write a second scene with its own framing |
 | Safe area | 5% free on every side; in 9:16 also the top 12% and the bottom 20%, where the apps place their buttons (*our preference*) | `text_cut` reports letters outside the frame, but not letters behind a button |
-| Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or movement | a film that stops on its last word feels cut off |
+| Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or movement | a video that stops on its last word feels cut off |
 | First frame | something is already visible: `ahead` for a figure, `prefill` for particles, a text that starts at 0 | it becomes the thumbnail. `blank` reports frames that show only the background |
 | Timing | names instead of numbers: beats, `line.end+4`, `cut.contact-6` | when a voice gets longer or shorter, everything shifts with it |
 | Keys | actions first, then 2 or 3 keys of your own | keys override actions, so many keys switch the acting off without telling you |
@@ -56,7 +56,7 @@ Then set `duration` back. A GIF always repeats; 20, 25 and 50 `fps` fit its cloc
 
 - Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
-- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*our preference*).
+- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one video are enough (*our preference*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.
 - Blend modes of layers, slots and particles: `add` for light and fire, `screen` for softer light, `multiply` for shadows and paper, `overlay` for grain. A dark thing with `add` disappears.
 - A key can mirror (`flip_x`), turn upside down (`flip_y`), tint and hide an actor. `z` orders actors within one layer; layers order everything else.
@@ -140,17 +140,17 @@ Either all steps are applied or none. `bm` writes the file only if the result pa
 
 # Look, cast, place, shots and words
 
-Read this for every film with characters. `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` take one line each; here are all their options.
+Read this for every video with characters. `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` take one line each; here are all their options.
 
 Contents: [Layers, bones and slots](#layers-bones-and-slots) · [Where to start](#where-to-start) · [Reference](#reference)
 
 ## Where to start
 
-- **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
+- **Begin here for every video with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
 - **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anyone who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
-- **Cast on purpose.** The judges of our test marked down films whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
+- **Cast on purpose.** The judges of our test marked down videos whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
 - **The same person again:** copy the `cast` with its `seed`, and `size`. There is nothing to put into the library.
-- **Look:** `soft3d` for friendly, children, products; `ink` for action and comics; `paper` for stories and craft; `print` for retro and posters; `night` for tension; `flat` for diagrams and interfaces (*our preference*). One look for the whole film.
+- **Look:** `soft3d` for friendly, children, products; `ink` for action and comics; `paper` for stories and craft; `print` for retro and posters; `night` for tension; `flat` for diagrams and interfaces (*our preference*). One look for the whole video.
 - **Place:** the ground is where actors stand; leave `y` out and they stand on it. Choose a `time` for the feeling: `day` is open, `sunset` warm or grave, `night` tense or tender.
 - **Which place:** `meadow` for animals, play and health; `street` for errands, shops and meetings; `room` for talks, families and work at home; `forest` for quests and danger; `stage` for announcements and performers; `sky` for flying and dreams; `studio` (one plain colour, set `color`) for explaining and products; `temple` for fights and legends.
 - **Which style of `words`:** `title` for names and claims, `plain` for captions and headlines over a chart, `party` for birthdays and prizes (it brings confetti), `shout` for one or two words that hit.
@@ -160,7 +160,7 @@ Contents: [Layers, bones and slots](#layers-bones-and-slots) · [Where to start]
 
 ## Reference
 
-One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
+One line each for what makes a video look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
 
 ```json
 {
@@ -191,7 +191,7 @@ The looks, on one and the same figure:
   - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
 - **`view`** `front` or `side`. To show someone from behind or turn them round, key `turn` ([characters.md](#turn-round-and-look-back)). Someone who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at the viewer; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
 - **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
-- **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the film, and so are the names of moments and lines.
+- **`ahead`**: the ticks by which the clock of an actor is ahead when the video starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the video, and so are the names of moments and lines.
 - **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern`, `letter`, `scissors` or `comb` in the front hand. It is seen while its holder is.
 - **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
 - **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
@@ -209,13 +209,13 @@ The looks, on one and the same figure:
 | `speed_lines`, `rush` (nothing behind but speed), `smear`, `debris` | one of these alone |
 | `slow` | plays the action `of` this id `by` times as slowly |
 
-- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and films it, unless `"camera": false`. Both keep a low guard between the blows, which `"guard": true` gives any figure. The blows are actions named `blow_1`, `blow_2` and so on.
+- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and frames it, unless `"camera": false`. Both keep a low guard between the blows, which `"guard": true` gives any figure. The blows are actions named `blow_1`, `blow_2` and so on.
 - **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`, or in one of the library; `style` is `title`, `plain`, `party` or `shout`.
 - **`chart`**: bars that grow: `{"title", "values", "labels", "base", "prefix", "start", "each", "x", "y", "width", "height"}`. With a `base`, a counter shows the sum and each bar names its gain; `unit` says what plain numbers in `labels` count (`Year`). `start` can be a list with one tick for each of the first bars, and they are the actors `bar_0`, `bar_1` to point at.
 
 - **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. What they hold: [basics.md](#files-fonts-paint).
 
-`examples/studio` has eight films made this way, each in fewer than 60 lines.
+`examples/studio` has eight videos made this way, each in fewer than 60 lines.
 
 ## Layers, bones and slots
 
@@ -276,7 +276,7 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 - **The face first, then the hands, then the words.** Key `face` and `gaze` 4 to 8 ticks before the gesture and the line they belong to (*our preference*, and how people do it).
 - **`joy` 0.3 to 0.4 while someone talks.** From about 0.6 on it is an open grin, also in the pauses. With no feeling at all a silent face stares: give it 0.2.
 - **`gaze` always.** `{"camera": true}` for whoever talks to the viewer, the other person in a dialogue, the thing they point at.
-- **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the film is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
+- **Give the moment room.** In the blind test 16 of 52 lost votes said that the moment the video is for was skipped, hidden or fell flat. Hold still for half a second before it, show it in a closer shot, let the reaction last a second, and put no smoke, flash or word over it.
 - **Puppets.** 23 of those votes said that figures moved like puppets, or that limbs, hands and hair broke. What helps: `move` and actions instead of keys for single bones; no arm that hangs still while the other one talks; feet on the ground or a real `jump`; look at every strip of a fast move and shorten what breaks.
 - A figure from your own art, in parts or as a sheet of sprites: [sprites.md](sprites.md), from cutting to the rig. The brief for an image model that paints it: [prompts.md](prompts.md). From one whole picture: `bm rig`, [rigs.md](rigs.md).
 - A figure in profile (`"view": "side"`) for walking, fighting and talking with each other; from the `front` for talking to the viewer.
@@ -430,7 +430,7 @@ Contents: [Where to start](#where-to-start) · [Actions](#actions)
 
 - **Going somewhere:** `move`. Leave out `duration`: the natural pace is for a walk about 0.64 of the figure's height a second, so someone of 500 px needs 3 s for 1000 px. Too far for the time? Start with `ahead` or nearer, or take `run`; a long `duration` makes slow motion, a short one skating legs.
 - **Never the clips `walk` and `run` on an actor that also moves by keys:** the feet slide unless both speeds agree. `foot_slide` tells.
-- **A fight:** `fight` with a list of blows first. It places the two, times the answers, stops them and films it. Write actions by hand only for what it cannot do.
+- **A fight:** `fight` with a list of blows first. It places the two, times the answers, stops them and frames it. Write actions by hand only for what it cannot do.
 - **Between a wait and a blow:** wait 1 to 2 s, two quick blows, wait, the last one. Even trading looks like a dance (*our preference*). At least one `dodge` or `block`; one `down`, at the end, `strength` 1.5.
 - **Hit-stop:** `stop` 2 to 3 for a jab, 5 to 6 for the last blow, with `stops` naming the other one.
 - **After the last blow** hold for 1.5 to 2 s.
@@ -538,7 +538,7 @@ Contents: [Where to start](#where-to-start) · [Animal actions](#animal-actions)
 - **Which pace:** `walk` for calm, `trot` for busy, `gallop` for joy or danger, `stalk` for a hunter, `bound` for a small or snowy one.
 - **Looking at us:** dogs, cats, foxes and wolves take `"gaze": {"camera": true}` and `face`. Horses, birds and spiders have no face for that: `look` at a point, or a closer shot.
 - **Barks and howls are silent.** Bring a sound file as a `track` at `bark.start`, or tell your user that it is missing.
-- **What wins:** big readable faces, small thefts and tricks that a child can follow, and a last picture that is held. Animals are where `bm` films won 7 of 8 votes.
+- **What wins:** big readable faces, small thefts and tricks that a child can follow, and a last picture that is held. Animals are where `bm` shoots won 7 of 8 votes.
 - Colours of dogs, cats, foxes, wolves and horses: `coat dark light muzzle ear inner paw`. A name that the animal does not have changes nothing and gives no note: look at a still.
 - Do not cut to a close shot during a gallop: half of the horse was out of the picture, and the judges called it a serious fault.
 
@@ -598,7 +598,7 @@ Contents: [Where to start](#where-to-start) · [Named shots](#named-shots) · [C
 - **When to cut:** at a new thought, a reaction, or a contact; every 2 to 4 seconds in a short clip (*our preference*). Start the shot 2 to 6 ticks before the word or move it is for. Never cut to a close-up in the middle of a run, and never shorter than 12 ticks except `eyes` and `impact`.
 - **Which size:** `wide` first, to say where we are; `medium` for hands and talking; `close` for a feeling or a joke; `two` for a dialogue and its silence; back to `wide` or `two` for the end.
 - **A still shot is allowed.** Without anything that moves for 2 s critique says `still`: a push of 1.00 to 1.05 over the whole shot is enough: `{"start": 0, "to": {"zoom": 1.05}}`.
-- **Type and camera:** a camera that pushes in cuts off words, numbers and lists; that lost a whole data film. Put type on a layer with `"space": "screen"`, or keep `zoom` at 1.05 or less while it is read. `words` are on such a layer already.
+- **Type and camera:** a camera that pushes in cuts off words, numbers and lists; that lost a whole data video. Put type on a layer with `"space": "screen"`, or keep `zoom` at 1.05 or less while it is read. `words` are on such a layer already.
 - **Shake:** `impact` at a blow, `strength` 0.5 to 1; `handheld` 0.2 to 0.4 on a shot that should feel close; `shake` only for quakes and engines; `wobble` for a ship or a dizzy head; `pulse` on a beat of music. All of it at once hides the picture.
 
 ## Named shots
@@ -613,7 +613,7 @@ Contents: [Where to start](#where-to-start) · [Named shots](#named-shots) · [C
 | `follow` | stays with `on` while it moves | from `start` to the next shot |
 | `push_in`, `pull_out` | slowly toward or away; `to` `medium` or `close` | `duration` 30 to 60 |
 | `over_shoulder` | `on`, seen past `over` | a dialogue with tension |
-| `whip` | tears away to the next place | 8 to 12 ticks, once in a film |
+| `whip` | tears away to the next place | 8 to 12 ticks, once in a video |
 | `eyes` | a band with the eyes of one or two | 12 to 18 ticks, before a blow or a decision |
 | `impact` | stop, ink frames, lines, shake and pieces of a blow | `start` at `ID.contact`, `strength` 0.5 to 1.5, `material` by what breaks; `"frame": false` without the ink |
 | `speed_lines`, `rush`, `smear`, `debris` | one of these alone | 8 to 14 ticks |
@@ -656,7 +656,7 @@ Together, tracked shots can cover 100,000 ticks and use 100 million pose steps, 
 - `parallax` is the share of the camera's travel that a layer answers: 1 for the actors, 0.6 for trees, 0.3 for hills, 0.05 for the sky, 1.2 to 1.5 for grass before the actors. A `place` has all of this already. On the screen a thing lies at `x - parallax * (camera x - half the width)` while `zoom` is 1.
 - `depth` is the same for zoom: 0.5 grows half as fast.
 - `"space": "screen"` leaves the camera out, shakes too: titles, logos, captions of your own.
-- `shutter` 0.5 smears a layer by the camera's travel, as a film camera does. Use it for whips and fast follows; at rest it costs drawing time and shows nothing.
+- `shutter` 0.5 smears a layer by the camera's travel, as a video camera does. Use it for whips and fast follows; at rest it costs drawing time and shows nothing.
 
 # Text, charts, shapes and solids
 
@@ -822,7 +822,7 @@ Contents: [Where to start](#where-to-start) · [Effect types](#effect-types) · 
 | a figure that gets lost before its background | filter `outline`, `width` 3 to 6, or `glow` | cures `merged` |
 | depth of field | filter `blur` on a place in the far layer | `radius` 4 to 10 |
 
-- **One large effect in a film, at the moment it is for, and never over it.** "A cloud of white smoke hides the actual transformation" lost a joke. Put smoke `behind`, or let it clear 6 ticks before what it reveals.
+- **One large effect in a video, at the moment it is for, and never over it.** "A cloud of white smoke hides the actual transformation" lost a joke. Put smoke `behind`, or let it clear 6 ticks before what it reveals.
 - **Particles do not loop.** For a seamless loop, draw flames and sparks as shapes and move them with keys: [basics.md](#make-a-seamless-loop).
 - A filter on an actor wraps the actor; on `x, y` it wraps the whole layer.
 - `add` needs a dark ground: fire and beams before a white wall are pale.
@@ -892,7 +892,7 @@ In your own emitters, `jitter` spreads the birth of a `burst` over ticks and `tr
 
 # Voices, sound, music and lip sync
 
-Read this when the film needs voices, captions, music, sound effects or lip sync.
+Read this when the video needs voices, captions, music, sound effects or lip sync.
 
 Contents: [Where to start](#where-to-start) · [Sound](#sound) · [Voices](#voices) · [Lip sync](#lip-sync)
 
@@ -903,11 +903,11 @@ Contents: [Where to start](#where-to-start) · [Sound](#sound) · [Voices](#voic
 - **One line for each thing that something waits for.** `"start": "wait"` works; a word inside a line has no name.
 - **Pauses:** `gap` 6 to 10 within a thought, 14 to 24 before a turn or a joke.
 - **Levels:** music `volume` 0.3 to 0.45 under a voice, 0.6 to 0.8 alone; `auto_volume` 0.4 to 0.6, less with much type, since each letter pops. The mix is brought to -14 LUFS by itself, so only the proportions count. Critique says `masked` when words are less than 6 dB over the rest.
-- **A film without a voice still needs sound:** `"auto": true` and `music` is the least; `silence` reports 3 s of nothing.
-- **Music:** `playful` for how-tos and jokes, `calm` for data and products, `heroic` for launches, `tender` for stories, `tense` for fights (`tempo` 125 to 140), `dark` for danger. It is simple synthesised music; a brand film deserves your user's own track.
+- **A video without a voice still needs sound:** `"auto": true` and `music` is the least; `silence` reports 3 s of nothing.
+- **Music:** `playful` for how-tos and jokes, `calm` for data and products, `heroic` for launches, `tender` for stories, `tense` for fights (`tempo` 125 to 140), `dark` for danger. It is simple synthesised music; a brand video deserves your user's own track.
 - **Three written sounds are enough** beside `auto`: one that leads in, one on the main moment, one at the end. A `whoosh` peaks at half its length, a `riser` at its end: start them that much earlier.
 - **You cannot hear it.** `bm render scene.json -o mix.wav` lists every sound with its tick: read that list against the picture.
-- **There is no splash, bark, creak or voice of a crowd.** Water is a short `rain` with two or three `pop`s of different `pitch`; the rest needs a file. `length` of a sound is in ticks. Let `rain`, `wind` and `fire` run on 2 s after the film ends, because they fade out at their end.
+- **There is no splash, bark, creak or voice of a crowd.** Water is a short `rain` with two or three `pop`s of different `pitch`; the rest needs a file. `length` of a sound is in ticks. Let `rain`, `wind` and `fire` run on 2 s after the video ends, because they fade out at their end.
 - **Captions:** on, for anything that runs on a phone. Keep the lowest 15% free of feet, faces and words. Their place cannot be changed; when they would lie on someone, leave them out and write each line as `words` with `start` and `end`.
 
 ### Which sound to use
@@ -931,7 +931,7 @@ Not installed, no plan, a cloud machine: do not stop, and do not fake it. In thi
 
 1. recordings that your user has: a `track`, and `"say": [{"track": "vo", "text": "..."}]` on the actor for the mouth;
 2. another voice program that is there (macOS `say -o line.aiff`), one file for each line, and say so: it sounds like a draft;
-3. keep the `lines`: captions show and mouths move without a recording. Tell your user that the film is silent there and that `bm voice scene.json` finishes it.
+3. keep the `lines`: captions show and mouths move without a recording. Tell your user that the video is silent there and that `bm voice scene.json` finishes it.
 
 ## Sound
 
@@ -1019,7 +1019,7 @@ Contents: [Where to start](#where-to-start) · [Reuse rigs and assets](#reuse-ri
 
 - **Do not write a person's rig.** `cast`, then `lib:humanoid` with `extends`, then `bm rig` from a picture; your own bones only for machines, props, mascots and graphics.
 - **One bone, one slot, one `shape`** is the rig of every graphic. Write the art straight into the slot; the skin `default` is needed only when a slot can show more than one thing.
-- **Never copy a big rig into a scene.** 100 KB of rig hide your 2 KB of film. `use` it.
+- **Never copy a big rig into a scene.** 100 KB of rig hide your 2 KB of video. `use` it.
 - **A picture that should act:** ask the image model for a whole figure on a plain ground, arms and legs held away from the body, relaxed A pose, then cut the ground away. Then `bm rig`. A picture that only moves as a whole: `sprite`.
 - **`ik` keys keep their `space`** until a later key names the other one. Write `space` in every key that has another one than before, or the limb flies far off.
 - **Hair, scarf, tail, rope:** 3 to 6 bones and a `spring`, not keys. `stiffness` 0.3 for hair, 0.15 to 0.2 for a scarf, 0 for a rope. Stiff as a rod means too high, or `bend` too high.
@@ -1443,7 +1443,7 @@ In JSON, `coverage` contains `checks` (`check`, `judged`, `due`), `skipped` (`ch
 
 **It measures defects, not taste.** It cannot tell whether a pose is strong, a joke lands or the music fits. It also misses defects, so a clean report does not replace a look at the strips.
 
-In one test, another agent planted faults in scenes unknown to the author of these checks (build `2e7d95b`, 31 December 2026). `bm critique` found 26 of 57 clear faults and 12 of 30 borderline ones, and reported nothing on 27 of 30 clean scenes. "0 faults" means that it found none of the faults it knows, not that the film is good.
+In one test, another agent planted faults in scenes unknown to the author of these checks (build `2e7d95b`, 31 December 2026). `bm critique` found 26 of 57 clear faults and 12 of 30 borderline ones, and reported nothing on 27 of 30 clean scenes. "0 faults" means that it found none of the faults it knows, not that the video is good.
 
 - **Mostly found:** sliding feet, bent knees, slouching, flicker, flashes, blank frames, small, faint or brief texts, missing captions, clicks, gaps, clipping, a voice drowned by music, mouths out of sync.
 - **Mostly missed:** sounds that come early, late or not at all; threads between liquid drops; single parts that jump; partly covered text; a figure that floats above the ground; a prop that leaves the hand; juddering motion; a jerky camera; jumps in loudness; a voice that is cut off; a caption that differs from the spoken words.
@@ -1478,13 +1478,13 @@ To install the skill, run `npx skills add bloodymary.dev`. Without a network, `b
 - **Symbolic links:** the skills folder itself can be a link. `bm skill --install` refuses links at `bloodymary` or at any path inside it, even with `--force`.
 - **Updates** replace only files that you have not changed; the hashes are in `.bm-skill.json`, so keep that file. Use `--force` to overwrite changed or unknown files and the record itself.
 
-`bm` is free, and your films are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
+`bm` is free, and your videos are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
 
 ## Output formats
 
 | For | Render | |
 |---|---|---|
-| a finished film | `.mp4` | quality 18 is good; 14 for further editing, 24 for a small file |
+| a finished video | `.mp4` | quality 18 is good; 14 for further editing, 24 for a small file |
 | an overlay for an editor or a page | `.webm` without a `background` | Premiere and Final Cut do not read its transparency: PNG frames, or ProRes as below |
 | a chat, a mail | `.gif` | 600 px and 15 to 24 fps, no gradients; `.apng` for clean edges |
 | a thumbnail, a slide | `.png` with `--frame` | |
@@ -1494,7 +1494,7 @@ To install the skill, run `npx skills add bloodymary.dev`. Without a network, `b
 
 ```sh
 ffmpeg -framerate 30 -i frames/%04d.png -c:v prores_ks -pix_fmt yuva444p10le overlay.mov
-ffmpeg -i film.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overlay" -c:a copy out.mp4
+ffmpeg -i video.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overlay" -c:a copy out.mp4
 ```
 
 `-framerate` is the `fps` of the scene. In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.

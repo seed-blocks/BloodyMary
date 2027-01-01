@@ -1,6 +1,6 @@
 # Make a vertical clip
 
-Read this when the film is for phones: Shorts, Reels, TikTok or stories.
+Read this when the video is for phones: Shorts, Reels, TikTok or stories.
 
 Contents: [The scene](#the-scene) · [Rules for the format](#rules-for-the-format) · [Change it](#change-it) · [Troubleshooting](#troubleshooting)
 
@@ -25,7 +25,7 @@ Contents: [The scene](#the-scene) · [Rules for the format](#rules-for-the-forma
 
 ## Rules for the format
 
-- **Canvas:** 1080x1920 at 30 `fps`. Do not stretch a wide film with `--size`: write a second scene with its own framing.
+- **Canvas:** 1080x1920 at 30 `fps`. Do not stretch a wide video with `--size`: write a second scene with its own framing.
 - **Safe area:** keep the top 12% (230 px) and the bottom 20% (380 px) free. The apps place their buttons there.
 - **First frame:** it is the thumbnail, so someone should already be in it, looking at the viewer. If someone has to run in, give the actor `"ahead": 20` so that it is visible at tick 0, or pick another cover with `--frame`.
 - **Text:** 110 to 190 px, at most three short lines. Nothing smaller than 44 px.

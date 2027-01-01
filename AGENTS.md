@@ -28,6 +28,10 @@ Use a worktree when work runs in parallel. Each one has one owner, one topic and
 
 Never use `--force` or `-D` to get past a refusal: it means that work is not merged. Before you report a task as done, `git worktree list` shows only the main checkout, or your report says which worktrees remain and why.
 
+## This repository is public
+
+Commit only what a user or a contributor of `bm` needs. Plans for promotion, drafts of posts, private notes, paths and names of private folders stay out of it, also out of commit messages.
+
 ## Clean up after yourself
 
 Before you report, delete what you made and no longer need: temp files and folders, test copies, frames, strips, probe scenes, browser tabs and profiles, servers and processes.

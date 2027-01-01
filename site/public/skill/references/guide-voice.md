@@ -1,6 +1,6 @@
 # Add voice, sound and music
 
-Read this when a film needs spoken lines, captions, music, sound effects or your own recording.
+Read this when a video needs spoken lines, captions, music, sound effects or your own recording.
 
 Contents: [The scene](#the-scene) · [Step by step](#step-by-step) · [Your own recording](#your-own-recording) · [Troubleshooting](#troubleshooting)
 
@@ -60,7 +60,7 @@ Replace `path` with your own file. It is relative to the scene file. For more, s
 
 | Problem | Fix |
 |---|---|
-| `no_voice` | only a warning: the line is not recorded yet. The film still renders, with captions and mouth movements but no voice |
+| `no_voice` | only a warning: the line is not recorded yet. The video still renders, with captions and mouth movements but no voice |
 | `masked` | the music is too loud: `volume` 0.3 |
 | `silence` | nothing is heard for 3 s: add `music` or `"auto": true` |
 | `off_sync` | the sound starts at a fixed tick: use the name of a moment instead |

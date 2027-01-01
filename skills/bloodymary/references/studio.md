@@ -1,16 +1,16 @@
 # Look, cast, place, shots and words
 
-Read this for every film with characters. `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` take one line each; here are all their options.
+Read this for every video with characters. `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` take one line each; here are all their options.
 
 Contents: [Layers, bones and slots](#layers-bones-and-slots) · [Where to start](#where-to-start) · [Reference](#reference)
 
 ## Where to start
 
-- **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
+- **Begin here for every video with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
 - **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anyone who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
-- **Cast on purpose.** The judges of our test marked down films whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
+- **Cast on purpose.** The judges of our test marked down videos whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
 - **The same person again:** copy the `cast` with its `seed`, and `size`. There is nothing to put into the library.
-- **Look:** `soft3d` for friendly, children, products; `ink` for action and comics; `paper` for stories and craft; `print` for retro and posters; `night` for tension; `flat` for diagrams and interfaces (*our preference*). One look for the whole film.
+- **Look:** `soft3d` for friendly, children, products; `ink` for action and comics; `paper` for stories and craft; `print` for retro and posters; `night` for tension; `flat` for diagrams and interfaces (*our preference*). One look for the whole video.
 - **Place:** the ground is where actors stand; leave `y` out and they stand on it. Choose a `time` for the feeling: `day` is open, `sunset` warm or grave, `night` tense or tender.
 - **Which place:** `meadow` for animals, play and health; `street` for errands, shops and meetings; `room` for talks, families and work at home; `forest` for quests and danger; `stage` for announcements and performers; `sky` for flying and dreams; `studio` (one plain colour, set `color`) for explaining and products; `temple` for fights and legends.
 - **Which style of `words`:** `title` for names and claims, `plain` for captions and headlines over a chart, `party` for birthdays and prizes (it brings confetti), `shout` for one or two words that hit.
@@ -20,7 +20,7 @@ Contents: [Layers, bones and slots](#layers-bones-and-slots) · [Where to start]
 
 ## Reference
 
-One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
+One line each for what makes a video look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
 
 <!-- clip: Two fighters before a gate at sunset, in ink: a slash, a kick, a broken sword and the last punch. -->
 ```json
@@ -54,7 +54,7 @@ The looks, on one and the same figure:
   - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
 - **`view`** `front` or `side`. To show someone from behind or turn them round, key `turn` ([characters.md](characters.md#turn-round-and-look-back)). Someone who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at the viewer; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
 - **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
-- **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the film, and so are the names of moments and lines.
+- **`ahead`**: the ticks by which the clock of an actor is ahead when the video starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the video, and so are the names of moments and lines.
 - **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern`, `letter`, `scissors` or `comb` in the front hand. It is seen while its holder is.
 - **`prop`**, in place of `rig`, makes the actor a thing: any of those, or a `goal`, `ball`, `bottle`, `gift`, `laptop`, `bulb`, `chair` or `table`, with `{"as", "color"}` and a `size`. It stands on the ground; the place of a ball is its middle. The point `top` is its upper end.
 - **`flights`** on such a thing: `[{"start": "shot.contact", "by": "kid", "to": {"x": 1900, "y": 330}, "height": 90, "duration": 34, "spin": 3, "bounces": 2}]`. It flies as gravity has it and hops when it lands on the ground. `by` on the first one lays it before the foot of that actor, unless its own first key has a place. `duration` is 2 ticks or more, and `bounces` 0 to 6. Struck again in the air, it takes the new way. A `kick` with `"low": true` strikes what lies on the ground; without it the foot comes at the height of the hip, 0.43 of the figure's `size` ahead.
@@ -72,13 +72,13 @@ The looks, on one and the same figure:
 | `speed_lines`, `rush` (nothing behind but speed), `smear`, `debris` | one of these alone |
 | `slow` | plays the action `of` this id `by` times as slowly |
 
-- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and films it, unless `"camera": false`. Both keep a low guard between the blows, which `"guard": true` gives any figure. The blows are actions named `blow_1`, `blow_2` and so on.
+- **`fight`** is a list of `blows`, each `{"by", "blow", "then", "after", "strength", "id"}`: a `punch`, `kick`, `slash`, `thrust` or `slam`, and then `hit`, `block`, `dodge`, `stagger`, `shatter` (the weapon breaks) or `down`. It walks the two up to each other so that every blow lands, and frames it, unless `"camera": false`. Both keep a low guard between the blows, which `"guard": true` gives any figure. The blows are actions named `blow_1`, `blow_2` and so on.
 - **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`, or in one of the library; `style` is `title`, `plain`, `party` or `shout`.
 - **`chart`**: bars that grow: `{"title", "values", "labels", "base", "prefix", "start", "each", "x", "y", "width", "height"}`. With a `base`, a counter shows the sum and each bar names its gain; `unit` says what plain numbers in `labels` count (`Year`). `start` can be a list with one tick for each of the first bars, and they are the actors `bar_0`, `bar_1` to point at.
 
 - **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. What they hold: [basics.md](basics.md#files-fonts-paint).
 
-`examples/studio` has eight films made this way, each in fewer than 60 lines.
+`examples/studio` has eight videos made this way, each in fewer than 60 lines.
 
 ## Layers, bones and slots
 

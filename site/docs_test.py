@@ -39,7 +39,7 @@ class Commands(unittest.TestCase):
         run = lambda line: docs.runnable(line, self.scene)
         self.assertEqual(run("bm render scene.json -o a.png --frame 24   # one still"), ["render", "scene.json", "-o", "a.png", "--frame", "24"])
         self.assertEqual(run("bm render scene.json -o arc.png --frame 40 --trail ana/hand_l"), ["render", "scene.json", "-o", "arc.png", "--frame", "40", "--trail", "ana/hand_l"])
-        for line in ("bm render scene.json -o arc.png --trail bob/hand_l", "bm rig figure.png --joints joints.json -o w.json", "bm voice scene.json", "bm lib add hero.json", "bm new KIND -o scene.json", "ffmpeg -i film.mp4"):
+        for line in ("bm render scene.json -o arc.png --trail bob/hand_l", "bm rig figure.png --joints joints.json -o w.json", "bm voice scene.json", "bm lib add hero.json", "bm new KIND -o scene.json", "ffmpeg -i demo.mp4"):
             self.assertIsNone(run(line), line)
 
 

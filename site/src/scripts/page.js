@@ -14,13 +14,13 @@ copy.onclick = async () => {
   }
 };
 
-// The still of the film waits until somebody scrolls or sees it.
-const film = document.querySelector("video"), play = document.querySelector(".play");
+// The still of the demo waits until somebody scrolls or sees it.
+const demo = document.querySelector("video"), play = document.querySelector(".play");
 play.hidden = false;
-play.onclick = () => { film.play(); film.focus(); };
-film.addEventListener("play", () => { play.hidden = true; });
-const near = () => film.classList.add("near");
+play.onclick = () => { demo.play(); demo.focus(); };
+demo.addEventListener("play", () => { play.hidden = true; });
+const near = () => demo.classList.add("near");
 addEventListener("scroll", near, { once: true, passive: true });
-new IntersectionObserver(([e], self) => { if (e.isIntersecting) { near(); self.disconnect(); } }).observe(film);
+new IntersectionObserver(([e], self) => { if (e.isIntersecting) { near(); self.disconnect(); } }).observe(demo);
 
 if (document.documentElement.classList.contains("live")) begin();

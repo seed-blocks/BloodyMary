@@ -41,8 +41,8 @@ MEDIA = PUBLIC / "media"
 
 # The order of the pages and their names in the sidebar. A chapter of the skill that is missing here stops the build.
 SECTIONS = [
-    ("Start here", {"start": "Your first film", "setup": "Installation, commands and output", "licence": "Licence", "limits": "Limits and alternatives"}),
-    ("Guides", {"guide-character": "A character film", "guide-explainer": "An explainer", "guide-chart": "A chart", "guide-logo": "A logo or title", "guide-fight": "A fight",
+    ("Start here", {"start": "Your first video", "setup": "Installation, commands and output", "licence": "Licence", "limits": "Limits and alternatives"}),
+    ("Guides", {"guide-character": "A character video", "guide-explainer": "An explainer", "guide-chart": "A chart", "guide-logo": "A logo or title", "guide-fight": "A fight",
                 "guide-puppet": "A figure from a picture", "guide-voice": "Voice, sound and music", "guide-vertical": "A vertical clip", "guide-import": "Import from other programs"}),
     ("Chapters", {"studio": "Look, cast, place and words", "basics": "Scene, time and keys", "characters": "People", "animals": "Animals", "actions": "Actions", "camera": "Camera and depth",
                   "graphics": "Text, charts and shapes", "effects": "Effects and liquids", "sound": "Sound and lip sync", "rigs": "Rigs and the library", "sprites": "Characters from pictures",
@@ -55,25 +55,25 @@ WHEN = {  # the pages that are not a chapter of the skill
     "commands": "Read this to look up a command: its arguments and options, as `--help` prints them.",
     "tools": "Read this when you run `bm` as an MCP server: every tool with its input.",
     "codes": "Read this to look up an error code, warning or finding: what it means and how to fix it.",
-    "evidence": "Read this to see how `bm` was tested against films made without it, and what the tests cannot show.",
+    "evidence": "Read this to see how `bm` was tested against videos made without it, and what the tests cannot show.",
     "changelog": "Read this after an update to see what changed.",
 }
 SEARCH = {  # what a search engine shows of a page: its title, up to 60 characters with the name of the site, and its description, up to 160
-    "index": ("BloodyMary documentation: JSON to video for AI agents", "How to make animated films from one JSON file with bm: install the skill, run five commands, and follow a guide for characters, charts, logos, fights or voices."),
-    "start": ("Make your first film from JSON", "From an empty folder to a finished MP4 in five commands: write a small JSON scene, check it, review it and render it with the bm command line."),
+    "index": ("BloodyMary documentation: JSON to video for AI agents", "How to make animated videos from one JSON file with bm: install the skill, run five commands, and follow a guide for characters, charts, logos, fights or voices."),
+    "start": ("Make your first video from JSON", "From an empty folder to a finished MP4 in five commands: write a small JSON scene, check it, review it and render it with the bm command line."),
     "setup": ("Install bm, choose a format, connect MCP", "How to install bm and its agent skill, which output to choose (MP4, transparent WebM, GIF, APNG, PNG, SVG, WAV), and how to run bm as an MCP server."),
-    "licence": ("Licence: what is free and what is not", "Films made with bm are free to use and to sell, also for clients. Only a commercial application that contains or runs bm needs a commercial licence."),
-    "limits": ("Limits, test results and alternatives", "What bm cannot do, when another tool is the better choice, its hard limits, and how films made with it did in two blind tests against an agent's own code."),
+    "licence": ("Licence: what is free and what is not", "Videos made with bm are free to use and to sell, also for clients. Only a commercial application that contains or runs bm needs a commercial licence."),
+    "limits": ("Limits, test results and alternatives", "What bm cannot do, when another tool is the better choice, its hard limits, and how videos made with it did in two blind tests against an agent's own code."),
     "guide-character": ("How to animate a character with JSON", "Make a short character animation from one JSON scene: cast a person or an animal, let it walk, react and cheer, and place the camera. With a complete example."),
     "guide-explainer": ("How to make an explainer video with JSON", "Let a character explain something on screen: spoken lines, lip sync, gestures, short texts and captions in one JSON scene that an AI agent can write."),
     "guide-chart": ("How to make an animated chart or counter", "Animate bar charts, counters and progress bars from JSON and render them as MP4, GIF or transparent WebM. Two complete scenes to copy."),
     "guide-logo": ("How to animate a logo from an SVG path", "Turn the path of an SVG logo into an animation: a line that draws itself, a morph, the name letter by letter, and a transparent version for other videos."),
     "guide-fight": ("How to animate a fight scene with JSON", "Describe a fight as a list of blows and reactions. bm places the fighters, times the hits, adds impact and moves the camera. With a complete scene."),
     "guide-puppet": ("How to animate a still picture of a figure", "Turn one PNG of a character into a rig that walks, waves and grabs things: measure the joints, run bm rig, and use it in a scene."),
-    "guide-voice": ("How to add voice, captions and music", "Add spoken lines with lip sync, captions, composed music and sound effects to an animated film, or use your own recording. Step by step."),
+    "guide-voice": ("How to add voice, captions and music", "Add spoken lines with lip sync, captions, composed music and sound effects to an animated video, or use your own recording. Step by step."),
     "guide-vertical": ("How to make a 9:16 clip for Shorts and Reels", "Make a vertical 1080x1920 animation for Shorts, Reels or TikTok: safe areas, text sizes, the first frame and a complete JSON scene."),
     "guide-import": ("Import Pivot and Stick Nodes files", "Convert Pivot .piv and .stk, Stick Nodes .nodes and .stknds and StykAnimate files into JSON scenes, render them as video, and export them again."),
-    "studio": ("Characters, places, looks and shots in one line", "All options of cast, place, look, shots, words, fight, prop and chart: the short way to write a film with characters, with a picture of each place and look."),
+    "studio": ("Characters, places, looks and shots in one line", "All options of cast, place, look, shots, words, fight, prop and chart: the short way to write a video with characters, with a picture of each place and look."),
     "basics": ("Scene format: canvas, time, keys and easing", "The basics of a bm scene: canvas and frame rate, ticks and beats, keyframes, which ease to use, seamless loops, fonts, colours and JSON Patch."),
     "characters": ("Gestures, faces, gaze, poses and turning", "Make animated people act: gestures, facial expressions, moods, 44 poses, hands that hold things, turning round, and feet that do not slide."),
     "animals": ("Animate dogs, cats, horses and birds", "How to make dogs, cats, foxes, wolves, horses and birds walk, gallop, sit, bark and look at the viewer, and how to rig an animal of your own."),
@@ -82,7 +82,7 @@ SEARCH = {  # what a search engine shows of a page: its title, up to 60 characte
     "graphics": ("Kinetic type, charts, morphs and 3D solids", "Motion graphics from JSON: animated text, counters, self-drawing lines, morphing shapes, solids, repeaters, mattes and brush strokes."),
     "effects": ("Particles, fire, smoke, liquids and filters", "Explosions, auras, beams, smoke, your own particles, liquids that splash, and the filters blur, glow, shadow, outline and tint."),
     "sound": ("Voices, lip sync, music and sound effects", "How bm makes sound: spoken lines, captions, lip sync, composed music, 19 built-in sound effects, your own files and the final mix."),
-    "rigs": ("Rigs, variants, packs and the library", "Build a rig from bones and slots, make variants, reuse characters across films, rig a picture, and add springs for hair and cloth."),
+    "rigs": ("Rigs, variants, packs and the library", "Build a rig from bones and slots, make variants, reuse characters across videos, rig a picture, and add springs for hair and cloth."),
     "sprites": ("Rig a character from pictures and turnarounds", "Draw, cut and rig a cut-out character: the prompt for the picture, separate layers, clean joints, and a turnaround from five drawings."),
     "prompts": ("Image prompts for animation artwork", "Prompts for image models that give usable artwork: A-poses, turnarounds, expressions, mouth shapes, hands, backgrounds in layers and logos."),
     "prompt-originals": ("Exact image prompts that worked", "The complete text of the image prompts used for the artwork of BloodyMary, with their inputs in order, ready to copy."),
@@ -94,7 +94,7 @@ SEARCH = {  # what a search engine shows of a page: its title, up to 60 characte
     "notes": ("How to check and review an animation", "Work with bm check and bm critique: which findings matter, the first fix to try, what the full review looks at, and what it misses."),
     "commands": ("Command line reference", "All commands of the bm command line with arguments, options and an example: new, check, critique, render, pose, voice, rig, lib and more."),
     "tools": ("MCP tools reference", "The tools that bm offers to AI agents over the Model Context Protocol, each with its description and its input."),
-    "evidence": ("Blind tests: films with and without bm", "How AI agents made the same films with and without bm, how other agents judged them blind, the votes, the costs and the weaknesses of the tests."),
+    "evidence": ("Blind tests: videos with and without bm", "How AI agents made the same videos with and without bm, how other agents judged them blind, the votes, the costs and the weaknesses of the tests."),
     "changelog": ("Changelog", "What is new and what changed in each version of bm, the animation engine for AI agents."),
 }
 HOME = {  # the wall of guides on the first page: a picture, and one line each
@@ -114,7 +114,7 @@ bm new dog -o scene.json
 bm check scene.json
 bm critique scene.json --full --strips look
 bm render scene.json -o sheet.png --sheet 4x3
-bm render scene.json -o film.mp4"""
+bm render scene.json -o video.mp4"""
 
 
 def slug(title):
@@ -245,7 +245,7 @@ LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} 
 RUN = """bm check scene.json                             # lists every error with its place
 bm critique scene.json --full --strips look     # reports what a viewer would notice
 bm render scene.json -o still.png --frame 12    # one frame as a picture
-bm render scene.json -o {film}               # {why}"""
+bm render scene.json -o {video}               # {why}"""
 
 
 class Chapter:
@@ -305,7 +305,7 @@ class Chapter:
                             if not self.ran:  # once on a page: what to do with it
                                 self.ran = True
                                 clear = "place" not in json.loads(code) and "background" not in json.loads(code)["canvas"]
-                                after = RUN.format(film="film.webm" if clear else "film.mp4", why="the film; WebM keeps the transparency" if clear else "the film with its sound")
+                                after = RUN.format(video="video.webm" if clear else "video.mp4", why="the video; WebM keeps the transparency" if clear else "the video with its sound")
                 page.append(block(code, lang, caption, scene))
                 twin += [f"```{lang}", code, "```"] + ([f"({caption or 'Part of a scene'} Complete scene: {URL}{scene})"] if scene else [])
                 if clip:
@@ -567,7 +567,7 @@ def tools_page(bm):
                 about = p.get("description", "") + (f" Default: `{json.dumps(p['default'])}`." if p.get("default") is not None else "")
                 out.append(f"| `{name}`{' (required)' if name in must else ''} | {kind} | {about.strip()} |".replace("||", "| |"))
             out.append("")
-        example = {n: {"scene": "scene.json", "out": "film.mp4", "file": "walk.piv", "kind": "humanoid"}.get(n, "...") for n in must}
+        example = {n: {"scene": "scene.json", "out": "video.mp4", "file": "walk.piv", "kind": "humanoid"}.get(n, "...") for n in must}
         entries.append((tool["name"], tool["description"], json.dumps({"name": tool["name"], "arguments": example})))
     return "\n".join(out), entries
 
@@ -705,8 +705,8 @@ def write(bm):
     for name, meaning, cure, group in codes_page((REFS / "notes.md").read_text())[1]:
         save(PUBLIC / f"codes/{name}.md", f"# {name}\n\n{group}. All codes: {URL}/docs/codes.md\n\n{links(meaning[0].upper() + meaning[1:], TWIN)}.\n\n**Fix:** {links(cure, TWIN)}.\n")
 
-    sentence = "`bm` turns one JSON file into a finished film, with characters, text, camera and sound. It is a command-line program for AI agents."
-    honest = "There is no public download of `bm` yet: [start.md](start.md#get-bm) explains what to do without it. It is free, and your films are yours. A commercial application that contains or runs it needs a [licence](licence.md)."
+    sentence = "`bm` turns one JSON file into a finished video, with characters, text, camera and sound. It is a command-line program for AI agents."
+    honest = "`bm` is built from its [public source](https://github.com/seed-blocks/BloodyMary): [start.md](start.md#get-bm) has the commands. It is free, and your videos are yours. A commercial application that contains or runs it needs a [licence](licence.md)."
     rest = []
     for title, names in SECTIONS:
         if title not in ("Guides", "Recipes"):

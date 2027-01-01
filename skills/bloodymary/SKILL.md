@@ -10,19 +10,19 @@ metadata:
 
 # BloodyMary (`bm`)
 
-Make the film with `bm`. See a first version of it now, with the starter from the table that is nearest to the request:
+Make the video with `bm`. See a first version of it now, with the starter from the table that is nearest to the request:
 
 ```sh
 bm new creature -o scene.json && bm render scene.json -o sheet.png --sheet 4x3    # under a second
 ```
 
-Open `sheet.png`: 12 moments of a film that already has a set, a figure, camera moves and sound. `scene.json` is a page of JSON. Now turn it into the film that was asked for, one part at a time, and look again after each:
+Open `sheet.png`: 12 moments of a video that already has a set, a figure, camera moves and sound. `scene.json` is a page of JSON. Now turn it into the video that was asked for, one part at a time, and look again after each:
 
 ```sh
 bm features WORD                               # any feature or field: syntax, default, range, unit. Never guess
 bm check scene.json                            # every mistake with its place
 bm critique scene.json --full --strips look    # what a viewer would notice; open the pictures in look/
-bm render scene.json -o film.mp4               # the film with its sound
+bm render scene.json -o video.mp4               # the video with its sound
 ```
 
 | The request | `bm new` | Read next |
@@ -41,12 +41,12 @@ bm render scene.json -o film.mp4               # the film with its sound
 
 You say *what happens* ("walk to 700, then wave"); the engine does the anatomy, the planted feet, the lip sync, the footsteps and the mix. Your part is direction: timing, framing, words, colour, and who the figure is.
 
-The files are in `references/`. Each begins with **Decide**: what to take first, with values that work. For every film: `studio.md` (look, cast, place, words), `basics.md` (time, keys), `camera.md` (shots); for voice and music `sound.md`; for a finding of the critic `notes.md`; everything that there is, one line each, `features.md`. `bm` is not there? `setup.md`.
+The files are in `references/`. Each begins with **Decide**: what to take first, with values that work. For every video: `studio.md` (look, cast, place, words), `basics.md` (time, keys), `camera.md` (shots); for voice and music `sound.md`; for a finding of the critic `notes.md`; everything that there is, one line each, `features.md`. `bm` is not there? `setup.md`.
 
 ## The loop
 
-1. **Say the film in one sentence**, and the moment that it is for. That moment gets the closest shot, half a second of quiet before it, and a second after it.
-2. **Reuse.** `bm lib list`; the `cast` line or the library item of an earlier film.
+1. **Say the video in one sentence**, and the moment that it is for. That moment gets the closest shot, half a second of quiet before it, and a second after it.
+2. **Reuse.** `bm lib list`; the `cast` line or the library item of an earlier video.
 3. **Write small.** `look`, `place`, `cast`, actions, `shots`, `words`. Tie times to names (`hello.end`, `cut.contact-6`), not to numbers: when the voice changes, everything follows.
 4. **`bm check`** until it is silent.
 5. **`bm voice`** before polish: real lengths replace guesses. Without Vois, see `sound.md`.
@@ -54,19 +54,19 @@ The files are in `references/`. Each begins with **Decide**: what to take first,
 7. **Look**: `bm render scene.json -o sheet.png --sheet 6x4`, the strips, one full-size still for each text and each contact. The critic measures defects, not taste.
 8. **Render**, and give your user the file with one line on what is not perfect.
 
-All of it takes seconds, so go round again rather than guess. Two or three rounds are normal. More than about ten things on screen: write a short `build.py` with `scripts/bmkit.py` beside it, and leave both with the film.
+All of it takes seconds, so go round again rather than guess. Two or three rounds are normal. More than about ten things on screen: write a short `build.py` with `scripts/bmkit.py` beside it, and leave both with the video.
 
-## What loses a film
+## What loses a video
 
 From blind tests, in the order in which it cost votes:
 
 1. **Figures that move like puppets**, or limbs and hair that break: use actions, not bone keys; read the strips of every fast move.
-2. **The moment that the film is for is skipped, hidden or falls flat**: no smoke, flash, cut or word over it.
+2. **The moment that the video is for is skipped, hidden or falls flat**: no smoke, flash, cut or word over it.
 3. **Words or numbers cut off or covered**: type on a `screen` layer, no push-in on a list, old words out before new ones come.
 4. **The figure is not the person asked for**: age, build, hair and clothes in `cast`; look at a still and try three seeds.
 5. **Everything flat from the side**: a wide, a medium and a close shot at least.
 
-What made films win: big readable faces, a small story that a child can follow, one idea at a time, a last picture that is held for 1 to 1.5 s, and a place with a look instead of a blank sheet.
+What made videos win: big readable faces, a small story that a child can follow, one idea at a time, a last picture that is held for 1 to 1.5 s, and a place with a look instead of a blank sheet.
 
 ## Traps
 
@@ -81,8 +81,8 @@ What made films win: big readable faces, a small story that a child can follow, 
 
 ## Licence
 
-Modified MIT. Making films with `bm` is free, for commercial purposes too: videos that earn money, films for clients, adverts. An application that contains or runs `bm` (app, website, online service, game, plugin) and is offered for commercial purposes needs a commercial licence from Seed Blocks Pty Ltd, https://bloodymary.dev/docs/licence/. If that is what you are asked to build, say so before you start.
+Modified MIT. Making videos with `bm` is free, for commercial purposes too: videos that earn money, videos for clients, adverts. An application that contains or runs `bm` (app, website, online service, game, plugin) and is offered for commercial purposes needs a commercial licence from Seed Blocks Pty Ltd, https://bloodymary.dev/docs/licence/. If that is what you are asked to build, say so before you start.
 
 ## Other tools
 
-For photoreal pictures, for cutting filmed footage, for pages that a viewer clicks, and for true 3D worlds that the camera flies through, take another tool; `bm` can still make the titles and overlays (transparent WebM). Everything else that is drawn and moves is made here. What was measured, also where `bm` lost, stands in [evidence.md](https://bloodymary.dev/evidence.md).
+For photoreal pictures, for cutting recorded footage, for pages that a viewer clicks, and for true 3D worlds that the camera flies through, take another tool; `bm` can still make the titles and overlays (transparent WebM). Everything else that is drawn and moves is made here. What was measured, also where `bm` lost, stands in [evidence.md](https://bloodymary.dev/evidence.md).

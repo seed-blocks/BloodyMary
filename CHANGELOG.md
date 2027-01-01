@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **New licence, by Seed Blocks Pty Ltd:** a Modified MIT License. Making films with `bm` is free, for commercial purposes too. A commercial application built on `bm` needs a licence. `LICENSING.md` explains it with examples.
+- **New licence, by Seed Blocks Pty Ltd:** a Modified MIT License. Making videos with `bm` is free, for commercial purposes too. A commercial application built on `bm` needs a licence. `LICENSING.md` explains it with examples.
 - **Documentation** at bloodymary.dev/docs: guides by task, every recipe with its clip, every field, command, code and MCP tool, and each page also as Markdown. The skill has the same guides.
-- **People of `cast` look different:** larger heads, fuller trunks and limbs, calmer eyes. A seed gives the same clothes and hair as before, on the new body. The starter's trunk now bends at the waist, which it did not. Keep a copy of the `bm` that made a film.
+- **People of `cast` look different:** larger heads, fuller trunks and limbs, calmer eyes. A seed gives the same clothes and hair as before, on the new body. The starter's trunk now bends at the waist, which it did not. Keep a copy of the `bm` that made a video.
 - `cast` takes an `age`: `child`, `teen`, `adult` or `old`, with its own proportions, face, posture and pace. New are the hair `plait`, the clothes `overcoat`, `apron` and `pyjamas`, and the extras `beanie`, `nightcap`, `big_beard`, `backpack` and `peg_leg`.
 - New actions: `reach` to a place, with `busy`, `take` and `give`; `read`, `stare`, `hang` and `climb`. New things to hold: `letter`, `scissors`, `comb`.
 - Bodies have weight: the trunk, head and arms follow a start, a stop and a reach, people who wait stand each in their own way and shift from leg to leg, and a plait hangs on somebody who walks. `"weight": 0` in `roles` and `"air": 0` on a spring turn that off.
@@ -19,7 +19,7 @@
 
 ## 0.1.0
 
-The first release. Before 1.0, a scene may look different after an update: keep a copy of the `bm` that made a film.
+The first release. Before 1.0, a scene may look different after an update: keep a copy of the `bm` that made a video.
 
 ### Characters
 
@@ -40,7 +40,7 @@ The first release. Before 1.0, a scene may look different after an update: keep 
 ### For agents
 
 - `bm check` reports the mistakes in a scene with their places, and with a hint where there is one. `bm critique` reports what a viewer would notice, and what it did not judge.
-- `bm lib` keeps rigs, motions and sets for the next film. `bm bundle` puts a scene and all it uses into one file.
+- `bm lib` keeps rigs, motions and sets for the next video. `bm bundle` puts a scene and all it uses into one file.
 - An MCP server, safe edits with `bm patch`, single definitions with `bm schema --part`, and a skill in `skills/bloodymary/`.
 
 ### Files

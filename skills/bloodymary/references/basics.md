@@ -13,7 +13,7 @@ Rules marked *our preference* are a matter of taste. The others are checked by `
 | Frame rate | 24 for people and animals, 30 for text, charts and social clips | the tables of action timings assume 24. At 12 or 15, a dash, jump or slam can look jerky. At 60, the timing in seconds stays the same, but the file size and rendering time double |
 | Canvas | 1920x1080; 1080x1920 for Shorts, Reels and TikTok; 1080x1080 for a feed | do not stretch one format into another with `--size`: write a second scene with its own framing |
 | Safe area | 5% free on every side; in 9:16 also the top 12% and the bottom 20%, where the apps place their buttons (*our preference*) | `text_cut` reports letters outside the frame, but not letters behind a button |
-| Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or movement | a film that stops on its last word feels cut off |
+| Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or movement | a video that stops on its last word feels cut off |
 | First frame | something is already visible: `ahead` for a figure, `prefill` for particles, a text that starts at 0 | it becomes the thumbnail. `blank` reports frames that show only the background |
 | Timing | names instead of numbers: beats, `line.end+4`, `cut.contact-6` | when a voice gets longer or shorter, everything shifts with it |
 | Keys | actions first, then 2 or 3 keys of your own | keys override actions, so many keys switch the acting off without telling you |
@@ -53,7 +53,7 @@ Then set `duration` back. A GIF always repeats; 20, 25 and 50 `fps` fit its cloc
 
 - Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
-- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*our preference*).
+- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one video are enough (*our preference*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.
 - Blend modes of layers, slots and particles: `add` for light and fire, `screen` for softer light, `multiply` for shadows and paper, `overlay` for grain. A dark thing with `add` disappears.
 - A key can mirror (`flip_x`), turn upside down (`flip_y`), tint and hide an actor. `z` orders actors within one layer; layers order everything else.

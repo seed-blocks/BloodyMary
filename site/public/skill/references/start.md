@@ -1,12 +1,12 @@
-# Your first film
+# Your first video
 
-Read this before anything else: it takes you from an empty folder to a finished film in five commands.
+Read this before anything else: it takes you from an empty folder to a finished video in five commands.
 
-Contents: [What `bm` is](#what-bm-is) · [Get `bm`](#get-bm) · [Make the film](#make-the-film) · [The loop](#the-loop) · [Which page to read next](#which-page-to-read-next)
+Contents: [What `bm` is](#what-bm-is) · [Get `bm`](#get-bm) · [Make the video](#make-the-video) · [The loop](#the-loop) · [Which page to read next](#which-page-to-read-next)
 
 ## What `bm` is
 
-`bm` (BloodyMary) turns one JSON file, the **scene**, into a finished film: MP4, transparent WebM, GIF, APNG, still images or sound. It is a single command-line program. It draws the figures, keeps their feet on the ground, syncs their mouths, moves the camera and mixes the sound. You describe what happens and when.
+`bm` (BloodyMary) turns one JSON file, the **scene**, into a finished video: MP4, transparent WebM, GIF, APNG, still images or sound. It is a single command-line program. It draws the figures, keeps their feet on the ground, syncs their mouths, moves the camera and mixes the sound. You describe what happens and when.
 
 It is built for AI agents. Every error points to its place in the file, commands can answer in JSON, and `bm critique` reports what a viewer would notice.
 
@@ -19,13 +19,22 @@ bm --version                       # is it installed?
 npx skills add bloodymary.dev      # install the skill for your agents
 ```
 
-**There is no public download of `bm` yet.** If `bm --version` finds nothing, ask your user whether they have the program. If they do not, say so and use another tool. Do not write a scene that nobody can render. You can install the skill without the program.
+If `bm --version` finds nothing, build it from the public source. Ask your user first, because this installs a compiler. You need [Blood](https://github.com/anomalyco/blood) 0.0.28. Only macOS on Apple silicon is tested.
 
-**Licence:** `bm` is free to use, also at work, and your films are yours. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
+```sh
+git clone https://github.com/seed-blocks/BloodyMary
+cd BloodyMary
+blood build bmcli.main --release -o bm
+mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm   # a folder on your PATH
+```
+
+If that is not possible, say so and use another tool. Do not write a scene that nobody can render. You can install the skill without the program.
+
+**Licence:** `bm` is free to use, also at work, and your videos are yours. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
 
 MP4, WebM and any sound file that is not WAV also need `ffmpeg` on the `PATH`. Voices need [Vois Studio](https://vois.so) and are optional. For details, see [setup.md](setup.md).
 
-## Make the film
+## Make the video
 
 Save this as `scene.json` in an empty folder:
 
@@ -51,7 +60,7 @@ Run these commands in the same folder:
 bm check scene.json                             # lists every error with its place
 bm critique scene.json --full --strips look     # reports what a viewer would notice
 bm render scene.json -o sheet.png --sheet 4x3   # 12 moments in one picture
-bm render scene.json -o film.mp4                # the film with its sound
+bm render scene.json -o video.mp4                # the video with its sound
 ```
 
 `check` answers `scene.json is ok`. Open `sheet.png` and the pictures in `look/` to see the result.

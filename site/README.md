@@ -5,7 +5,7 @@ The page is static and made with [Astro](https://astro.build). It works without 
 ```sh
 site/make.sh                                        # builds everything into out/site
 site/make.sh pictures                                # draws the clips of the documentation whose scene has changed
-site/make.sh film WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new film; its captions are the lines of SCENE, its still is second 81
+site/make.sh demo WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new demo; its captions are the lines of SCENE, its still is second 81
 examples/site/acts/build.sh first                   # draws an act of the start page again; without a name all, with `sheet` the paper
 ```
 
@@ -17,7 +17,7 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 | `src/data/site.js` | names, links and facts of the page |
 | `src/data/capabilities.js` | the words of `/capabilities/`. The build stops when a line of `bm features` is missing there |
 | `src/data/features.json` | what `bm` says about itself. `capabilities.py` writes it |
-| `public/media/can/` | the films of that page. `examples/capabilities/film.py` makes them from the scenes beside it |
+| `public/media/can/` | the clips of that page. `examples/capabilities/film.py` makes them from the scenes beside it |
 | `src/scripts/strip.js`, `acts.js` | the scroll plays the acts: frames out of `public/acts`, decoded ahead, onto a canvas |
 | `src/data/acts.json` | how many frames an act has, when which words stand there, real lines of its scene. `build.sh` writes it |
 | `public/cards/`, `src/data/cards.json` | the picture beside a link to each page. `examples/site/cards/cards.py` draws them; a new guide or recipe needs its words there |
@@ -31,6 +31,6 @@ To look at it while you work: `cd site && npm run dev`. As Cloudflare serves it,
 
 ## Deploy
 
-1. Run `site/make.sh film ...` once: git does not keep the films. A file may weigh 25 MiB at most.
+1. Run `site/make.sh demo ...` once: git does not keep the demo's files. A file may weigh 25 MiB at most.
 2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https, parts of videos and the documentation as Markdown (`Accept: text/markdown`) (`node --test worker/*.test.mjs`). Neither holds a secret.
 3. There, switch off "Block AI bots" and the managed `robots.txt`: both would shut out the only visitors that matter.

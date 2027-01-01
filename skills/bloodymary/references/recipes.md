@@ -1,6 +1,6 @@
 # Recipes
 
-Read this when you would rather change a finished scene than start from nothing: fourteen short films, each in one JSON file that passes `check` and `critique`.
+Read this when you would rather change a finished scene than start from nothing: fourteen short videos, each in one JSON file that passes `check` and `critique`.
 
 `bm new NAME -o scene.json` writes a recipe into your folder. For `dog`, `fight` and `promo` it writes a variant; the version shown here is `recipes/NAME.json` in the skill. Change one thing at a time and look at the result: `bm render scene.json -o sheet.png --sheet 4x3`.
 
@@ -90,7 +90,7 @@ See also: [animals.md](animals.md), [sound.md#sound](sound.md#sound)
 ## fight
 
 <!-- clip recipes/fight.json: Before a red gate at sunset a fighter dodges a sword, kicks and knocks the swordsman down. -->
-Two fighters, three blows and a knockdown, positioned and filmed by `bm`.
+Two fighters, three blows and a knockdown, positioned and recorded by `bm`.
 
 What to change first:
 
@@ -146,7 +146,7 @@ See also: [basics.md](basics.md), [setup.md#output-formats](setup.md#output-form
 ## lower_third
 
 <!-- clip recipes/lower_third.json: A green plate slides in at the lower left. The name Dana Reyes and her job rise on it, and later all of it leaves. -->
-A name and job title for someone in a filmed video. The scene has no background, so `.webm` keeps it transparent. Premiere and Final Cut do not read transparent WebM: give them ProRes or PNG frames ([setup.md](setup.md#output-formats)).
+A name and job title for someone in a recorded video. The scene has no background, so `.webm` keeps it transparent. Premiere and Final Cut do not read transparent WebM: give them ProRes or PNG frames ([setup.md](setup.md#output-formats)).
 
 What to change first:
 

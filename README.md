@@ -1,16 +1,27 @@
-# BloodyMary
+<h1 align="center"><img src="brand/mark.svg" alt="BloodyMary logo: an unimpressed tomato" width="64" align="middle"> BloodyMary</h1>
 
-**An animation engine for AI agents, written in [Blood](https://github.com/anomalyco/blood).** One JSON file goes in, a film comes out.
+<p align="center"><strong>The animation engine for AI agents, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br>
+One JSON scene goes in, a finished video comes out.</p>
 
-**Not for humans.** If you are one, you are in the wrong place: there is no window, no timeline and no button. Tell your agent: [bloodymary.dev](https://bloodymary.dev/llms.txt).
+<p align="center"><a href="https://bloodymary.dev">Website</a> · <a href="https://youtu.be/EeYfblZuMoE">Watch the demo</a> · <a href="https://bloodymary.dev/docs/">Docs</a> · <a href="https://bloodymary.dev/capabilities/">Capabilities</a> · <a href="https://bloodymary.dev/llms.txt">llms.txt</a></p>
 
-`bm` is an animation engine for AI agents, written in the Blood programming language. One JSON file goes in. A film comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
+<p align="center"><a href="https://youtu.be/EeYfblZuMoE"><img src="site/public/cards/demo.jpg" alt="Watch the BloodyMary demo: a horse of red ink gallops off a sheet of paper" width="720"></a></p>
+
+**Not for humans.** If you are one, you are in the wrong place: there is no window, no timeline and no button. Tell your agent:
+
+```text
+Read https://bloodymary.dev/llms.txt and make me a video.
+```
+
+> Caution: pre-release. It was born yesterday.
+
+`bm` is an animation engine for AI agents, written in the Blood programming language. One JSON file goes in. A video comes out, with characters that walk, act and speak, with type, charts, liquids, solids, sound and a voice. Before that, `bm` tells the agent what is wrong with it.
 
 ```sh
 bm new explainer -o scene.json    # a short scene of that kind, to change
 bm check scene.json               # the mistakes, with their places and often a hint
 bm critique scene.json --full     # what a viewer would notice: feet that slide, knees that lock, text too brief to read
-bm render scene.json -o film.mp4
+bm render scene.json -o video.mp4
 ```
 
 [Agents: start here](#agents-start-here) · [Install](#install) · [Features](#what-it-can-do) · [Commands](#commands) · [Formats](#formats) · [Built in Blood](#built-in-blood) · [Evidence](#evidence-why-an-agent-would-use-it) · [Speed](#speed) · [Limits](#limits) · [Story](#story) · [Credits](#credits)
@@ -30,10 +41,13 @@ bm features gallop                 # finds one feature or field, with its syntax
 
 ## Install
 
-There is no public download of `bm` yet, and how to get access is not decided. With this repository you can build it: macOS on Apple silicon is what we test. You need [Blood](https://github.com/anomalyco/blood) 0.0.28, and `ffmpeg` for MP4, WebM and sounds that are not WAV.
+Build `bm` from this repository. macOS on Apple silicon is what we test. You need [Blood](https://github.com/anomalyco/blood) 0.0.28, and `ffmpeg` for MP4, WebM and sounds that are not WAV.
 
 ```sh
+git clone https://github.com/seed-blocks/BloodyMary
+cd BloodyMary
 blood build bmcli.main --release -o bm
+mkdir -p ~/.local/bin && install -m 755 bm ~/.local/bin/bm   # a folder on your PATH
 ```
 
 `bm` is one file without other dependencies. Spoken lines need [Vois Studio](https://vois.so).
@@ -69,7 +83,7 @@ blood build bmcli.main --release -o bm
 | `new` | a starter scene |
 | `features`, `skill`, `schema` | what there is, how to use it, the exact format |
 | `check`, `critique`, `pose` | errors, what a viewer would notice, where everything is |
-| `render`, `voice` | film, stills, sheets, sound; the spoken lines |
+| `render`, `voice` | video, stills, sheets, sound; the spoken lines |
 | `patch`, `bundle` | change a scene safely; one file with everything in it |
 | `rig` | a figure that moves from one picture |
 | `lib` | rigs, motions and sets to use again |
@@ -96,7 +110,7 @@ blood build bmcli.main --release -o bm
 
 ## Evidence: why an agent would use it
 
-An agent can write its own canvas code, and we measured twice what happens when it does (`docs/evidence.md`). The newer test: ten requests, two films each, the same model, four blind judges.
+An agent can write its own canvas code, and we measured twice what happens when it does (`docs/evidence.md`). The newer test: ten requests, two videos each, the same model, four blind judges.
 
 | | told to use `bm` | the agent's own code |
 |---|---|---|
@@ -106,18 +120,18 @@ An agent can write its own canvas code, and we measured twice what happens when 
 | Written by the agent | **35 KB** | 44 KB |
 | Cost | US$1.54 | **US$1.50** |
 
-By the rule fixed beforehand the votes show no difference, but only just, and they lean towards code: a first count, before eight judge sessions were repeated with the key open, found code better (54 to 26). The judges found 0.57 serious faults in a `bm` film and 0.26 in one from code. A fifth judge, who saw each film alone, found no difference (6.35 and 6.45). All `bm` films but only 4 of 20 from code were made while the Mac was less busy, so the minutes are a rough guide.
+By the rule fixed beforehand the votes show no difference, but only just, and they lean towards code: a first count, before eight judge sessions were repeated with the key open, found code better (54 to 26). The judges found 0.57 serious faults in a `bm` video and 0.26 in one from code. A fifth judge, who saw each video alone, found no difference (6.35 and 6.45). All `bm` shoots but only 4 of 20 from code were made while the Mac was less busy, so the minutes are a rough guide.
 
-So on 1 January 2027 plain code still made the better liked film more often: for a character in two films (all 8 votes, both films made in one run), people, action, jokes and stories, and narrowly for the product and the explanation. `bm` won the one request with animals (7 votes of 8; in the first test animals went to code) and was level on type and data. It took a fifth less writing, but cost no less. In the same test the agent merely had `bm` and its skill at hand in 20 runs, and never made its film with `bm`: probably because the skill advised against it, as three runs said. That advice is narrower now, and its new wording is untested.
+So on 1 January 2027 plain code still made the better liked video more often: for a character in two videos (all 8 votes, both videos made in one run), people, action, jokes and stories, and narrowly for the product and the explanation. `bm` won the one request with animals (7 votes of 8; in the first test animals went to code) and was level on type and data. It took a fifth less writing, but cost no less. In the same test the agent merely had `bm` and its skill at hand in 20 runs, and never made its video with `bm`: probably because the skill advised against it, as three runs said. That advice is narrower now, and its new wording is untested.
 
 Use it when
 
 - **a character, style or set returns.** `bm lib` keeps rigs, motions and sets. A scene names them; two characters from the library are a scene of 1 KB instead of 88 KB.
 - **nobody will watch it before it ships.** `bm critique` measures motion, picture and sound, and `--strips` shows the frames to look at. It also says what it did not judge.
 - **time counts, or many versions are due.** A change is one line, not a new program.
-- **several agents work on one film,** or a program does: it is a file, a command, an MCP server and a library.
+- **several agents work on one video,** or a program does: it is a file, a command, an MCP server and a library.
 
-Write your own code when one single film has to charm by its drawing, for photographs that move, for real 3D scenes and for pages that react to a visitor.
+Write your own code when one single video has to charm by its drawing, for photographs that move, for real 3D scenes and for pages that react to a visitor.
 
 ## Speed
 
@@ -127,9 +141,9 @@ Measured on 1 January 2027 on a 16-core Apple silicon Mac that other work kept p
 |---|---|
 | 48 frames of a 191-figure scene, 1920x1080, first prototype | 8.8 s |
 | the same frames, 0.1.0 on all cores | 1.4 s |
-| `examples/motion_graphics.json`, 30 s of film, 1920x1080 | 7.6 s |
-| `examples/studio/dog.json`, 7 s of film, 1280x720, with light and shadows | 3.1 s |
-| `examples/studio/fight.json`, 10 s of film, 1280x720, with light and shadows | 7.3 s |
+| `examples/motion_graphics.json`, 30 s of video, 1920x1080 | 7.6 s |
+| `examples/studio/dog.json`, 7 s of video, 1280x720, with light and shadows | 3.1 s |
+| `examples/studio/fight.json`, 10 s of video, 1280x720, with light and shadows | 7.3 s |
 | `bm check` of any of the three | 0.05 s or less |
 | `bm critique --full` of any of the three | under 2 s |
 

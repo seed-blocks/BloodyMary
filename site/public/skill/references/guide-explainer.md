@@ -53,4 +53,4 @@ Write the script first and read it aloud. Spoken English runs at about 2.5 words
 | `text_brief`: a text disappears before it can be read | start it earlier, or use fewer words. A text needs 0.25 s plus 1 s for every 25 characters |
 | the speaker stares | add `"face": {"joy": 0.3}` and `"gaze": {"camera": true}` at tick 0 |
 | the hands never rest | remove gestures; the line already moves the hands |
-| the film stops on the last word | `"duration": "end.end+30"` |
+| the video stops on the last word | `"duration": "end.end+30"` |

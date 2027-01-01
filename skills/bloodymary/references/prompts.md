@@ -1,6 +1,6 @@
 # Image prompts for artwork
 
-Read this when the film needs painted artwork that does not exist yet: prompts for characters, backgrounds, logos and hands.
+Read this when the video needs painted artwork that does not exist yet: prompts for characters, backgrounds, logos and hands.
 
 [Exact prompts and input order](prompt-originals.md) · [Choose a model](prompt-models.md) · [Cut and rig sprites](sprites.md)
 

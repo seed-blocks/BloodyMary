@@ -8,7 +8,7 @@ Contents: [Where to start](#where-to-start) · [Reuse rigs and assets](#reuse-ri
 
 - **Do not write a person's rig.** `cast`, then `lib:humanoid` with `extends`, then `bm rig` from a picture; your own bones only for machines, props, mascots and graphics.
 - **One bone, one slot, one `shape`** is the rig of every graphic. Write the art straight into the slot; the skin `default` is needed only when a slot can show more than one thing.
-- **Never copy a big rig into a scene.** 100 KB of rig hide your 2 KB of film. `use` it.
+- **Never copy a big rig into a scene.** 100 KB of rig hide your 2 KB of video. `use` it.
 - **A picture that should act:** ask the image model for a whole figure on a plain ground, arms and legs held away from the body, relaxed A pose, then cut the ground away. Then `bm rig`. A picture that only moves as a whole: `sprite`.
 - **`ik` keys keep their `space`** until a later key names the other one. Write `space` in every key that has another one than before, or the limb flies far off.
 - **Hair, scarf, tail, rope:** 3 to 6 bones and a `spring`, not keys. `stiffness` 0.3 for hair, 0.15 to 0.2 for a scarf, 0 for a rope. Stiff as a rod means too high, or `bend` too high.

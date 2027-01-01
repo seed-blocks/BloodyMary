@@ -11,7 +11,7 @@ SPEAK, DONE, COME, SAY, END = 6, 64, 58, 78, 124
 
 
 def voice(points):
-    """How loud a real line of the film is, from its first word to its last, in so many steps."""
+    """How loud a real line of the demo is, from its first word to its last, in so many steps."""
     path = max((DEMO / ".bm/voice").glob("*.wav"), key=lambda p: (p.stat().st_size, p.name))
     with wave.open(str(path)) as w:
         n, data = w.getnchannels(), array.array("h", w.readframes(w.getnframes()))
