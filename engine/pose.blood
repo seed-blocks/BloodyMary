@@ -225,9 +225,16 @@ priv fn Mat3.spin(m: Mat3, a: f64) -> Mat3 {
     Mat3 { x: m.x.spin(a), y: m.y.spin(a), z: m.z.spin(a) }
 }
 
-priv fn Mat3.toward_plane(m: Mat3, target: f64, weight: f64) -> Mat3 {
-    let from = m.heading()
-    let heading = from + weight * bm.num.shortest(from, target)
+/// A limited joint can have a forbidden arc shorter than the legal
+/// route between two angles. Interpolate inside its local interval.
+priv fn blended_heading(bone: bm.model.BoneRest, base: f64, from: f64, target: f64, weight: f64) -> f64 {
+    if bone.max_angle - bone.min_angle >= bm.num.TAU {
+        return from + weight * bm.num.shortest(from, target)
+    }
+    base + bm.num.lerp(clamp_angle(bone, from - base), clamp_angle(bone, target - base), weight)
+}
+
+priv fn Mat3.toward_plane(m: Mat3, heading: f64, weight: f64) -> Mat3 {
     let yaw = (1.0 - weight) * std.f64.atan2(-m.x.z, bm.num.hypot(m.x.x, m.x.y))
     Mat3.identity().turn(heading).yaw(yaw)
 }
@@ -243,17 +250,19 @@ pub fn Frame.facing(
     // The hinge has moved since IK. Count the limit from its projected
     // parent, or from the actor when the bone does not inherit angle.
     let base = parent_heading(rig, frames, i)
-    let target = base + clamp_angle(rig.bones[i], asked - base)
+    let from = f.flat.heading()
+    let heading = blended_heading(rig.bones[i], base, from, asked, weight)
     if f.shoe && !goal.pinned_turn {
         // An explicitly keyed shoe controls the toe as well as the art.
         // The atlas supplies its own perspective, so the two axes may
         // start out facing different ways. Fade the depth out of each.
-        let flat = f.flat.toward_plane(target, weight)
-        let m = f.m.toward_plane(target, weight)
+        let flat = f.flat.toward_plane(heading, weight)
+        let toe = blended_heading(rig.bones[i], base, f.m.heading(), asked, weight)
+        let m = f.m.toward_plane(toe, weight)
         let tip = Vec3 { x: f.start.x + m.x.x * f.length, y: f.start.y + m.x.y * f.length, z: f.start.z + m.x.z * f.length }
         return Frame { tip, m, flat, level: flat, end: m, ..f }
     }
-    let delta = bm.num.shortest(f.flat.heading(), target) * weight
+    let delta = heading - from
     if delta == 0.0 { return f }
     let v = Vec3 { x: f.tip.x - f.start.x, y: f.tip.y - f.start.y, z: f.tip.z - f.start.z }.spin(delta)
     let tip = Vec3 { x: f.start.x + v.x, y: f.start.y + v.y, z: f.start.z + v.z }
