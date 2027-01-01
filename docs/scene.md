@@ -294,7 +294,7 @@ Contents: [Where to start](#where-to-start) · [Colours of `lib:humanoid`](#colo
 
 | Action | Use |
 |---|---|
-| `reach` | `at` a place, with `busy` for work there (cutting, painting) or `take` for a thing; `"give": "boy"` hands over what is held. Set `hand` to `f` or `b` to override the choice of arm. |
+| `reach` | `at` a place, with `busy` for work there (cutting, painting) or `take` for a thing; `"give": "boy"` hands over what is held |
 | `read stare` | reads what is in the hand; stops and looks at the viewer |
 | `hang climb` | leap to an edge and hold on, `slip` for a fright; pull up over it |
 

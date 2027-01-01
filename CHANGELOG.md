@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.2.1
+
+Repairs from an inspection of everything that 0.2.0 changed.
+
+- A cue such as `walk.end` is right for a figure that has a `size`.
+- `reach` uses the hand that the scene states, also for a figure that faces the viewer. Without `hand` it still takes the nearer one.
+- A thing in the hand hides at the right moment when its holder is frozen.
+- A finished `morph` stays on a figure that turns round.
+- `bm rig` leaves a picture where it is when it already fits.
+- Scenes with very many pickups, or with a gaze at a very large mesh, are refused before they cost too much time or memory.
+
 ## 0.2.0
 
 - **New licence, by Seed Blocks Pty Ltd:** a Modified MIT License. Making videos with `bm` is free, for commercial purposes too. A commercial application built on `bm` needs a licence. `LICENSING.md` explains it with examples.

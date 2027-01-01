@@ -44,8 +44,8 @@ bm features gallop                 # finds one feature or field, with its syntax
 For macOS 15 or newer on Apple silicon:
 
 ```sh
-curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.0/bm-0.2.0-macos-arm64.tar.gz | tar xz
-mkdir -p ~/.local/bin && install -m 755 bm-0.2.0-macos-arm64/bm ~/.local/bin/bm
+curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.1/bm-0.2.1-macos-arm64.tar.gz | tar xz
+mkdir -p ~/.local/bin && install -m 755 bm-0.2.1-macos-arm64/bm ~/.local/bin/bm
 export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
 ```
 

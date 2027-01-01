@@ -44,7 +44,7 @@ def when(name):
 
 
 def well_known():
-    """/.well-known/ for `npx skills add`: the index 0.2.0 with one archive, and the older one with a list of files."""
+    """/.well-known/ for `npx skills add`: the index 0.2.1 with one archive, and the older one with a list of files."""
     head = (SKILL / "SKILL.md").read_text().split("---")[1]
     name, description = (re.search(rf"(?m)^{k}: (.+)$", head)[1] for k in ("name", "description"))
     files = FILES
@@ -65,7 +65,7 @@ def well_known():
     archive = gzip.compress(raw.getvalue(), 9, mtime=0)
     (new / f"{name}.tar.gz").write_bytes(archive)
     entry = {"name": name, "type": "archive", "description": description, "url": f"/.well-known/agent-skills/{name}.tar.gz", "digest": "sha256:" + hashlib.sha256(archive).hexdigest()}
-    (new / "index.json").write_text(json.dumps({"$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json", "skills": [entry]}, indent=2) + "\n")
+    (new / "index.json").write_text(json.dumps({"$schema": "https://schemas.agentskills.io/discovery/0.2.1/schema.json", "skills": [entry]}, indent=2) + "\n")
     copy_skill(old / name)
     listing = [p.relative_to(SKILL).as_posix() for p in files]
     (old / "index.json").write_text(json.dumps({"skills": [{"name": name, "description": description, "files": listing}]}, indent=2) + "\n")
@@ -100,7 +100,7 @@ def texts():
 
 {first}
 
-Get `bm` (macOS 15 or newer on Apple silicon): `curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.0/bm-0.2.0-macos-arm64.tar.gz | tar xz`, then put `bm-0.2.0-macos-arm64/bm` on your PATH. On another system build it from https://github.com/seed-blocks/BloodyMary with Blood 0.0.28; that is not tested. Making videos with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
+Get `bm` (macOS 15 or newer on Apple silicon): `curl -fL https://github.com/seed-blocks/BloodyMary/releases/download/v0.2.1/bm-0.2.1-macos-arm64.tar.gz | tar xz`, then put `bm-0.2.1-macos-arm64/bm` on your PATH. On another system build it from https://github.com/seed-blocks/BloodyMary with Blood 0.0.28; that is not tested. Making videos with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
 
 ```sh
 {loop}
