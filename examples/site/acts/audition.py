@@ -65,7 +65,7 @@ def build(tall):
         s.shadow(id, "stage", 14, 8, 14, .28)
     s.quote("cast", {k: v for k, v in crowd[4][1]["cast"].items()})
     go = left + (len(crowd) - 1) * gap / 2 - x
-    s.shots((0, s.W / 2, s.H / 2, 1), (QUEUE, s.W / 2, s.H / 2, 1), (CLOSE, round(s.W / 2 + at(1960, 1840)), s.H / 2, 1), (END, round(s.W / 2 + at(1960, 1840)), s.H / 2, 1))
+    s.shots((0, s.W / 2, s.H / 2, 1), (QUEUE, s.W / 2, s.H / 2, 1), (CLOSE, round(s.W / 2 + at(1960, 1930)), s.H / 2, 1), (END, round(s.W / 2 + at(1960, 1930)), s.H / 2, 1))
     curtains(s, [(0, 0), (4, 0), (OPEN, 1), (QUEUE, 1), (QUEUE + 20, 1.5), (CLOSE, 1.5), (END - 8, 0)])
     s.rig("wash", [{"id": "s", "bone": "o", "shape": shape({"d": s.wash(), "fill": solid(FLAT)})}])
     s.actor("wash", "wash", [{"t": 0, "x": 0, "y": 0, "opacity": 1, "ease": "hold"}, {"t": 4, "opacity": 0, "ease": "hold"}, {"t": END - 4, "opacity": 1}])
