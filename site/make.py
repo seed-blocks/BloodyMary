@@ -217,7 +217,7 @@ def sitemap(folder):
 
 
 def captions(path):
-    film = json.loads(pathlib.Path(path).read_text())
+    film = json.loads(re.sub(r",(\s*[}\]])", r"\1", pathlib.Path(path).read_text()))  # a scene may end a list with a comma
     fps = film["canvas"]["fps"]
     cues = sorted((l["start"], l["start"] + max(1.5, len(l["text"]) / 14) * fps, l["text"]) for l in film["lines"])
     stamp = lambda t: f"{int(t // fps // 60):02}:{t / fps % 60:06.3f}"
