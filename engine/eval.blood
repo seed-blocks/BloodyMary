@@ -95,6 +95,8 @@ pub struct Ik {
     /// Author's coordinates and active pins do not take a procedural step.
     given_x: bool = false
     given_y: bool = false
+    /// A heading in actor or canvas space, rather than a profile pitch.
+    given_turn: bool = false
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
@@ -476,6 +478,7 @@ priv fn State.set(mut s: State, prop: bm.model.Prop, target: u32, v: f64, w: f64
             s.iks[i].hold_y += (1.0 - s.iks[i].hold_y) * w
         }
         .IkRotation => {
+            s.iks[i].given_turn = goal
             put(mut s.iks[i].rotation, k, v, if s.iks[i].hold_turn > 0.0 { w } else { 1.0 })
             s.iks[i].hold_turn += (1.0 - s.iks[i].hold_turn) * w
         }
@@ -843,6 +846,19 @@ priv fn evaluate(
     }
     if rig.turnaround && rig.roles is .Some(body) {
         bm.pose.turn_limbs(rig, data.held, body, direction.chest, mut frames)
+        // A hand without an asked heading follows the projected elbow.
+        // Otherwise the solved wrist already points in the requested
+        // space: the elbow moved, but the wrist itself stayed put.
+        for id in [body.hand_f, body.hand_b] {
+            let i = id.to_u64()
+            let hand = rig.iks[i].foot
+            if hand < 0 { continue }
+            let j = hand.to_u64()
+            let g = s.iks[i]
+            if data.held.lock[j] >= 0 || (g.given_turn && g.pull() > 0.0 && g.hold_turn > 0.0) { continue }
+            let f = bm.pose.place(rig, data.held, s.bones, world, j, frames)
+            frames[j] = f
+        }
         for bone in data.turn_followers {
             let i = bone.to_u64()
             let f = bm.pose.place(rig, data.held, s.bones, world, i, frames)
@@ -998,7 +1014,7 @@ priv fn pin(
         iks[c.ik.to_u64()] = Ik {
             x: bm.num.lerp(x, to.x, w / mix), y: bm.num.lerp(y, to.y, w / mix), rotation: turn, mix, local: false,
             hold_x: 1.0, hold_y: 1.0, hold_turn: bm.num.unit(keyed_turn / mix), first: false, mixed: true, error: 0.0,
-            given_x: true, given_y: true,
+            given_x: true, given_y: true, given_turn: c.rotation || g.given_turn,
         }
     }
 }
