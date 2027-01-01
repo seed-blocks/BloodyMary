@@ -22,7 +22,7 @@ def script():
     dry = dict(TOMATO, direction='A cultivated British male film critic, elegantly unimpressed. Speak with brisk, clear, ironic precision as if these numbers were utterly excessive. No extra words.')
     origin = dict(direction='Intimate English female storyteller. A quick, playful anecdote in one flowing sentence. Crisp and conversational. Blood is the name of a language. Say the model numbers clearly.')
     return [say('film',0,'He wanted to make a video and try Blood,',origin),
-            say('first',0,'so he built the animation engine first, in under twenty-four hours,',origin),
+            say('first',0,'so he built the character animation and rigging engine first, in under twenty-four hours,',origin),
             say('team',0,'with Claude Opus five point six and Astra six point three working together.',origin),
             say('features',0,f'{n} features.',dry),say('actions',0,f'{verbs} actions.',dry),
             say('poses',0,f'{poses} poses.',dry),say('animals',0,f'{animals} animals.',dry),
@@ -247,12 +247,12 @@ def captions(s,tall,short):
         cue=line['id']
         if cue in ('brand','job','built'):continue
         if cue in ('first','team','film'):
-            txt={'first':'so he built the animation engine first,\nin under 24 hours,',
+            txt={'first':'so he built the character animation and rigging engine first,\nin under 24 hours,',
                  'film':'He wanted to make a video and try Blood,',
                  'team':'with Claude Opus 5.6 and Astra 6.3\nworking together.'}[cue]
             if tall:
                 txt={'film':'He wanted to make a video\nand try Blood,',
-                     'first':'so he built the animation\nengine first, in under 24 hours,',
+                     'first':'so he built the character\nanimation and rigging engine\nfirst, in under 24 hours,',
                      'team':'with Claude Opus 5.6 and\nAstra 6.3 working together.'}[cue]
             longest=max(map(len,txt.splitlines()))
             size=min(55 if tall else 56,int(s['canvas']['width']*1.58/longest))
@@ -362,7 +362,10 @@ def picture(tall=False,short=False,site=False):
     words={p['id']:p for p in script()}
     if short:
         s['lines']=[p for p in s['lines'] if p['id']=='stop']
-        timing=dict(film=85,first=158,team=275,round=463,warning=754,birth=828)
+        timing=dict(film=85,first=152,team=295,round=463,warning=754,birth=828)
+        # The origin caption now spans the bottom of the turn shot.
+        for name in ('spinLabel','spinSnippet'):
+            find(s,name)['keys'][2]['y']=136
         # Begin the line just as his enormous face enters, not over the vase.
         key=next(p for p in find(s,'critic')['keys'] if p['t']==473)
         key['t']=458
@@ -379,7 +382,9 @@ def picture(tall=False,short=False,site=False):
     if not short:
         cut(s,1413,1485)
         origin(s,tall)
-        s['lines'] += [dict(words[n],start=t) for n,t in dict(film=697,first=771,team=889).items()]
+        # Give the longer origin line room at the narrator's own pace.
+        find(s,'joints','lines')['start']+=5
+        s['lines'] += [dict(words[n],start=t) for n,t in dict(film=694,first=761,team=904).items()]
     s['lines'].sort(key=lambda x:x['start'])
     s['audio']['music']['notes'].sort(key=lambda q:q['t'])
     s['audio']['sounds'].sort(key=lambda q:q['start'])
