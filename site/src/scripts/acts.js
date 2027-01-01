@@ -19,7 +19,7 @@ class Act {
     this.paper = el.querySelector(".paper");
     this.idle = el.dataset.idle !== undefined;
     this.now = 0;
-    this.shown = -1;
+    this.shown = this.breath = -1;
     this.reset();
   }
 
@@ -30,7 +30,7 @@ class Act {
     this.strip.onready = wake;
     this.alive = this.idle ? new Strip(`${this.name}_idle-${shape()}`) : null;
     if (this.alive) this.alive.onready = wake;
-    this.shown = -1;
+    this.shown = this.breath = -1;
     this.stage.classList.remove("drawn");
   }
 
@@ -45,18 +45,28 @@ class Act {
   /** The frame that the scroll asks for. */
   goal() { return Math.min(Math.max((scrollY - this.top) / this.long, 0), 1) * (this.frames - 1); }
 
+  /** Gives the canvas the size of the frames. A new size empties it. */
+  fit({ head }) {
+    if (!head || (this.canvas.width === head.w && this.canvas.height === head.h)) return;
+    this.canvas.width = head.w;
+    this.canvas.height = head.h;
+    this.shown = this.breath = -1;
+  }
+
   show(frame) {
-    if (this.strip.head && this.canvas.width !== this.strip.head.w) {
-      this.canvas.width = this.strip.head.w;
-      this.canvas.height = this.strip.head.h;
-      this.shown = -1;
-    }
+    this.fit(this.strip);
     this.strip.prepare(frame, Math.sign(this.goal() - this.now) || 1);
     if (this.shown !== frame) {
       this.shown = this.strip.draw(this.context, frame);
       if (this.shown >= 0) this.stage.classList.add("drawn");
       this.canvas.dataset.frame = this.shown;
+      this.breath = -1;
     }
+    this.place(frame);
+  }
+
+  /** Puts the words and the paper where they stand at this frame. */
+  place(frame) {
     for (const { node, from, to } of this.beats) node.classList.toggle("on", frame >= from && frame <= to);
     const { cam, words } = this.strip.head ?? {};
     const down = (cam ? cam[frame] : 0) * unit;
@@ -65,16 +75,21 @@ class Act {
     this.paper.style.transform = `translateY(${-((this.before + down) % tile)}px)`; // the sheet goes on and on
   }
 
-  /** While the visitor rests at the very beginning, a little life goes on. */
+  /** While the visitor rests at the very beginning, a little life goes on. False as long as there is nothing of it to draw. */
   breathe(time) {
-    if (!this.alive?.head || !this.alive.ready(0)) return false;
+    if (!this.alive?.head) return false;
+    this.fit(this.alive);
     const frame = Math.floor(time / 125) % this.alive.length;
     this.alive.prepare(frame);
     if (frame !== this.breath && this.alive.ready(frame)) {
       this.breath = frame;
       this.alive.draw(this.context, frame);
+      this.stage.classList.add("drawn");
+      this.canvas.dataset.breath = frame;
       this.shown = -1;
     }
+    if (this.breath < 0) return false;
+    this.place(0);
     return true;
   }
 }
@@ -115,8 +130,7 @@ function frame(time) {
   if (Math.abs(goal - active.now) < .3) active.now = goal;
   const resting = active.now === 0 && goal === 0 && active.breathe(time);
   if (!resting) active.show(Math.round(active.now));
-  const wants = Math.round(active.now);
-  if (resting || active.now !== goal || active.shown !== wants) wake();
+  if (resting || active.now !== goal) wake(); // a frame that is still to come wakes the page by `onready`
 }
 
 /** Asks for one more picture, if the window shows an act at all. */

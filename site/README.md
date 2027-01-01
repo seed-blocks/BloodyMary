@@ -1,6 +1,6 @@
 # bloodymary.dev
 
-The page is static and made with [Astro](https://astro.build). It loads nothing from other servers, counts nobody, and works without scripts.
+The page is static and made with [Astro](https://astro.build). It works without scripts. With a measurement id in `src/data/analytics.js` it counts visits with Google Analytics, without advertising; without one it loads nothing from other servers.
 
 ```sh
 site/make.sh                                        # builds everything into out/site
