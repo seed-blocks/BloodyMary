@@ -3,9 +3,9 @@
 <p align="center"><strong>The character animation and rigging engine for AI agents, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</strong><br>
 One JSON scene goes in, a finished video comes out.</p>
 
-<p align="center"><a href="https://bloodymary.dev">Website</a> · <a href="https://youtu.be/z5wDw3ciYVc">Watch the demo</a> · <a href="https://bloodymary.dev/docs/">Docs</a> · <a href="https://bloodymary.dev/capabilities/">Capabilities</a> · <a href="https://bloodymary.dev/llms.txt">llms.txt</a></p>
+<p align="center"><a href="https://bloodymary.dev">Website</a> · <a href="https://youtu.be/ocsyPU0R8Ck">Watch the demo</a> · <a href="https://bloodymary.dev/docs/">Docs</a> · <a href="https://bloodymary.dev/capabilities/">Capabilities</a> · <a href="https://bloodymary.dev/llms.txt">llms.txt</a></p>
 
-<p align="center"><a href="https://youtu.be/z5wDw3ciYVc"><img src="site/public/cards/demo.jpg" alt="Watch the BloodyMary demo: a horse of red ink gallops off a sheet of paper" width="720"></a></p>
+<p align="center"><a href="https://youtu.be/ocsyPU0R8Ck"><img src="site/public/cards/demo.jpg" alt="Watch the BloodyMary demo: a horse of red ink gallops off a sheet of paper" width="720"></a></p>
 
 **Not for humans.** If you are one, you are in the wrong place: there is no window, no timeline and no button. Tell your agent:
 

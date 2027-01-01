@@ -47,5 +47,5 @@ export const questions = [
 ];
 
 /** The demo. `player` is the one switch: "own" plays our copy, "youtube" the one there. `after` is the one video that is offered at the end of both. */
-export const demo = { player: "own", youtube: "z5wDw3ciYVc", after: { id: "z0y_Ls3y04Y", title: "AI Voiceovers, Podcasts & Audiobooks on Your Computer" } };
+export const demo = { player: "own", youtube: "ocsyPU0R8Ck", after: { id: "z0y_Ls3y04Y", title: "AI Voiceovers, Podcasts & Audiobooks on Your Computer" } };
 export const watch = (id) => `https://www.youtube.com/watch?v=${id}`;
