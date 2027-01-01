@@ -302,6 +302,7 @@ priv fn Grip.carry(g: Grip, who: str) -> std.json.Value {
 /// Whoever gives something away reaches out with it, and the other one reaches for it at the same moment.
 priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
     let acts = list_of(actors[index], "actions")
+    let spent: Set<u64> = Set.new()
     let changed = false
     for i in 0..acts.len() {
         let to = text_of(acts[i], "give")
@@ -311,9 +312,20 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         let found = actors.find_index { a => text_of(a, "id") == to }
         let .Some(k) = found else { s.notes.err(.UnknownRef, "$at/give", "there is no actor \"$to\""); continue }
         // Either a prop held from the start, or the copy on the hand after a pickup.
-        let pickup = s.passes.find_index { p => p.giver < 0 && p.receiver == index && p.action < i }
-        let thing = if pickup is .Some(k0) { Option.Some(s.passes[k0].held - actors.len()) } else {
-            s.actors.find_index { x => text_of(json(x), "id").starts_with("${who}_") && text_of(field(json(x), "attach"), "actor") == who }
+        let pickup: Option<u64> = .None
+        for n in 0..s.passes.len() {
+            let p = s.passes[n]
+            if p.giver < 0 && p.receiver == index && p.action < i && !spent.contains(p.held) { pickup = .Some(n) }
+        }
+        let thing: Option<u64> = .None
+        if pickup is .Some(k0) { thing = .Some(s.passes[k0].held - actors.len()) } else {
+            // Only the original holdings precede the first transfer copy.
+            let end = if s.passes.is_empty() { s.actors.len() } else { s.passes[0].held - actors.len() }
+            for n in 0..end {
+                if spent.contains(actors.len() + n) { continue }
+                let x = json(s.actors[n])
+                if text_of(x, "id").starts_with("${who}_") && text_of(field(x, "attach"), "actor") == who { thing = .Some(n); break }
+            }
         }
         let .Some(j) = thing else { s.notes.err(.OutOfRange, "$at/give", "\"$who\" has nothing in the hand to give", "say what with \"holds\""); continue }
         if text_of(acts[i], "id").is_empty() { acts[i] = with(acts[i], "id", .Str("${who}_give_$i")) }
@@ -360,6 +372,10 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
             if acts[i].get_view(field_name) is .Some(x) { receive = with(receive, field_name, x.to_owned()) }
         }
         theirs.insert(slot, receive) ?? ()
+        for p in mut s.passes {
+            if p.giver < 0 && p.receiver == k && p.action >= slot { p.action += 1 }
+        }
+        let _ = spent.insert(actors.len() + j)
         s.acts[k].insert(std.num.min(slot, s.acts[k].len()), Mark { at: at.clone() }) ?? ()
         actors[k] = with(actors[k], "actions", list_from(theirs))
         // A gift stays upright and keeps the giver's scale rather than inheriting the recipient's.
