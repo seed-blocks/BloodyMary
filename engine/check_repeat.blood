@@ -82,6 +82,28 @@ priv fn check_cost(mut n: Notes, m: bm.model.Model) {
         n.err(.OutOfRange, "/duration", "the gazes of this scene take over ${(bm.gaze.MAX_WORK / 1000000.0).to_u64()} million steps to follow from its first tick on",
             "let fewer actors look at something, end a gaze with {} when it is over, or make the scene shorter")
     }
+    // Every tick of a tracked shot poses the target, its dependencies and possibly a second actor.
+    // It stops before drawing or skinning; mesh vertices count only in the once-per-rig measurement.
+    let tracked = 0.0f64
+    for i in 0..m.camera.shots.len() {
+        let shot = m.camera.shots[i]
+        let .Some(k) = shot.track else { continue }
+        let marks = bm.eval.tracked(m, k)
+        let steps = m.actors.len().to_f64() + 1.0
+        for j in 0..marks.len() {
+            if !marks[j] { continue }
+            let a = m.actors[j]
+            let r = m.rigs[a.rig.to_u64()]
+            steps += r.bones.len().to_f64() * (4.0 + r.iks.len().to_f64()) + 2.0 * r.slots.len().to_f64()
+            steps += (a.channels.len() + a.contacts.len() + a.freezes.len() + r.connectors.len() + a.plays.len()).to_f64()
+            for play in a.plays { steps += r.clips[play.clip.to_u64()].channels.len().to_f64() }
+        }
+        tracked += steps * bm.num.max(1.0, bm.num.min(shot.end, m.duration.to_f64()) - shot.start)
+        if tracked > MAX_WALK {
+            n.err(.OutOfRange, "/camera/shots/$i/track", "tracking the shots takes over 100 million pose steps", "track fewer ticks or simpler actors")
+            break
+        }
+    }
     for i in 0..m.camera.follows.len() {
         let f = m.camera.follows[i]
         let sum: f64 = 0.0

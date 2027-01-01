@@ -4,7 +4,7 @@ Written by `tools/docs.py` from the schema and from what `bm check` answers; do 
 
 Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.
 
-Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Turnaround` `Direction` `TurnHead` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Transfer` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.reach` `Action.stare` `Action.hang` `Action.climb` `Action.read` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
+Parts: `Pack` `Variant` `Use` `Rig` `Scene` `Canvas` `Look` `Asset` `Folder` `Layer` `Parallax` `Path` `Paint.solid` `Paint.linear` `Paint.radial` `Stop` `Perspective` `Bone` `Range` `Turnaround` `Direction` `TurnHead` `Slot` `View` `Skin` `Part` `Attachment.capsule` `Attachment.disc` `Attachment.shape` `Attachment.sprite` `Attachment.span` `Attachment.mesh` `Attachment.piece` `Attachment.polygon` `Attachment.text` `Attachment.brush` `Attachment.solid` `Attachment.clip` `Attachment.point` `ShapePart` `Crop` `Weight` `Stroke` `Brush` `Expression` `Ik` `Lock` `Connector` `Spring` `Clip` `Actor` `Attach` `Transfer` `Key` `BonePose` `SlotPose` `IkPose` `PathPose` `Roles` `Face` `Lids` `Hands` `TurnTo` `Feelings` `Gaze` `Feel` `HandPose` `Aim` `Action.move` `Action.lie` `Action.pounce` `Action.shake` `Action.sniff` `Action.bark` `Action.howl` `Action.scratch` `Action.eat` `Action.stretch` `Action.peck` `Action.fly` `Action.dash` `Action.jump` `Action.idle` `Action.land` `Action.crouch` `Action.draw` `Action.sheathe` `Action.slash` `Action.thrust` `Action.block` `Action.punch` `Action.kick` `Action.slam` `Action.hit` `Action.wave` `Action.nod` `Action.shake_head` `Action.point` `Action.look` `Action.reach` `Action.stare` `Action.hang` `Action.climb` `Action.read` `Action.shrug` `Action.beckon` `Action.stop` `Action.clap` `Action.think` `Action.facepalm` `Action.bow` `Action.salute` `Action.cheer` `Action.present` `Action.count` `Action.talk` `Action.cross_arms` `Action.hands_on_hips` `Action.pray` `Action.plead` `Action.laugh` `Action.cry` `Action.gasp` `Action.tremble` `Action.sit` `Action.kneel` `Action.lean` `Action.type` `Action.phone` `Action.carry` `Action.push` `Action.pull` `Action.throw` `Action.catch` `Action.drink` `Action.pose` `Action.fall` `Action.get_up` `Action.freeze` `Ground` `Play` `Contact` `Camera` `CameraKey` `Follow` `FollowTarget` `Motion` `ShotEnd` `ShotTrack` `Framing` `Shot` `Wind` `WindKey` `Effect` `Target` `EffectKind.explosion` `EffectKind.aura` `EffectKind.beam` `EffectKind.smoke` `EffectKind.emitter` `EffectKind.liquid` `EffectKind.echo` `EffectKind.filter` `Emitter` `Filter.blur` `Filter.glow` `Filter.shadow` `Filter.outline` `Filter.tint` `Trim` `TrimPose` `MorphPose` `Repeat` `Rows` `Matte` `TextSpan` `Animate` `TextIn` `TextOut` `Away` `Count` `TypeOn` `Form.box` `Form.prism` `Form.cylinder` `Form.sphere` `Form.lathe` `Form.mesh` `SolidEdge` `Light` `Surface` `Wave` `Splash` `Rim` `Audio` `AudioTrack` `TrackKey` `Duck` `Sound` `Music` `MusicNote` `Voice` `Line` `Take` `Say` `Speech` `Cast` `Spot` `Prop` `Flight` `Place` `Recipe` `Blow` `Fight` `Words` `Chart`
 
 ## Pack
 
@@ -504,6 +504,7 @@ A chain of bones, from parent to child, that follows through behind the pose.
 - **id**! text [name]: its name, which others use for it
 - **rig** text [name]: the rig it wears; not with `cast` or `prop`
 - **layer** text [name]: the layer it is drawn on
+- **size** number, 1 to 100000 [px]: The height in pixels
 - **ahead** integer `= 0`, 0 to 100000: Ticks that the clock of the actor is ahead: what it does began so long before the film.
 - **guard** true/false `= false`: Between its actions it stands low and wide, ready to fight.
 - **skins** [text] [names]: the skins it wears; the last one counts first
@@ -522,7 +523,6 @@ A chain of bones, from parent to child, that follows through behind the pose.
 - **prop** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what thing it is
 - **holds** goal letter scissors comb ball bottle gift laptop bulb chair table sword staff umbrella cup book phone balloon flower lantern or Prop [word or object]: what it has in the front hand
 - **flights** [Flight]: With prop: how the thing is thrown or kicked
-- **size** number, 1 to 100000 [px]: The height in pixels
 - **facing** left right [word]: which way it looks at the start
 - **view** front side: Speakers who stay where they are are built from the front by themselves
 
@@ -1207,6 +1207,7 @@ Where a shot ends. What is absent stays as the shot began.
 Keeps a bone tip, a point or the root of an actor, moved by `x, y` in the world, at the centre.
 
 - **actor**! text [name]: an actor
+- **framing** Framing: Fit to the compiled artwork, once the actor's rig and images have been resolved.
 - **bone** text [name]: a bone of the rig
 - **point** text [name]: a `point` part of that actor
 - **x** number `= 0.0`, -1e6 to 1e6 [px]: puts it beside the middle
@@ -1216,6 +1217,13 @@ Keeps a bone tip, a point or the root of an actor, moved by `x, y` in the world,
 - **release** number `= 0.0`, 0 to 10000 [ticks]: the way back at the end of the shot
 - **with** text: Another actor to keep in the frame. The camera then looks at the middle between the two, and draws back when the way between them is over `room` of the frame's width.
 - **room** number `= 0.62`, 0.05 to 1 [share]: of the frame's width that two may fill
+
+## Framing
+
+- **kind**! close medium wide two: How much of the actor fills the picture.
+- **auto_zoom** true/false `= true`: Fit the zoom to the height of the artwork at the cut.
+- **limit** number `= 12.0`: Upper bound when there is a second subject in the foreground.
+- **cast_height** number `= 0.0`: A cast member's known height in a shot with a custom rig.
 
 ## Shot
 

@@ -18,10 +18,25 @@ priv fn Stage.framing(s: Stage, w: Who, kind: str) -> (f64, f64, f64) {
 priv fn Stage.missing(mut s: Stage, id: str, at: str) {
     let ids = bm.check.Names.new()
     for w in s.cast { let _ = ids.intern(w.id) }
-    s.notes.err(.UnknownRef, at.clone(), "there is no actor \"$id\" with a cast or a size", ids.near(id))
+    s.notes.err(.UnknownRef, at.clone(), "there is no actor \"$id\"", ids.near(id))
+}
+
+/// A rig from a pack may not exist yet. Leave its framing to the scene compiler.
+priv fn Stage.subject(s: Stage, id: str, actors: Vec<std.json.Value>) -> Option<Who> {
+    if s.find(id) is .Some(w) { return .Some(w.clone()) }
+    if id.is_empty() { return .None }
+    for a in actors {
+        if text_of(a, "id") != id || text_of(a, "rig").is_empty() { continue }
+        let keys = list_of(a, "keys")
+        let first = if keys.is_empty() { json("{}") } else { keys[0].clone() }
+        return .Some(Who { custom: true, id: id.clone(), rig: text_of(a, "rig"), x: at_first(first, keys, "x"), y: at_first(first, keys, "y"),
+            size: 0.0, left: field(first, "flip_x").as_bool() ?? false, beast: false, face: "", eyes: (0.0, 0.0), palette: Map.new() })
+    }
+    .None
 }
 
 priv fn track_of(w: Who, dx: f64, dy: f64, more: str = "") -> str {
+    if w.custom { return "{'actor':${quoted(w.id)},'x':${num(dx)}$more}" }
     // A whole animal is seen, and its head goes up and down.
     if w.face.is_empty() { return "{'actor':${quoted(w.id)},'x':0,'y':${num(-0.52 * w.size)}$more}" }
     "{'actor':${quoted(w.id)},'bone':'${w.face}','x':${num(dx)},'y':${num(dy)}$more}"
@@ -118,7 +133,7 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
     let both = [x.as_str() ?? "" for x in list_of(shot, "on")]
     if on.is_empty() && !both.is_empty() { on = both[0].clone() }
     let needs = kind != "wide" && kind != "rush" && kind != "slow"
-    let who = s.find(on)
+    let who = s.subject(on, actors)
     if who.is_none() && !on.is_empty() { s.missing(on, "$at/on") } else if who.is_none() && needs { s.notes.err(.UnknownRef, "$at/on", "this shot is of somebody", "say who with \"on\"") }
     if s.notes.errors > 0 { return }
     let w = who ?? Who { id: "", rig: "", x: s.width / 2.0, y: s.ground, size: s.height * 0.6, left: false, beast: false, face: "", eyes: (0.0, 0.0), palette: Map.new() }
@@ -129,11 +144,17 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
     let id = "${kind}_$index"
     let chest = if w.face == "b" { "b" } else if w.beast { "withers" } else { "chest" }
     let unit = s.height / 720.0
+    let auto = field(shot, "zoom").is_null()
+    let frame = if w.custom { ",'framing':{'kind':'${if kind == "close" { "close" } else { "medium" }}','auto_zoom':$auto}" } else { "" }
     match kind {
         "wide" => {
             let z = num_of(shot, "zoom", 1.0)
             let (x, y) = (num_of(shot, "x", s.width / 2.0), num_of(shot, "y", s.height / 2.0))
-            s.shots.push("{'start':${later(start, 0)},'x':${num(x)},'y':${num(y)},'zoom':${num(z)},'to':{'zoom':${num(z * 1.05)}},'ease':'linear'}")
+            if w.custom && field(shot, "x").is_null() && field(shot, "y").is_null() {
+                s.shots.push("{'start':${later(start, 0)},'zoom':${num(z)},'to':{'zoom':${num(z * 1.05)}},'ease':'linear','track':{'actor':${quoted(w.id)},'framing':{'kind':'wide','auto_zoom':$auto}}}")
+            } else {
+                s.shots.push("{'start':${later(start, 0)},'x':${num(x)},'y':${num(y)},'zoom':${num(z)},'to':{'zoom':${num(z * 1.05)}},'ease':'linear'}")
+            }
         }
         "follow" => {
             // Along with somebody who goes somewhere. The ground stays where it is in the frame.
@@ -144,7 +165,7 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
         "medium" | "close" => {
             let (z, dx, dy) = s.framing(w, kind)
             let zoom = num_of(shot, "zoom", z)
-            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.07)}},'ease':'linear','track':${track_of(w, dx, dy, ",'lag':5")},'handheld':0.12}")
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.07)}},'ease':'linear','track':${track_of(w, dx, dy, ",'lag':5$frame")},'handheld':0.12}")
         }
         "flight" => {
             // The camera goes along with a thing, and keeps some ground in the picture as long as it can.
@@ -155,13 +176,16 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
         "two" => {
             // Both in the frame, as close as they let it be.
             let other = text_of(shot, "with", if both.len() > 1 { both[1].clone() } else { "" })
-            let .Some(o) = s.find(other) else { s.notes.err(.UnknownRef, "$at/with", "a shot for two needs somebody \"with\" the one that it is \"on\"", ""); return }
-            let tall = bm.num.max(w.size, o.size)
+            let .Some(o) = s.subject(other, actors) else { s.notes.err(.UnknownRef, "$at/with", "a shot for two needs somebody \"with\" the one that it is \"on\"", ""); return }
+            let tall = bm.num.max(1.0, bm.num.max(w.size, o.size))
+            let known = if !w.custom { w.size } else if !o.custom { o.size } else { 0.0 }
+            let fit = if w.custom || o.custom { ",'framing':{'kind':'two','auto_zoom':$auto,'cast_height':${num(known)}}" } else { "" }
             // The camera draws back by itself while they are too far apart for it.
             let zoom = num_of(shot, "zoom", bm.num.clamp(0.76 * s.height / tall, 0.6, 3.0))
             // The ground stays near the lower edge, however far the two are apart.
-            let low = (if s.height > s.width { 0.26 } else { 0.35 }) * s.height / zoom
-            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.05)}},'ease':'linear','track':{'actor':${quoted(w.id)},'x':0,'y':${num(-low)},'lag':7,'with':${quoted(o.id)},'room':0.66},'handheld':0.12}")
+            // The fitter places the ground itself once the custom actors' world poses are known.
+            let low = if fit.is_empty() { (if s.height > s.width { 0.26 } else { 0.35 }) * s.height / zoom } else { 0.0 }
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.05)}},'ease':'linear','track':{'actor':${quoted(w.id)},'x':0,'y':${num(-low)},'lag':7,'with':${quoted(o.id)},'room':0.66$fit},'handheld':0.12}")
         }
         "push_in" | "pull_out" => {
             let (z, dx, dy) = s.framing(w, text_of(shot, "to", "close"))
@@ -169,24 +193,26 @@ priv fn set_shot(mut s: Stage, shot: std.json.Value, index: u64, at: str, mut ac
             let zoom = num_of(shot, "zoom", z)
             let into = kind == "push_in"
             let way = if into { "'settle'" } else { "'release'" }
-            s.shots.push("{'start':${later(start, 0)},'zoom':${num(if into { bm.num.max(1.0, 0.62 * zoom) } else { zoom })},'to':{'zoom':${num(if into { zoom } else { 1.0 })}},'ease':'inout','duration':$long,'track':${track_of(w, dx, dy, ",'lag':3,$way:$long")}}")
+            let fit = if w.custom { ",'framing':{'kind':'${if text_of(shot, "to", "close") == "close" { "close" } else { "medium" }}','auto_zoom':$auto}" } else { "" }
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(if into { bm.num.max(1.0, 0.62 * zoom) } else { zoom })},'to':{'zoom':${num(if into { zoom } else { 1.0 })}},'ease':'inout','duration':$long,'track':${track_of(w, dx, dy, ",'lag':3,$way:$long$fit")}}")
         }
         "over_shoulder" => {
             // The one that is looked at stands off the middle, and the other fills the near edge.
             let (z, dx, dy) = s.framing(w, "medium")
             let behind = text_of(shot, "over")
-            let over = s.find(behind)
+            let over = s.subject(behind, actors)
             if !behind.is_empty() && over.is_none() { s.missing(behind, "$at/over"); return }
             let side: f64 = if over is .Some(o) { if o.x > w.x { 1.0 } else { -1.0 } } else if w.left { -1.0 } else { 1.0 }
             let gap = if over is .Some(o) { bm.num.abs(o.x - w.x) } else { s.width * 0.3 }
             let zoom = num_of(shot, "zoom", bm.num.min(z, s.width / (bm.num.max(gap, 1.0) * 1.12)))
-            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.05)}},'ease':'linear','track':${track_of(w, dx + side * gap * 0.5, dy, ",'lag':6")},'handheld':0.12}")
+            let fit = if w.custom { ",'framing':{'kind':'medium','auto_zoom':$auto,'limit':${num(bm.num.min(12.0, s.width / (bm.num.max(gap, 1.0) * 1.12)))}}" } else { "" }
+            s.shots.push("{'start':${later(start, 0)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.05)}},'ease':'linear','track':${track_of(w, dx + side * gap * 0.5, dy, ",'lag':6$fit")},'handheld':0.12}")
         }
         "whip" => {
             let (z, dx, dy) = s.framing(w, "medium")
             let ticks = s.ticks(8.0)
             let zoom = num_of(shot, "zoom", z)
-            s.shots.push("{'start':${later(start, 0)},'x':${num(w.x + (if w.left { -1.0 } else { 1.0 }) * s.width * 0.8)},'y':${num(w.y - w.size * 0.6)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.04)}},'track':${track_of(w, dx, dy, ",'settle':$ticks")}}")
+            s.shots.push("{'start':${later(start, 0)},'x':${num(w.x + (if w.left { -1.0 } else { 1.0 }) * s.width * 0.8)},'y':${num(w.y - w.size * 0.6)},'zoom':${num(zoom)},'to':{'zoom':${num(zoom * 1.04)}},'track':${track_of(w, dx, dy, ",'settle':$ticks$frame")}}")
             let layers = [text_of(json(x), "id") for x in s.behind if !x.contains("'screen'")]
             layers.push("stage")
             for l in layers { s.effects.push("{'id':'shot_${id}_$l','layer':'$l','start':${later(start, 0)},'duration':$ticks,'fade_out':3,'target':{'x':0,'y':0},'kind':{'type':'filter','filter':{'type':'blur','mode':'directional','angle':0,'radius':${num(70.0 * unit)}}}}") }
