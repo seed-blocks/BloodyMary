@@ -164,7 +164,7 @@ def measured(readme):
 def policy(folder):
     """The content security policy: this site only, and of what stands inside the pages only what stands there now.
     With an id in analytics.js also what Google Analytics needs.
-    When the demo plays from YouTube, also what its player needs, and the name of our site, for which it asks.
+    Outside the documentation also what the player of YouTube needs: the card after the demo has one, even when the demo itself is our own copy.
     The documentation has its own, so that neither line grows too long with the hashes of the other."""
     more = analytics()
     pages = {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*.html"))}
@@ -173,14 +173,11 @@ def policy(folder):
         assert not found, f"{name}: a style or a handler inside a tag needs unsafe-inline: {found[0][:120]}"
     headers = folder / "_headers"
     text = headers.read_text()
-    youtube = re.search(r'(?m)^export const demo = \{ player: "(own|youtube)"', (ROOT / "site/src/data/site.js").read_text())[1] == "youtube"
-    assert text.count("{referrer}") == 1
-    text = text.replace("{referrer}", "strict-origin-when-cross-origin" if youtube else "no-referrer")
     for word, mine in (("{policy}", [p for n, p in pages.items() if not n.startswith("docs/")]), ("{docs}", [p for n, p in pages.items() if n.startswith("docs/")])):
         hashes = lambda found: "".join(f" 'sha256-{h}'" for h in sorted({base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() for s in found if s}))
         styles = hashes(s for p in mine for s in re.findall(r"<style[^>]*>(.*?)</style>", p, re.S))
         scripts = hashes(s for p in mine for kind, s in re.findall(r"<script([^>]*)>(.*?)</script>", p, re.S) if "ld+json" not in kind)
-        tube = youtube and word == "{policy}"
+        tube = word == "{policy}"
         rule = f"default-src 'none'; img-src 'self'{more['img']}; media-src 'self'; font-src 'self'; connect-src 'self'{more['connect']}; style-src 'self'{styles}; script-src 'self'{more['script']}{' https://www.youtube.com' if tube else ''}{scripts}; {'frame-src https://www.youtube-nocookie.com; ' if tube else ''}base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         assert text.count(word) == 1
         text = text.replace(word, rule)

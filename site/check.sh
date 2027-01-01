@@ -21,6 +21,9 @@ from playwright.sync_api import sync_playwright
 ADDRESS = sys.argv[1]
 PAGES = {"/": 200, "/capabilities/": 200, "/docs/": 200, "/docs/licence/": 200, "/nothing-stands-here/": 404}
 
+# As much of YouTube's library as makes a player. The policy of the page is asked for it and for its frame
+YOUTUBE = """window.YT = { PlayerState: {}, Player: class { constructor(place, { videoId, host }) { const f = document.createElement("iframe"); f.src = `${host}/embed/${videoId}`; place.replaceWith(f); } destroy() {} } }; onYouTubeIframeAPIReady();"""
+
 
 def get(path):
     """The status, every header line and the text, as they come over the wire."""
@@ -62,6 +65,13 @@ def look(browser, path, wanted):
     font, loaded = page.evaluate("document.fonts.ready.then(() => [getComputedStyle(document.body).fontFamily, [...document.fonts].some((f) => f.family.includes('Sansita') && f.status === 'loaded')])")
     if not font.replace('"', "").startswith("Sansita") or not loaded:
         yield f"the styles are not applied: the font of the page is {font}, and ours is {'' if loaded else 'not '}loaded"
+    if page.query_selector(".after .next"):  # the card after the demo plays a video of YouTube, whoever played the demo
+        page.route("**/iframe_api", lambda r: r.fulfill(content_type="text/javascript", body=YOUTUBE))
+        page.route("**/embed/**", lambda r: r.fulfill(content_type="text/html", body="plays"))
+        page.evaluate("document.querySelector('.after .next').click()")
+        page.wait_for_timeout(1500)
+        if not any("youtube-nocookie.com/embed/" in f.url for f in page.frames):
+            yield "the video on the card after the demo does not play"
     yield from (f"the browser says: {text[:160]}" for text in said)
     page.close()
 
