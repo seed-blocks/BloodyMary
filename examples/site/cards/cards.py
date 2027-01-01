@@ -12,6 +12,8 @@ import re
 import struct
 import subprocess
 import sys
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -25,6 +27,29 @@ from ink import gallop
 BM = os.environ.get("BM", str(ROOT / "out/bm"))
 TABLE, SHADE, SHEET = "#d9b48f", "#c79d76", "#fff3e2"
 stage.FOLDERS.update(site="../art", demo="../../demo/art", studio="../../demo/studio-art", mary="../../mary", brand="../../../brand/png", here=".")
+
+
+@contextmanager
+def fresh(path):
+    """A new file beside `path` that takes its place when it is complete. A link that stands there is replaced, not followed."""
+    with tempfile.NamedTemporaryFile(prefix=".card_", suffix=path.suffix, dir=path.parent, delete=False) as file:
+        new = Path(file.name)
+    try:
+        yield new
+        new.chmod(0o644)
+        os.replace(new, path)
+    finally:
+        new.unlink(missing_ok=True)
+
+
+def write(path, text):
+    with fresh(path) as new:
+        new.write_text(text)
+
+
+def render(scene, path, *more):
+    with fresh(path) as new:
+        subprocess.run([BM, "render", str(scene), "-o", str(new), *more, "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
 
 
 def torn(points, seed=3, rough=7, step=17):
@@ -68,7 +93,7 @@ class Card(stage.Scene):
     def save(self, name):
         data = {a: b for a, b in self.data.items() if b != []}
         rows = [f'"{key}": ' + ("[\n  " + ",\n  ".join(json.dumps(v, ensure_ascii=False) for v in value) + "]" if isinstance(value, list) else json.dumps(value, ensure_ascii=False)) for key, value in data.items()]
-        (HERE / f"{name}.json").write_text("{" + ",\n ".join(rows) + "}\n")
+        write(HERE / f"{name}.json", "{" + ",\n ".join(rows) + "}\n")
 
 
 def start():
@@ -262,7 +287,7 @@ def draw(wanted):
         if wanted and name not in wanted:
             continue
         card()
-        subprocess.run([BM, "render", str(HERE / f"{name}.json"), "-o", str(PUBLIC / f"{name}.jpg"), "--frame", "0", "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
+        render(HERE / f"{name}.json", PUBLIC / f"{name}.jpg", "--frame", "0")
     for name, (scene, tick, *shape) in STILLS.items():
         if wanted and name not in wanted:
             continue
@@ -271,11 +296,11 @@ def draw(wanted):
         size = (w, round(w * high / wide / 2) * 2)
         still = HERE / f"stills/{name}.jpg"
         still.parent.mkdir(exist_ok=True)
-        subprocess.run([BM, "render", str(ROOT / scene), "-o", str(still), "--frame", str(tick), "--size", f"{size[0]}x{size[1]}", "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
+        render(ROOT / scene, still, "--frame", str(tick), "--size", f"{size[0]}x{size[1]}")
         framed(name, WORDS[name], "Guide" if name.startswith("guide-") else "Recipe", size)
-        subprocess.run([BM, "render", str(HERE / f"{name}.json"), "-o", str(PUBLIC / f"{name}.jpg"), "--frame", "0", "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
+        render(HERE / f"{name}.json", PUBLIC / f"{name}.jpg", "--frame", "0")
     alts = {card.__name__: alt.replace("{number}", str(number)) for card, alt in CARDS.items()} | {name: f"A tomato with bored eyes stands beside a picture of the {'guide' if name.startswith('guide-') else 'recipe'}. Above it: {words}." for name, words in WORDS.items()}
-    DATA.write_text(json.dumps({"width": SIZE[0], "height": SIZE[1], "alts": alts, "pages": PAGES}, indent=1, ensure_ascii=False) + "\n")
+    write(DATA, json.dumps({"width": SIZE[0], "height": SIZE[1], "alts": alts, "pages": PAGES}, indent=1, ensure_ascii=False) + "\n")
 
 
 def measure(path):
