@@ -27,10 +27,12 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 | `public/` | what is served as it is. `make.sh` writes `llms.txt`, `llms-full.txt`, `features.md`, `evidence.md`, `schema.json`, `skill/`, `.well-known/`, the icons and the card |
 | `public/_headers` | types, caching and the security policy; its hashes are filled in after the build |
 
-To look at it while you work: `cd site && npm run dev`. As Cloudflare serves it, with the worker and the headers: `node site/serve.mjs`.
+To look at it while you work: `cd site && npm run dev`. With the worker and the headers: `node site/serve.mjs`. The player of the demo: `uv run site/demo_test.py`.
 
 ## Deploy
 
 1. Run `site/make.sh demo ...` once: git does not keep the demo's files. A file may weigh 25 MiB at most.
-2. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https, parts of videos and the documentation as Markdown (`Accept: text/markdown`) (`node --test worker/*.test.mjs`). Neither holds a secret.
-3. There, switch off "Block AI bots" and the managed `robots.txt`: both would shut out the only visitors that matter.
+2. Check what Cloudflare makes of it, with a recent wrangler: `npx wrangler@latest dev --port 8799 --upstream-protocol https`, and beside it `site/check.sh http://127.0.0.1:8799`. Deploy only when it holds.
+3. `wrangler deploy` in the root of the repository. `wrangler.jsonc` names the domain; `worker/index.js` adds https, parts of videos and the documentation as Markdown (`Accept: text/markdown`) (`node --test worker/*.test.mjs`). Neither holds a secret.
+4. `site/check.sh https://bloodymary.dev` at once. When it fails: `wrangler rollback`.
+5. There, switch off "Block AI bots" and the managed `robots.txt`: both would shut out the only visitors that matter.
