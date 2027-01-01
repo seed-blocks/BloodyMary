@@ -51,19 +51,24 @@ jobs:
       - name: Build
         if: runner.os != 'Linux'
         run: mkdir -p out && blood build bmcli.main --release -o out/bm
-      - name: Link on Ubuntu 22.04 and check the Linux binary
+      - name: Link against Ubuntu 22.04 and check the Linux binary
         if: runner.os == 'Linux'
         run: |
-          mkdir -p out
-          docker run --rm -v "$PWD:$PWD" -w "$PWD" -v "$HOME/.blood:$HOME/.blood" \
-            -e HOME -e UID_HOST="$(id -u)" -e GID_HOST="$(id -g)" ubuntu:22.04 bash -ec '
-              export DEBIAN_FRONTEND=noninteractive
-              apt-get update -qq
-              apt-get install -y -qq --no-install-recommends clang lld ca-certificates git
-              chown "$UID_HOST:$GID_HOST" "$HOME"
-              setpriv --reuid="$UID_HOST" --regid="$GID_HOST" --clear-groups \
-                "$HOME/.blood/bin/blood" build bmcli.main --release -o out/bm
-            '
+          # Blood needs Clang 16 or newer. Use the runner's Clang with Jammy's system libraries.
+          mkdir -p out "$RUNNER_TEMP/jammy"
+          docker run --rm ubuntu:22.04 bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq >&2
+            apt-get install -y -qq --no-install-recommends gcc libc6-dev >&2
+            tar cf - usr/lib* usr/include lib*
+          ' | tar xf - -C "$RUNNER_TEMP/jammy"
+          export BLOOD_CC="$RUNNER_TEMP/clang-jammy"
+          cat > "$BLOOD_CC" <<'SH'
+          #!/bin/sh
+          exec clang --sysroot="$RUNNER_TEMP/jammy" "$@"
+          SH
+          chmod +x "$BLOOD_CC"
+          blood build bmcli.main --release -o out/bm
           readelf --version-info out/bm | grep -oE 'GLIBC_[0-9.]+' | sort -Vu
           for base in ubuntu:22.04 debian:12-slim; do
             docker run --rm -v "$PWD/out:/out:ro" "$base" /out/bm --version
