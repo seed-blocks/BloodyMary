@@ -31,13 +31,57 @@ pub fn stance(a: bm.model.Actor, t: f64, d: bm.face.Direction) -> f64 {
     0.0
 }
 
-pub fn planted(d: bm.face.Direction, near: bool, thigh: bm.pose.Frame, ankle: bm.pose.Frame, length: f64) -> bm.num.Vec2 {
-    let point = thigh.start
-    let turn = bm.num.abs(d.end - d.start) >= bm.num.rad(45.0)
+@derive(Copy)
+pub struct Landing { x: f64, y: f64, pitch: f64 }
+
+/// After a walk the actor stands directly over the ankles. A turn from
+/// rest starts and ends in the spread of the drawn legs instead. Sample
+/// that spread at touchdown, not anew as the hips travel over the foot.
+priv fn land(rig: bm.model.Rig, rest: Vec<bm.pose.Frame>, k: bm.model.Ik, angle: f64, walking: bool) -> Landing {
+    let i = k.chain[0].to_u64()
+    let j = k.chain[k.chain.len() - 1].to_u64()
+    let (thigh, shin) = (rest[i], rest[j])
+    let hip = thigh.start
+    let x = hip.x * std.f64.cos(angle) + hip.z * std.f64.sin(angle)
+    let pitch = if k.foot >= 0 { rest[k.foot.to_u64()].m.heading() } else { 0.0 }
+    if walking || k.chain.len() != 2 { return Landing { x, y: shin.tip.y, pitch } }
+    let (a, b) = (0.0f64, 0.0f64)
+    if rig.atlas is .Some(atlas) {
+        let span = between(rig, angle)
+        for (view, w) in [(span.a, 1.0 - span.w), (span.b, span.w)] {
+            if w == 0.0 { continue }
+            for q in atlas.views[view].rest {
+                if q.bone.to_u64() == i { a += w * q.angle }
+                if q.bone.to_u64() == j { b += w * q.angle }
+                if q.bone.to_i32() == k.foot { pitch += w * q.angle }
+            }
+        }
+    }
+    let upper = bm.num.vec2(thigh.tip.x - hip.x, thigh.tip.y - hip.y)
+    let lower = bm.num.vec2(shin.tip.x - thigh.tip.x, shin.tip.y - thigh.tip.y)
+    let (sa, ca) = (std.f64.sin(a), std.f64.cos(a))
+    let (sb, cb) = (std.f64.sin(a + b), std.f64.cos(a + b))
+    Landing {
+        x: x + ca * upper.x - sa * upper.y + cb * lower.x - sb * lower.y,
+        y: hip.y + sa * upper.x + ca * upper.y + sb * lower.x + cb * lower.y,
+        pitch: pitch + a + b,
+    }
+}
+
+pub fn planted(d: bm.face.Direction, rig: bm.model.Rig, rest: Vec<bm.pose.Frame>, body: bm.model.Roles, foot: u32, walking: bool) -> Landing {
+    let k = rig.iks[foot.to_u64()]
+    let near = foot == body.foot_f
+    if bm.num.abs(d.end - d.start) < bm.num.rad(45.0) { return land(rig, rest, k, d.feet, walking) }
     let u = bm.num.unit(2.0 * d.progress - (if near { 0.0 } else { 1.0 }))
-    let from = point.x * std.f64.cos(d.start) + point.z * std.f64.sin(d.start)
-    let to = point.x * std.f64.cos(d.end) + point.z * std.f64.sin(d.end)
-    let x = if turn { bm.num.lerp(from, to, bm.num.smooth((u - 0.12) / 0.76)) } else { point.x * std.f64.cos(d.feet) + point.z * std.f64.sin(d.feet) }
-    let lift = if turn { 0.13 * length * std.f64.sin(bm.num.PI * u) } else { 0.0 }
-    bm.num.vec2(x, ankle.tip.y - lift)
+    if u == 0.0 { return land(rig, rest, k, d.start, walking) }
+    if u == 1.0 { return land(rig, rest, k, d.end, walking) }
+    let from = land(rig, rest, k, d.start, walking)
+    let to = land(rig, rest, k, d.end, walking)
+    let length = rest[k.chain[0].to_u64()].length + rest[k.chain[k.chain.len() - 1].to_u64()].length
+    let w = bm.num.smooth((u - 0.12) / 0.76)
+    Landing {
+        x: bm.num.lerp(from.x, to.x, w),
+        y: bm.num.lerp(from.y, to.y, w) - 0.13 * length * std.f64.sin(bm.num.PI * u),
+        pitch: bm.num.lerp(from.pitch, to.pitch, w),
+    }
 }
