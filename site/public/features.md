@@ -124,8 +124,8 @@ Each line gives a feature, its syntax and the chapter that explains it. `bm feat
 |---|---|---|
 | a facial expression: `joy`, `sad`, `anger`, `fear`, `surprise`, `disgust`, `smirk`, `focus`, `closed` | `"face": {"joy": 0.4, "surprise": 0.2}` | characters |
 | gaze: look at an actor, a place or the viewer | `"gaze": {"camera": true}` | characters |
-| turn round to a direction: 0 faces the viewer, 90 right, 180 away, -90 left. Use it when a figure turns on the spot or shows its back; in a large turn the feet step round by themselves | `"turn": 180` | basics |
-| look one way while the body faces another, for a glance at the viewer or back over the shoulder. The eyes move first, then the head, then the chest; `"gaze": {}` releases it | `"turn": 90, "gaze": {"camera": true}` | sprites |
+| turn round to a direction: 0 faces the viewer, 90 right, 180 away, -90 left. Use it when a figure turns on the spot or shows its back; in a large turn the feet step round by themselves | `"turn": 180` | characters |
+| look one way while the body faces another, for a glance at the viewer or back over the shoulder. The eyes move first, then the head, then the chest; `"gaze": {}` releases it | `"turn": 90, "gaze": {"camera": true}` | characters |
 | a mood that changes posture and walk: `proud`, `tired`, `sad`, `happy`, `angry`, `scared`, `sneaky`, `drunk` | `"mood": {"type": "tired", "amount": 0.6}` | characters |
 | hands: `open`, `relaxed`, `fist`, `point`, `grip`, `flat`, `thumb_up`, `peace`, `claw`, `three`, `four` | `"hands": {"f": "thumb_up"}` | characters |
 | a pose: `stand`, `hero`, `contrapposto`, `ready`, `lunge`, `crouch`, `fall`, `sit_floor`, `sit_chair`, `lean_wall`, `slump`, `triumph`, `think`, `cross_arms`, `hands_on_hips`, `salute`, `bow`, `kneel`, `kneel_both`, `pray`, `point`, `wave`, `shrug`, `run`, `walk`, `jump`, `land`, `throw`, `punch`, `guard`, `kick`, `push`, `pull`, `reach_up`, `cower`, `sneak`, `stretch`, `relax`, `lie`, `star`, `dance`, `present`, `phone`, `facepalm` | `"pose": "@hero"` | characters |

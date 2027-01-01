@@ -36,7 +36,7 @@ Contents: [The scene](#the-scene) · [Rules for the format](#rules-for-the-forma
 
 - **Someone who talks to the viewer:** see the recipe [vertical](recipes.md#vertical).
 - **Someone who runs in:** the distance is short, about a second at a run from `x` -100 to 540. The actions of the recipe [dog](recipes.md#dog) work with these numbers. In a `place`, the ground is at 0.84 of the height, just above the app buttons; `"place": {"name": "meadow", "ground": 1500}` raises it.
-- **A seamless loop:** make the last key equal to the first. See [basics.md](basics.md#where-to-start) and the recipe [loop](recipes.md#loop).
+- **A seamless loop:** make the last key equal to the first. See [basics.md](basics.md#make-a-seamless-loop) and the recipe [loop](recipes.md#loop).
 - **A wide version:** copy the scene and change `canvas`. Keep `cast`, `lines` and `actions`, and place `words` and shots again.
 
 ## Troubleshooting
