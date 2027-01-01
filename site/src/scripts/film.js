@@ -38,13 +38,23 @@ function end(name) {
   title.focus({ preventScroll: true });
 }
 
+/** It does not play here: a link in the place of the player. Nobody is sent away. */
+function elsewhere(link) {
+  leave();
+  const way = document.createElement("a");
+  way.href = link.href;
+  way.textContent = "It does not play here. Watch it on YouTube";
+  stand.append(way);
+  way.focus({ preventScroll: true });
+}
+
 async function tube(link) {
   const id = link.dataset.film, ours = link !== next;
   count(ours ? "film_play" : "vois_click");
   leave();
   show(stand);
   let YT;
-  try { YT = await api(); } catch { location.href = link.href; return; } // something blocks it: then over there
+  try { YT = await api(); } catch { return elsewhere(link); } // something blocks it
   const place = document.createElement("div");
   stand.replaceChildren(place);
   player = new YT.Player(place, {
@@ -52,7 +62,7 @@ async function tube(link) {
     playerVars: { autoplay: 1, controls: 1, rel: 0, modestbranding: 1, playsinline: 1, iv_load_policy: 3, cc_load_policy: 1, origin: location.origin },
     events: {
       onReady: ({ target }) => { target.playVideo(); target.getIframe().focus({ preventScroll: true }); },
-      onError: () => { location.href = link.href; },
+      onError: () => elsewhere(link),
       onStateChange: ({ data, target }) => {
         clearInterval(watching);
         const over = () => end(ours ? "film_end" : "vois_end");
