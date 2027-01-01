@@ -49,15 +49,34 @@ jobs:
           esac
       - run: blood --version && blood check
       - name: Build
-        run: mkdir -p out && blood build bmcli.main --release -o out/bm && ls -la out
+        if: runner.os != 'Linux'
+        run: mkdir -p out && blood build bmcli.main --release -o out/bm
+      - name: Link on Ubuntu 22.04 and check the Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:$PWD" -w "$PWD" -v "$HOME/.blood:$HOME/.blood" \
+            -e HOME -e UID_HOST="$(id -u)" -e GID_HOST="$(id -g)" ubuntu:22.04 bash -ec '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update -qq
+              apt-get install -y -qq --no-install-recommends clang lld ca-certificates
+              setpriv --reuid="$UID_HOST" --regid="$GID_HOST" --clear-groups \
+                "$HOME/.blood/bin/blood" build bmcli.main --release -o out/bm
+            '
+          readelf --version-info out/bm | grep -oE 'GLIBC_[0-9.]+' | sort -Vu
+          for base in ubuntu:22.04 debian:12-slim; do
+            docker run --rm -v "$PWD/out:/out:ro" "$base" /out/bm --version
+          done
       - name: Make a video
         run: |
           ./out/bm --version
           ./out/bm new explainer -o out/s.json
           ./out/bm check out/s.json
           ./out/bm critique out/s.json --full
-          ./out/bm render out/s.json -o out/s.mp4
-          ffprobe -v error -show_entries stream=codec_name,nb_frames,width,height -of csv=p=0 out/s.mp4
+          ./out/bm render examples/sound.json --frames 0:24 -o out/s.mp4
+          streams=$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 out/s.mp4 | tr -d '\r')
+          grep -Fx video <<< "$streams"
+          grep -Fx audio <<< "$streams"
       - name: Test
         env:
           BLOOD_TEST_TIMEOUT_MS: "600000"
