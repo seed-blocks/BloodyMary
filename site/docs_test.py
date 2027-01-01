@@ -3,6 +3,8 @@
 import json
 import os
 import pathlib
+import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -51,6 +53,21 @@ class Links(unittest.TestCase):
 
 
 class Commands(unittest.TestCase):
+    def test_release_downloads_match_the_cli_and_fail_on_http_errors(self):
+        package = (docs.ROOT / "cli/package.blood").read_text()
+        version = re.search(r'(?m)^\s*version:\s*"([^"]+)"', package)[1]
+        matches = subprocess.check_output(
+            ["git", "grep", "-I", "-o", "-E", r"(curl [^ ]+ )?https?://[^[:space:]]+/releases/download/v[0-9][^/]+/[^[:space:]`\"\\]+"],
+            cwd=docs.ROOT, text=True)
+        for line in matches.splitlines():
+            source, command = line.split(":", 1)
+            with self.subTest(source=source):
+                self.assertIn(f"/releases/download/v{version}/", command)
+                if "/bm-" in command:
+                    self.assertIn(f"/bm-{version}-", command)
+                if command.startswith("curl "):
+                    self.assertTrue(command.startswith("curl -fL "), command)
+
     scene = json.dumps({"actors": [{"id": "ana"}]})
 
     def test_only_what_needs_nothing_but_the_scene_is_run(self):
