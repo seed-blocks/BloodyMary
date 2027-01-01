@@ -1,20 +1,26 @@
-# Commands, install, outputs, other programs
+# Installation, commands and output
 
-Contents: [Install](#install) · [Which output](#which-output) · [The commands in order](#the-commands-in-order) · [As tools of an agent](#as-tools-of-an-agent) · [Rendering](#rendering) · [Other programs' files](#other-programs-files)
+Read this to install `bm`, choose an output format, run the commands in the right order, connect it over MCP, or import and export files.
+
+Contents: [Install](#install) · [Output formats](#output-formats) · [Commands](#commands) · [MCP server](#mcp-server) · [Rendering](#rendering) · [Import and export](#import-and-export)
 
 ## Install
 
-`bm --version` proves that it is there. If not, https://bloodymary.dev/llms.txt says how to get it. `bm` is one file without dependencies. MP4, WebM and sounds that are not WAV, such as an MP3 track, also need `ffmpeg` on the `PATH`; stills, GIF, APNG and SVG of a scene do not. Spoken lines need [Vois Studio](https://vois.so); see `sound.md`. If `bm` cannot be installed, say so and use another tool; do not write a scene that nobody can render.
+Run `bm --version` to check whether `bm` is installed. If it is not, https://bloodymary.dev/llms.txt says how to get it. `bm` is a single file without dependencies. Some features need other programs:
 
-The licence is a modified MIT. Making films with `bm` is free, for commercial purposes too. An application that contains or runs `bm` and is offered for commercial purposes needs a commercial licence from Seed Blocks Pty Ltd: hello@seedblocks.com.
+- **`ffmpeg`** on the `PATH` for MP4, WebM and any sound file that is not WAV, such as an MP3 track. Stills, GIF, APNG and SVG work without it.
+- **[Vois Studio](https://vois.so)** for spoken lines: see `sound.md`.
 
-`bm features WORD` finds a feature or the fields of a part; `bm skill` prints this skill, and `bm skill --install DIR` writes all of it into the folder where your agent keeps its skills. Both work without a network. `npx skills add bloodymary.dev` does the same from the site.
+If you cannot get `bm`, say so and use another tool. Do not write a scene that nobody can render.
 
-The skills folder can be a symbolic link. `bm skill --install` refuses links at `bloodymary` or along any path it writes inside it, even with `--force`.
+To install the skill, run `npx skills add bloodymary.dev`. Without a network, `bm skill` prints it, and `bm skill --install DIR` writes it into the folder where your agent keeps its skills. `bm features WORD` looks up a feature or the fields of a part.
 
-An update replaces only files that still match the hashes in `.bm-skill.json`. Keep this record. Use `--force` only if you want to replace changed or untracked files and the record itself.
+- **Symbolic links:** the skills folder itself can be a link. `bm skill --install` refuses links at `bloodymary` or at any path inside it, even with `--force`.
+- **Updates** replace only files that you have not changed; the hashes are in `.bm-skill.json`, so keep that file. Use `--force` to overwrite changed or unknown files and the record itself.
 
-## Which output
+`bm` is free, and your films are yours for any purpose. Only a commercial application that contains or runs `bm` needs a commercial licence: see [licence.md](licence.md).
+
+## Output formats
 
 | For | Render | |
 |---|---|---|
@@ -31,9 +37,9 @@ ffmpeg -framerate 30 -i frames/%04d.png -c:v prores_ks -pix_fmt yuva444p10le ove
 ffmpeg -i film.mp4 -c:v libvpx-vp9 -i overlay.webm -filter_complex "[0][1]overlay" -c:a copy out.mp4
 ```
 
-In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.
+`-framerate` is the `fps` of the scene. In the second line the decoder has to be named, or the transparency is lost. `--frames 48:96` renders a part, `--mute` leaves out the sound, `--jobs` limits how many frames are drawn at once. For Remotion, HyperFrames or a page, a transparent WebM is a video element like any other.
 
-## The commands in order
+## Commands
 
 A scene is one JSON file. `bm` checks it, tells you where everything is, and renders it. You never need a window.
 
@@ -60,7 +66,7 @@ Work in that order: **check, pose, critique, critique --full, look at the strips
 
 Units are pixels, degrees and ticks (one tick is one frame). x points right, y points **down**, angle 0 points right, and positive angles turn clockwise. Unknown fields are errors.
 
-## As tools of an agent
+## MCP server
 
 `bm mcp --root DIR` serves the commands over standard input and output by the Model Context Protocol:
 
@@ -86,7 +92,7 @@ bm render scene.json -o arc.png --frame 40 --onion 3:6 --trail hero/hand_r --fra
 
 The same scene always gives the same pixels on the same kind of processor.
 
-## Other programs' files
+## Import and export
 
 `bm import` reads Pivot `.piv` (versions 2 to 5) and `.stk`, and Stick Nodes `.nodes`, `.nodemc`, `.stknds` and zips of them. `bm export` writes `.piv`, `.stk`, `.nodes` and `.stknds`. An export that would lose anything stops with exit code 5 and lists the losses; `--allow-lossy` writes it anyway.
 

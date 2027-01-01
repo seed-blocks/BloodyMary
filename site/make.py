@@ -1,6 +1,12 @@
-"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the table of the page and the security policy."""
+"""The text half of make.sh: cuts llms.txt and llms-full.txt out of the repository, and writes the numbers of the page and the security policy.
+
+    make.py                  the texts for agents, and src/data/measured.json
+    make.py captions SCENE   film.vtt, from the lines of the film
+    make.py policy FOLDER    what needs all built pages in FOLDER: the security policy, in its _headers, and sitemap.xml
+"""
 
 import base64
+import datetime
 import gzip
 import hashlib
 import html
@@ -12,8 +18,11 @@ import shutil
 import sys
 import tarfile
 
+sys.dont_write_bytecode = True
+import docs  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SITE = ROOT / "site"
+SITE = ROOT / "site/public"
 URL = "https://bloodymary.dev"
 SKILL = ROOT / "skills/bloodymary"
 INSTALL = re.search(r'INSTALL: str = "(.+?)"', (ROOT / "cli/guide.blood").read_text())[1]
@@ -26,6 +35,12 @@ def between(text, start, end):
 
 def slug(title):
     return re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-")
+
+
+def when(name):
+    """The line of a page that says when to read it."""
+    path = SKILL / f"references/{name}.md"
+    return docs.WHEN[name] if name in docs.WHEN else next(l for l in path.read_text().split("\n")[1:] if l.strip())
 
 
 def skill_files():
@@ -79,18 +94,17 @@ def texts():
             if line.startswith("| ") and not line.startswith(("| Feature", "| Command |")):
                 rows.append(line.split(" | ")[0].strip("| ").split(":")[0].split(";")[0].replace("`", ""))
         kinds.append(f"- [{area}]({URL}/features.md#{slug(area)}): {'; '.join(rows[:6])}" + (" and more" if len(rows) > 6 else ""))
-    refs = []
-    for path in sorted((SKILL / "references").glob("*.md")):
-        title = path.read_text().split("\n", 1)[0].lstrip("# ")
-        refs.append(f"- [{title}]({URL}/skill/references/{path.name}): {'every field with type, default, range and unit' if path.stem == 'fields' else 'what to take first, starting values, the usual mistakes, and all of it'}")
-    recipes = [f"- [{p.stem}]({URL}/skill/recipes/{p.name}): a whole scene that passes check and critique" for p in sorted((SKILL / "recipes").glob("*.json"))]
+    pages = []
+    for title, names in docs.SECTIONS:
+        pages += ["", f"### {title}", ""] + [f"- [{label}]({URL}/docs/{name}.md): {docs.brief(when(name))}" for name, label in names.items()]
+    recipes = [f"- [{p.stem}]({URL}/docs/recipes/{p.stem}.md): what it shows, what to change first, and the whole scene" for p in sorted((SKILL / "recipes").glob("*.json"))]
     (SITE / "llms.txt").write_text(f"""# BloodyMary (`bm`)
 
 > An animation engine for AI agents, written in Blood, the programming language (https://github.com/anomalyco/blood). {what}
 
 {first}
 
-There is no public download of `bm` yet. Making films with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd (hello@seedblocks.com). `bm check`, `bm critique --full` and `bm render` are the loop:
+There is no public download of `bm` yet. Making films with it is free, for commercial purposes too. A commercial application built on `bm` needs a licence from Seed Blocks Pty Ltd ({URL}/docs/licence/). `bm check`, `bm critique --full` and `bm render` are the loop:
 
 ```sh
 {loop}
@@ -102,7 +116,11 @@ There is no public download of `bm` yet. Making films with it is free, for comme
 
 - [The skill]({URL}/skill/SKILL.md): a first film in one command, the loop, what loses a film. `{INSTALL}` installs the whole folder.
 - [Everything in one file]({URL}/llms-full.txt): the skill, the map of features and all references
-{chr(10).join(refs)}
+
+## Documentation
+
+Each page is Markdown at the address below, and a page for a browser without the `.md`. [All pages]({URL}/docs.md). To find one feature, field, code or command: [index.json]({URL}/docs/index.json), with the words, the page, the anchor and an example of each.
+{chr(10).join(pages)}
 
 ## Features
 
@@ -123,58 +141,95 @@ There is no public download of `bm` yet. Making films with it is free, for comme
     (SITE / "evidence.md").write_text((ROOT / "docs/evidence.md").read_text())
     order = [SKILL / "SKILL.md", SKILL / "references/features.md"] + [p for p in sorted((SKILL / "references").glob("*.md")) if p.name != "features.md"]
     whole = [f"# BloodyMary (`bm`), everything to read\n\nAn animation engine for AI agents, written in Blood. The skill, the map of features, the references and every field. Start with {URL}/llms.txt if you only want to know whether to use it."]
-    whole += [f"<!-- skill/{p.relative_to(SKILL).as_posix()} -->\n\n" + re.sub(r"(?m)^<!-- (try|shown:) .* -->\n", "", p.read_text()).strip() for p in order]
-    (SITE / "llms-full.txt").write_text("\n\n".join(whole) + "\n")
+    whole += [f"<!-- skill/{p.relative_to(SKILL).as_posix()} -->\n\n" + re.sub(r"(?m)^<!-- .* -->\n", "", p.read_text()).strip() for p in order]
+    # The address for licences stands on one page only, where fewer machines collect it
+    (SITE / "llms-full.txt").write_text(re.sub(r"\[\S+@seedblocks\.com\]\(mailto:\S+?\)", f"the address on {URL}/docs/licence/", "\n\n".join(whole)) + "\n")
     well_known()
 
-    table(readme)
-    policy()
+    measured(readme)
 
 
-def table(readme):
-    """The table of the page and its caption, from README.md. A bold number there is the better one."""
-    head, rows = between(readme, "blind judges.\n", "\n\nSo on ").split("\n|---|---|---|\n")
-    rows, notes = rows.split("\n\n", 1)
+def measured(readme):
+    """The table of the page and the size of the engine, from README.md and the sources. A bold number there is the better one."""
+    head, rest = between(readme, "blind judges.\n", "\n\nSo on ").split("\n|---|---|---|\n")
+    rows, notes = rest.split("\n\n", 1)
     cells = lambda line: [c.strip() for c in line.strip().strip("|").split("|")]
-    text = lambda s: re.sub(r"`(.+?)`", r"<code>\1</code>", html.escape(s, quote=False).replace("'", "’"))
-    number = lambda c: f'<td class="won">{text(c[2:-2])}</td>' if c.startswith("**") else f"<td>{text(c)}</td>"
-    body = "\n".join(f'      <tr><th scope="row">{text(name)}</th>{"".join(map(number, numbers))}</tr>' for name, *numbers in map(cells, rows.splitlines()))
-    columns = "".join(f'<th scope="col">{text(c)}</th>' for c in cells(head.strip())[1:])
-    page = SITE / "index.html"
-    before, rest = page.read_text().split("    <caption>", 1)
-    after = rest.split("  </table>", 1)[1]
-    page.write_text(f"""{before}    <caption>Ten requests, two films each, the same model, four blind judges, 1 January 2027. {text(notes)}</caption>
-    <thead>
-      <tr><td></td>{columns}</tr>
-    </thead>
-    <tbody>
-{body}
-    </tbody>
-  </table>{after}""")
+    text = lambda s: s.replace("'", "’").replace("`", "")
+    value = lambda c: {"text": text(c.strip("*")), "won": c.startswith("**")}
+    lines = sum(len(f.read_text().splitlines()) for d in ("engine", "cli") for f in (ROOT / d).glob("*.blood"))
+    found = {"lines": lines, "columns": [text(c) for c in cells(head.strip())[1:]], "rows": [{"name": text(name), "values": [value(n) for n in numbers]} for name, *numbers in map(cells, rows.splitlines())], "notes": text(notes)}
+    (ROOT / "site/src/data/measured.json").write_text(json.dumps(found, indent=2, ensure_ascii=False) + "\n")
 
 
-def policy():
-    """The content security policy in _headers: this site only, and of what stands inside the pages only what stands there now."""
-    pages = [(SITE / p).read_text() for p in ("index.html", "404.html")]
-    hashes = lambda tag: " ".join(f"'sha256-{base64.b64encode(hashlib.sha256(s.encode()).digest()).decode()}'" for p in pages for s in re.findall(rf"<{tag}>(.*?)</{tag}>", p, re.S))
-    rule = f"default-src 'none'; img-src 'self'; media-src 'self'; font-src 'self'; style-src {hashes('style')}; script-src {hashes('script')}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-    headers = SITE / "_headers"
-    headers.write_text(re.sub(r"(?m)^  Content-Security-Policy: .*$", lambda _: f"  Content-Security-Policy: {rule}", headers.read_text()))
+def policy(folder):
+    """The content security policy: this site only, and of what stands inside the pages only what stands there now.
+    With an id in analytics.js also what Google Analytics needs.
+    The documentation has its own, so that neither line grows too long with the hashes of the other."""
+    more = analytics()
+    pages = {p.relative_to(folder).as_posix(): p.read_text() for p in sorted(folder.rglob("*.html"))}
+    for name, page in pages.items():
+        found = re.search(r"<[^>]+ (style|on\w+)=[^>]*>", page)
+        assert not found, f"{name}: a style or a handler inside a tag needs unsafe-inline: {found[0][:120]}"
+    headers = folder / "_headers"
+    text = headers.read_text()
+    for word, mine in (("{policy}", [p for n, p in pages.items() if not n.startswith("docs/")]), ("{docs}", [p for n, p in pages.items() if n.startswith("docs/")])):
+        hashes = lambda found: "".join(f" 'sha256-{h}'" for h in sorted({base64.b64encode(hashlib.sha256(s.encode()).digest()).decode() for s in found if s}))
+        styles = hashes(s for p in mine for s in re.findall(r"<style[^>]*>(.*?)</style>", p, re.S))
+        scripts = hashes(s for p in mine for kind, s in re.findall(r"<script([^>]*)>(.*?)</script>", p, re.S) if "ld+json" not in kind)
+        rule = f"default-src 'none'; img-src 'self'{more['img']}; media-src 'self'; font-src 'self'; connect-src 'self'{more['connect']}; style-src 'self'{styles}; script-src 'self'{more['script']}{scripts}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        assert text.count(word) == 1
+        text = text.replace(word, rule)
+    long = [l[:60] for l in text.split("\n") if len(l) > 2000]
+    assert not long, f"Cloudflare takes lines of 2000 characters at most: {long}"
+    headers.write_text(text)
+
+
+def analytics():
+    """The sources of src/data/analytics.js, each with a space before it; nothing while it has no id."""
+    text = (ROOT / "site/src/data/analytics.js").read_text()
+    on = re.search(r'(?m)^export const id = "(G-\w+)?";', text)[1]
+    listed = {kind: re.findall(r'"(.+?)"', row) for kind, row in re.findall(r"(?m)^\s*(\w+): \[(.+)\],$", between(text, "export const sources = {", "\n};") + "\n")}
+    assert set(listed) == {"script", "connect", "img"}
+    return {kind: "".join(f" {u}" for u in urls) if on else "" for kind, urls in listed.items()}
+
+
+def sitemap(folder):
+    """One sitemap.xml over all pages that may be found. Each must have a title, a description and an address of its own."""
+    found, seen = [], {}
+    for path in sorted(folder.rglob("*.html")):
+        page = path.read_text()
+        if re.search(r'<meta name="robots" content="[^"]*noindex', page) or path.name == "404.html":
+            continue
+        parts = {name: re.search(rule, page) for name, rule in (("title", r"<title>(.+?)</title>"), ("description", r'<meta name="description" content="(.+?)"'), ("address", r'<link rel="canonical" href="(.+?)"'))}
+        for name, match in parts.items():
+            assert match, f"{path}: no {name}"
+            other = seen.setdefault((name, match[1]), path)
+            assert other == path, f"{path} and {other} have the same {name}: {match[1]}"
+        address = URL + "/" + path.relative_to(folder).as_posix().removesuffix("index.html")
+        assert parts["address"][1] == address, f"{path}: its canonical address is {parts['address'][1]}"
+        found.append(address)
+        path.write_text(page.replace('href="/sitemap-index.xml"', 'href="/sitemap.xml"'))
+    for old in folder.glob("sitemap-*.xml"):  # the one that Starlight brings knows no other files
+        old.unlink()
+    rows = "".join(f"  <url><loc>{html.escape(a)}</loc></url>\n" for a in found)
+    (folder / "sitemap.xml").write_text(f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{rows}</urlset>\n')
 
 
 def captions(path):
     film = json.loads(pathlib.Path(path).read_text())
-    fps, beats, audio = film["canvas"]["fps"], film["beats"], film["audio"]
-    cues = [(l["start"], l["start"] + max(36, 3 * len(l["text"])), l["text"].replace("B M", "bm")) for l in film["lines"]]
-    cues += [(t["start"], t["start"] + 60, "[a cheerful stroll plays]") for t in audio["tracks"][:1]]
-    cues += [(audio["music"]["start"], audio["music"]["start"] + 60, "[fast, heroic music]"), (beats["ride"], beats["ride"] + 60, "[hooves]")]
-    cues.sort()
+    fps = film["canvas"]["fps"]
+    cues = sorted((l["start"], l["start"] + max(1.5, len(l["text"]) / 14) * fps, l["text"]) for l in film["lines"])
     stamp = lambda t: f"{int(t // fps // 60):02}:{t / fps % 60:06.3f}"
     ends = [min(c[1], n) for c, n in zip(cues, [c[0] for c in cues[1:]] + [film["duration"]])]
     (SITE / "film.vtt").write_text("WEBVTT\n\n" + "\n".join(f"{stamp(a)} --> {stamp(b)}\n{text}\n" for (a, _, text), b in zip(cues, ends)))
+    facts = {"seconds": round(film["duration"] / fps), "uploaded": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"), "transcript": " ".join(c[2] for c in cues)}
+    (ROOT / "site/src/data/film.json").write_text(json.dumps(facts, indent=1, ensure_ascii=False) + "\n")
 
 
 if sys.argv[1:2] == ["captions"]:
     captions(sys.argv[2])
+elif sys.argv[1:2] == ["policy"]:
+    sitemap(pathlib.Path(sys.argv[2]))
+    policy(pathlib.Path(sys.argv[2]))
 else:
     texts()

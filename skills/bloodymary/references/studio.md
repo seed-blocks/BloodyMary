@@ -1,25 +1,28 @@
-# Look, cast, place, shots, words: the short way
+# Look, cast, place, shots and words
 
-Contents: [Inside a place and a cast figure](#inside-a-place-and-a-cast-figure) · [Decide](#decide) · [How to write them](#how-to-write-them)
+Read this for every film with characters. `look`, `cast`, `place`, `shots`, `words`, `fight`, `prop` and `chart` take one line each; here are all their options.
 
-## Decide
+Contents: [Layers, bones and slots](#layers-bones-and-slots) · [Where to start](#where-to-start) · [Reference](#reference)
+
+## Where to start
 
 - **Begin here for every film with figures.** `cast`, `place`, `look`, `shots`, `words` and `fight` cost one line each. Write your own rigs only for what they do not have.
-- **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anybody who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
+- **`cast`, `lib:humanoid` or `bm rig`?** `cast` for anyone who can be drawn by lot. `bm rig` when the figure exists as a picture. `lib:humanoid` with `extends` only when you must change single bones or slots.
 - **Cast on purpose.** The judges of our test marked down films whose figure was not the person asked for: an old keeper who came out young and slim. Say `as`, `build`, `hair`, `wear` and `extra` whenever the request names an age, a job or a character: `{"as": "grandma", "build": "old", "hair": "bun", "wear": "cardigan", "extra": ["glasses"], "seed": 4}`. Then look at one still, and try three seeds.
 - **The same person again:** copy the `cast` with its `seed`, and `size`. There is nothing to put into the library.
-- **Look:** `soft3d` for friendly, children, products; `ink` for action and comics; `paper` for stories and craft; `print` for retro and posters; `night` for tension; `flat` for diagrams and interfaces (*taste*). One look for the whole film.
+- **Look:** `soft3d` for friendly, children, products; `ink` for action and comics; `paper` for stories and craft; `print` for retro and posters; `night` for tension; `flat` for diagrams and interfaces (*our preference*). One look for the whole film.
 - **Place:** the ground is where actors stand; leave `y` out and they stand on it. Choose a `time` for the feeling: `day` is open, `sunset` warm or grave, `night` tense or tender.
 - **Which place:** `meadow` for animals, play and health; `street` for errands, shops and meetings; `room` for talks, families and work at home; `forest` for quests and danger; `stage` for announcements and performers; `sky` for flying and dreams; `studio` (one plain colour, set `color`) for explaining and products; `temple` for fights and legends.
 - **Which style of `words`:** `title` for names and claims, `plain` for captions and headlines over a chart, `party` for birthdays and prizes (it brings confetti), `shout` for one or two words that hit.
 - **Which `prop`:** the thing the sentence is about, one at a time: `gift` for a surprise, `bulb` for an idea, `laptop` or `phone` for software, `ball` and `goal` for sport, `chair` and `table` to furnish, `bottle`, `cup` and `book` for daily life. In the hand (`holds`): `sword` and `staff` for fighters, `umbrella` for rain, `balloon` and `flower` for children and love, `lantern` for night.
-- **Size:** whole figures 0.45 to 0.65 of the frame's height, so 500 to 700 px at 1080. Below 3% critique says `tiny`; at 1 to 2 of 10 the face cannot be read. Somebody alone who talks to us is framed close by itself when you leave `size` and `shots` out: do that.
+- **Size:** whole figures 0.45 to 0.65 of the frame's height, so 500 to 700 px at 1080. Below 3% critique says `tiny`; at 1 to 2 of 10 the face cannot be read. Someone alone who talks to the viewer is framed close by itself when you leave `size` and `shots` out: do that.
 - **Words beside a speaker** go to the free side by themselves. At most 3 short lines, out before the next ones come in.
 
-## How to write them
+## Reference
 
 One line each for what makes a film look drawn and directed. `bm` writes them out as plain layers, rigs, keys and effects before it checks the scene, so everything below can be mixed with them. What you write yourself wins: your keys stay beside those of a flight or a fight, your `camera.shots` stay where a named shot starts at the same tick, and a face or `guard` that you give a fighter is kept. Notes name the line that you wrote, such as `/shots/2` or `/fight/blows/1`. Of two `shots` that start together the later one is seen, with a warning. All short fields of a scene can write out 48 MB together, which is about two hundred people.
 
+<!-- clip: Two fighters before a gate at sunset, in ink: a slash, a kick, a broken sword and the last punch. -->
 ```json
 {
   "canvas": {"width": 1280, "height": 720}, "duration": 260,
@@ -35,13 +38,21 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 }
 ```
 
+The places, each `{"place": NAME}`:
+
+<!-- stills {"of": ["meadow", "street", "room", "forest", "stage", "sky", "studio", "temple"], "frame": 0, "alt": "The eight places by day."} {"canvas": {"width": 1280, "height": 720}, "duration": 2, "place": {"name": "@", "time": "day"}, "look": "soft3d", "actors": [{"id": "a", "cast": {"as": "girl", "seed": 4}, "view": "side", "size": 330, "keys": [{"t": 0, "x": 640}]}], "shots": [{"type": "wide"}]} -->
+
+The looks, on one and the same figure:
+
+<!-- stills {"of": ["flat", "soft3d", "ink", "night", "paper", "print"], "frame": 0, "alt": "The six looks: one scene, one word changed."} {"canvas": {"width": 720, "height": 720}, "duration": 2, "place": {"name": "street", "time": "day"}, "look": "@", "actors": [{"id": "a", "cast": {"as": "woman", "seed": 4}, "view": "side", "size": 520, "keys": [{"t": 0, "x": 360}]}], "shots": [{"type": "wide"}]} -->
+
 - **`look`** on the scene, a layer or an actor: `flat`, `soft3d` (rounded, with rim light and a shadow on the ground), `ink` (outlines, one hard shade), `night`, `paper` (cut sheets), `print` (dots) or `none`. As an object it takes `style` and amounts that multiply what the style has, 0 to 4: `volume`, `rim`, `shadow`, `line`, `grain`, `haze`, `vignette`; and the colours `air`, `ground` and `grade`. The scene's `light` says where the light is; a `yaw` past 90 puts it behind the figures. Figures are rigs with `roles`; liquids take the light too, without a shadow; texts and layers of the `screen` stay as they are.
 - **`cast`** on an actor, in place of `rig`: a kind, or `{"as", "seed", "age", "hair", "wear", "build", "extra", "palette"}`. What you leave out is drawn by lot from the `seed`, or from the actor's id. Keep the seed to have the same person again.
   - People, and a machine: `robot`, `woman`, `man`, `girl`, `boy`, `teen`, `teacher`, `scientist`, `grandma`, `grandpa`, `fighter`, `swordsman`, `hero`, `boss`.
-  - `age`: `child`, `teen`, `adult` or `old`. It sets the proportions, the face, how bent somebody stands and how fast they go, for any kind: `{"as": "man", "age": "old", "build": "round"}`. Without it, the kind says it.
+  - `age`: `child`, `teen`, `adult` or `old`. It sets the proportions, the face, how bent someone stands and how fast they go, for any kind: `{"as": "man", "age": "old", "build": "round"}`. Without it, the kind says it.
   - `hair`: `plait`, `ponytail`, `bob`, `long`, `bun`, `curly`, `spiky`, `short`, `swept`, `buzz`, `bald`, `pigtails`, `wisps`, `topknot`. `wear`: `jacket`, `cardigan`, `tee`, `hoodie`, `suit`, `dress`, `gi`, `coat`, `lab`, `vest`, `overcoat`, `apron`, `pyjamas`. `build`: `slim`, `broad`, `round`, `tall`, `small`, `old`. `extra`: `glasses`, `beard`, `moustache`, `headband`, `earrings`, `scarf`, `cap`, `beanie`, `nightcap`, `big_beard`, `backpack`, `peg_leg`. Key the `length` of the bones `beard_1` to `beard_3` down to trim a `big_beard`.
   - Animals: `dog`, `cat`, `horse` (a breed by lot), `fox`, `wolf`, `bird`, `spider`; `puppy`, `beagle`, `golden`, `husky`, `corgi`, `terrier`, `dalmatian`, `shepherd`, `spaniel`; `ginger`, `tabby`, `tuxedo`, `siamese`, `blackcat`; `bay`, `chestnut`, `blackhorse`, `grey`, `palomino`, `pinto`. Dogs, cats, foxes and wolves turn to the viewer with `"gaze": {"camera": true}`.
-- **`view`** `front` or `side`. Somebody who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at us; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
+- **`view`** `front` or `side`. To show someone from behind or turn them round, key `turn` ([characters.md](characters.md#turn-round-and-look-back)). Someone who has a line or talks, presents, counts, waves or shrugs, and stays where they are, is built from the front and looks at the viewer; everybody else is in profile. A single one without `size`, shots or a camera of your own is close, from the waist up, and leaves room for a `chart` or `words`. From the front, `present` opens the arm to the right (`"facing": "left"` turns that round), `point` takes the arm on the side of its mark, and `count` holds the hand beside the head.
 - **Lines act by themselves.** Whoever has a line and nothing else to do, or only sits, talks with the hands while it runs. People without a line look at who speaks, and nod.
 - **`ahead`**: the ticks by which the clock of an actor is ahead when the film starts, so that it is already in full gallop, or already sits. Its keys, actions and contacts count from its own beginning; what it says is heard on the clock of the film, and so are the names of moments and lines.
 - **`size`** is the height in pixels and **`facing`** `left` or `right`. The first key gets a place on the ground when it has none. **`holds`** puts a `sword`, `staff`, `umbrella`, `cup`, `book`, `phone`, `balloon`, `flower`, `lantern`, `letter`, `scissors` or `comb` in the front hand. It is seen while its holder is.
@@ -65,11 +76,11 @@ One line each for what makes a film look drawn and directed. `bm` writes them ou
 - **`words`**: `[{"text", "start", "end", "style", "x", "y", "size", "color"}]` in the first font of `assets`, or in one of the library; `style` is `title`, `plain`, `party` or `shout`.
 - **`chart`**: bars that grow: `{"title", "values", "labels", "base", "prefix", "start", "each", "x", "y", "width", "height"}`. With a `base`, a counter shows the sum and each bar names its gain; `unit` says what plain numbers in `labels` count (`Year`). `start` can be a list with one tick for each of the first bars, and they are the actors `bar_0`, `bar_1` to point at.
 
-- **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. They have the Latin letters.
+- **Fonts** that need no file: an asset with the path `lib:round`, `lib:serif`, `lib:sans` or `lib:poster`. What they hold: [basics.md](basics.md#files-fonts-paint).
 
 `examples/studio` has eight films made this way, each in fewer than 60 lines.
 
-## Inside a place and a cast figure
+## Layers, bones and slots
 
 For the moment when you add to what the short way draws, or change it. `bm pose scene.json --frame 0` prints the same for your own scene: every actor with its bones, slots and bounds.
 

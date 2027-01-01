@@ -1,11 +1,12 @@
 """Writes what is generated from the skill, which is the one home of the documentation:
 
+  skills/bloodymary/references/licence.md  LICENSING.md, for the skill and the site
   skills/bloodymary/references/fields.md   every field, from the schema, tools/fields.txt and the answers of `bm check`
   docs/scene.md, docs/features.md          the references in one file, and the map
   cli/book.blood                           the skill inside the binary
 
   python3 tools/docs.py [BM]           BM is the binary to ask, out/bm by default
-  python3 tools/docs.py --book         only the last two; needs no binary
+  python3 tools/docs.py --book         all but the fields; needs no binary
 """
 
 import json
@@ -73,8 +74,9 @@ def fields(bm):
             path.unlink()
     known, missing, used = meanings(), [], set()
     out = ["# Every field of a scene", "",
-           "Written by `tools/docs.py` from the schema and from what `bm check` answers; do not change it by hand. `bm features NAME` prints one part of it.", "",
-           "Each line: **field**, type, `= default`, the range that `bm check` accepts, [unit], what it is. `!` marks what is required. `tick` is a whole number, or a beat or moment such as `hello.end+4`. Shares run from 0 to 1. A field that no range is given for takes any value of its type that names something.", ""]
+           "Read this to look up a field: its type, default, range and unit.", "",
+           "Written by `tools/docs.py` from the schema and the answers of `bm check`; do not edit it by hand. `bm features NAME` prints one part.", "",
+           "Each line gives the **field**, its type, `= default`, the range that `bm check` accepts, the [unit] and a description. `!` marks required fields. A `tick` is a whole number, or a beat or moment such as `hello.end+4`. A `share` runs from 0 to 1. If no range is given, any value of the type is accepted, as long as names refer to something that exists.", ""]
     names = [n for n in schema.names if n not in SHOWN]
     out += ["Parts: " + " ".join(f"`{n}`" for n in names), ""]
     for name in names:
@@ -82,6 +84,9 @@ def fields(bm):
         out += [f"## {name}", ""]
         if part.get("description"):
             out += [" ".join(part["description"].split()), ""]
+        tag = part.get("properties", {}).get("type", {}).get("const")
+        if tag is not None:
+            out += [f'Written with `"type": "{tag}"`' + (", and:" if len(part["properties"]) > 1 and not (name.startswith("Action.") and name != "Action.move") else "."), ""]
         if name.startswith("Action.") and name != "Action.move":
             rest = [f for f in part["properties"] if f not in EVERY_ACTION + ("type",)]
             out.append("`id`, `start`, `duration`, `intensity` as in every action (see `Action.move`; `intensity` 1, 0 to 2, times)" + (", and:" if rest else "."))
@@ -130,11 +135,18 @@ def guide():
     parts = ["# Writing scenes for `bm`\n\nWritten by `tools/docs.py` from `skills/bloodymary/references/`; change it there. The map of all features is `docs/features.md`, every field is in `skills/bloodymary/references/fields.md`.\n"]
     for name in GUIDE:
         text = (REFS / f"{name}.md").read_text()
-        parts.append(re.sub(r"(?m)^<!-- try .* -->\n", "", text))
+        parts.append(re.sub(r"(?m)^<!-- .* -->\n", "", text))
     whole = "\n".join(p.strip() + "\n" for p in parts)
     whole = re.sub(r"\((%s)\.md(#[^)]*)\)" % "|".join(GUIDE), r"(\2)", whole)
     (ROOT / "docs/scene.md").write_text(whole)
     (ROOT / "docs/features.md").write_text((REFS / "features.md").read_text())
+
+
+def licence():
+    """The chapter on the licence is LICENSING.md, with the line that every chapter begins with."""
+    title, rest = (ROOT / "LICENSING.md").read_text().split("\n", 1)
+    text = f"{title}\n\nRead this before you build an application on `bm`, or when your user asks what they may do with a film.\n{rest}"
+    (REFS / "licence.md").write_text(text.replace("](LICENSE)", "](https://bloodymary.dev/LICENSE.txt)"))
 
 
 def literal(text):
@@ -158,5 +170,6 @@ pub const FILES: [File; {len(files)}] = [
 if __name__ == "__main__":
     if "--book" not in sys.argv:
         fields(sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "out/bm"))
+    licence()
     guide()
     book()

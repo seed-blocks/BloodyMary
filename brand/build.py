@@ -338,8 +338,8 @@ def main():
 
     svg("icon.svg", "0 0 1024 1024", draw(close_up()))
     k = 880 / right
-    line = "Animation for AI agents. He has notes."
-    font = HERE.parent / "site/fonts/sansita-black.woff2"
+    line = "Animation for AI agents, written in Blood."
+    font = HERE.parent / "site/public/fonts/sansita-black.woff2"
     _, wide = text_path(line, 36, 0, 0, INK, font)
     words_line, _ = text_path(line, 36, 600 - wide / 2, 596, INK, font)
     svg("card.svg", "0 0 1200 630", "\n".join([draw(card()), group(colour(INK, INK), k, 160, 354 - 88 * k), words_line]))

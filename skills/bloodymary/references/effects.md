@@ -1,14 +1,16 @@
-# Effects, particles, liquids, filters
+# Effects, particles, liquids and filters
 
-Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
+Read this for fire, smoke, sparks, beams, petals, water and drops, and for the filters blur, glow, shadow, outline and tint.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Effect types](#effect-types) · [Liquids](#liquids)
+
+## Where to start
 
 | I want | Take | Starting values |
 |---|---|---|
 | a blow to be felt | the shot `impact`, not an explosion | `camera.md` |
 | something blows up | `explosion` `fireball`; `cartoon` for jokes, `dust` for a fall, `electric` for machines | `size` 0.5 to 1 beside a person, 24 to 40 ticks |
-| power around somebody | `aura` | `intensity` 0.6 to 1; `embers` for fire |
+| power around someone | `aura` | `intensity` 0.6 to 1; `embers` for fire |
 | a ray | `beam` with `aim` at the target | `charge` 12, `travel` 4 to 6, an explosion of `size` 0.4 where it lands |
 | fire smoke, steam, breath | `smoke` `soft` | `amount` 1 to 3, `opacity` 0.3 to 0.5 |
 | snow, petals, rain, sparks, dust in light | `emitter` | below |
@@ -19,6 +21,7 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 | depth of field | filter `blur` on a place in the far layer | `radius` 4 to 10 |
 
 - **One large effect in a film, at the moment it is for, and never over it.** "A cloud of white smoke hides the actual transformation" lost a joke. Put smoke `behind`, or let it clear 6 ticks before what it reveals.
+- **Particles do not loop.** For a seamless loop, draw flames and sparks as shapes and move them with keys: [basics.md](basics.md#make-a-seamless-loop).
 - A filter on an actor wraps the actor; on `x, y` it wraps the whole layer.
 - `add` needs a dark ground: fire and beams before a white wall are pale.
 - `heavy` from `bm check` means over 2 s for a frame: fewer pieces, smaller `radius`, or a smaller area.
@@ -30,11 +33,12 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 - **Water in letters:** the liquid on a layer whose `matte` is the layer with the text or brush. A liquid stays level when its target turns. `prefill` gives emitters their run-up; waves do not need it.
 - `auto` gives particles a sound too: `spark` and `streak` in a `burst` sound like metal. For water or leaves turn `auto` off and write the sounds.
 
-### Particles of your own
+### Custom particles
 
 `rate` for something that goes on (0.3 to 3 a tick), `burst` for something that happens (10 to 60, `jitter` 0 to 4 ticks). `life`, `speed` and `size` are `[least, most]`; `size` runs from birth to end. `direction` -90 is up.
 
 <!-- try {"duration":90,"canvas":{"width":1920,"height":1080},"place":"forest","actors":[{"id":"ana","cast":"woman","keys":[{"t":0}]}],"effects":[@]} -->
+<!-- clip: Pink petals drift down over a woman in a forest. -->
 ```json
 {"id": "petals", "layer": "stage", "start": 0, "duration": 90, "target": {"x": 960, "y": -40}, "kind": {"type": "emitter", "emitters": [
   {"rate": 0.6, "look": "petal", "life": [120, 180], "speed": [2, 4], "direction": 100, "spread": 50, "turbulence": 1.5, "size": [16, 14], "colors": ["#ffb7c5", "#ffd6e0"], "opacity": 0.9}]}, "prefill": true}
@@ -42,7 +46,7 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 
 `look`: `disc` dots, snow; `puff` soft clouds; `smoke` thick ones; `streak` rain, sparks that fly; `spark` glitter; `ring` waves; `shard` splinters; `bolt` lightning; `petal` leaves, petals, paper. `gravity` pulls down, `drag` brakes, `turbulence` swirls. With a `floor` they land there, hop by `bounce` and slide by `friction`; `spin` turns them. `"source": "bones"` lets a whole figure give them off.
 
-## The kinds
+## Effect types
 
 `effects` are `explosion`, `aura`, `beam`, `smoke`, `emitter` (your own particles) and `filter` (`blur`, `glow`, `shadow`, `outline`, `tint`). The target is an actor with a `bone` or `point`, or `x, y`. A filter on an actor wraps that actor; a filter on a place wraps its whole layer.
 
@@ -50,7 +54,8 @@ Contents: [Decide](#decide) · [The kinds](#the-kinds) · [Liquids](#liquids)
 
 An effect of the kind `liquid` lets drops, bodies and a surface run into each other. Everything counts from the target.
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"effects":[@]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":120,"layers":[{"id":"main"}],"effects":[@]} -->
+<!-- clip: A blue sea rises with waves, and drops splash from it. -->
 ```json
 {"id": "sea", "layer": "main", "start": 0, "duration": 120, "target": {"x": 960, "y": 820}, "kind": {
   "type": "liquid", "fill": {"type": "solid", "color": "#2563ff"}, "smoothing": 0.5, "rim": {"width": 8, "angle": -110},

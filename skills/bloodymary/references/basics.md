@@ -1,42 +1,59 @@
-# Scene, time, keys
+# Scene, time and keys
 
-Contents: [Decide](#decide) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Changing a scene](#changing-a-scene)
+Read this before you write keys by hand. It covers the canvas, time, easing, fonts and colours, the smallest scene, which value wins, and `bm patch`.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Make a seamless loop](#make-a-seamless-loop) · [Files, fonts, paint](#files-fonts-paint) · [The smallest scene](#the-smallest-scene) · [Keys](#keys) · [Which value wins](#which-value-wins) · [Patch a scene](#patch-a-scene)
 
-Rules marked *taste* are ours; the rest is measured by `bm critique` or fixed in the engine.
+## Where to start
 
-| Question | Take first | Why, and how to tell |
+Rules marked *our preference* are a matter of taste. The others are checked by `bm critique` or built into `bm`.
+
+| Question | Start with | Why |
 |---|---|---|
-| Frame rate | 24 for people and animals, 30 for type, charts and social clips | Tables of moments count at 24. A dash, a jump or a slam can jolt at 12 or 15. The times in seconds stay the same at 60; the file and the work double |
-| Canvas | 1920x1080; 1080x1920 for Shorts, Reels and TikTok; 1080x1080 for a feed | Never stretch one into the other with `--size`: write a second scene with its own framing |
-| Safe area | 5% free on each side; in 9:16 also the top 12% and the bottom 20%, where the apps lay their buttons (*taste*) | `text_cut` says when a letter leaves the frame, not when a button covers it |
-| Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or move | An end that stops on the last word feels cut off |
-| First frame | Something is already there: `ahead` for a figure, `prefill` for particles, a word that starts at 0 | It is the thumbnail. `blank` reports a frame with only the background |
-| When things happen | Names, not numbers: beats, `line.end+4`, `cut.contact-6` | A voice that changes its length moves everything with it |
-| Loop | The last key lies on `duration` and equals the first; `turn` by one step of a pattern that repeats; `play` with `loop` | Make the scene one tick longer for a test, render `--frame 0` and `--frame DURATION` as PNG and compare the files: they must be equal. Waves come back when `speed` times `duration` is a whole number of `length`s; dashes when `dash_offset` moves by whole patterns, measured along the line; springs do not loop: key the swing. A GIF repeats for ever, and 20, 25 and 50 fps fit its clock |
-| Amount of keys | Actions first, then 2 or 3 keys of your own | Keys win over actions, so many of them quietly switch the acting off |
+| Frame rate | 24 for people and animals, 30 for text, charts and social clips | the tables of action timings assume 24. At 12 or 15, a dash, jump or slam can look jerky. At 60, the timing in seconds stays the same, but the file size and rendering time double |
+| Canvas | 1920x1080; 1080x1920 for Shorts, Reels and TikTok; 1080x1080 for a feed | do not stretch one format into another with `--size`: write a second scene with its own framing |
+| Safe area | 5% free on every side; in 9:16 also the top 12% and the bottom 20%, where the apps place their buttons (*our preference*) | `text_cut` reports letters outside the frame, but not letters behind a button |
+| Length | `"duration": "last.end+30"`: 1 to 1.5 s after the last word or movement | a film that stops on its last word feels cut off |
+| First frame | something is already visible: `ahead` for a figure, `prefill` for particles, a text that starts at 0 | it becomes the thumbnail. `blank` reports frames that show only the background |
+| Timing | names instead of numbers: beats, `line.end+4`, `cut.contact-6` | when a voice gets longer or shorter, everything shifts with it |
+| Keys | actions first, then 2 or 3 keys of your own | keys override actions, so many keys switch the acting off without telling you |
 
-### Which ease
+### Which ease to use
 
-| Move | Ease | Length |
+| Movement | Ease | Length |
 |---|---|---|
-| something comes in | `expo` (fast, then settles) | 12 to 18 ticks |
+| something enters | `expo` (fast, then settles) | 12 to 18 ticks |
 | something leaves | `expo_in` | 8 to 14 ticks |
-| from place to place, a slow turn, a camera | `inout` | 20 ticks to the whole shot |
-| lands with a bit of life: a logo, a button, a badge | `back`; `spring` or `elastic` for a joke | 12 to 24 ticks |
-| falls and hops | `bounce` | 20 to 30 ticks |
-| marching dashes, a turning wheel, a scrolling background | `linear` | any |
-| a switch, a cut, a pose that snaps | `hold` | |
-| keys that belong to one flowing curve | `auto` | |
+| a move from place to place, a slow turn, a camera move | `inout` | from 20 ticks to the whole shot |
+| a logo, button or badge that lands with some life | `back`; for a joke `spring` or `elastic` | 12 to 24 ticks |
+| something falls and bounces | `bounce` | 20 to 30 ticks |
+| moving dashes, a turning wheel, a scrolling background | `linear` | any |
+| a switch, a cut, a pose that snaps into place | `hold` | |
+| several keys along one smooth curve | `auto` | |
 
-An ease stands on the key where the move **begins** and rules until the next key of the same thing. The usual mistake is to write it on the last key: the move is then `linear` and stops dead, which `critique` reports as `linear`. Two eases at one tick, such as a steady turn and a pulse: write two keys with the same `t` that name different things (`recipes/loop.json`).
+Put the ease on the key where the movement **starts**. It applies until the next key of the same property. A common mistake is to put it on the last key: the movement is then `linear` and stops dead, which `critique` reports as `linear`. If two properties need different eases at the same tick, such as a steady rotation and a pulse, write two keys with the same `t` (`recipes/loop.json`).
+
+### Make a seamless loop
+
+1. Put the last key of every property on `duration`, with the same value as the first. For a rotating pattern, turn it by exactly one step of the pattern.
+2. Play clips with `"mode": "loop"`. Waves repeat when `speed` times `duration` is a multiple of `length`. Dashes repeat when `dash_offset` moves by whole patterns.
+3. Animate everything else with keys. Particles and springs do not loop: draw sparks or flames as shapes and key them. Let a spark jump back to its start while its `opacity` is 0.
+4. Test it: set `duration` one tick higher, render the first tick and the old `duration` as stills, and compare the files. For a loop of 48 ticks, set 49:
+
+<!-- shown: for a loop of 48 ticks whose `duration` is 49 for the test -->
+```sh
+bm render scene.json -o first.png --frame 0
+bm render scene.json -o last.png --frame 48
+cmp first.png last.png        # prints nothing when they are identical
+```
+
+Then set `duration` back. A GIF always repeats; 20, 25 and 50 `fps` fit its clock.
 
 ## Files, fonts, paint
 
-- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters only. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
+- Fonts without a file: `lib:round` (friendly), `lib:serif` (a story, a brand), `lib:sans` (products, numbers), `lib:poster` (loud, narrow). They have Latin letters with their accents, digits, `€ £ ¥ % © °` and the usual quotes and dashes. For others take a TrueType file; one with CFF outlines (`.otf`) is refused.
 - An asset of `type` `image`, `font` or `audio` has a `path` that counts from the scene file.
-- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*taste*).
+- Colours: `#rrggbb`, `#rrggbbaa`, or `$name` of a rig's palette. Four or five in one film are enough (*our preference*).
 - A gradient (`linear` with `x1, y1, x2, y2`; `radial` with `cx, cy, r`) counts in the pixels of what it fills: the canvas for a background, the bone's own x and y for art.
 - Blend modes of layers, slots and particles: `add` for light and fire, `screen` for softer light, `multiply` for shadows and paper, `overlay` for grain. A dark thing with `add` disappears.
 - A key can mirror (`flip_x`), turn upside down (`flip_y`), tint and hide an actor. `z` orders actors within one layer; layers order everything else.
@@ -70,13 +87,13 @@ An ease stands on the key where the move **begins** and rules until the next key
 }
 ```
 
-Most scenes do not need to write a rig at all: see [Use things again](rigs.md#use-things-again).
+Most scenes do not need to write a rig at all: see [Use things again](rigs.md#reuse-rigs-and-assets).
 
 A `background` paint on the canvas is optional. Without one, WebM, PNG, APNG and GIF are transparent.
 
 ## Keys
 
-One key states only what changes. Each property has its own track, so a key that moves an arm does not hold the legs.
+A key contains only what changes. Each property has its own track, so a key that moves an arm does not hold the legs. Keep all keys of an actor in one list, sorted by `t`; several keys may share a tick. Everything that changes over time belongs in a key, including `opacity`, `scale` and the drawing order `z`: `{"t": 0, "x": 300, "z": 5}`.
 
 <!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"use":["lib:humanoid"],"layers":[{"id":"main"}],"actors":[{"id":"hero","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600}]},{"id":"a","rig":"humanoid","layer":"main","keys":[{"t":0,"x":300,"y":600},@]}]} -->
 ```json
@@ -106,7 +123,7 @@ One key states only what changes. Each property has its own track, so a key that
 
 `turns` go smoothly from one drawing to the next instead: `"turns": [{"yaw": 0, "attachment": "front"}, {"yaw": 40, "attachment": "quarter"}, {"yaw": 80, "attachment": "side"}]`. The drawings must be shapes with the same parts and the same path commands, and a yaw below zero turns them over. `also` gives one part to more slots: `{"slot": "hand_l", "also": ["hand_r"], "name": "fist", "shape": ...}`.
 
-## Changing a scene
+## Patch a scene
 
 `bm patch scene.json changes.json` applies a JSON Patch (RFC 6902): `add`, `remove`, `replace`, `move`, `copy` and `test`, by the same pointers that notes use.
 
@@ -118,4 +135,4 @@ One key states only what changes. Each property has its own track, so a key that
 ]
 ```
 
-All steps are done or none. The file is written only when the result passes the check; otherwise the notes come back, with exit code 1, and the file stays as it was. `--dry-run` never writes.
+Either all steps are applied or none. `bm` writes the file only if the result passes the check. Otherwise it prints the errors, exits with code 1 and leaves the file unchanged. The scene itself may have errors before the patch, so you can use one to repair it. `--dry-run` never writes.
