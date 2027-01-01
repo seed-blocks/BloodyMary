@@ -311,11 +311,14 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         let who = text_of(actors[index], "id")
         let found = actors.find_index { a => text_of(a, "id") == to }
         let .Some(k) = found else { s.notes.err(.UnknownRef, "$at/give", "there is no actor \"$to\""); continue }
-        // Either a prop held from the start, or the copy on the hand after a pickup.
+        // Pickups and received gifts both put a copy on the hand. Their
+        // passes are built in separate sweeps, so compare receiver actions.
         let pickup: Option<u64> = .None
         for n in 0..s.passes.len() {
             let p = s.passes[n]
-            if p.giver < 0 && p.receiver == index && p.action < i && !spent.contains(p.held) { pickup = .Some(n) }
+            if p.receiver != index || p.action >= i || spent.contains(p.held) { continue }
+            if pickup is .Some(prev) && s.passes[prev].action > p.action { continue }
+            pickup = .Some(n)
         }
         let thing: Option<u64> = .None
         if pickup is .Some(k0) { thing = .Some(s.passes[k0].held - actors.len()) } else {
@@ -351,21 +354,26 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         changed = true
         let theirs = list_of(actors[k], "actions")
         // It comes before what the other one does after it, which stands on this name or on a later tick.
-        let slot = theirs.find_index { x => !field(x, "start").is_null() && field(x, "start").encode().contains(name) } ?? theirs.len()
+        let ahead = field(actors[index], "ahead").as_i64() ?? 0
+        let stated = field(acts[i], "start")
+        let known = stated.as_f64().is_some() || (i == 0 && stated.is_null())
+        let when = (stated.as_f64() ?? 0.0) - ahead.to_f64()
+        let slot = theirs.find_index { x =>
+            let start = field(x, "start")
+            if start.as_f64() is .Some(t) { known && t > when } else { !start.is_null() && start.encode().contains(name) }
+        } ?? theirs.len()
         let duration = field(acts[i], "duration")
         let lead = bm.act.transfer_lead(s.fps, duration.as_i64(), field(acts[i], "busy").as_bool() == .Some(true))
         // Rehearse a pre-rolled giver at a non-negative start. Once the screen tick is known
         // the receiver can spend just the remaining time reaching out.
-        let ahead = field(actors[index], "ahead").as_i64() ?? 0
         // Rehearsal needs adjacent generated reaches in time order, even
         // when the later giver comes first in the cast.
-        let when = num_of(acts[i], "start", 0.0) - ahead.to_f64()
-        while slot > 0 {
+        while known && slot > 0 {
             let .Some(other) = s.receive_at.lookup(text_of(theirs[slot - 1], "id")) else { break }
             if other <= when { break }
             slot -= 1
         }
-        s.receive_at.insert("${name}_receive", when)
+        if known { s.receive_at.insert("${name}_receive", when) }
         let start = if ahead > 0 { "$name.start+$ahead" } else if duration is .Str { .. } { "$name.start" } else { "$name.contact-$lead" }
         let receive = get.reach(json("{'type':'reach','id':'${name}_receive','start':${quoted(start)},'at':$place,'take':true}"))
         for field_name in ["duration", "busy"] {
@@ -373,7 +381,7 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         }
         theirs.insert(slot, receive) ?? ()
         for p in mut s.passes {
-            if p.giver < 0 && p.receiver == k && p.action >= slot { p.action += 1 }
+            if p.receiver == k && p.action >= slot { p.action += 1 }
         }
         let _ = spent.insert(actors.len() + j)
         s.acts[k].insert(std.num.min(slot, s.acts[k].len()), Mark { at: at.clone() }) ?? ()
@@ -381,7 +389,7 @@ priv fn Stage.gives(mut s: Stage, index: u64, mut actors: Vec<std.json.Value>) {
         // A gift stays upright and keeps the giver's scale rather than inheriting the recipient's.
         if !picked { mine = with(mine, "attach", with(offer.attach(who), "inherit_rotation", .Bool(false))) }
         let double = with(with(without(mine, "ahead"), "id", .Str("${to}_got_${who}_$i")), "attach", get.carry(to))
-        s.passes.push(Pass { source: actors.len() + j, held: actors.len() + s.actors.len(), giver: index.to_i64(), receiver: k, action: i, receive: "${name}_receive" })
+        s.passes.push(Pass { source: actors.len() + j, held: actors.len() + s.actors.len(), giver: index.to_i64(), receiver: k, action: slot, receive: "${name}_receive" })
         if !picked && offer.back && !s.marks[index].is_empty() && s.marks[index][0].start {
             let keys = list_of(actors[index], "keys")
             keys[0] = with(keys[0], "hands", json("{'b':'grip'}"))
