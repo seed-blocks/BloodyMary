@@ -89,6 +89,51 @@ priv fn goals(list: Vec<bm.model.Channel>, mut out: Vec<u64>) {
     }
 }
 
+/// head_of walks the whole attachment chain in bare mode. Unlike tracking, it
+/// resolves slots and measures their bounds, but does not follow another gaze.
+priv fn head_work(m: bm.model.Model, line: Vec<u64>) -> f64 {
+    let sum = weight(m, line)
+    for i in line {
+        let a = m.actors[i]
+        let r = m.rigs[a.rig.to_u64()]
+        sum += (3 * r.bones.len() + 2 * r.slots.len() + a.channels.len() + a.freezes.len() + a.plays.len()).to_f64()
+        for play in a.plays { sum += r.clips[play.clip.to_u64()].channels.len().to_f64() }
+        let bounds: Vec<u64> = Vec.filled(r.slots.len(), 0u64)
+        for p in r.parts {
+            let cost = match p.attachment {
+                .Mesh { mesh, .. } => r.meshes[mesh.to_u64()].vertices.len(),
+                .Solid { solid } => solid.body.points.len(),
+                .Polygon { bones, .. } => bones.len(),
+                .Capsule { .. } => 129u64,
+                _ => 1u64,
+            }
+            let j = p.slot.to_u64()
+            if cost > bounds[j] { bounds[j] = cost }
+        }
+        for cost in bounds { sum += cost.to_f64() }
+    }
+    sum
+}
+
+/// A turnaround replays up to four recent gaze changes every time it is posed,
+/// even without the facial rig that needs a prepared neck track.
+pub fn turnaround_work(m: bm.model.Model, i: u64) -> f64 {
+    let a = m.actors[i]
+    let r = m.rigs[a.rig.to_u64()]
+    if r.turn_head.is_none() { return 0.0 }
+    let looked: Vec<u64> = []
+    goals(a.channels, mut looked)
+    let samples = 0.0f64
+    for c in a.channels { if c.prop is .Gaze { samples = bm.num.min(4.0, c.keys.len().to_f64()) } }
+    for play in a.plays {
+        let channels = r.clips[play.clip.to_u64()].channels
+        if channels.any({ c => c.prop is .Gaze }) { samples = 4.0; goals(channels, mut looked) }
+    }
+    let far = 0.0f64
+    for j in looked { far = bm.num.max(far, head_work(m, line_of(m, j))) }
+    samples * far
+}
+
 /// How the gaze of actor `i` has to be walked, or `.None` for one that never looks at anything.
 pub fn way(m: bm.model.Model, i: u64) -> Option<Way> {
     let a = m.actors[i]
@@ -127,7 +172,7 @@ pub fn way(m: bm.model.Model, i: u64) -> Option<Way> {
     let far: f64 = 0.0
     for j in looked {
         let there = line_of(m, j)
-        far = bm.num.max(far, weight(m, there))
+        far = bm.num.max(far, head_work(m, there))
         for k in there { if !movers.contains(k) { movers.push(k) } }
     }
     let busy: Vec<bool> = Vec.filled(n, false)

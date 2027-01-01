@@ -590,6 +590,29 @@ test "a gift from an actor with ahead transfers on the screen clock" {
     assert contact(first, "offer") == contact(first, "offer_receive")
 }
 
+test "a held sword hides when its frozen holder does" {
+    let text = scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"holds\":\"sword\",\"actions\":[{\"type\":\"freeze\",\"start\":5,\"duration\":10}],\"keys\":[{\"t\":10,\"visible\":false}]}]")
+    let .Some(m) = compiled(text)?.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let all: Vec<bm.eval.Actor> = []
+    for t in [10.0f64, 19.0, 20.0] {
+        bm.eval.actors(p, t, mut all)
+        assert all[0].visible == (t < 20.0) && all[1].visible == all[0].visible
+    }
+}
+
+test "pickup visibility copies must fit the remaining expansion budget" {
+    let text = pickup("side", "{\"t\":0,\"x\":185,\"y\":145}").replace("\"y\":165}", "\"y\":165},{\"t\":70,\"visible\":false}")
+    let e = bm.studio.expand(std.json.Value.parse(text)?)
+    let got = bm.beats.read_value(e.value)?
+    let .Some(s) = got.scene else { assert false; return }
+    let own = s.clone()
+    e.left = 1.0
+    let (_, notes) = bm.studio.arrange(mut own, e, got.clocks)
+    assert notes.any({ x => x.code is .OutOfRange && x.path == "/actors/0/keys" })
+    assert !own.actors[e.passes[0].held].keys.any({ k => k.t == 70 })
+}
+
 test "a pickup and a gift disappear with the holder" {
     let take = pickup("side", "{\"t\":0,\"x\":185,\"y\":145}")
     for text in [take, gift("side", 24)] {
@@ -747,6 +770,15 @@ test "two givers can each send a first gift to one recipient" {
 test "a gift needs somebody to get it and something to give" {
     assert told(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"holds\":\"flower\",\"actions\":[{\"type\":\"reach\",\"give\":\"zed\"}]}]"))? == ["unknown_ref /actors/0/actions/0/give"]
     assert told(scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"actions\":[{\"type\":\"reach\",\"give\":\"b\"}]},{\"id\":\"b\",\"cast\":\"boy\"}]"))? == ["out_of_range /actors/0/actions/0/give"]
+}
+
+test "a front reach infers a side only when the hand is omitted" {
+    for (hand, bone) in [("\"hand\":\"b\",", "hand_r"), ("", "hand_l")] {
+        let text = scene("\"actors\":[{\"id\":\"a\",\"cast\":\"man\",\"view\":\"front\",\"size\":140,\"keys\":[{\"t\":0,\"x\":155,\"y\":165}],\"actions\":[{\"type\":\"reach\",${hand}\"at\":{\"x\":175,\"y\":90},\"duration\":90}]}]")
+        let .Some(m) = compiled(text)?.model else { assert false; return }
+        let p = bm.eval.prepare(move m)
+        assert tip(p, bone, 45.0).dist(bm.num.vec2(175.0, 90.0)) < 8.0
+    }
 }
 
 test "a hand that reaches is on the place, high or low, near or a step away" {

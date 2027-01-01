@@ -171,7 +171,34 @@ priv fn world_size(s: bm.spec.Scene, names: Map<str, u64>, clocks: Vec<Vec<bm.mo
     bm.num.clamp(scale, 0.0, 1000.0)
 }
 
-priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.Freeze>>) {
+/// From the first carried key until retirement the prop follows the owner's visibility.
+priv fn visibility(mut s: bm.spec.Scene, owner: u64, held: u64, first: u64, clocks: Vec<Vec<bm.model.Freeze>>, mut left: f64, mut n: bm.check.Notes) {
+    let keys = s.actors[held].keys
+    let t = keys[first].t
+    let end = if keys.len() > first + 1 { keys[first + 1].t } else { s.duration }
+    if t >= end { return }
+    let changes: Vec<(i64, bool)> = []
+    let shown = true
+    for k in s.actors[owner].keys {
+        let .Some(v) = k.visible else { continue }
+        let when = if owner < clocks.len() { bm.model.tick_of(clocks[owner], k.t.to_f64()).round().to_i64() } else { k.t }
+        if when <= t { shown = v } else if when < end {
+            if left < 60.0 {
+                n.err(.OutOfRange, "/actors/$owner/keys", "copying visibility to held props writes out more keys than a scene can hold", "use fewer visibility keys or pickups")
+                return
+            }
+            left -= 60.0
+            changes.push((when, v))
+        }
+    }
+    s.actors[held].keys[first].visible = .Some(shown)
+    if !changes.is_empty() {
+        for (when, v) in changes { s.actors[held].keys.push(bm.spec.Key { t: when, visible: .Some(v) }) }
+        s.actors[held].keys.sort_by { a, b => a.t.cmp(b.t) }
+    }
+}
+
+priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.Freeze>>, mut left: f64, mut n: bm.check.Notes) {
     let names: Map<str, u64> = Map.new()
     for i in 0..s.actors.len() { names.insert(s.actors[i].id.clone(), i) }
     let sizes: Map<u64, f64> = Map.new()
@@ -194,22 +221,8 @@ priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.F
                 s.actors[p.receiver].actions[i] = bm.spec.Action.Reach { id: .Some(name.clone()), start: .Some(std.num.max(0, now - lead)), duration: length, busy, at: at.clone(), hand, take: true }
             }
         }
-        // A carried copy runs on screen time, even when the holder's clock stops.
-        // Its optional third key retires it when the holder gives it away.
-        let keys = s.actors[p.held].keys
-        let end = if keys.len() > 2 { keys[2].t } else { s.duration }
-        let changes: Vec<bm.spec.Key> = []
-        let shown = true
-        for k in s.actors[p.receiver].keys {
-            let .Some(v) = k.visible else { continue }
-            let when = if p.receiver < clocks.len() { bm.model.tick_of(clocks[p.receiver], k.t.to_f64()).round().to_i64() } else { k.t }
-            if when <= t { shown = v } else if when < end { changes.push(bm.spec.Key { t: when, visible: .Some(v) }) }
-        }
-        if t < end { s.actors[p.held].keys[1].visible = .Some(shown) }
-        if !changes.is_empty() {
-            for k in changes { s.actors[p.held].keys.push(k.clone()) }
-            s.actors[p.held].keys.sort_by { a, b => a.t.cmp(b.t) }
-        }
+        visibility(mut s, p.receiver, p.held, 1, clocks, mut left, mut n)
+        if n.errors > 0 { return }
         let previous = sizes.lookup(p.source)
         let scale = previous ?? world_size(s, names, clocks, p.source, t)
         sizes.insert(p.held, scale)
@@ -256,7 +269,15 @@ pub fn arrange(mut s: bm.spec.Scene, e: Expanded, clocks: Vec<Vec<bm.model.Freez
         s.actors[i].keys = keys
         if own { trail.list(i, "keys", [marks[k].clone() for k in from]) }
     }
-    if !e.passes.is_empty() { passes(mut s, e.passes, clocks) }
+    if !e.held.is_empty() {
+        // Numeric scenes need no named cues, so the reader may not have wound the clocks.
+        let local: Vec<Vec<bm.model.Freeze>> = if clocks.is_empty() { bm.beats.moments(s).clocks } else { [] }
+        for (owner, held) in e.held {
+            if clocks.is_empty() { visibility(mut s, owner, held, 0, local, mut left, mut n) }
+            else { visibility(mut s, owner, held, 0, clocks, mut left, mut n) }
+        }
+    }
+    if !e.passes.is_empty() { passes(mut s, e.passes, clocks, mut left, mut n) }
     if !e.shots.is_empty() && s.camera is .Some(c) {
         let own = c.clone()
         cut_in(mut own, e.shots, s.duration, mut trail, mut n)
