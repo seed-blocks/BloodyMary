@@ -17,6 +17,7 @@
 - Figures that turn round: a rig with a `turnaround` takes pictures of several sides, and `turn` in degrees shows the right one. Knees, elbows and toes face with the body, and a `gaze` turns the head on its own.
 - Named shots frame a figure with a rig of its own by its drawn height.
 - Solids have no light seams between their faces.
+- A thing that is picked up or given away hides with whoever holds it, and sits in the middle of the hand.
 - The voice of a line takes a written `direction` and a `take` for Vois Omni and Craft.
 
 ## 0.1.1
