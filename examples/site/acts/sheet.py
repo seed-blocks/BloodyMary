@@ -13,6 +13,7 @@ TO = ROOT / "site/public/media"
 
 
 def main():
+    OUT.mkdir(parents=True, exist_ok=True)
     for shape, (w, h), art, fold, band in (("wide", (1600, 1000), (1600, 1000), 600, (90, 200)), ("tall", (780, 1560), (960, 1440), 900, (90, 200))):
         scene = {"bm": 1, "canvas": {"width": w, "height": h, "fps": 24}, "duration": 2, "layers": [{"id": "sheet"}],
                  "assets": [{"id": "sheet", "type": "image", "path": os.path.relpath(ART / f"sheet_{shape}.png", OUT)}],

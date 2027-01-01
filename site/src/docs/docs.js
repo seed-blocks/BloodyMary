@@ -42,8 +42,12 @@ for (const button of all("[data-copy-page]")) {
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
 const seen = new IntersectionObserver((entries) => {
   for (const { target, isIntersecting } of entries) {
-    if (!isIntersecting) { target.dataset.byUs = "1"; target.pause(); }
-    else if (!calm.matches && !target.dataset.paused) target.play().catch(() => {});
+    if (isIntersecting) {
+      if (!calm.matches && !target.dataset.paused) target.play().catch(() => {});
+    } else if (!target.paused) {
+      target.dataset.byUs = "1";
+      target.pause();
+    }
   }
 }, { threshold: 0.5 });
 for (const clip of all(".clip video")) {
