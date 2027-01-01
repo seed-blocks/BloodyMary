@@ -1,5 +1,32 @@
 namespace bmcli.rooted
 
+test "Windows metadata and assets reject shares, devices and ambiguous names before lookup" {
+    let paths = [r#"\\host\share\image.png"#, "//host/share/image.png", r#"\\?\C:\root\..\x"#, r#"\\.\NUL"#,
+        r#"link::$INDEX_ALLOCATION\x"#, "CON", "NUL", "COM1.json", "FOLDER~1/file", "hero.", "hero ", "C:x"]
+    for path in paths { assert !windows_path("C:/root", path) }
+    assert !windows_path("C:/root", r#"\??\UNC\host\share\x"#)
+    assert windows_path("C:/root", "C:\\root\\hero\\file.json") && windows_path("C:/root", "art/../image.png")
+    for root in ["C:/Users/RUNNER~1/work", "//server/share/project", "//?/C:/work"] {
+        assert windows_path(root, root) && windows_path(root, "$root\\scene.json")
+        assert !windows_path(root, "$root/CON") && !windows_path(root, "//server/share/project-other/scene.json")
+    }
+    assert !windows_path("//?/C:/work", "//?/C:/work/../x")
+    if std.os.windows() {
+        assert bmcli.library.is_id("hero") && !bmcli.library.is_id("hero.") && !bmcli.library.is_id("com1.json")
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/work")?
+            provide { Rooted("/work") } {
+                for path in paths {
+                    assert (try std.sys.Fs.stat(path)) is .Err(e) && e.kind is .Denied
+                    assert (try std.sys.Fs.resolve(path)) is .Err(e) && e.kind is .Denied
+                    let reader = bmcli.library.Reader {}
+                    assert reader.raw("x", bm.pack.File { path: path.clone(), root: "" }, "image") is .Bytes { bytes } && bytes.is_empty()
+                }
+            }
+        }
+    }
+}
+
 /// On the real file system, whose working directory is not the root.
 test "every path is taken from the root, and neither links nor dots lead out of it" {
     provide { std.sys.SystemFs, std.sys.Env.Snapshot, std.sys.SystemProcess } {
