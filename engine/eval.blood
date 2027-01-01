@@ -97,6 +97,8 @@ pub struct Ik {
     given_y: bool = false
     /// A heading in actor or canvas space, rather than a profile pitch.
     given_turn: bool = false
+    /// Contacts record the already projected heading of the drawing.
+    pinned_turn: bool = false
     /// Canvas pixels from the shown tip to the target.
     error: f64
 }
@@ -114,6 +116,8 @@ priv fn shaped(rig: bm.model.Rig, part: i32) -> bool { part < 0 || rig.parts[par
 
 /// How much a chain follows its target, 0 to 1.
 pub fn Ik.pull(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_x, k.hold_y) }
+
+pub fn Ik.turn_weight(k: Ik) -> f64 { bm.num.unit(k.mix) * bm.num.min(k.hold_turn, bm.num.min(k.hold_x, k.hold_y)) }
 
 pub struct Actor {
     direction: bm.face.Direction = bm.face.Direction {}
@@ -838,14 +842,15 @@ priv fn evaluate(
         // The target is where the tip should show, so take the tip's perspective off it.
         let chain = rig.iks[i].chain
         let near = bm.pose.depth_scale(rig, frames[chain[chain.len() - 1].to_u64()].tip.z)
+        let held_shoe = g.pinned_turn && rig.turnaround && rig.roles is .Some(r) && (k == r.foot_f || k == r.foot_b)
         let goal = bm.pose.Goal {
             x: x / near, y: y / near, mix: g.pull(), rotation: turn,
-            turn_mix: bm.num.unit(g.mix) * bm.num.min(g.hold_turn, bm.num.min(g.hold_x, g.hold_y)),
+            turn_mix: if held_shoe { 0.0 } else { g.turn_weight() },
         }
         bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
     }
     if rig.turnaround && rig.roles is .Some(body) {
-        bm.pose.turn_limbs(rig, data.held, body, direction.chest, mut frames)
+        bm.pose.turn_limbs(rig, data.held, body, direction.chest, s.iks, basis, mut frames)
         // A hand without an asked heading follows the projected elbow.
         // Otherwise the solved wrist already points in the requested
         // space: the elbow moved, but the wrist itself stayed put.
@@ -855,7 +860,7 @@ priv fn evaluate(
             if hand < 0 { continue }
             let j = hand.to_u64()
             let g = s.iks[i]
-            if data.held.lock[j] >= 0 || (g.given_turn && g.pull() > 0.0 && g.hold_turn > 0.0) { continue }
+            if data.held.lock[j] >= 0 || (g.given_turn && g.turn_weight() > 0.0) { continue }
             let f = bm.pose.place(rig, data.held, s.bones, world, j, frames)
             frames[j] = f
         }
@@ -1004,7 +1009,7 @@ priv fn pin(
         }
         // The keyed target gives way to the held one as far as it counts at all.
         let keyed = g.pull()
-        let keyed_turn = bm.num.unit(g.mix) * bm.num.min(g.hold_turn, bm.num.min(g.hold_x, g.hold_y))
+        let keyed_turn = g.turn_weight()
         let mix = keyed + (1.0 - keyed) * w
         if c.rotation {
             let all = keyed_turn + (1.0 - keyed_turn) * w
@@ -1014,7 +1019,7 @@ priv fn pin(
         iks[c.ik.to_u64()] = Ik {
             x: bm.num.lerp(x, to.x, w / mix), y: bm.num.lerp(y, to.y, w / mix), rotation: turn, mix, local: false,
             hold_x: 1.0, hold_y: 1.0, hold_turn: bm.num.unit(keyed_turn / mix), first: false, mixed: true, error: 0.0,
-            given_x: true, given_y: true, given_turn: c.rotation || g.given_turn,
+            given_x: true, given_y: true, given_turn: c.rotation || g.given_turn, pinned_turn: c.rotation,
         }
     }
 }
