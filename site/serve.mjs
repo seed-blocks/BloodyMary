@@ -12,7 +12,7 @@ const types = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", "
 async function headerRules() { // read for each answer, since every build writes other hashes
   const rules = [];
   for (const line of (await readFile(join(root, "_headers"), "utf8")).split("\n")) {
-    if (/^\//.test(line)) rules.push({ match: new RegExp(`^${line.trim().split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("(.*)")}$`), lines: [] });
+    if (/^\//.test(line)) rules.push({ pattern: line.includes("*"), match: new RegExp(`^${line.trim().split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("(.*)")}$`), lines: [] });
     else if (/^\s+\S/.test(line)) rules.at(-1).lines.push(line.trim());
   }
   return rules;
@@ -30,10 +30,18 @@ const ASSETS = {
     let body = await readFile(file).catch(() => null);
     if (!body) [body, status, file] = [await readFile(join(root, "404.html")), 404, "404.html"];
     const headers = new Headers({ "content-type": types[extname(file)] ?? "application/octet-stream", etag: `"${createHash("sha1").update(body).digest("hex")}"` });
-    for (const { match, lines } of await headerRules()) {
+    const given = new Set(); // as Cloudflare does it: exact addresses before patterns, and a second rule adds its line to that of the first unless "! Name" has taken that away
+    for (const { match, lines } of (await headerRules()).sort((a, b) => a.pattern - b.pattern)) {
       const splat = match.exec(path)?.[1] ?? "";
       if (!match.test(path)) continue;
-      for (const line of lines) line.startsWith("! ") ? headers.delete(line.slice(2)) : headers.set(line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim().replaceAll(":splat", splat));
+      for (const line of lines.filter((l) => l.startsWith("! "))) { headers.delete(line.slice(2)); given.delete(line.slice(2).toLowerCase()); }
+      const mine = [];
+      for (const line of lines.filter((l) => !l.startsWith("! "))) {
+        const name = line.slice(0, line.indexOf(":")).toLowerCase(), value = line.slice(line.indexOf(":") + 1).trim().replaceAll(":splat", splat);
+        given.has(name) ? headers.append(name, value) : headers.set(name, value);
+        mine.push(name);
+      }
+      mine.forEach((name) => given.add(name));
     }
     return new Response(request.method === "HEAD" ? null : body, { status, headers });
   },
