@@ -5,7 +5,7 @@
 Repairs from an inspection of everything that 0.2.0 changed.
 
 - A cue such as `walk.end` is right for a figure that has a `size`.
-- `reach` uses the hand that the scene states, also for a figure that faces the viewer. Without `hand` it still takes the nearer one.
+- `reach` uses the hand that the scene states, also for a figure that faces the viewer.
 - A thing in the hand hides at the right moment when its holder is frozen.
 - A finished `morph` stays on a figure that turns round.
 - `bm rig` leaves a picture where it is when it already fits.
