@@ -157,6 +157,8 @@ A figure that is one weighted `mesh` cannot have its arm in front of its own tru
 
 With `"skin": "volume"` a vertex turns by the blend of its bones' turns, which count from rest. A joint without a `limit` changes sides when it is half a turn from rest, and the skin jumps there. Give a joint that goes that far, such as a shoulder, a `limit` less than a full turn wide: the jump then lies outside of it.
 
+**Shoulders.** Place the bone of an upper arm in the middle of the round end of its sleeve, out at the corner of the shoulder, and leave the cap of the trunk to `chest` alone. Let the arms rest a little out and a little bent. A joint near the neck makes one slope from collar to elbow as soon as the arm hangs, and the figure looks squeezed and slouched.
+
 ## A rig from a picture
 
 `bm rig PICTURE --joints FILE -o SCENE` makes a rig of one painted or photographed figure, seen whole on a transparent background or one flat colour. The picture is not cut: it is one weighted `mesh` with `"skin": "volume"` and a [piece](#pieces-of-a-mesh) for each limb. You say where the joints are, in pixels of the picture:

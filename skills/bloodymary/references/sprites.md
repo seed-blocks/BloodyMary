@@ -100,6 +100,10 @@ Everything that stays is exactly where it is in the source: same position, same 
 - The radius is half the width of the limb **at that place**. The overlap past the joint is then half a width.
 - With an outline, draw it around neither end where the parts lie over each other, or the line crosses the joint.
 - Shoulder: the arm ends round, the trunk is whole behind it. Hip: the thigh ends round and lies **over** a trunk that gets narrower below the belt; a wide hip shows as a corner when the legs pass each other. Neck: the neck goes 60 pixels down behind collar or scarf.
+- Put the shoulder joint at the real shoulder, under the corner where the sleeve starts to hang, not near the neck. It is the **middle of the sleeve's round end**, and that end is as wide as the sleeve: then the shoulder keeps its corner at every angle. `bm rig` names a joint that lies elsewhere.
+- Shoulders are wider than a slope from neck to elbow: about as wide as the hips or a little more, with the line from collar to shoulder at 20 to 40 degrees. The far shoulder of a three-quarter view sits no higher than the near one.
+- At rest the arms hang 10 to 20 degrees out from the trunk and the elbows bend about 10. Straight down they stick to the ribs. In a turnaround write this in `rest`, for each view.
+- The trunk has no sleeve stripes below the shoulder, or they show twice when the arm swings.
 
 ## Measurements
 
