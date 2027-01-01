@@ -842,27 +842,28 @@ priv fn evaluate(
         // The target is where the tip should show, so take the tip's perspective off it.
         let chain = rig.iks[i].chain
         let near = bm.pose.depth_scale(rig, frames[chain[chain.len() - 1].to_u64()].tip.z)
-        let held_shoe = g.pinned_turn && rig.turnaround && rig.roles is .Some(r) && (k == r.foot_f || k == r.foot_b)
+        // Apply authored rotations once, *after* orienting each limb.
+        // Blending a profile angle first would jump as a fade starts.
+        let after_turn = g.given_turn && rig.turnaround && rig.roles is .Some(r) &&
+            (k == r.foot_f || k == r.foot_b || k == r.hand_f || k == r.hand_b)
         let goal = bm.pose.Goal {
             x: x / near, y: y / near, mix: g.pull(), rotation: turn,
-            turn_mix: if held_shoe { 0.0 } else { g.turn_weight() },
+            turn_mix: if after_turn { 0.0 } else { g.turn_weight() },
         }
         bm.pose.reach(rig, data.held, rig.iks[i], goal, world, mut s.bones, mut frames, mut scratch)
     }
     if rig.turnaround && rig.roles is .Some(body) {
         bm.pose.turn_limbs(rig, data.held, body, direction.chest, s.iks, basis, mut frames)
-        // A hand without an asked heading follows the projected elbow.
-        // Otherwise the solved wrist already points in the requested
-        // space: the elbow moved, but the wrist itself stayed put.
+        // Blend from the hand that follows the projected elbow.
         for id in [body.hand_f, body.hand_b] {
             let i = id.to_u64()
             let hand = rig.iks[i].foot
             if hand < 0 { continue }
             let j = hand.to_u64()
             let g = s.iks[i]
-            if data.held.lock[j] >= 0 || (g.given_turn && g.turn_weight() > 0.0) { continue }
+            if data.held.lock[j] >= 0 { continue }
             let f = bm.pose.place(rig, data.held, s.bones, world, j, frames)
-            frames[j] = f
+            frames[j] = if g.given_turn { f.facing(g, basis) } else { f }
         }
         for bone in data.turn_followers {
             let i = bone.to_u64()
