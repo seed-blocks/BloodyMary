@@ -96,20 +96,34 @@ def film(name, clip, tmp):
             return  # what it shows is one picture
         if clip.get("alpha"):
             run(BM, "render", scene, "-o", tmp / f"{name}_%04d.png", "--size", f"{w}x{h}")
-            run("img2webp", "-loop", 0, "-lossy", "-q", 55, "-m", 4, "-d", round(2000 / fps), *sorted(tmp.glob(f"{name}_*.png"))[::2], "-o", OUT / f"{name}_moves.webp")
+            animation = tmp / f"{name}_moves.webp"
+            run("img2webp", "-loop", 0, "-lossy", "-q", 55, "-m", 4, "-d", round(2000 / fps), *sorted(tmp.glob(f"{name}_*.png"))[::2], "-o", animation)
+            animation.replace(OUT / animation.name)
             return
         for i, (p, a, b) in enumerate(parts):
             run(BM, "render", p, "-o", tmp / f"{name}_{i}.mp4", "--frames", f"{a}:{b}", "--size", f"{w}x{h}", "--quality", 8, *([] if clip.get("sound") else ["--mute"]))
     listing = tmp / f"{name}.txt"
     listing.write_text("".join(f"file '{tmp / f'{name}_{i}.mp4'}'\n" for i in range(len(parts))))
     sound = ["-c:a", "aac", "-b:a", "80k"] if clip.get("sound") else ["-an"]
-    run("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", 0, "-i", listing, "-c:v", "libx264", "-preset", "veryslow", "-crf", clip.get("crf", 28), "-pix_fmt", "yuv420p", *sound, "-movflags", "+faststart", OUT / f"{name}.mp4")
+    video = tmp / f"{name}.mp4"
+    run("ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", 0, "-i", listing, "-c:v", "libx264", "-preset", "veryslow", "-crf", clip.get("crf", 28), "-pix_fmt", "yuv420p", *sound, "-movflags", "+faststart", video)
+    video.replace(OUT / video.name)
+
+
+def stale(name, clip):
+    poster = OUT / f"{name}.webp"
+    if not poster.is_file() or poster.stat().st_mtime_ns < (ROOT / clip["scene"]).stat().st_mtime_ns:
+        return True
+    if "options" in clip:
+        return False
+    final = OUT / (f"{name}_moves.webp" if clip.get("alpha") else f"{name}.mp4")
+    return not final.is_file() or final.stat().st_mtime_ns < poster.stat().st_mtime_ns
 
 
 if __name__ == "__main__":
     clips = json.loads((HERE / "clips.json").read_text())
     OUT.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=OUT) as folder:
         for name, clip in clips.items():
             if "tiles" in clip:
                 if not sys.argv[1:] or name in sys.argv[1:]:
@@ -121,7 +135,6 @@ if __name__ == "__main__":
                     print(name, flush=True)
                     strip(name, clip, Path(folder))
                 continue
-            made = OUT / f"{name}.webp"
-            if name in sys.argv[1:] or not sys.argv[1:] and (not made.exists() or made.stat().st_mtime < (ROOT / clip["scene"]).stat().st_mtime):
+            if name in sys.argv[1:] or not sys.argv[1:] and stale(name, clip):
                 print(name, flush=True)
                 film(name, clip, Path(folder))
