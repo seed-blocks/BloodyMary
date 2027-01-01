@@ -98,18 +98,19 @@ def repair():
     """What `bm check` really says about ball.json with one wrong letter, the repair, and the film."""
     import os
     import subprocess
+    import tempfile
     ball()
     tool = os.environ.get("BM", str(HERE.parents[1] / "out/bm"))
     says = lambda name: [x for x in subprocess.run([tool, "check", name], cwd=HERE, capture_output=True, text=True).stdout.splitlines() if x.strip()]
-    right, wrong = HERE / "ball.json", HERE / ".try_ball.json"
+    right = HERE / "ball.json"
     text = right.read_text()
     assert text.count('"gaze": {"actor": "ball"}') == 1
-    wrong.write_text(text.replace('"gaze": {"actor": "ball"}', '"gaze": {"actor": "bal"}'))
-    try:
-        found = [x.replace(".try_ball", "ball") for x in says(wrong.name)][:2]
+    with tempfile.NamedTemporaryFile("w", dir=HERE, prefix=".try_", suffix=".json") as file:
+        file.write(text.replace('"gaze": {"actor": "ball"}', '"gaze": {"actor": "bal"}'))
+        file.flush()
+        wrong = Path(file.name)
+        found = [x.replace(wrong.name, right.name) for x in says(wrong.name)][:2]
         found[:1] = [part.strip() for part in found[0].replace("actor: ", "actor:\n").split("\n")]
-    finally:
-        wrong.unlink()
     s = Scene(300)
     s.thing("card", path("M62 40L300 34L640 41L1000 35L1142 42L1138 160L1144 310L1139 436L820 430L500 437L200 431L58 438L63 270L57 130Z", INK), "back")
     s.shadow("card", 12, 8, 10, layer="back")

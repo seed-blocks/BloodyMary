@@ -6,8 +6,23 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import docs
+
+
+class Probes(unittest.TestCase):
+    def test_failed_probe_preserves_existing_scene(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            existing = root / ".try_0.json"
+            existing.write_text("mine")
+            with patch.object(docs, "ROOT", root), patch.object(docs, "snippets", return_value=["{}"]), \
+                    patch.object(docs.ranges, "find", side_effect=RuntimeError):
+                with self.assertRaises(RuntimeError):
+                    docs.fields("bm")
+            self.assertEqual(list(root.iterdir()), [existing])
+            self.assertEqual(existing.read_text(), "mine")
 
 
 class Distribution(unittest.TestCase):

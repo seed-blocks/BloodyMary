@@ -9,10 +9,12 @@
   python3 tools/docs.py --book         all but the fields; needs no binary
 """
 
+import contextlib
 import json
 import pathlib
 import re
 import sys
+import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 sys.dont_write_bytecode = True
@@ -60,16 +62,15 @@ def kind(shape):
 def fields(bm):
     scenes = [p for p in (ROOT / "examples").rglob("*.json") if p.name not in ("joints.json",) and "emberfall" not in p.parts and p.stat().st_size < 700_000]
     scenes += [*(SKILL / f"recipes/{name}.json" for name in RECIPES), ROOT / "tools/probe.json"]
-    tries = []
-    for n, scene in enumerate(snippets(REFS / "features.md")):
-        path = ROOT / f".try_{n}.json"
-        path.write_text(scene)
-        tries.append(path)
-    try:
+    with contextlib.ExitStack() as cleanup:
+        tries = []
+        for scene in snippets(REFS / "features.md"):
+            with tempfile.NamedTemporaryFile("w", dir=ROOT, prefix=".try_", suffix=".json", delete=False) as file:
+                path = pathlib.Path(file.name)
+                cleanup.callback(path.unlink)
+                file.write(scene)
+                tries.append(path)
         schema, found, unasked, silent = ranges.find(bm, tries + scenes)
-    finally:
-        for path in tries:
-            path.unlink()
     known, missing, used = meanings(), [], set()
     out = ["# Every field of a scene", "",
            "Read this to look up a field: its type, default, range and unit.", "",
