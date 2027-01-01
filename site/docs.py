@@ -657,7 +657,20 @@ def follow(value, path):
     return value
 
 
+def check_outputs():
+    for folder in (PAGES, MEDIA, PUBLIC.parent / "skill", PUBLIC.parent / ".well-known", ROOT / "out/site"):
+        for path in (folder, *folder.parents):
+            if path == ROOT:
+                break
+            if path.is_symlink():
+                sys.exit(f"refusing linked output folder: {path}")
+    for path in PUBLIC.glob("*"):
+        if path.is_symlink():
+            sys.exit(f"refusing linked documentation output: {path}")
+
+
 def write(bm):
+    check_outputs()
     chapters, index, parts = build(bm)
     shutil.rmtree(PAGES, ignore_errors=True)
     for old in PUBLIC.glob("*"):
@@ -788,6 +801,7 @@ def state():
 
 
 def draw(bm):
+    check_outputs()
     chapters, _, _ = build(bm)
     asked, made = pictures(chapters), state()
     MEDIA.mkdir(parents=True, exist_ok=True)
@@ -1006,6 +1020,8 @@ if __name__ == "__main__":
     default = str(ROOT / "out/bm")
     if args[:1] == ["prove"]:
         prove(pathlib.Path(args[1]).resolve(), args[2] if len(args) > 2 else default)
+    elif args == ["check-outputs"]:
+        check_outputs()
     elif args[:1] == ["pictures"]:
         draw(args[1] if len(args) > 1 else default)
     else:

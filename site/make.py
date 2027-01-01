@@ -230,4 +230,5 @@ elif sys.argv[1:2] == ["policy"]:
     sitemap(pathlib.Path(sys.argv[2]))
     policy(pathlib.Path(sys.argv[2]))
 else:
+    docs.check_outputs()
     texts()

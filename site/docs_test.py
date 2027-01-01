@@ -5,11 +5,26 @@ import os
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import docs
 
 
 class Files(unittest.TestCase):
+    def test_linked_public_docs_stops_cleanup_of_both_trees(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = pathlib.Path(folder)
+            pages, public, other = root / "pages", root / "docs", root / "other"
+            for path in (pages, other):
+                path.mkdir()
+                (path / "keep").write_text("mine")
+            public.symlink_to(other)
+            with patch.multiple(docs, ROOT=root, PAGES=pages, PUBLIC=public, MEDIA=public / "media",
+                                build=lambda bm: ({}, [], {})):
+                with self.assertRaisesRegex(SystemExit, "linked"):
+                    docs.write("bm")
+            for path in (pages, other):
+                self.assertEqual((path / "keep").read_text(), "mine")
     def test_a_scene_beside_others_leaves_their_files_alone(self):
         with tempfile.TemporaryDirectory() as folder:
             theirs = [pathlib.Path(folder) / name for name in (".docs_loop.json", ".try_docs_1.json", "scene.json")]

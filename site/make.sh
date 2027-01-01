@@ -22,6 +22,7 @@ fi
 cd "$root"
 if [ "${1:-}" = pictures ]; then exec python3 -B site/docs.py pictures "$BM"; fi
 to=site/public
+python3 -B site/docs.py check-outputs
 
 mkdir -p out
 "$BM" schema | python3 -c 'import json, sys; json.dump(json.load(sys.stdin), sys.stdout, separators=(",", ":"), ensure_ascii=False)' > "$to/schema.json"
