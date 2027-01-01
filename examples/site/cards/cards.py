@@ -166,13 +166,88 @@ def docs():
     s.save("docs")
 
 
+def licence():
+    """He hands the reel over. It was never his."""
+    s = Card()
+    s.ground(905, 592, 560)
+    s.tomato(1010, 606, 1.28, eyes="right", tilt=2)
+    s.shadow("critic", 18, 8, 12, .4)
+    reel = lambda r: {"type": "shape", "parts": [{"d": oval(0, 0, r), "fill": solid(INK)}, {"d": oval(0, 0, r - 14), "fill": solid("#e9d3b3")}, {"d": oval(0, 0, r * .17) + "".join(oval(x * r * .5, y * r * .5, r * .2) for x, y in ((0, -1), (.95, -.31), (.59, .81), (-.59, .81), (-.95, -.31))), "fill": solid(INK)}]}
+    s.thing("strip", path("M-10 118C60 150 40 210 -40 214C-150 220 -250 190 -330 226V270C-250 236 -150 264 -40 258C100 250 120 130 30 88Z", INK), "front", [k(0, 792, 336)])
+    holes = "".join(f"M{x} {y}h13v11h-13z" for x, y in ((-300, 233), (-262, 226), (-224, 224), (-186, 226), (-148, 229), (-110, 232), (-72, 232), (-34, 228), (4, 214)))
+    s.thing("holes", path(holes, PAPER), "front", [k(0, 792, 336)])
+    s.thing("reel", reel(124), "front", [k(0, 792, 336, rotation=14)])
+    s.shadow("reel", 12, 6, 9, .35, "front")
+    s.words("yours", "Your films\nare yours.", 72, 186, 114, RED)
+    s.wordmark(74, 566, 214, blood="Licence")
+    s.save("licence")
+
+
+def lost():
+    """Nothing on the card but him."""
+    s = Card()
+    s.ground(880, 592, 460)
+    s.tomato(880, 606, 1.1, eyes="shut")
+    s.shadow("critic", 16, 8, 12, .38)
+    s.words("nothing", "Nothing here.\nI looked.", 72, 236, 92)
+    s.wordmark(74, 566, 214)
+    s.save("lost")
+
+
+def framed(name, words, label, still):
+    """The same frame for every guide and every recipe: its words, its own picture, and him, who has seen better ones."""
+    wide, high = STILLS[name][2:] if len(STILLS[name]) > 2 else (16, 9)
+    s = Card(layers=("back", "main", "front", "type"))
+    s.data["assets"].append({"id": "still", "type": "image", "path": f"stills/{name}.jpg"})
+    w = 680 if name == "recipe-lower_third" else 900 if wide > high else wide * 470 / high  # the lower third must be seen whole
+    h, turn = w * high / wide, -1.4
+    x, y = 502 if wide > high else 540, 194 + h / 2
+    s.thing("mount", path(torn([(-w / 2 - 20, -h / 2 - 20), (w / 2 + 20, -h / 2 - 20), (w / 2 + 20, h / 2 + 20), (-w / 2 - 20, h / 2 + 20)], 6, 4, 15), SHEET), "back", [k(0, x, y, rotation=turn)])
+    s.shadow("mount", 18, 7, 11, .36, "back")
+    s.thing("still", {"type": "sprite", "asset": "still", "pivot_x": .5, "pivot_y": .5, "scale_x": w / still[0], "scale_y": w / still[0]}, "main", [k(0, x, y, rotation=turn)])
+    s.tomato(1050, 640, 1.04, eyes="", tilt=2, layer="front")
+    s.shadow("critic", 16, 7, 11, .42, "front")
+    s.words("words", words, 56, 124, min(96, round(1500 / len(words))))
+    s.picture("wordmark", "brand", "wordmark-600", "type", [k(0, 1150, 88, 190 / 600)], pivot=(1, 1))
+    s.words("label", label, 1146, 126, 26, font="plain", align="right")
+    s.save(name)
+
+
+# Where the picture of a guide or a recipe comes from: scene, tick, and its shape when that is not 16 to 9
+STILLS = {
+    "guide-character": ("examples/capabilities/meeting.json", 20, 8, 5),
+    "guide-chart": ("examples/capabilities/harvest.json", 118, 8, 5),
+    "guide-explainer": ("examples/studio/explainer.json", 330),
+    "guide-fight": ("examples/capabilities/duel.json", 166),
+    "guide-import": ("examples/capabilities/stick.json", 84, 8, 5),
+    "guide-logo": ("examples/capabilities/logo.json", 50),
+    "guide-puppet": ("examples/capabilities/turn.json", 30, 8, 5),
+    "guide-vertical": ("skills/bloodymary/recipes/vertical.json", 110, 9, 16),
+    "guide-voice": ("examples/capabilities/tune.json", 100, 8, 5),
+}
+RECIPES = ROOT / "skills/bloodymary/recipes"
+WORDS = {  # at most seven on each
+    "guide-character": "Animate a character", "guide-chart": "Animate a chart", "guide-explainer": "Make an explainer", "guide-fight": "Make a fight", "guide-import": "Import stick figures",
+    "guide-logo": "Bring a logo to life", "guide-puppet": "Your drawing moves", "guide-vertical": "Make it vertical", "guide-voice": "Give it a voice",
+    "chart": "A chart with a point", "chart_bars": "Bars with a story", "creature": "A snail of your own", "dialogue": "Two people talk", "dog": "A dog runs in", "fight": "A fight", "liquid": "A glass fills up",
+    "logo": "A logo appears", "loop": "A loop without end", "lower_third": "A name for your video", "presenter": "Somebody explains", "product": "Show the product", "promo": "Big moving words", "vertical": "A vertical clip",
+}
+WORDS = {(n if n.startswith("guide-") else f"recipe-{n}"): w for n, w in WORDS.items()}
+TICKS = {"chart": 190, "chart_bars": 220, "creature": 150, "dialogue": 40, "dog": 150, "fight": 96, "liquid": 80, "logo": 80, "loop": 12, "lower_third": 90, "presenter": 90, "product": 150, "promo": 168, "vertical": 40}
+for _name, _tick in TICKS.items():
+    _canvas = json.loads((RECIPES / f"{_name}.json").read_text())["canvas"]
+    STILLS[f"recipe-{_name}"] = (f"skills/bloodymary/recipes/{_name}.json", _tick, _canvas["width"], _canvas["height"])
+
+
 CARDS = {  # what stands on them, for whoever cannot see them
     start: "A tomato with bored eyes closes a door of paper on you. On the door: Not for humans. Tell your agent.",
     film: "A horse of red ink leaps over the torn edge of its sheet of paper. Beside it: One text file made this.",
     capabilities: "A bored tomato stands before a heap of everything: a paper town, a horse of ink, a robot, a dog. Beside it: {number} things to ask your agent for.",
+    licence: "A tomato hands over a reel of film. Beside it: Your films are yours.",
+    lost: "A tomato with closed eyes stands on an empty card. Beside it: Nothing here. I looked.",
     docs: "A tomato with reading glasses looks at you over a pile of books. Beside it: Quiet. Your agent is reading.",
 }
-PAGES = {"/": "start", "/capabilities/": "capabilities"}  # every other page has the card of the docs
+PAGES = {"/": "start", "/capabilities/": "capabilities", "/docs/licence/": "licence", "/404": "lost", **{f"/docs/{n}/": n for n in WORDS if n.startswith("guide-")}, **{f"/docs/recipes/{n}/": f"recipe-{n}" for n in TICKS}}  # every other page has the card of the docs
 
 
 PUBLIC, DATA = ROOT / "site/public/cards", ROOT / "site/src/data/cards.json"
@@ -188,7 +263,18 @@ def draw(wanted):
             continue
         card()
         subprocess.run([BM, "render", str(HERE / f"{name}.json"), "-o", str(PUBLIC / f"{name}.jpg"), "--frame", "0", "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
-    alts = {card.__name__: alt.replace("{number}", str(number)) for card, alt in CARDS.items()}
+    for name, (scene, tick, *shape) in STILLS.items():
+        if wanted and name not in wanted:
+            continue
+        wide, high = shape or (16, 9)
+        w = 900 if wide > high else 540
+        size = (w, round(w * high / wide / 2) * 2)
+        still = HERE / f"stills/{name}.jpg"
+        still.parent.mkdir(exist_ok=True)
+        subprocess.run([BM, "render", str(ROOT / scene), "-o", str(still), "--frame", str(tick), "--size", f"{size[0]}x{size[1]}", "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
+        framed(name, WORDS[name], "Guide" if name.startswith("guide-") else "Recipe", size)
+        subprocess.run([BM, "render", str(HERE / f"{name}.json"), "-o", str(PUBLIC / f"{name}.jpg"), "--frame", "0", "--jobs", "4"], check=True, stdout=subprocess.DEVNULL)
+    alts = {card.__name__: alt.replace("{number}", str(number)) for card, alt in CARDS.items()} | {name: f"A tomato with bored eyes stands beside a picture of the {'guide' if name.startswith('guide-') else 'recipe'}. Above it: {words}." for name, words in WORDS.items()}
     DATA.write_text(json.dumps({"width": SIZE[0], "height": SIZE[1], "alts": alts, "pages": PAGES}, indent=1, ensure_ascii=False) + "\n")
 
 

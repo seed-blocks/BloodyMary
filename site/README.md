@@ -20,6 +20,7 @@ It needs `out/bm`, Node 22, Python 3, ffmpeg and cwebp.
 | `public/media/can/` | the films of that page. `examples/capabilities/film.py` makes them from the scenes beside it |
 | `src/scripts/strip.js`, `acts.js` | the scroll plays the acts: frames out of `public/acts`, decoded ahead, onto a canvas |
 | `src/data/acts.json` | how many frames an act has, when which words stand there, real lines of its scene. `build.sh` writes it |
+| `public/cards/`, `src/data/cards.json` | the picture beside a link to each page. `examples/site/cards/cards.py` draws them; a new guide or recipe needs its words there |
 | `src/data/measured.json` | numbers from the README of the engine. `make.py` writes it |
 | `docs.py`, `src/docs`, `src/content` | the documentation at `/docs/`, with [Starlight](https://starlight.astro.build). Its text is `skills/bloodymary/references`: change it there. `docs.py` writes the pages, their Markdown and `index.json`, and stops the build when something in them does not hold |
 | `public/docs/media` | clips and stills for it, drawn by `bm`; `made.json` knows from which scenes |
