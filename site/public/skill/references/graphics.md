@@ -1,8 +1,10 @@
-# Type, charts, shapes, solids, brushes
+# Text, charts, shapes and solids
 
-Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Shapes that turn into others](#shapes-that-turn-into-others) · [Solids](#solids) · [Many copies of one thing](#many-copies-of-one-thing) · [Mattes](#mattes)
+Read this for everything that is not a character: text, charts, logos, self-drawing lines, morphs, solids, copies, mattes and brushes.
 
-## Decide
+Contents: [Where to start](#where-to-start) · [Animated text](#animated-text) · [Lines that draw themselves](#lines-that-draw-themselves) · [Morphing shapes](#morphing-shapes) · [Solids](#solids) · [Repeating things](#repeating-things) · [Mattes](#mattes)
+
+## Where to start
 
 | I want | Take |
 |---|---|
@@ -15,7 +17,7 @@ Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw t
 | a phone, a card, a box | a `solid` with a small `depth`; flat art on a bone before its front (`recipes/product.json`) |
 | a pattern, confetti in order, a wave | `repeat` |
 
-### Type that can be read
+### Readable text
 
 | | 1920x1080 | 1080x1920 | 1080x1080 |
 |---|---|---|---|
@@ -23,7 +25,7 @@ Contents: [Decide](#decide) · [Moving text](#moving-text) · [Lines that draw t
 | second line | 60 to 90 px | 60 to 80 px | 56 to 76 px |
 | the smallest | 36 px | 44 px | 40 px |
 
-The sizes are *taste*, tried in the recipes. The limits are measured: critique reports letters under 1.6% of the frame's height, a contrast under 3 to 1, and texts that stand shorter than **0.25 s plus 1 s for each 25 characters**, counted from when all letters are there. So 3 words need about 1 s, a line of 50 characters 2.25 s.
+The sizes are *our preference*, tried in the recipes. The limits are measured: critique reports letters under 1.6% of the frame's height, a contrast under 3 to 1, and texts that stand shorter than **0.25 s plus 1 s for each 25 characters**, counted from when all letters are there. So 3 words need about 1 s, a line of 50 characters 2.25 s.
 
 - `lib:poster` at size 230 is about 97 px wide for each letter, spaces counted; `lib:sans` at 120 about 72. Check with one still.
 - **In:** `by` `char` for up to 3 words, `word` for a sentence, `line` for a list. `each` 1 to 1.5 for letters, 3 for words, 8 to 10 for lines, `duration` 14, `expo`, `mask` true, `from` `y` about the size of the text.
@@ -33,7 +35,7 @@ The sizes are *taste*, tried in the recipes. The limits are measured: critique r
 
 ### A promo
 
-What hurts, the product doing its one thing, the name. The product is on screen, with its real words in it, for a third of the time or more. One picture carries the idea through the cut into the logo. Names are written as the owner writes them, capitals too. No word stands longer than 1.5 s without something moving. The name is held for 1.5 to 2 s.
+What hurts, the product doing its one thing, the name. The product is on screen, with its real words in it, for a third of the time or more. One picture carries the idea through the cut into the logo. Names are written as your user writes them, capitals too. No word stands longer than 1.5 s without something moving. The name is held for 1.5 to 2 s.
 
 ### A chart
 
@@ -57,15 +59,16 @@ Key `trim` from `{"to": 0}` to `{"to": 1}`. A `capsule` with square ends grows p
 
 For a line that should look made by hand: an underline, an arrow, a signature, a scribbled shadow. Tips: `round` for ink, `chalk` for a blackboard, `bristle` for paint, `sponge` for clouds and moss. Points are `[x, y, pressure]`; let the pressure rise and fall (0.2, 1, 0.3), and set `taper_in` 10 to 30 and `taper_out` 30 to 80, or the ends look cut off. `size` is 1 to 3% of the frame's height. `spacing` stays as it is; larger leaves dots. `texture` 0.3 to 0.6 with the grain `paper` or `canvas` on light grounds. `stabilization` 0.2 to 0.5 calms points that you guessed. To let it draw itself, use a `shape` with a stroke and `trim` instead: a brush has no `trim`. Pressure runs from 0 to 1. Corners come out round: a letter with sharp ones needs a stroke for each line. `chalk` over 40 px shows as stripes: use `round` for wide letters and chalk for thin ones.
 
-### Which solid
+### Which solid to use
 
 `box` for phones, cards, books and packs; `prism` for thick letters and logos (`depth` a quarter of the `size`); `cylinder` for cans, coins and wheels; `sphere` for balls and planets; `lathe` for bottles, vases and lamps; `mesh` only for a file that you already have. `shine` 0.2 to 0.4 for plastic, 0.6 and more for metal. Turn by 15 to 40 degrees of `yaw`: from the front a solid looks flat.
 
-## Moving text
+## Animated text
 
 `text` also takes `tracking` (pixels between letters), `leading` (a multiple of the line distance), `width` (where words wrap) and `spans`, which give some of the words another `fill`, `stroke`, font (`asset`) or `scale`. A span names its words by `match`, or its characters by `from` and `to`.
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"assets":[{"id":"display","type":"font","path":"lib:poster"},{"id":"font","type":"font","path":"lib:poster"}],"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":@}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":300}]}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":110,"assets":[{"id":"display","type":"font","path":"lib:poster"},{"id":"font","type":"font","path":"lib:poster"}],"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"s","bone":"b","shape":@}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[{"t":0,"x":300,"y":600}]}]} -->
+<!-- clip: The words MOVE EVERY LETTER rise letter by letter from behind an edge and leave upward. -->
 ```json
 {"type": "text", "asset": "display", "text": "MOVE EVERY LETTER", "size": 180, "fill": {"type": "solid", "color": "#ffffff"},
  "spans": [{"match": "EVERY", "fill": {"type": "solid", "color": "#ff5533"}}],
@@ -84,24 +87,28 @@ Their ticks are those of the scene.
 
 A stroked part of a `shape` can have a `dash`, as in `[12, 8]` for dash and gap, and a `trim`: the window `from`, `to` (0 to 1 by length) and `offset` of the line that shows. Keys move the slot's own window, on capsules, rings and stroked text too:
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"route","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"route","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[@]}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"route","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"route","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":@}]} -->
 ```json
-{"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
-{"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+[
+  {"t": 0, "ease": "inout", "slots": {"route": {"trim": {"to": 0}}}},
+  {"t": 30, "slots": {"route": {"trim": {"to": 1}, "dash_offset": -80}}}
+]
 ```
 
 Subpaths are drawn one after the other, or all at once with `"trim": {"each": true}` on the part. The letters of a text are always drawn at once.
 
-## Shapes that turn into others
+## Morphing shapes
 
 A slot can turn its `shape` into any other of its shapes, or a text at rest into another text. Give the shapes names in the skin `default` and key `morph`:
 
-<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"icon","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"icon","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"star","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"heart","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":[@]}]} -->
+<!-- try {"canvas":{"width":1920,"height":1080},"duration":400,"layers":[{"id":"main"}],"rigs":[{"id":"r","bones":[{"id":"b","length":50}],"slots":[{"id":"icon","bone":"b","attachment":"a"}],"skins":[{"id":"default","parts":[{"slot":"icon","name":"a","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"star","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}},{"slot":"icon","name":"heart","shape":{"type":"shape","parts":[{"d":"M0 0 H90 V90","stroke":{"type":"solid","color":"#ffffff"},"stroke_width":4,"dash":[9,9]}]}}]}]}],"actors":[{"id":"a","rig":"r","layer":"main","keys":@}]} -->
 ```json
-{"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
-{"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
-{"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
-{"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+[
+  {"t": 10, "ease": "inout", "slots": {"icon": {"morph": {"to": "star"}}}},
+  {"t": 34, "slots": {"icon": {"morph": {"at": 1}}}},
+  {"t": 60, "ease": "inout", "slots": {"icon": {"morph": {"to": "heart"}}}},
+  {"t": 84, "slots": {"icon": {"morph": {"at": 1}}}}
+]
 ```
 
 `to` starts the way at 0, from where the last one ended; `at` 1 is the new shape itself. Outlines, fills, gradients and line widths blend. Contours without a partner grow from a point or shrink to one. Parts are paired in their order, so draw both shapes with the same layers.
@@ -121,7 +128,7 @@ A `solid` stands around the start of its bone and turns with the bone's `yaw`, `
 - One `light` shines on all solids of the scene: `"light": {"yaw": -30, "pitch": 35, "color": "#ffffff", "ambient": 0.5}`. `yaw` moves it to the right and `pitch` up. Without a `color` it is white, or has the colour of the `look`.
 - `"facing": "front"` on a slot shows it only while its bone turns that side to the viewer. Put flat art on both sides of a card that way, on bones moved out by their `z`.
 
-## Many copies of one thing
+## Repeating things
 
 `repeat` on an actor or a slot draws it `count` times, without more actors. Each copy is `x, y` farther than the one before it, turned by `rotation`, `scale` times as large and `opacity` times as strong.
 

@@ -1,0 +1,47 @@
+"""python3 -B site/docs_test.py: what a reader of the pages would notice when docs.py is wrong."""
+
+import json
+import os
+import pathlib
+import tempfile
+import unittest
+
+import docs
+
+
+class Files(unittest.TestCase):
+    def test_a_scene_beside_others_leaves_their_files_alone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            theirs = [pathlib.Path(folder) / name for name in (".docs_loop.json", ".try_docs_1.json", "scene.json")]
+            for path in theirs:
+                path.write_text("mine")
+            with docs.beside(pathlib.Path(folder), "{}") as one, docs.beside(pathlib.Path(folder), "[]") as two:
+                self.assertEqual((one.read_text(), two.read_text()), ("{}", "[]"))
+                self.assertNotIn(one, theirs)
+            self.assertEqual(sorted(os.listdir(folder)), sorted(p.name for p in theirs))
+            self.assertEqual({p.read_text() for p in theirs}, {"mine"})
+
+
+class Links(unittest.TestCase):
+    def test_a_relative_link_counts_from_the_page_that_it_stands_on(self):
+        self.assertEqual(docs.address("/docs/camera/", "docs.md"), ("/docs/camera/docs.md", ""))
+        self.assertEqual(docs.address("/docs/camera/", "../sound/#voices"), ("/docs/sound/", "voices"))
+        self.assertEqual(docs.address("/docs/camera/", "#decide"), ("/docs/camera/", "decide"))
+        self.assertEqual(docs.address("/docs/camera.md", "https://bloodymary.dev/docs/sound.md#voices"), ("/docs/sound.md", "voices"))
+        self.assertIsNone(docs.address("/docs/camera/", "https://vois.so"))
+        self.assertIsNone(docs.address("/docs/camera/", "mailto:a@b.c"))
+
+
+class Commands(unittest.TestCase):
+    scene = json.dumps({"actors": [{"id": "ana"}]})
+
+    def test_only_what_needs_nothing_but_the_scene_is_run(self):
+        run = lambda line: docs.runnable(line, self.scene)
+        self.assertEqual(run("bm render scene.json -o a.png --frame 24   # one still"), ["render", "scene.json", "-o", "a.png", "--frame", "24"])
+        self.assertEqual(run("bm render scene.json -o arc.png --frame 40 --trail ana/hand_l"), ["render", "scene.json", "-o", "arc.png", "--frame", "40", "--trail", "ana/hand_l"])
+        for line in ("bm render scene.json -o arc.png --trail bob/hand_l", "bm rig figure.png --joints joints.json -o w.json", "bm voice scene.json", "bm lib add hero.json", "bm new KIND -o scene.json", "ffmpeg -i film.mp4"):
+            self.assertIsNone(run(line), line)
+
+
+if __name__ == "__main__":
+    unittest.main()

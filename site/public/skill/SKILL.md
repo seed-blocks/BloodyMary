@@ -27,7 +27,7 @@ bm render scene.json -o film.mp4               # the film with its sound
 
 | The request | `bm new` | Read next |
 |---|---|---|
-| a person who explains, presents, talks to us | `presenter`, 9:16 `vertical` | `characters.md` |
+| a person who explains, presents, talks to the viewer | `presenter`, 9:16 `vertical` | `characters.md` |
 | people who talk with each other, a small story | `dialogue`, `story` | `characters.md`, `camera.md` |
 | a dog, cat, fox, wolf, horse, bird | `dog`, `cat`, `horse` ... | `animals.md` |
 | any other creature or a thing with a face: snail, otter, teapot, cloud | `creature`: draw it from a few shapes on bones; one built like a dog or a cat: `fox` with a `palette` | `rigs.md` |
@@ -52,7 +52,7 @@ The files are in `references/`. Each begins with **Decide**: what to take first,
 5. **`bm voice`** before polish: real lengths replace guesses. Without Vois, see `sound.md`.
 6. **`bm critique --full --strips look`**: repair every fault.
 7. **Look**: `bm render scene.json -o sheet.png --sheet 6x4`, the strips, one full-size still for each text and each contact. The critic measures defects, not taste.
-8. **Render**, and give the owner the file with one line on what is not perfect.
+8. **Render**, and give your user the file with one line on what is not perfect.
 
 All of it takes seconds, so go round again rather than guess. Two or three rounds are normal. More than about ten things on screen: write a short `build.py` with `scripts/bmkit.py` beside it, and leave both with the film.
 
