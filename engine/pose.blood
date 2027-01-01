@@ -65,6 +65,8 @@ pub struct Frame {
     end: Mat3
     length: f64
     bend: f64
+    /// The toe turns in space; its drawing stays on the shoe plane.
+    shoe: bool = false
 }
 
 /// Where a bone's arc ends in its own plane. `length` is the arc length.
@@ -168,6 +170,143 @@ pub fn spanned(c: bm.model.Connector, frames: Vec<Frame>) -> Frame {
     Frame { start: a, tip: b, flat, level: flat, m, end: m, length: bm.num.sqrt0(dx * dx + dy * dy + dz * dz), bend: 0.0 }
 }
 
+/// Aim a straight segment between its projected joints. Keep the width
+/// across it in the picture plane, even when the length recedes in depth.
+priv fn aimed(f: Frame, start: Vec3, tip: Vec3) -> Frame {
+    let (x, y) = (tip.x - start.x, tip.y - start.y)
+    let flat = Mat3.identity().turn(std.f64.atan2(y, x))
+    let m = flat.yaw(std.f64.atan2(start.z - tip.z, bm.num.hypot(x, y)))
+    Frame { start, tip, flat, level: flat, m, end: m, ..f }
+}
+
+/// The solver works in right profile, so the rig's bend and joint limits
+/// still apply there. Rotate just the bulge about the hip-ankle line (or
+/// shoulder-wrist line). Neither end moves, and both 3D lengths survive.
+priv fn hinge(k: bm.model.Ik, side: f64, depth: f64, mut frames: Vec<Frame>) {
+    if k.chain.len() != 2 { return }
+    let (i, j) = (k.chain[0].to_u64(), k.chain[1].to_u64())
+    let (a, b) = (frames[i], frames[j])
+    // A gap, curve or authored out-of-plane pose defines its own hinge.
+    if a.tip != b.start || a.bend != 0.0 || b.bend != 0.0 || a.start.z != a.tip.z || b.start.z != b.tip.z { return }
+    let (x, y) = (b.tip.x - a.start.x, b.tip.y - a.start.y)
+    let span = bm.num.hypot(x, y)
+    if span < 0.000000001 { return }
+    let (nx, ny) = (y / span, -x / span)
+    let h = nx * (a.tip.x - a.start.x) + ny * (a.tip.y - a.start.y)
+    let shift = h * (side - 1.0)
+    let joint = Vec3 { x: a.tip.x + nx * shift, y: a.tip.y + ny * shift, z: a.tip.z + h * depth }
+    frames[i] = aimed(a, a.start, joint)
+    frames[j] = aimed(b, joint, b.tip)
+}
+
+/// Non-chain bones to place again after the four projected limbs, in
+/// parent order. The projected bones themselves keep their solved frames.
+pub fn turn_followers(rig: bm.model.Rig) -> Vec<u32> {
+    if !rig.turnaround { return [] }
+    let .Some(body) = rig.roles else { return [] }
+    let moved = Vec.filled(rig.bones.len(), false)
+    for id in [body.hand_f, body.hand_b, body.foot_f, body.foot_b] {
+        let k = rig.iks[id.to_u64()]
+        if k.chain.len() == 2 { for b in k.chain { moved[b.to_u64()] = true } }
+        if k.foot >= 0 { moved[k.foot.to_u64()] = true }
+    }
+    let out: Vec<u32> = []
+    for i in 0..rig.bones.len() {
+        let parent = rig.bones[i].parent
+        if !moved[i] && parent >= 0 && moved[parent.to_u64()] {
+            moved[i] = true
+            out.push(i.to_u32())
+        }
+    }
+    out
+}
+
+priv fn Mat3.spin(m: Mat3, a: f64) -> Mat3 {
+    Mat3 { x: m.x.spin(a), y: m.y.spin(a), z: m.z.spin(a) }
+}
+
+/// A limited joint can have a forbidden arc shorter than the legal
+/// route between two angles. Interpolate inside its local interval.
+priv fn blended_heading(bone: bm.model.BoneRest, base: f64, from: f64, target: f64, weight: f64) -> f64 {
+    if bone.max_angle - bone.min_angle >= bm.num.TAU {
+        return from + weight * bm.num.shortest(from, target)
+    }
+    base + bm.num.lerp(clamp_angle(bone, from - base), clamp_angle(bone, target - base), weight)
+}
+
+priv fn Mat3.toward_plane(m: Mat3, heading: f64, weight: f64) -> Mat3 {
+    let yaw = (1.0 - weight) * std.f64.atan2(-m.x.z, bm.num.hypot(m.x.x, m.x.y))
+    Mat3.identity().turn(heading).yaw(yaw)
+}
+
+/// Turn the entire socket in the drawing plane, including its end axes
+/// and the tip of a curved bone. Its children will follow that frame.
+pub fn Frame.facing(
+    f: Frame, goal: bm.eval.Ik, basis: svg.Transform, rig: bm.model.Rig, frames: Vec<Frame>, i: u64,
+) -> Frame {
+    let weight = goal.turn_weight()
+    if weight == 0.0 { return f }
+    let asked = if goal.local { goal.rotation } else { heading_in(basis, goal.rotation) }
+    // The hinge has moved since IK. Count the limit from its projected
+    // parent, or from the actor when the bone does not inherit angle.
+    let base = parent_heading(rig, frames, i)
+    let from = f.flat.heading()
+    let heading = blended_heading(rig.bones[i], base, from, asked, weight)
+    if f.shoe && !goal.pinned_turn {
+        // An explicitly keyed shoe controls the toe as well as the art.
+        // The atlas supplies its own perspective, so the two axes may
+        // start out facing different ways. Fade the depth out of each.
+        let flat = f.flat.toward_plane(heading, weight)
+        let toe = blended_heading(rig.bones[i], base, f.m.heading(), asked, weight)
+        let m = f.m.toward_plane(toe, weight)
+        let tip = Vec3 { x: f.start.x + m.x.x * f.length, y: f.start.y + m.x.y * f.length, z: f.start.z + m.x.z * f.length }
+        return Frame { tip, m, flat, level: flat, end: m, ..f }
+    }
+    let delta = heading - from
+    if delta == 0.0 { return f }
+    let v = Vec3 { x: f.tip.x - f.start.x, y: f.tip.y - f.start.y, z: f.tip.z - f.start.z }.spin(delta)
+    let tip = Vec3 { x: f.start.x + v.x, y: f.start.y + v.y, z: f.start.z + v.z }
+    Frame { tip, flat: f.flat.spin(delta), m: f.m.spin(delta), end: f.end.spin(delta), level: f.level.spin(delta), ..f }
+}
+
+/// A foot pitches in profile before it turns with the hips. The tip is
+/// a real socket; a drawn view of the shoe must not be turned a second time.
+pub fn turn_limbs(
+    rig: bm.model.Rig, held: Held, body: bm.model.Roles, angle: f64,
+    goals: Vec<bm.eval.Ik>, basis: svg.Transform, mut frames: Vec<Frame>,
+) {
+    let (side, depth) = (std.f64.sin(angle), std.f64.cos(angle))
+    for id in [body.hand_f, body.hand_b, body.foot_f, body.foot_b] {
+        let k = rig.iks[id.to_u64()]
+        // Moving the elbow or knee changes both headings. A lock on
+        // either segment fixes that joint in the already solved plane.
+        if !k.chain.any({ b => held.lock[b.to_u64()] >= 0 }) { hinge(k, side, depth, mut frames) }
+        if k.foot < 0 || id == body.hand_f || id == body.hand_b { continue }
+        let i = k.foot.to_u64()
+        let goal = goals[id.to_u64()]
+        if held.lock[i] >= 0 { continue }
+        let f = frames[i]
+        if f.bend != 0.0 || f.start.z != f.tip.z {
+            if goal.given_turn { frames[i] = f.facing(goal, basis, rig, frames, i) }
+            continue
+        }
+        let m = Mat3.identity().yaw(angle - 0.5 * bm.num.PI).turn(f.flat.heading())
+        // A drawn atlas already shows the sole in perspective. With
+        // one drawing, look down a little so it never turns edge-on.
+        let flat = f.flat
+        if rig.atlas.is_none() {
+            let away = 0.55 * depth
+            let heading = std.f64.atan2(away, side) + side * f.flat.heading()
+            flat = Mat3.identity().turn(heading).yaw(bm.num.acos1(bm.num.hypot(side, away)))
+        }
+        // Contact heading is captured from `flat` on the final drawing.
+        // Apply its change on the canvas, not as another profile pitch.
+        let tip = Vec3 { x: f.start.x + m.x.x * f.length, y: f.start.y + m.x.y * f.length, z: f.start.z + m.x.z * f.length }
+        let shoe = Frame { tip, m, flat, end: m, shoe: true, ..f }
+        frames[i] = if goal.given_turn { shoe.facing(goal, basis, rig, frames, i) } else { shoe }
+    }
+}
+
 /// Spans every connector between its two tips, in list order, and moves what hangs from it.
 pub fn connect(rig: bm.model.Rig, held: Held, values: Vec<Bone>, actor: svg.Transform, mut frames: Vec<Frame>) {
     for c in rig.connectors {
@@ -192,7 +331,14 @@ pub struct Goal {
     turn_mix: f64
 }
 
-pub struct Scratch { points: Vec<bm.num.Vec2>, lengths: Vec<f64>, lean: Vec<f64>, out: Vec<bm.num.Vec2> }
+pub struct Scratch {
+    points: Vec<bm.num.Vec2>
+    lengths: Vec<f64>
+    lean: Vec<f64>
+    out: Vec<bm.num.Vec2>
+    /// Resting pose at either end of a standing turn.
+    landing: Vec<Bone> = []
+}
 
 pub fn Scratch.new() -> Scratch { Scratch { points: [], lengths: [], lean: [], out: [] } }
 
@@ -322,7 +468,7 @@ pub fn project(rig: bm.model.Rig, p: Vec3) -> bm.num.Vec2 {
 /// `faced` leaves out yaw and pitch, for art that is already drawn for that view.
 pub fn Frame.plane(f: Frame, rig: bm.model.Rig, faced: bool) -> svg.Transform {
     let k = depth_scale(rig, f.start.z)
-    let m = if faced { f.flat } else { f.m }
+    let m = if faced || f.shoe { f.flat } else { f.m }
     svg.Transform {
         a: m.x.x * k, b: m.x.y * k, c: m.y.x * k, d: m.y.y * k, e: f.start.x * k, f: f.start.y * k,
     }
@@ -334,7 +480,7 @@ pub fn skin(r: Frame, f: Frame, p: bm.num.Vec2) -> Vec3 {
     let lx = (r.m.x.x * x + r.m.x.y * y + r.m.x.z * z) * bm.num.div_or(f.length, r.length, 1.0)
     let ly = r.m.y.x * x + r.m.y.y * y + r.m.y.z * z
     let lz = r.m.z.x * x + r.m.z.y * y + r.m.z.z * z
-    let o = f.m.apply(lx, ly, lz)
+    let o = if f.shoe { f.flat.apply(lx, ly, lz) } else { f.m.apply(lx, ly, lz) }
     Vec3 { x: f.start.x + o.x, y: f.start.y + o.y, z: f.start.z + o.z }
 }
 

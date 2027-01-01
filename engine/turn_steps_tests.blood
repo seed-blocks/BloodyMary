@@ -113,6 +113,250 @@ test "turnaround a gaze step yields to later half turns of a keyed spin" {
     }
 }
 
+/// Distance from the joint to the hip-ankle (or shoulder-wrist) line,
+/// positive towards the right on a limb that hangs down.
+fn bulge(a: bm.pose.Frame, b: bm.pose.Frame) -> f64 {
+    let x = b.tip.x - a.start.x
+    let y = b.tip.y - a.start.y
+    bm.num.div_or((a.tip.x - a.start.x) * y - (a.tip.y - a.start.y) * x, bm.num.hypot(x, y), 0.0)
+}
+
+test "turnaround knees elbows and toes project the profile in both directions" {
+    for sign in [-1i64, 1] {
+        let keys = "{'t':0,'x':300,'y':320,'turn':0,'ik':{'foot_l':{'x':0,'y':-45,'space':'actor'},'hand_l':{'x':0,'y':-170,'space':'actor'}}},{'t':72,'turn':${360 * sign}}"
+        let .Some(p) = play("", keys)? else { assert false; return }
+        let f = bm.eval.Frame.new()
+        let thigh = bm.act_tests.bone(p, "thigh_l")
+        let shin = bm.act_tests.bone(p, "shin_l")
+        let foot = bm.act_tests.bone(p, "foot_l")
+        let arm = bm.act_tests.bone(p, "upper_arm_l")
+        let fore = bm.act_tests.bone(p, "forearm_l")
+        for i in 0..73u64 {
+            bm.eval.frame(p, i.to_f64(), mut f)
+            let q = f.actors[0].bones
+            let side = std.f64.sin(bm.num.rad(5.0 * sign.to_f64() * i.to_f64()))
+            for j in [thigh, shin, foot, arm, fore] {
+                let b = q[j]
+                let run = bm.num.hypot(b.tip.x - b.start.x, b.tip.y - b.start.y)
+                assert bm.num.abs(bm.num.hypot(run, b.tip.z - b.start.z) - b.length) < 0.000001
+            }
+            let knee = bulge(q[thigh], q[shin])
+            let elbow = bulge(q[arm], q[fore])
+            let pitch = q[foot].flat.heading()
+            assert bm.num.abs(q[foot].tip.x - q[foot].start.x - q[foot].length * side * std.f64.cos(pitch)) < 0.000001
+            if bm.num.abs(side) < 0.000001 {
+                assert bm.num.abs(knee) < 0.000001 && bm.num.abs(elbow) < 0.000001
+            } else {
+                assert knee / side > 20.0 && elbow / side < -5.0
+            }
+        }
+    }
+}
+
+test "turnaround keeps a keyed wrist heading and its children in canvas space" {
+    let rig = bm.preset.humanoid_rig()
+    rig.turnaround = .Some(bm.spec.Turnaround {})
+    rig.bones.push(bm.spec.Bone { id: "finger", parent: .Some("hand_l"), length: 5.0 })
+    let keys = "{'t':0,'turn':-90,'ik':{'hand_l':{'x':0,'y':-170,'rotation':0}}},{'t':36,'turn':90}"
+    let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 37, 24)? else { assert false; return }
+    for t in [0.0f64, 9.0, 18.0, 27.0, 36.0] {
+        let a = bm.act_tests.shown(p, t)
+        let hand = a.bones[bm.act_tests.bone(p, "hand_l")]
+        let finger = a.bones[bm.act_tests.bone(p, "finger")]
+        assert bm.num.abs(hand.m.heading()) < 0.000001
+        assert finger.start == hand.tip && bm.num.abs(finger.m.heading()) < 0.000001
+    }
+}
+
+test "turnaround keeps locked shoes and locked chain bones facing their world angle" {
+    for (id, angle) in [("foot_l", 0.0f64), ("thigh_l", 55.0), ("shin_l", 120.0)] {
+        let rig = bm.preset.humanoid_rig()
+        rig.turnaround = .Some(bm.spec.Turnaround {})
+        rig.locks.push(bm.spec.Lock { bone: id.clone(), angle })
+        let keys = "{'t':0,'turn':-90,'ik':{'foot_l':{'x':0,'y':-45}}}"
+        let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 2, 24)? else { assert false; return }
+        let a = bm.act_tests.shown(p, 0.0)
+        let bone = a.bones[bm.act_tests.bone(p, id)]
+        assert bm.num.abs(bm.num.deg(bone.m.heading()) - angle) < 0.000001
+    }
+}
+
+test "turnaround a held shoe keeps the final heading without a second reflection" {
+    let rig = bm.preset.humanoid_rig()
+    rig.turnaround = .Some(bm.spec.Turnaround {})
+    let s = bm.act_tests.stage(move rig, "", "{\"t\":0,\"turn\":-90}", 24, 24)?
+    s.actors[0].contacts.push(bm.spec.Contact { ik: "foot_l", start: 2, duration: 16, rotation: true })
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let shoe = bm.act_tests.bone(p, "foot_l")
+    let before = bm.act_tests.shown(p, 1.0).bones[shoe]
+    for t in [2.0f64, 5.0, 12.0, 17.0] {
+        let foot = bm.act_tests.shown(p, t).bones[shoe]
+        assert bm.num.abs(bm.num.shortest(before.flat.heading(), foot.flat.heading())) < 0.000001
+    }
+}
+
+test "turnaround a keyed shoe points the way the author asks through both profiles" {
+    let keys = "{'t':0,'turn':-90,'ik':{'foot_l':{'x':0,'y':-45,'rotation':12}}},{'t':36,'turn':90}"
+    let .Some(p) = play("", keys)? else { assert false; return }
+    let shoe = bm.act_tests.bone(p, "foot_l")
+    for t in [0.0f64, 9.0, 18.0, 27.0, 36.0] {
+        let foot = bm.act_tests.shown(p, t).bones[shoe]
+        assert bm.num.abs(bm.num.deg(foot.m.heading()) - 12.0) < 0.000001
+    }
+}
+
+test "turnaround clamps keyed headings relative to the projected parent or actor" {
+    for inherit in [false, true] {
+        let rig = bm.preset.humanoid_rig()
+        rig.turnaround = .Some(bm.spec.Turnaround {})
+        let local = if inherit { -90.0 } else { 0.0 }
+        for i in 0..rig.bones.len() {
+            if rig.bones[i].id == "foot_l" {
+                rig.bones[i].inherit_angle = inherit
+                rig.bones[i].angle = local
+                rig.bones[i].limit = .Some(bm.spec.Range { min: local, max: local })
+            }
+        }
+        let keys = "{'t':0,'turn':90,'ik':{'foot_l':{'x':0,'y':-45,'rotation':60,'space':'actor'}}},{'t':24,'turn':-90}"
+        let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 25, 24)? else { assert false; return }
+        let foot = bm.act_tests.bone(p, "foot_l")
+        let shin = bm.act_tests.bone(p, "shin_l")
+        for t in [0.0f64, 6.0, 12.0, 18.0, 24.0] {
+            let a = bm.act_tests.shown(p, t)
+            let base = if inherit { a.bones[shin].end.heading() } else { 0.0 }
+            let target = base + bm.num.rad(local)
+            assert bm.num.abs(bm.num.shortest(target, a.bones[foot].m.heading())) < 0.000001
+            assert bm.num.abs(bm.num.shortest(target, a.bones[foot].flat.heading())) < 0.000001
+        }
+    }
+}
+
+test "turnaround blends within a wide joint limit instead of crossing the forbidden arc" {
+    let rig = bm.preset.humanoid_rig()
+    rig.turnaround = .Some(bm.spec.Turnaround {})
+    for i in 0..rig.bones.len() {
+        if rig.bones[i].id == "foot_l" {
+            rig.bones[i].inherit_angle = false
+            rig.bones[i].angle = -135.0
+            rig.bones[i].limit = .Some(bm.spec.Range { min: -150.0, max: 150.0 })
+        }
+    }
+    let keys = "{'t':0,'turn':90,'ik':{'foot_l':{'x':0,'y':-45,'rotation':135,'space':'actor','mix':0}}},{'t':10,'ik':{'foot_l':{'mix':1}}}"
+    let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 11, 24)? else { assert false; return }
+    let foot = bm.act_tests.bone(p, "foot_l")
+    for t in 0..11u64 {
+        let shoe = bm.act_tests.shown(p, t.to_f64()).bones[foot]
+        let angle = -135.0 + 27.0 * t.to_f64()
+        assert bm.num.abs(bm.num.deg(shoe.m.heading()) - angle) < 0.000001
+        assert bm.num.abs(bm.num.deg(shoe.flat.heading()) - angle) < 0.000001
+    }
+}
+
+test "turnaround a curved shoe stays at its held heading through local angle keys" {
+    let rig = bm.preset.humanoid_rig()
+    rig.turnaround = .Some(bm.spec.Turnaround {})
+    let keys = "{'t':0,'turn':-90,'bones':{'foot_l':{'bend':5,'angle':-97}}},{'t':14,'bones':{'foot_l':{'angle':-57}}}"
+    let s = bm.act_tests.stage(move rig, "", keys.replace("'", "\""), 24, 24)?
+    s.actors[0].contacts.push(bm.spec.Contact { ik: "foot_l", start: 2, duration: 16, rotation: true })
+    let c = bm.check.compile(s, bm.check.Assets.none())
+    let .Some(m) = move c.model else { assert false; return }
+    let p = bm.eval.prepare(move m)
+    let shoe = bm.act_tests.bone(p, "foot_l")
+    let start = bm.act_tests.shown(p, 2.0).bones[shoe].flat.heading()
+    for t in 3..16u64 {
+        let held = bm.act_tests.shown(p, t.to_f64()).bones[shoe].flat.heading()
+        assert bm.num.abs(bm.num.shortest(start, held)) < 0.000001
+    }
+}
+
+test "turnaround fades wrist and shoe headings from the projected pose and back" {
+    for (part, y, joint, bend) in [("foot_l", -45i64, "shin_l", 30i64), ("hand_l", -170, "forearm_l", -60)] {
+        let rig = bm.preset.humanoid_rig()
+        rig.turnaround = .Some(bm.spec.Turnaround {})
+        let keys = "{'t':0,'turn':-90,'bones':{'$joint':{'angle':$bend}},'ik':{'$part':{'x':0,'y':$y,'rotation':55,'mix':0}}},{'t':50,'ik':{'$part':{'mix':1}}},{'t':100,'ik':{'$part':{'mix':0}}}"
+        let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 101, 24)? else { assert false; return }
+        let i = bm.act_tests.bone(p, part)
+        let initial = bm.act_tests.shown(p, 0.0).bones[i].flat.heading()
+        let prior = initial
+        for t in 1..101u64 {
+            let now = bm.act_tests.shown(p, t.to_f64()).bones[i].flat.heading()
+            assert bm.num.abs(bm.num.deg(bm.num.shortest(prior, now))) < 12.0
+            if t == 50 { assert bm.num.abs(bm.num.deg(now) - 55.0) < 0.000001 }
+            if t == 100 { assert bm.num.abs(bm.num.shortest(initial, now)) < 0.000001 }
+            prior = now
+        }
+    }
+}
+
+test "turnaround keeps knee pads, toes and hands on the projected limb" {
+    let rig = bm.preset.humanoid_rig()
+    rig.turnaround = .Some(bm.spec.Turnaround {})
+    for (id, parent) in [("pad", "thigh_l"), ("stripe", "pad"), ("toe", "foot_l")] {
+        rig.bones.push(bm.spec.Bone { id: id.clone(), parent: .Some(parent.clone()), length: 4.0 })
+    }
+    let keys = "{'t':0,'turn':0,'ik':{'foot_l':{'x':0,'y':-45,'space':'actor'}}},{'t':36,'turn':180}"
+    let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 37, 24)? else { assert false; return }
+    for t in [0.0f64, 12.0, 36.0] {
+        let a = bm.act_tests.shown(p, t)
+        for (child, parent) in [("pad", "thigh_l"), ("stripe", "pad"), ("toe", "foot_l")] {
+            assert a.bones[bm.act_tests.bone(p, child)].start == a.bones[bm.act_tests.bone(p, parent)].tip
+        }
+        let fore = a.bones[bm.act_tests.bone(p, "forearm_l")]
+        let hand = a.bones[bm.act_tests.bone(p, "hand_l")]
+        assert hand.m == fore.end && hand.start == fore.tip
+    }
+}
+
+test "turnaround cast uses a right profile for both legs and shows shoes at the poles" {
+    let rig = bm.preset.person_rig(bm.preset.Person { id: "humanoid", kind: "woman", front: true })
+    bm.preset.around(mut rig)
+    let .Some(p) = bm.act_tests.play_on(move rig, "", "{\"t\":0,\"turn\":0,\"x\":320,\"y\":320},{\"t\":72,\"turn\":360}", 73, 24)? else { assert false; return }
+    let r = bm.critique.watch(p, 0, 73)
+    assert !r.findings.any({ f => f.code is .BackwardJoint })
+    let f = bm.eval.Frame.new()
+    for t in [0.0f64, 18.0, 36.0, 54.0, 72.0] {
+        bm.eval.frame(p, t, mut f)
+        for side in ["l", "r"] {
+            let foot = f.actors[0].bones[bm.act_tests.bone(p, "foot_$side")]
+            let plane = foot.plane(p.model.rigs[0], false)
+            assert bm.num.abs(plane.a * plane.d - plane.b * plane.c) > 0.25
+            if t == 18.0 { assert foot.tip.x > foot.start.x + 5.0 }
+            if t == 54.0 { assert foot.tip.x < foot.start.x - 5.0 }
+        }
+    }
+}
+
+test "turnaround critique sees a knee against the facing even with a straight rest pose" {
+    for wrong in [true, false] {
+        let rig = bm.preset.humanoid_rig()
+        rig.turnaround = .Some(bm.spec.Turnaround {})
+        for b in mut rig.bones { if b.id == "shin_l" { b.angle = 0.0; b.limit = .None } }
+        if wrong { for k in mut rig.ik { if k.id == "foot_l" { k.bend = 1 } } }
+        let keys = "{'t':0,'turn':-90,'x':320,'y':320,'ik':{'foot_l':{'x':0,'y':-45,'space':'actor'}}}"
+        let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 10, 24)? else { assert false; return }
+        let r = bm.critique.watch(p, 0, 10)
+        assert r.findings.any({ f => f.code is .BackwardJoint && f.message.contains("facing") }) == wrong
+        let a = bm.act_tests.shown(p, 4.0)
+        assert (bulge(a.bones[bm.act_tests.bone(p, "thigh_l")], a.bones[bm.act_tests.bone(p, "shin_l")]) > 20.0) == wrong
+    }
+}
+
+test "turnaround lands in the drawing's stance without snapping out on the final key" {
+    let rig = bm.preset.humanoid_rig()
+    let q = "{'views':[{'id':'front','at':0},{'id':'back','at':180}],'rest':{'front':{'thigh_l':{'angle':8,'x':-6}},'back':{'thigh_l':{'angle':-8,'x':6}}}}"
+    rig.turnaround = .Some(std.json.decode<bm.spec.Turnaround>(q.replace("'", "\""))?)
+    let keys = "{'t':0,'turn':0},{'t':4,'turn':0},{'t':76,'turn':360}"
+    let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 80, 24)? else { assert false; return }
+    let shin = bm.act_tests.bone(p, "shin_l")
+    let rest = bm.act_tests.shown(p, 3.0).bones[shin].tip
+    for t in [4.0f64, 75.0, 76.0] {
+        let at = bm.act_tests.shown(p, t).bones[shin].tip
+        assert bm.num.hypot(at.x - rest.x, at.y - rest.y) < 0.1
+    }
+}
+
 test "turnaround on the spot lifts each foot in turn" {
     let .Some(p) = play("", "{'t':0,'turn':0},{'t':24,'turn':180}")? else { assert false; return }
     let f = bm.eval.Frame.new()

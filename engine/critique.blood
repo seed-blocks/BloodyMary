@@ -507,7 +507,13 @@ priv fn record(p: bm.eval.Prepared, f: bm.eval.Frame, index: u64, mut k: Track) 
         let back: f64 = 0.0
         for i in 1..leg.chain.len() {
             let turn = bm.num.deg(bm.num.shortest(a.bones[leg.chain[i - 1].to_u64()].m.heading(), a.bones[leg.chain[i].to_u64()].m.heading()))
-            back = bm.num.max(back, -turn * leg.sides[i - 1])
+            let side = if rig.turnaround && rig.roles.is_some() && i == 1 {
+                // A perfectly straight rest leg says nothing about this.
+                // Inspect what reached the picture, not the solver's bend.
+                let facing = std.f64.sin(a.direction.chest)
+                if bm.num.abs(facing) < 0.000001 { 0.0 } else if facing < 0.0 { -1.0 } else { 1.0 }
+            } else { leg.sides[i - 1] }
+            back = bm.num.max(back, -turn * side)
         }
         k.feet.push(Foot { ankle, toe, flex: knee, back })
     }
@@ -1018,10 +1024,12 @@ priv fn backwards(p: bm.eval.Prepared, index: u64, k: Track, a: u64, b: u64, fps
             if t > from {
                 let leg = k.body.legs[l]
                 let name = rig.bone_names[leg.chain[1].to_u64()]
-                let how = if leg.ik >= 0 { "set `bend` of `ik.${rig.ik_names[leg.ik.to_u64()]}` to the side of the rest pose, or" } else { "key the angle of `$name` to the other side, or" }
+                let turning = rig.turnaround && rig.roles.is_some()
+                let how = if turning && leg.ik >= 0 { "set `bend` of `ik.${rig.ik_names[leg.ik.to_u64()]}` to -1 in the right profile, or" } else if leg.ik >= 0 { "set `bend` of `ik.${rig.ik_names[leg.ik.to_u64()]}` to the side of the rest pose, or" } else { "key the angle of `$name` to the other side, or" }
+                let why = if turning { "the knee bends ${say(worst)} degrees against the way the hips are facing" } else { "a joint of this leg bends ${say(worst)} degrees the wrong way, against its rest pose" }
                 out.add(p, index, foot_name(rig, leg), "", Mark {
                     code: .BackwardJoint, fault: t - from >= 2, a: from, b: t, value: worst, limit: 8.0, gap: (fps / 4.0).to_u64(),
-                }, "a joint of this leg bends ${say(worst)} degrees the wrong way, against its rest pose", "$how give the bones of the leg a `limit`")
+                }, why, "$how give the bones of the leg a `limit`")
             }
             from = t + 1
             worst = 0.0
