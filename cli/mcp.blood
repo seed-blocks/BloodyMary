@@ -163,7 +163,7 @@ priv fn tools() -> Vec<mcp.Tool> fails { mcp.Error } {
 /// The path of an argument as it counts from the root, or a refusal that names it as it was given. The
 /// commands see only such paths, so what they say about files needs no change afterwards.
 priv fn place(root: str, path: str) -> str needs { std.sys.Fs } fails { bmcli.Failure } {
-    std.path.relative(root, whole(root, path)?)
+    bm.pack.relative(root, whole(root, path)?)
 }
 
 /// The same path in full, for a program that is started and does not know the root.
@@ -186,11 +186,14 @@ priv fn walled(root: str) -> std.sys.EnvPatch needs { std.sys.Fs, std.sys.Env } 
     for (name, dir) in [("BM_LIB", std.sys.Env.var_non_empty("BM_LIB")), ("HOME", bmcli.library.home())] {
         let .Some(d) = dir else { continue }
         if bmcli.rooted.inside(root, d).is_some() { continue }
-        p = p.unset(name)
+        // Unsetting HOME alone would expose the Windows profile as a second global library.
+        p = if name == "HOME" { p.unset_all(["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"]) } else { p.unset(name) }
         if std.sys.Fs.exists(d) ?? false { away.push(d.clone()) }
     }
     if away.is_empty() { return p.unset(bmcli.library.OUTSIDE) }
-    p.set(bmcli.library.OUTSIDE, std.text.join(away, ":")) catch { std.Malformed { .. } => std.sys.EnvPatch.new().unset_all(["BM_LIB", "HOME"]) }
+    p.set(bmcli.library.OUTSIDE, std.text.join(away, if std.os.windows() { ";" } else { ":" })) catch {
+        std.Malformed { .. } => std.sys.EnvPatch.new().unset_all(["BM_LIB", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"])
+    }
 }
 
 /// How many bytes of poses one answer holds. A client keeps all of it in memory, and reads it.

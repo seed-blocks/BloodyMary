@@ -1,34 +1,6 @@
 /// `bm voice` against a stand-in for Vois Studio.
 namespace bmcli.voice_tests
 
-fn run(program: str, args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let cmd = std.sys.command(program)
-    for a in args { std.sys.arg(mut cmd, a) }
-    std.sys.Process.run(cmd)?.stdout
-}
-
-/// Answers as `vois-cli` does and writes down what it was asked. It is not running until `service start`. A line that
-/// says "refuse" fails with the exit code in the file `code` and the answer in `why`.
-const FAKE: str = r#"#!/bin/sh
-here=$(dirname "$0")
-echo "$1 $2" >> "$here/log"
-for a in "$@"; do case "$a" in --instruct*) echo "$a" >> "$here/directed" ;; esac; done
-case "$1 $2" in
-  "status --format") test -f "$here/up" || exit 2; cat "$here/status" 2>/dev/null; true ;;
-  "voice list") echo '[{"id":"n/ada","name":"Ada","supported_engines":["fast","omni"]},{"id":"sonic_cedar","name":"Cedar","supported_engines":["sonic"]}]' ;;
-  "service start") touch "$here/up" ;;
-  "service stop") rm -f "$here/up" ;;
-  "tts generate")
-    while [ $# -gt 0 ]; do
-      case "$1" in --text) text=$2 ;; --output) out=$2 ;; esac
-      shift
-    done
-    if [ "$text" = refuse ]; then cat "$here/why" >&2; exit $(cat "$here/code"); fi
-    cp "$(dirname "$out")/lock.json" "$here/seen"; perl -MFcntl=:flock -e 'for (glob("$ARGV[0]/.voice*")) { open(F, "+<", $_) or next; print flock(F, LOCK_EX | LOCK_NB) ? "free\n" : "busy\n" }' "$(dirname "$out")" >> "$here/tried"; cp "$here/take.wav" "$out"; cat "$here/said" 2>/dev/null; exit $(cat "$here/end" 2>/dev/null || echo 0) ;;
-  *) exit 64 ;;
-esac
-"#
-
 const LINES: str = "{\"canvas\":{\"width\":32,\"height\":32,\"fps\":10},\"duration\":60,\"voice\":{\"voice\":\"v\"},\"lines\":[{\"id\":\"a\",\"text\":\"One.\"},{\"id\":\"b\",\"text\":\"Two.\"},{\"id\":\"c\",\"text\":\"One.\"}],\"beats\":{\"done\":\"c.end\"},\"wind\":{\"keys\":[{\"t\":\"done\",\"x\":1}]}}"
 
 fn asked(log: str, what: str) -> u64 {
@@ -43,15 +15,14 @@ test "each line is spoken once, the service is left as it was found, and renderi
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("bm-voice")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let (scene, fake, log) = (dir.join("s.json")?, dir.join("vois")?, dir.join("log")?)
+        let (scene, log) = (dir.join("s.json")?, dir.join("log")?)
         std.sys.Fs.write(scene, std.bytes.of_str(LINES))?
-        std.sys.Fs.write(fake, std.bytes.of_str(FAKE))?
+        bmcli.standin.build(dir.path(), "vois")?
         std.sys.Fs.write(log, [])?
-        let _ = run("/bin/chmod", ["+x", fake.clone()])?
         let s = bm.wav.Stereo.new(24000)
         for i in 0..24000u64 { s.l[i] = (0.3 * std.f64.sin(i.to_f64() * 0.2)).to_f32() }
         std.sys.Fs.write(dir.join("take.wav")?, bm.wav.write(s, 24000, 0, 24000))?
-        provide { std.sys.Env.Overlay(std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", fake)?) } {
+        provide { std.sys.Env.Overlay(fake(dir.path())?) } {
             bmcli.voice.voice(ask(scene, true))?
             assert std.sys.Fs.read_text(log)? == ""
             bmcli.voice.voice(ask(scene, false))?
@@ -80,10 +51,9 @@ fn put(dir: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoEr
 /// A folder with a scene of two lines, a service that runs, and a take that can be heard. The answer is its path.
 fn stage(dir: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     put(dir, "s.json", LINES)?
-    put(dir, "vois", FAKE)?
+    bmcli.standin.build(dir, "vois")?
     put(dir, "log", "")?
     put(dir, "up", "")?
-    let _ = run("/bin/chmod", ["+x", "$dir/vois"])?
     let s = bm.wav.Stereo.new(2400)
     for i in 0..2400u64 { s.l[i] = (0.3 * std.f64.sin(i.to_f64() * 0.2)).to_f32() }
     std.sys.Fs.write("$dir/take.wav", bm.wav.write(s, 24000, 0, 2400))?
@@ -96,7 +66,7 @@ fn attempt(dir: str, move again: Option<str>, settled: bool = false) -> (str, u6
     (error, asked(std.sys.Fs.read_text("$dir/log") ?? "", "tts generate"))
 }
 
-fn fake(dir: str) -> std.sys.EnvPatch fails { std.Malformed } { std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", "$dir/vois")? }
+fn fake(dir: str) -> std.sys.EnvPatch fails { std.Malformed } { std.sys.EnvPatch.set(std.sys.EnvPatch.new(), "BM_VOIS", bmcli.standin.program(dir, "vois"))? }
 
 test "malformed recording fields fail before the ledger and the service" {
     provide { std.sys.Host } {

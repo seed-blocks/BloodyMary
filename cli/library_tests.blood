@@ -35,6 +35,8 @@ fn blobs() -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("/lib/blobs") ?? []).l
 test "an item comes from the first folder that has it, and then from the binary" {
     provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Test } {
         std.sys.Env.Test.set("BM_LIB", "/env")
+        std.sys.Env.Test.set("USERPROFILE", "C:\\Users\\artist")
+        if std.os.windows() { assert bmcli.library.home() == .Some("C:\\Users\\artist/.bm/lib") }
         std.sys.Env.Test.set("HOME", "/me")
         let dirs = bmcli.library.folders(.Some("/flag"), "/work")
         assert dirs == ["/flag", "/env", "/work/.bm/lib", "/me/.bm/lib"]
@@ -315,6 +317,16 @@ test "nothing given to add keeps a file from outside its folder" {
     }
 }
 
+test "gc keeps blobs named with Windows separators" {
+    provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        let hash = bmcli.library.hash(picture(9))
+        put("/lib/blobs/$hash", "live")?
+        put("/lib/items/hero/@1.json", rig("hero", "..\\\\..\\\\blobs\\\\$hash"))?
+        bmcli.shelf.sweep(bmcli.LibSweep { json: false, lib: .Some("/lib"), global: false })?
+        assert std.sys.Fs.read_text("/lib/blobs/$hash")? == "live"
+    }
+}
+
 test "gc keeps what any version names, and stops at what it cannot place" {
     for moved in ["/lib/items/Hero", "/lib/items/.old", "/lib/old"] {
         provide { std.sys.SystemProcess, std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
@@ -363,7 +375,7 @@ test "a file that many assets name is read once, also from a pack and through a 
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.sys.Fs.resolve(dir.path())?
         std.sys.Fs.write("$root/p.png", picture(77))?
-        std.sys.Fs.symlink("p.png", "$root/q.png")?
+        bmcli.standin.link("p.png", "$root/q.png")?
         std.sys.Fs.write("$root/cat.json", std.bytes.of_str(rig("cat", "p.png")))?
         let list = std.text.join(["{\"id\":\"a$i\",\"type\":\"image\",\"path\":\"${["p.png", "./p.png", "q.png"][i % 3]}\"}" for i in 0..60u64], ",")
         std.sys.Fs.write("$root/s.json", std.bytes.of_str("{\"assets\":[$list],${using("\"./cat.json\"", "cat")[1..]}"))?
