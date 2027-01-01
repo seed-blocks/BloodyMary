@@ -1,0 +1,85 @@
+/// Named shots cannot know the size of a rig until packs, images, meshes and skin defaults are resolved.
+namespace bm.check
+
+/// Charge a single pass over each requested rig, never one per actor, shot or frame.
+priv fn measure_frames(mut n: Notes, s: bm.spec.Scene, mut scope: Scope, rigs: Vec<bm.model.Rig>, images: Vec<bm.model.Image>, mut actors: Vec<bm.model.Actor>) {
+    let wanted: Set<str> = Set.new()
+    if s.camera is .Some(c) {
+        for q in c.shots {
+            if q.track is .Some(t) && t.framing.is_some() {
+                let _ = wanted.insert(t.actor.clone())
+                if t.other is .Some(id) { let _ = wanted.insert(id.clone()) }
+            }
+        }
+    }
+    let work = 0.0f64
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        if a.size.is_none() && !wanted.contains(a.id) || scope.boxes.contains(a.rig) { continue }
+        let g = scope.rigs.index.lookup(a.rig) ?? continue
+        let r = rigs[g.to_u64()]
+        work += (r.bones.len() + r.slots.len()).to_f64()
+        for p in r.parts {
+            match p.attachment {
+                .Capsule { .. } => work += 129.0,
+                .Shape { parts, .. } => for shape in parts { work += shape.path.cmds.len().to_f64() },
+                .Brush { strokes } => for stroke in strokes { work += stroke.points.len().to_f64() },
+                .Mesh { mesh, .. } => work += r.meshes[mesh.to_u64()].vertices.len().to_f64(),
+                .Solid { solid } => work += solid.body.points.len().to_f64(),
+                .Polygon { bones, .. } => work += bones.len().to_f64(),
+                _ => work += 1.0,
+            }
+        }
+        if work > bm.cost.MAX_EXTRA {
+            n.err(.OutOfRange, "/actors/$i/rig", "measuring the artwork for sizes and shots takes over ${bm.cost.MAX_EXTRA} steps", "simplify the artwork")
+            return
+        }
+        let first = if s.rigs[g.to_u64()].turnaround is .Some(q) && !q.views.is_empty() { bm.num.rad(q.views[0].at) } else { 0.0 }
+        let box = bm.eval.rest_box(r, images, first)
+        if !box.valid || box.y1 - box.y0 < 0.000001 {
+            n.err(.OutOfRange, if a.size.is_some() { "/actors/$i/size" } else { "/actors/$i/rig" }, "the rig has no drawn height at rest", "give it a visible attachment")
+            return
+        }
+        scope.boxes.insert(a.rig.clone(), box)
+    }
+    for i in 0..s.actors.len() {
+        let a = s.actors[i]
+        if a.size is .Some(size) && scope.boxes.lookup(a.rig) is .Some(box) {
+            let at = "/actors/$i"
+            let height = n.range(size, 1.0, 100000.0, at, "size")
+            let factor = height / (box.y1 - box.y0)
+            let initial = bm.model.ChannelKey { t: bm.num.Coord(0.0), ease: .Hold, v: bm.num.Val.check(n.range(factor, 0.0, 1000.0, at, "size")) ?? 1.0 }
+            let keyed = false
+            for c in mut actors[i].channels {
+                if !(c.prop is .Scale) { continue }
+                keyed = true
+                for k in mut c.keys { k.v = bm.num.Val.check(n.range(k.v * factor, 0.0, 1000.0, at, "size")) ?? 1.0 }
+                if c.keys[0].t > 0.0 { c.keys.insert(0, initial) ?? () }
+            }
+            if !keyed { actors[i].channels.push(bm.model.Channel { prop: .Scale, target: 0, keys: [initial] }) }
+        }
+    }
+}
+
+/// Resolve names here, before the camera fits these boxes to the tracked poses at the cut.
+priv fn frame_shot(
+    mut n: Notes, scope: Scope, s: bm.spec.Scene, rigs: Vec<bm.model.Rig>, mut focus: bm.model.Target,
+    other: i32, q: bm.spec.Shot, f: bm.spec.Framing, at: str,
+) -> Option<bm.model.ShotFit> {
+    let id = s.actors[focus.actor.to_u64()].rig
+    let box = scope.boxes.lookup(id) ?? return .None
+    let r = scope.rigs.index.lookup(id) ?? return .None
+    let second = bm.camera.Box.empty()
+    if f.kind is .Two {
+        if other < 0 { n.err(.UnknownRef, "$at/with", "a shot for two needs another actor"); return .None }
+        second = scope.boxes.lookup(s.actors[other.to_u64()].rig) ?? return .None
+    } else if !(f.kind is .Wide) && focus.bone < 0 && focus.slot < 0 && rigs[r.to_u64()].roles is .Some(roles) {
+        focus.bone = roles.head.to_i32()
+    }
+    .Some(bm.model.ShotFit {
+        kind: f.kind, box, other: second, zoom: q.zoom, auto_zoom: f.auto_zoom,
+        into: q.x.is_none() && q.track is .Some(k) && k.settle > 0.0,
+        limit: n.range(f.limit, 0.01, 12.0, "$at/framing", "limit"),
+        cast_height: n.range(f.cast_height, 0.0, 100000000.0, "$at/framing", "cast_height"),
+    })
+}
