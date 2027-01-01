@@ -171,7 +171,7 @@ priv fn world_size(s: bm.spec.Scene, names: Map<str, u64>, clocks: Vec<Vec<bm.mo
     bm.num.clamp(scale, 0.0, 1000.0)
 }
 
-priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.Freeze>>) {
+priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.Freeze>>, mut left: f64, mut n: bm.check.Notes) {
     let names: Map<str, u64> = Map.new()
     for i in 0..s.actors.len() { names.insert(s.actors[i].id.clone(), i) }
     let sizes: Map<u64, f64> = Map.new()
@@ -198,16 +198,23 @@ priv fn passes(mut s: bm.spec.Scene, list: Vec<Pass>, clocks: Vec<Vec<bm.model.F
         // Its optional third key retires it when the holder gives it away.
         let keys = s.actors[p.held].keys
         let end = if keys.len() > 2 { keys[2].t } else { s.duration }
-        let changes: Vec<bm.spec.Key> = []
+        let changes: Vec<(i64, bool)> = []
         let shown = true
         for k in s.actors[p.receiver].keys {
             let .Some(v) = k.visible else { continue }
             let when = if p.receiver < clocks.len() { bm.model.tick_of(clocks[p.receiver], k.t.to_f64()).round().to_i64() } else { k.t }
-            if when <= t { shown = v } else if when < end { changes.push(bm.spec.Key { t: when, visible: .Some(v) }) }
+            if when <= t { shown = v } else if when < end {
+                if left < 60.0 {
+                    n.err(.OutOfRange, "/actors/${p.receiver}/keys", "copying visibility to held props writes out more keys than a scene can hold", "use fewer visibility keys or pickups")
+                    return
+                }
+                left -= 60.0
+                changes.push((when, v))
+            }
         }
         if t < end { s.actors[p.held].keys[1].visible = .Some(shown) }
         if !changes.is_empty() {
-            for k in changes { s.actors[p.held].keys.push(k.clone()) }
+            for (when, v) in changes { s.actors[p.held].keys.push(bm.spec.Key { t: when, visible: .Some(v) }) }
             s.actors[p.held].keys.sort_by { a, b => a.t.cmp(b.t) }
         }
         let previous = sizes.lookup(p.source)
@@ -256,7 +263,7 @@ pub fn arrange(mut s: bm.spec.Scene, e: Expanded, clocks: Vec<Vec<bm.model.Freez
         s.actors[i].keys = keys
         if own { trail.list(i, "keys", [marks[k].clone() for k in from]) }
     }
-    if !e.passes.is_empty() { passes(mut s, e.passes, clocks) }
+    if !e.passes.is_empty() { passes(mut s, e.passes, clocks, mut left, mut n) }
     if !e.shots.is_empty() && s.camera is .Some(c) {
         let own = c.clone()
         cut_in(mut own, e.shots, s.duration, mut trail, mut n)
