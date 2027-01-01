@@ -225,6 +225,17 @@ priv fn Mat3.spin(m: Mat3, a: f64) -> Mat3 {
     Mat3 { x: m.x.spin(a), y: m.y.spin(a), z: m.z.spin(a) }
 }
 
+/// Turn the entire socket in the drawing plane, including its end axes
+/// and the tip of a curved bone. Its children will follow that frame.
+priv fn Frame.facing(f: Frame, goal: bm.eval.Ik, basis: svg.Transform) -> Frame {
+    let target = if goal.local { goal.rotation } else { heading_in(basis, goal.rotation) }
+    let delta = bm.num.shortest(f.flat.heading(), target) * goal.turn_weight()
+    if delta == 0.0 { return f }
+    let v = Vec3 { x: f.tip.x - f.start.x, y: f.tip.y - f.start.y, z: f.tip.z - f.start.z }.spin(delta)
+    let tip = Vec3 { x: f.start.x + v.x, y: f.start.y + v.y, z: f.start.z + v.z }
+    Frame { tip, flat: f.flat.spin(delta), m: f.m.spin(delta), end: f.end.spin(delta), level: f.level.spin(delta), ..f }
+}
+
 /// A foot pitches in profile before it turns with the hips. The tip is
 /// a real socket; a drawn view of the shoe must not be turned a second time.
 pub fn turn_limbs(
@@ -242,7 +253,10 @@ pub fn turn_limbs(
         let goal = goals[id.to_u64()]
         if held.lock[i] >= 0 || (goal.given_turn && !goal.pinned_turn && goal.turn_weight() > 0.0) { continue }
         let f = frames[i]
-        if f.bend != 0.0 || f.start.z != f.tip.z { continue }
+        if f.bend != 0.0 || f.start.z != f.tip.z {
+            if goal.pinned_turn { frames[i] = f.facing(goal, basis) }
+            continue
+        }
         let m = Mat3.identity().yaw(angle - 0.5 * bm.num.PI).turn(f.flat.heading())
         // A drawn atlas already shows the sole in perspective. With
         // one drawing, look down a little so it never turns edge-on.
@@ -254,13 +268,9 @@ pub fn turn_limbs(
         }
         // Contact heading is captured from `flat` on the final drawing.
         // Apply its change on the canvas, not as another profile pitch.
-        if goal.pinned_turn {
-            let delta = bm.num.shortest(flat.heading(), heading_in(basis, goal.rotation)) * goal.turn_weight()
-            flat = flat.spin(delta)
-            m = m.spin(delta)
-        }
         let tip = Vec3 { x: f.start.x + m.x.x * f.length, y: f.start.y + m.x.y * f.length, z: f.start.z + m.x.z * f.length }
-        frames[i] = Frame { tip, m, flat, end: m, shoe: true, ..f }
+        let shoe = Frame { tip, m, flat, end: m, shoe: true, ..f }
+        frames[i] = if goal.pinned_turn { shoe.facing(goal, basis) } else { shoe }
     }
 }
 
