@@ -98,12 +98,12 @@ def build(tall):
     for id, px, py, z, tint in (("ridge_0", at(560, 250), at(872, 1190), at(1.0, .8), "#1d2f52d0"), ("ridge_1", at(1100, 540), at(948, 1290), at(1.1, .9), "#152341d8")):
         s.put(id, px, py, z, layer="night_far", name=f"night_{id}", shadow=None, keys=[{**k, "tint": tint} for k in lift(py)])
         s.actors[-1]["keys"] = [{**k, "x": px} for k in s.actors[-1]["keys"]]
-    for id, px, z in (("house_3", at(330, 130), at(.8, .66)), ("house_1", at(180, 60), at(.8, .6)), ("tree_6", at(430, 220), at(.7, .56))):
+    for id, px, z in (("house_3", at(330, 130), at(.8, .66)), ("house_1", at(180, 104), at(.8, .6)), ("tree_6", at(430, 220), at(.7, .56))):
         py = at(880, 1196)
         s.put(id, px, py, z, layer="night_far", name=f"night_{id}", shadow=None, keys=[{**k, "tint": "#20335ab8"} for k in lift(py)])
         s.actors[-1]["keys"] = [{**k, "x": px} for k in s.actors[-1]["keys"]]
     step = at(300, 170)
-    s.actor("sneak", "night", [{"t": 0, "x": at(640, 160), "y": s.H + 900, "scale": big, "tint": "#22345a9c", "ease": "hold"}, {"t": NIGHT, "y": round(f + s.H + 40), "ease": "inout"}, {"t": NIGHT + 34, "y": f}], rig="mary", settle=False, actions=[{"type": "move", "style": "sneak", "start": NIGHT + 24, "to": at(640, 160) + step, "duration": DIVE - NIGHT - 24}])
+    s.actor("sneak", "night", [{"t": 0, "x": at(640, 160), "y": s.H + 900, "scale": big, "tint": "#22345a9c", "ease": "hold"}, {"t": NIGHT, "y": round(f + s.H + 40), "ease": "inout"}, {"t": NIGHT + 34, "y": f}], rig="mary", settle=False, actions=[{"type": "move", "style": "sneak", "start": NIGHT + 35, "to": at(640, 160) + step, "duration": DIVE - NIGHT - 35}])
     s.quote("sneak", s.actors[-1]["actions"][0])
 
     # Out through the moon, in which the next act waits
