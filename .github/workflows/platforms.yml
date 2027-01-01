@@ -1,0 +1,72 @@
+# Builds and tests bm on every system that it claims to run on.
+name: Platforms
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: platforms-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, name: linux-arm64 }
+          - { os: windows-2025, name: windows-x86_64 }
+          - { os: macos-15, name: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.28
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Version 0.0.28
+          "$env:USERPROFILE\.blood\bin" >> $env:GITHUB_PATH
+      - name: Install ffmpeg
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg clang lld ;;
+            macOS) brew install --quiet ffmpeg ;;
+            Windows) choco install ffmpeg -y --no-progress ;;
+          esac
+      - run: blood --version && blood check
+      - name: Build
+        run: mkdir -p out && blood build bmcli.main --release -o out/bm && ls -la out
+      - name: Make a video
+        run: |
+          ./out/bm --version
+          ./out/bm new explainer -o out/s.json
+          ./out/bm check out/s.json
+          ./out/bm critique out/s.json --full
+          ./out/bm render out/s.json -o out/s.mp4
+          ffprobe -v error -show_entries stream=codec_name,nb_frames,width,height -of csv=p=0 out/s.mp4
+      - name: Test
+        env:
+          BLOOD_TEST_TIMEOUT_MS: "600000"
+        run: blood test engine/*_tests.blood cli/*_tests.blood
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bm-${{ matrix.name }}
+          path: |
+            out/bm*
+            out/s.mp4
+          retention-days: 7
