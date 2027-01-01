@@ -26,20 +26,38 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Blood (Linux, macOS)
-        if: runner.os != 'Windows'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify and unpack Blood 0.0.28
+        env:
+          PLATFORM: ${{ matrix.name }}
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.28
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Install Blood (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.ps1 -OutFile "$env:RUNNER_TEMP\install.ps1"
-          & "$env:RUNNER_TEMP\install.ps1" -Version 0.0.28
-          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+          # Pin the release archives directly, without executing downloaded installers.
+          cd "$RUNNER_TEMP"
+          suffix=tar.gz
+          case "$PLATFORM" in
+            linux-x86_64) digest=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b ;;
+            linux-arm64) digest=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce ;;
+            macos-arm64) digest=67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1 ;;
+            windows-x86_64) digest=096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b; suffix=zip ;;
+            *) exit 1 ;;
+          esac
+          archive="blood-0.0.28-$PLATFORM.$suffix"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v0.0.28/$archive" -o "$archive"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$digest  $archive" | shasum -a 256 -c -
+          else
+            echo "$digest  $archive" | sha256sum -c -
+          fi
+          mkdir toolchain
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            unzip -q "$archive" -d toolchain
+            cygpath -w "$PWD/toolchain/bin" >> "$GITHUB_PATH"
+          else
+            tar xzf "$archive" -C toolchain
+            echo "$PWD/toolchain" >> "$GITHUB_PATH"
+          fi
       - name: Install ffmpeg
         run: |
           case "$RUNNER_OS" in
@@ -72,7 +90,7 @@ jobs:
           streams=$(ffprobe -v error -show_entries stream=codec_type -of csv=p=0 out/s.mp4 | tr -d '\r')
           grep -Fx video <<< "$streams"
           grep -Fx audio <<< "$streams"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bm-${{ matrix.name }}
           path: |
