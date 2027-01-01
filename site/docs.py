@@ -205,7 +205,7 @@ LABEL = {name: label for _, names in SECTIONS for name, label in names.items()} 
 
 RUN = """bm check scene.json                             # lists every error with its place
 bm critique scene.json --full --strips look     # reports what a viewer would notice
-bm render scene.json -o still.png --frame 24    # one frame as a picture
+bm render scene.json -o still.png --frame 12    # one frame as a picture
 bm render scene.json -o {film}               # {why}"""
 
 
@@ -809,9 +809,9 @@ def prove(folder, bm):
     sites = {}
     for p in folder.rglob("*.html"):
         text = p.read_text()
-        address = "/" + p.relative_to(folder).as_posix().removesuffix("index.html")
-        sites[address] = (set(re.findall(r'\sid="?([^"\s>]+)', text)), [html.unescape(a) for a in re.findall(r'<(?:a|link|img|video|script|source)\b[^>]*?\s(?:href|src|poster)="([^"]+)"', text)])
-        sites[address][1].extend(re.findall(r'poster="([^"]+)"', text))
+        where = "/" + p.relative_to(folder).as_posix().removesuffix("index.html")
+        sites[where] = (set(re.findall(r'\sid="?([^"\s>]+)', text)), [html.unescape(a) for a in re.findall(r'<(?:a|link|img|video|script|source)\b[^>]*?\s(?:href|src|poster)="([^"]+)"', text)])
+        sites[where][1].extend(re.findall(r'poster="([^"]+)"', text))
     count = 0
 
     def target(where, link):
@@ -831,11 +831,11 @@ def prove(folder, bm):
                 wrong.append(f"{where}: dead anchor {link}")
 
     others = ("/capabilities",)  # pages that a branch of its own brings
-    for address, (_, found) in sites.items():
-        if address.startswith("/docs/"):
+    for where, (_, found) in sites.items():
+        if where.startswith("/docs/"):
             for link in found:
                 if not (link.rstrip("/") in others and link.rstrip("/") + "/" not in sites):
-                    target(address, link)
+                    target(where, link)
     for p in [folder / "docs.md", folder / "llms.txt", *(folder / "docs").rglob("*.md")]:
         for link in re.findall(r"\]\(([^)\s]+)\)", re.sub(r"(?ms)^```.*?^```$|`[^`\n]*`", "", p.read_text())):
             target("/" + p.relative_to(folder).as_posix(), link)
