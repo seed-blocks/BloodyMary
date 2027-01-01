@@ -929,6 +929,34 @@ priv fn centred(masks: Vec<Mask>, on: Vec<u64>, mut bones: Vec<Bone>, mut n: Log
     }
 }
 
+/// How far the joint of a limb with its own picture may lie from the middle of its round end, as a part of half its width.
+const SWUNG: f64 = 0.5
+
+/// Names shoulders that close in: the sleeve turns about its joint, so what it has far beyond or beside that joint
+/// swings with it. A round end about the joint keeps its outline at every angle.
+priv fn capped(masks: Vec<Mask>, on: Vec<u64>, bones: Vec<Bone>, mut n: Log) {
+    for i in 0..bones.len() {
+        let b = bones[i]
+        if !b.limb || !b.id.starts_with("upper_arm") || b.parent < 0 || on[i] == on[b.parent.to_u64()] { continue }
+        let long = b.a.dist(b.b)
+        if long < 1.0 { continue }
+        let m = masks[on[i]]
+        let along = bm.num.vec2((b.b.x - b.a.x) / long, (b.b.y - b.a.y) / long)
+        let (left, right) = (bm.num.vec2(-along.y, along.x), bm.num.vec2(along.y, -along.x))
+        let p = b.a.lerp(b.b, 0.35)
+        let half = (m.reach(p, left) + m.reach(p, right)) / 2.0
+        let (l, r) = (m.reach(b.a, left), m.reach(b.a, right))
+        if half < 1.0 || half > 0.6 * long || l + r == 0.0 { continue }
+        let side = (l - r) / 2.0
+        let past = bm.num.max(0.0, m.reach(b.a, bm.num.vec2(-along.x, -along.y)) - half)
+        let off = bm.num.hypot(side, past)
+        if off < SWUNG * half { continue }
+        let to = bm.num.vec2(b.a.x + left.x * side - along.x * past, b.a.y + left.y * side - along.y * past)
+        n.say(.Warning, .OutOfRange, "/joints", "the shoulder of ${b.id} lies ${(off * m.size).round()} pixels from the middle of its sleeve's round end, so the shoulder closes in toward the neck when the arm hangs",
+            "the middle is about ${(to.x * m.size).round()}, ${(to.y * m.size).round()}: put the joint there, or draw the end round about the joint")
+    }
+}
+
 /// The points of one picture with the bones that hold them.
 priv struct Skin { mesh: bm.spec.Attachment, points: u64, triangles: u64 }
 
@@ -1105,6 +1133,7 @@ pub fn make(j: Joints, pictures: Vec<Picture>, extra: Vec<(str, str)>, layers: V
         }
     }
     centred(masks, on, mut plan.bones, mut n)
+    capped(masks, on, plan.bones, mut n)
     let (top, low) = (masks[0].h, 0u64)
     let (areas, all): (Vec<u64>, u64) = ([], 0)
     for m in masks {

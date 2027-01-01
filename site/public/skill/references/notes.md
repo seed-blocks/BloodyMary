@@ -156,7 +156,7 @@ When `bm import` cannot read a file, it gives one of these reasons and the byte 
 | `off_screen` | the camera misses the figure, its head or its feet, a thing comes to rest partly outside the frame, or a close shot cuts at the neck. A shot from the waist up is fine | move the camera or the actor |
 | `tiny` | the figure stays below 3% of the frame's height | zoom in, or hide it |
 | `unread` | an attachment, expression or skin is visible for less than 3 ticks, or less than an eighth of a second below 24 fps | hold it longer |
-| `backward_joint` | a leg joint bends the wrong way compared with its rest pose | set `bend` on the leg's `ik`, or give its bones a `limit` |
+| `backward_joint` | a leg joint bends the wrong way compared with its rest pose, or a knee bends against the way a turning figure faces | set `bend` on the leg's `ik`, or give its bones a `limit` |
 | `footfall` | a four-legged animal puts its feet down in the wrong order, such as both hind feet in a row | land a hind foot, then the front foot of the same side, then the other two, a quarter of the cycle apart; or use `move` |
 | `legs_unknown` | no legs were found, so feet, walk and posture were not checked | add `ik` for the legs, or ignore it if the figure has none |
 

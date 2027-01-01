@@ -5,7 +5,7 @@ The page is static and made with [Astro](https://astro.build). It works without 
 ```sh
 site/make.sh                                        # builds everything into out/site
 site/make.sh pictures                                # draws the clips of the documentation whose scene has changed
-site/make.sh demo WIDE.mp4 PHONE.mp4 SCENE.json 81  # the same, with a new demo; its captions are the lines of SCENE, its still is second 81
+site/make.sh demo WIDE.mp4 PHONE.mp4 SCENE.json 101  # the same, with a new demo; its captions are the lines of SCENE, its still is second 101
 examples/site/acts/build.sh first                   # draws an act of the start page again; without a name all, with `sheet` the paper
 ```
 

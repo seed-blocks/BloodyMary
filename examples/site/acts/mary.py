@@ -34,7 +34,6 @@ def eyes():
         put = [((px - 495) * .431 - x, (py - 1505) * .431 - y) for px, py in points]
         return [(round(u * c + v * s, 2), round(v * c - u * s, 2)) for u, v in put]
 
-    bones["upper_arm_r"]["y"] -= 13  # the far shoulder sits behind her, or its sleeve looks out in front when the arm swings back
 
     line = lambda points: "M" + "L".join(f"{u} {v}" for u, v in place(points))
     near = [(507, 208.3), (513.7, 204.7), (524.9, 202.9), (537.1, 204.7), (544.5, 209), (548.8, 216), (550.4, 224), (550.8, 231.6), (541.2, 230.4), (529, 226.9), (517.8, 220.7), (510.6, 214.4)]
