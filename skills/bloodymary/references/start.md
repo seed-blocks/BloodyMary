@@ -40,7 +40,7 @@ Expand-Archive bm-0.2.3-windows-x86_64.zip "$env:LOCALAPPDATA\Programs\bm" -Forc
 $env:Path += ";$env:LOCALAPPDATA\Programs\bm"
 ```
 
-To keep it, add that folder to your user `Path`. The Windows program is not signed, so Windows can warn you when you open it.
+To keep it, add that folder to your user `Path`. The Windows program is not signed, so Windows can warn you when you open it. If it misses `VCRUNTIME140.dll`, install the runtime of Microsoft: `winget install Microsoft.VCRedist.2015+.x64`.
 
 On another system, for example an Intel Mac, or to change the program, build it from the public source. That needs [Blood](https://github.com/anomalyco/blood) 0.0.28. Only the systems above are tested:
 
