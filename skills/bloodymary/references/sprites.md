@@ -153,6 +153,8 @@ A turnaround needs front, three-quarter, side, three-quarter back and back, in o
 
 Angles run from -180 to 180 for the drawings. With `mirror`, negative angles reflect the right view and exchange bones and slots ending in `_l` and `_r`. Name an explicit left view at the opposite angle for a part that is different. `rest` adds bone offsets, interpolated between views. `order` names slots from back to front; it changes halfway to the next drawing. Unlisted slots come last in their usual array order.
 
+On a `turnaround` rig with `roles`, set `ik.bend` in the right profile (usually `-1` for knees and `1` for elbows). The bend turns with the hips, into depth at front and back. Without `turnaround`, `bend` keeps its usual meaning.
+
 For an independent look give `turnaround` a `head`: `{"bone":"head","slots":["head","hair"],"eyes":["pupil_l","pupil_r"],"range":65}`. List the slots that really exist. If the eyes are painted into the face, omit `eyes`: only separate eye drawings can look first. With the body at 40, try `{"t":12,"gaze":{"camera":true}}`, then `{"t":44,"gaze":{"turn":180}}`. The second number is the direction to look, not an angle to add. Eyes lead, then the head turns up to its range. The chest takes the remaining angle and the feet follow. `{"gaze":{}}` releases the look.
 
 For a close shot, cut holes inside the eyelids and put a second mesh behind the face, with whites extending past those holes. Name its slot in `eyes` and set `"eye_travel":5` on `head`. This keeps the eye mesh registered with the head view but lets the pupils move up to five rig pixels before the nose turns. Reduce the travel if an iris leaves its eye.

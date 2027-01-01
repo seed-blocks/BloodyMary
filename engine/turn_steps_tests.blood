@@ -113,6 +113,79 @@ test "turnaround a gaze step yields to later half turns of a keyed spin" {
     }
 }
 
+/// Distance from the joint to the hip-ankle (or shoulder-wrist) line,
+/// positive towards the right on a limb that hangs down.
+fn bulge(a: bm.pose.Frame, b: bm.pose.Frame) -> f64 {
+    let x = b.tip.x - a.start.x
+    let y = b.tip.y - a.start.y
+    bm.num.div_or((a.tip.x - a.start.x) * y - (a.tip.y - a.start.y) * x, bm.num.hypot(x, y), 0.0)
+}
+
+test "turnaround knees elbows and toes project the profile in both directions" {
+    for sign in [-1i64, 1] {
+        let keys = "{'t':0,'x':300,'y':320,'turn':0,'ik':{'foot_l':{'x':0,'y':-45,'rotation':0,'space':'actor'},'hand_l':{'x':0,'y':-170,'space':'actor'}}},{'t':72,'turn':${360 * sign}}"
+        let .Some(p) = play("", keys)? else { assert false; return }
+        let f = bm.eval.Frame.new()
+        let thigh = bm.act_tests.bone(p, "thigh_l")
+        let shin = bm.act_tests.bone(p, "shin_l")
+        let foot = bm.act_tests.bone(p, "foot_l")
+        let arm = bm.act_tests.bone(p, "upper_arm_l")
+        let fore = bm.act_tests.bone(p, "forearm_l")
+        for i in 0..73u64 {
+            bm.eval.frame(p, i.to_f64(), mut f)
+            let q = f.actors[0].bones
+            let side = std.f64.sin(bm.num.rad(5.0 * sign.to_f64() * i.to_f64()))
+            for j in [thigh, shin, foot, arm, fore] {
+                let b = q[j]
+                let run = bm.num.hypot(b.tip.x - b.start.x, b.tip.y - b.start.y)
+                assert bm.num.abs(bm.num.hypot(run, b.tip.z - b.start.z) - b.length) < 0.000001
+            }
+            let knee = bulge(q[thigh], q[shin])
+            let elbow = bulge(q[arm], q[fore])
+            assert bm.num.abs(q[foot].tip.x - q[foot].start.x - q[foot].length * side) < 0.000001
+            if bm.num.abs(side) < 0.000001 {
+                assert bm.num.abs(knee) < 0.000001 && bm.num.abs(elbow) < 0.000001
+            } else {
+                assert knee / side > 20.0 && elbow / side < -5.0
+            }
+        }
+    }
+}
+
+test "turnaround cast uses a right profile for both legs and shows shoes at the poles" {
+    let rig = bm.preset.person_rig(bm.preset.Person { id: "humanoid", kind: "woman", front: true })
+    bm.preset.around(mut rig)
+    let .Some(p) = bm.act_tests.play_on(move rig, "", "{\"t\":0,\"turn\":0,\"x\":320,\"y\":320},{\"t\":72,\"turn\":360}", 73, 24)? else { assert false; return }
+    let r = bm.critique.watch(p, 0, 73)
+    assert !r.findings.any({ f => f.code is .BackwardJoint })
+    let f = bm.eval.Frame.new()
+    for t in [0.0f64, 18.0, 36.0, 54.0, 72.0] {
+        bm.eval.frame(p, t, mut f)
+        for side in ["l", "r"] {
+            let foot = f.actors[0].bones[bm.act_tests.bone(p, "foot_$side")]
+            let plane = foot.plane(p.model.rigs[0], false)
+            assert bm.num.abs(plane.a * plane.d - plane.b * plane.c) > 0.25
+            if t == 18.0 { assert foot.tip.x > foot.start.x + 5.0 }
+            if t == 54.0 { assert foot.tip.x < foot.start.x - 5.0 }
+        }
+    }
+}
+
+test "turnaround critique sees a knee against the facing even with a straight rest pose" {
+    for wrong in [true, false] {
+        let rig = bm.preset.humanoid_rig()
+        rig.turnaround = .Some(bm.spec.Turnaround {})
+        for b in mut rig.bones { if b.id == "shin_l" { b.angle = 0.0; b.limit = .None } }
+        if wrong { for k in mut rig.ik { if k.id == "foot_l" { k.bend = 1 } } }
+        let keys = "{'t':0,'turn':-90,'x':320,'y':320,'ik':{'foot_l':{'x':0,'y':-45,'space':'actor'}}}"
+        let .Some(p) = bm.act_tests.play_on(move rig, "", keys.replace("'", "\""), 10, 24)? else { assert false; return }
+        let r = bm.critique.watch(p, 0, 10)
+        assert r.findings.any({ f => f.code is .BackwardJoint && f.message.contains("facing") }) == wrong
+        let a = bm.act_tests.shown(p, 4.0)
+        assert (bulge(a.bones[bm.act_tests.bone(p, "thigh_l")], a.bones[bm.act_tests.bone(p, "shin_l")]) > 20.0) == wrong
+    }
+}
+
 test "turnaround on the spot lifts each foot in turn" {
     let .Some(p) = play("", "{'t':0,'turn':0},{'t':24,'turn':180}")? else { assert false; return }
     let f = bm.eval.Frame.new()
