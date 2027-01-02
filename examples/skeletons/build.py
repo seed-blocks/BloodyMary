@@ -97,27 +97,6 @@ def grave(w, h, color, lit, tilt):
                  + [line(f"M{-w*.3:.0f} {-h*.62:.0f}H{w*.3:.0f}M0 {-h*.74:.0f}V{-h*.42:.0f}", "#04202050", 9)], rotation=tilt)
 
 
-FLOOR = "M-2800 -250C-1400 -286 1400 -286 2800 -250V1200H-2800Z"
-
-
-def floor():
-    """The ring in which one fights, seen from a little above."""
-    parts = [{"d": FLOOR, "fill": radial(-280, -40, 900, (0, "#a9d2b070"), (.5, "#7fb79d38"), (1, "#7fb79d00"))}]
-    for k in (330, 620, 1000, 1500, 2100):
-        parts += [line(oval(0, 4, k, k * .27), "#9fcdb02e", 5), line(oval(0, 0, k, k * .27), "#08302f70", 6)]
-    for r0, r1, count in ((620, 1000, 20), (1000, 1500, 28), (1500, 2100, 36)):
-        for i in range(count):
-            a = (i + .4) * 2 * pi / count
-            parts.append(line(f"M{n(r0*cos(a))} {n(r0*.27*sin(a))}L{n(r1*cos(a))} {n(r1*.27*sin(a))}", "#08302f50", 5))
-    return [shape(sheet(FLOOR, fade(0, -290, 0, 620, (0, "#2b6660"), (.35, "#3c7d73"), (1, "#1d5450")), 1)),
-            {"type": "clip", "d": FLOOR, "until": "s2"}, shape(parts)]
-
-
-def grave(w, h, color, lit, tilt):
-    return shape(sheet(f"M{-w} 30V{-h+w}C{-w} {-h-w*.35} {w} {-h-w*.35} {w} {-h+w}V30Z", fade(-w, 0, w, 0, (0, lit), (.3, color), (1, color)), .6)
-                 + [line(f"M{-w*.3:.0f} {-h*.62:.0f}H{w*.3:.0f}M0 {-h*.74:.0f}V{-h*.42:.0f}", "#04202050", 9)], rotation=tilt)
-
-
 def front():
     """Dark stones and dry grass before everything."""
     parts = []
